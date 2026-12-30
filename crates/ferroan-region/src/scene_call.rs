@@ -366,6 +366,8 @@ pub(super) fn scene_call_with_address(
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
         SceneCall::InventoryRemove(items) => queued(frame.inventory_remove_items(agent, items)),
+        SceneCall::InventoryCreate(item) => queued(frame.inventory_create_item(agent, item)),
+        SceneCall::InventoryFolder(op) => queued(frame.inventory_folder_op(agent, op)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),

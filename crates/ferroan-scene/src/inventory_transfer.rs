@@ -5063,6 +5063,9 @@ mod replay {
             name: item.name.clone(),
             description: item.description.clone(),
             creation_date: item.creation_date,
+            // A recorded folder item is a bulk-update block, and a block
+            // carries no callback id (Q911).
+            callback_id: 0,
         }
     }
 

@@ -173,6 +173,13 @@ pub struct CreateUpdateItem {
     pub description: String,
     /// `Item.CreationDate`, the unix seconds the worker stamped.
     pub creation_date: i32,
+    /// The `callbackId` the caller passed to
+    /// `SendInventoryItemCreateUpdate` (2879–2907), which the wire field
+    /// takes at 2896 unmasked. Every copy path passes 0, as the pin's copy
+    /// callers do; a `CreateInventoryItem` (305, Q911) carries the viewer's
+    /// own counter back, and a viewer matches the answer to the request it
+    /// sent by this id and no other.
+    pub callback_id: u32,
 }
 
 /// `SendInventoryItemCreateUpdate` (2867–2920) for `agent`, the recipient the
@@ -204,7 +211,7 @@ pub fn create_update_packet(
         inventory_data: vec![InventoryData {
             item_id: item.item_id,
             folder_id: item.folder,
-            callback_id: 0,
+            callback_id: item.callback_id,
             creator_id: item.creator_id,
             owner_id: item.owner_id,
             group_id: item.group_id,

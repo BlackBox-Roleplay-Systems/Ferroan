@@ -94,6 +94,7 @@ fn copy_reply(item: Uuid, owner: Uuid) -> crate::CreateUpdateItem {
         name: "box".to_owned(),
         description: String::new(),
         creation_date: 1_700_000_000,
+        callback_id: 0,
     }
 }
 

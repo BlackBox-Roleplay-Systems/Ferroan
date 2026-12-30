@@ -343,6 +343,9 @@ async fn save(
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
+        // The save path's caller passes no callback id, as the pin's copy
+        // callers do (Q911).
+        callback_id: 0,
     };
     if let Err(error) = frame.inventory_create_update(job.agent, reply) {
         tracing::error!(

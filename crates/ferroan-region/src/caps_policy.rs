@@ -87,6 +87,14 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // `docs/found/Q857.md` records the split.
     grants.grant("UpdateNotecardAgentInventory", CapTarget::Local);
     grants.grant("UpdateScriptAgent", CapTarget::Local);
+    // `CreateInventoryCategory` (Q911) is the third registration in the same
+    // method to sit outside that gate: 293-294 binds it to a
+    // `SimpleStreamHandler` over the module's new-cap path with no verb and no
+    // configuration key of its own, so the grant is unconditional and the
+    // handler checks the verb itself (`BunchOfCaps.cs` 1192-1196). The body is
+    // `inventory_category_caps`; `CopyInventoryFromNotecard` (290-291), the
+    // registration beside it, stays ungranted as the row above says.
+    crate::inventory_category_caps::grant(&mut grants);
     // LandManagementModule.EventManagerOnRegisterCaps registers
     // RemoteParcelRequest and ParcelPropertiesUpdate on every agent's cap
     // set, independent of the client-stack section below, so both are

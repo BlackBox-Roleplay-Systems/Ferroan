@@ -738,6 +738,14 @@ mod scene_engine_identity;
 // carries the module line, the one dispatch arm below naming the row's eight
 // constants in name order, and no body.
 mod scene_forced_link_counts;
+// Q911's own module: the one combined frame read a `CreateInventoryItem`
+// (305) needs — the creator's presence, the region id and handle, and the
+// environment module's default Settings asset — which only the frame thread
+// holds and the region's inventory worker awaits once per create. As with
+// `scene_inventory_edits` and `scene_inventory_getters` below, this file
+// carries the module line and the body; the request variant and the dispatch
+// arm below are the edits this file carries.
+mod scene_inventory_create;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
 // Q878's own module, written into it from the start as Q795c's split asks of a
@@ -4172,6 +4180,20 @@ pub(crate) enum Request {
     Interest {
         settings: CullSettings,
         reply: oneshot::Sender<()>,
+    },
+    /// The facts one `CreateInventoryItem` (305, Q911) needs that only the
+    /// frame thread holds: the creator's presence the pin's
+    /// `TryGetScenePresence` (`InventoryAccessModule.cs` 199) wraps every
+    /// branch in, the region id and handle and the presence's position the
+    /// landmark branch formats (205-223, `GenerateLandmark` 304-313), and
+    /// the environment module's default Settings asset (226-232). Posted by
+    /// the region's inventory worker before it runs the create, so the
+    /// worker awaits once per create and the frame thread is the one that
+    /// reads itself.
+    InventoryCreateFacts {
+        agent: Uuid,
+        sub_type: u8,
+        reply: oneshot::Sender<crate::inventory_ops::InventoryCreateFacts>,
     },
     /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
     /// region's copy worker after the item was added
@@ -9092,6 +9114,79 @@ impl TerrainFrame {
         Ok(())
     }
 
+    /// One admitted `CreateInventoryItem` (305, Q911): the packet's fields
+    /// and the actor ride the job into the region's inventory worker, which
+    /// runs the pin's `InventoryAccessModule.CreateNewInventoryItem`
+    /// (162-302) and answers the creator with the 267 carrying the packet's
+    /// callback id when the item was stored. The place in the bound is taken
+    /// here, as the move's and the removal's are, and is freed when the frame
+    /// applies that delivery — or by the worker itself when no delivery comes,
+    /// on a refusal, a failed add or an alert instead.
+    pub fn inventory_create_item(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::CreateItem,
+    ) -> Result<(), TerrainError> {
+        // The same reservation as the move's: before the job is built, so a
+        // refused packet allocates nothing.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Create(
+            crate::inventory_ops::CreateJob {
+                actor: agent,
+                item: packet,
+                slot,
+            },
+        ));
+        Ok(())
+    }
+
+    /// One admitted folder-family packet — `CreateInventoryFolder` (273),
+    /// `UpdateInventoryFolder` (274), `MoveInventoryFolder` (275) or
+    /// `PurgeInventoryDescendents` (285, Q911) — for the region's inventory
+    /// worker, which makes each op's service calls and answers the creator
+    /// nothing, as the pin's four scene methods do
+    /// (`Scene.PacketHandlers.cs` 639-735). None of the four needs a frame
+    /// read, so the worker frees the place in the bound when the op is made,
+    /// as a removal's worker does.
+    pub fn inventory_folder_op(
+        &self,
+        agent: Uuid,
+        op: crate::inventory_ops::FolderOp,
+    ) -> Result<(), TerrainError> {
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Folder(
+            crate::inventory_ops::FolderJob {
+                actor: agent,
+                op,
+                slot,
+            },
+        ));
+        Ok(())
+    }
+
+    /// The facts one create needs from the frame (Q911): the presence, the
+    /// region ids and handle and the default Settings asset, read in one
+    /// request. This does not take an inbound slot — like [`Self::presence`],
+    /// the worker's create is bounded by the job's own place in
+    /// [`INVENTORY_OP_JOBS`], and the read only reports what the frame holds.
+    pub fn inventory_create_facts(
+        &self,
+        agent: Uuid,
+        sub_type: u8,
+    ) -> Result<Pending<crate::inventory_ops::InventoryCreateFacts>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InventoryCreateFacts {
+            agent,
+            sub_type,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Hand one admitted inventory operation to the region's inventory worker.
     /// A closed queue, with no worker, drops it with a log line; either way
     /// nothing moves or is deleted and nobody is told, and the job's place in
@@ -9108,7 +9203,8 @@ impl TerrainFrame {
     fn enqueue_inventory_op(&self, job: crate::inventory_ops::OpJob) {
         // Read off before the send moves the job. A removal is counted in the
         // ids it carries and not in the one job it is, which is what the two
-        // lines have always counted for a move.
+        // lines have always counted for a move; Q911's create carries one
+        // item, and a folder job is counted in the blocks its packet carried.
         let (actor, verb, ids) = match &job {
             crate::inventory_ops::OpJob::Move(move_job) => {
                 (move_job.actor, "moves", move_job.items.len())
@@ -9118,6 +9214,16 @@ impl TerrainFrame {
                 "removals",
                 remove_job.folders.len() + remove_job.items.len(),
             ),
+            crate::inventory_ops::OpJob::Create(create_job) => (create_job.actor, "creations", 1),
+            crate::inventory_ops::OpJob::Folder(folder_job) => {
+                let ids = match &folder_job.op {
+                    crate::inventory_ops::FolderOp::Create(_)
+                    | crate::inventory_ops::FolderOp::Purge(_) => 1,
+                    crate::inventory_ops::FolderOp::Update(blocks) => blocks.len(),
+                    crate::inventory_ops::FolderOp::Move(moves) => moves.len(),
+                };
+                (folder_job.actor, "folder operations", ids)
+            }
         };
         match self.inventory_op_tx.try_send(job) {
             Ok(()) => {}
@@ -14461,6 +14567,13 @@ fn answer(
         Request::Interest { settings, reply } => {
             scene.interest = settings;
             let _ = reply.send(());
+        }
+        Request::InventoryCreateFacts {
+            agent,
+            sub_type,
+            reply,
+        } => {
+            let _ = reply.send(scene.inventory_create_facts(agent, sub_type));
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             // The packet first, as the pin sends it: 623–640's reply goes out
@@ -83898,6 +84011,7 @@ mod tests {
             name: "box".into(),
             description: String::new(),
             creation_date: 1_700_000_000,
+            callback_id: 0,
         };
         let replies = |feed: &crate::terse::ViewerFeed| {
             feed.take_avatar_packets(64)
@@ -90857,6 +90971,7 @@ mod tests {
                         name: "Copy".into(),
                         description: "a description".into(),
                         creation_date: 1_700_000_000,
+                        callback_id: 0,
                     }),
                     bulk: vec![],
                 },

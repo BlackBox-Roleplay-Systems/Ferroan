@@ -1,0 +1,900 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//     (`RegisterInventoryServiceHandlers` 241-300, whose
+//      `CreateInventoryCategory` registration sits at 293-294 outside the
+//      `ItemUpdatedCall is not null` gate at 249, and `CreateInventoryCategory`
+//      1190-1278)
+//   Source/OpenSim.Framework/InventoryFolderBase.cs (`Type` 61-65, `Version`
+//     67-71, the four-argument constructor 87-91 and the six-argument one
+//     93-99)
+//   Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs
+//     (`AddFolder` 344-358 and `GetFolder` 630-648)
+//   Source/OpenSim.Framework/LLSDxmlEncode.cs (`Start` 53-61, `EndToNBBytes`
+//     74-78, `AddMap` 81-84, `AddEndMap` 86-89 and the named `AddElem` family
+//     at 497, 656 and 672)
+//   Source/OpenSim.Framework/Util.cs (`UTF8NBGetbytes` 263-266)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: the presence read at 1203 is the frame's
+// (`ferroan-scene`'s `TerrainFrame::presence`, the frame running on its own
+// thread, D6), the two service reads are `crate::inventory::InventoryClient`'s
+// and `crate::inventory_ops_drive::read_folder`, and the reply is
+// `ferroan_llsd::to_xml_builder` — the counterpart of the `LLSDxmlEncode2`
+// family, which the pin's Source tree does not define and whose zero-integer,
+// empty-string and nil-uuid spellings [`ferroan_llsd`]'s `Form::Builder`
+// records as measured at the library. `EndToNBBytes` is the pin's own close and
+// is UTF-8 with no byte-order mark (`Util.cs` 263-266), which is what the
+// builder writes. `Retry-After: 60` (1207) has no counterpart: `CapAnswer`
+// carries no header field, the seam `environment_caps.rs` 68 records for the
+// same shape and [docs/found/Q911.md](../../../docs/found/Q911.md) carries for
+// this one.
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q911's second part (P5.117): the `CreateInventoryCategory` capability, the
+//! one HTTP door a viewer has for making an inventory folder.
+//!
+//! The pin registers it in
+//! `BunchOfCaps.RegisterInventoryServiceHandlers` (293-294) with a
+//! `SimpleStreamHandler` over the module's new-cap path, and that registration
+//! is the third one in the method to sit **outside** the `ItemUpdatedCall is not
+//! null` gate at 249 — alongside `NewFileAgentInventory` (244-246) and
+//! `CopyInventoryFromNotecard` (290-291) — so the grant is unconditional and
+//! [`grant`] makes it as such. The handler checks the verb itself (1192-1196)
+//! rather than the registration, which is why Ferroan dispatches on the name and
+//! the handler answers a non-`POST` with a 404 of its own.
+//!
+//! The handler is one straight line of six refusals and one success. Every
+//! refusal lands on the same `LogDebug` and the same 400 (1276-1277), including
+//! the one the pin's empty `catch { }` at 1274 swallows: `AddFolder` (344-358)
+//! catches nothing, so a request that never reached the service throws there and
+//! the throw is that 400, not a 500. [`create_category`] keeps the two apart in
+//! its own log lines and gives both the same answer.
+//!
+//! Two reads of scene and service state happen on two threads. The presence at
+//! 1203 belongs to the frame, which is asked through one request that does not
+//! take an inbound slot; the add and the double-check read at 1253 and 1257
+//! belong to the inventory service, which the region's cap layer holds. Nothing
+//! here waits on the frame thread to do I/O (D39).
+//!
+//! The body owes no new bound. It stays on `region.cap-body-bytes`, 8 MiB,
+//! charged under the cap-name route by `ferroan_client`'s caps listener before
+//! this module sees it, and its parse on `llsd.parsed-bytes`; the one size the
+//! handler takes from the viewer is the folder name, which 1245-1246 cuts to 63
+//! UTF-16 code units — the length `InventoryFolderBase.Name` keeps — and
+//! [`crate::fetch_caps::truncate_utf16`] is the cut, so an astral character
+//! counts as the two units it is and not as one.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapTarget};
+use ferroan_llsd::{Llsd, from_xml, to_xml_builder};
+use ferroan_scene::TerrainFrame;
+
+use crate::fetch_caps::truncate_utf16;
+use crate::inventory::InventoryClient;
+use crate::inventory_ops_drive::read_folder;
+
+/// The name the pin registers this cap under (293), and the one
+/// [`crate::caps_policy`] grants.
+pub const CAP: &str = "CreateInventoryCategory";
+
+const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
+
+/// 1245: the length the pin cuts a folder name to, in UTF-16 code units.
+const MAX_FOLDER_NAME_UNITS: usize = 63;
+
+/// Grant the cap unconditionally, as 293-294 does.
+///
+/// The registration is outside the `ItemUpdatedCall is not null` gate at 249 and
+/// behind no `[ClientStack.LindenCaps]` key, so there is no configuration that
+/// leaves a running region without it.
+pub fn grant(grants: &mut CapGrantSet) {
+    grants.grant(CAP, CapTarget::Local);
+}
+
+/// 1190-1278: one `CreateInventoryCategory` request from the agent whose cap
+/// path this is.
+///
+/// `frame` and `inventory` are the region's two halves of `m_Scene` and
+/// `m_Scene.InventoryService`. Either absent is the pin's state at a different
+/// moment — a region whose scene is not up, and a region with no inventory
+/// connector — and each takes the 501 the pin's own null test gives at
+/// 1197-1201, the frame's because the pin's `m_Scene` is never null where a cap
+/// is served and `environment_caps.rs` 271-278 records the same gap taking the
+/// same answer.
+pub(crate) async fn create_category(
+    exchange: &CapExchange,
+    frame: Option<&Arc<TerrainFrame>>,
+    inventory: Option<&InventoryClient>,
+) -> CapAnswer {
+    // 1192-1196: the verb the registration does not restrict.
+    if exchange.method != "POST" {
+        return status(StatusCode::NOT_FOUND, Vec::new());
+    }
+    // 1197-1201: `m_Scene.InventoryService == null`.
+    let Some(inventory) = inventory else {
+        return status(StatusCode::NOT_IMPLEMENTED, Vec::new());
+    };
+    let Some(frame) = frame else {
+        return status(StatusCode::NOT_IMPLEMENTED, Vec::new());
+    };
+    // 1203-1208: `GetScenePresence(m_AgentID)` answering null or a presence the
+    // scene has deleted. Ferroan's map holds no departed presence, so the two
+    // disjuncts are one `None` here, as `frame.rs` 21904-21906 records for the
+    // same shape.
+    let present = match frame.presence(exchange.agent_id) {
+        Ok(pending) => match pending.wait().await {
+            Ok(presence) => presence.is_some(),
+            Err(error) => return internal(error, "the presence read the category create makes"),
+        },
+        Err(error) => return internal(error, "the presence read the category create makes"),
+    };
+    if !present {
+        // 1206-1207, less the `Retry-After` the answer type cannot carry.
+        return status(StatusCode::SERVICE_UNAVAILABLE, Vec::new());
+    }
+    // 1211-1221: the body, and 1215's cast to a map, whose failure the same
+    // `catch` answers with the same 400. A document that parses and is not a map
+    // would read every key below as absent and land on the same line, so the
+    // test is here to keep the cast the pin makes.
+    let Ok(request) = from_xml(&exchange.body) else {
+        return bad_request();
+    };
+    if !request.is_map() {
+        return bad_request();
+    }
+    // 1225-1250: the six tests, each of which `break`s to the one refusal.
+    // `TryGetValue` answering false and the value being another OSD class are
+    // the same `break` at the pin, and `Llsd::get` answers `Undef` for a key the
+    // map does not hold, so one pattern test carries both.
+    let Llsd::Uuid(folder_id) = request.get("folder_id") else {
+        return bad_request();
+    };
+    // 1231-1232: the zero id is refused before the service is asked.
+    if folder_id.is_nil() {
+        return bad_request();
+    }
+    let Llsd::Uuid(parent_id) = request.get("parent_id") else {
+        return bad_request();
+    };
+    let Llsd::String(name) = request.get("name") else {
+        return bad_request();
+    };
+    // 1242-1246: empty, then cut. The cut is of the copy the row carries; the
+    // pin reassigns `folderName` and passes the cut on, which is the same thing.
+    if name.is_empty() {
+        return bad_request();
+    }
+    let name = truncate_utf16(name, MAX_FOLDER_NAME_UNITS);
+    let Llsd::Integer(folder_type) = request.get("type") else {
+        return bad_request();
+    };
+    // 1252: the row, over the circuit's agent and not any id the body named —
+    // the handler takes no owner from the request — with the pin's `(short)`
+    // narrowing of the viewer's integer and its literal version 1 (the
+    // six-argument constructor at 93-99 writes `Type` and `Version` and nothing
+    // else).
+    let folder = crate::inventory::InvFolder {
+        id: *folder_id,
+        parent_id: *parent_id,
+        name: name.clone(),
+        type_code: short_of(*folder_type),
+        version: 1,
+        owner: exchange.agent_id,
+    };
+    // 1253-1254: the add. A refusal `break`s and a throw is the `catch` at
+    // 1274, and both reach 1276; the two are kept apart in the log alone.
+    match inventory.add_folder(&folder).await {
+        Ok(true) => {}
+        Ok(false) => return bad_request(),
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the folder the category create asked for ({}) was not added for {}: {error}; the pin's connector rethrows here and 1274 swallows it",
+                folder.id,
+                exchange.agent_id
+            );
+            return bad_request();
+        }
+    }
+    // 1256-1259: the costly double check. `GetFolder` (630-648) catches
+    // everything and answers null, so an outage reads here as the null the pin
+    // `break`s on, and the warning is the pin's own error line at 644.
+    let Some(found) = read_folder(inventory, exchange.agent_id, *folder_id).await else {
+        return bad_request();
+    };
+    // 1261-1270: the four elements in the pin's order, over the row the service
+    // read back and not over the one the request built — a service that moved,
+    // renamed or retyped the folder answers what it now holds. `to_xml_builder`
+    // writes the map, the uuid and string elements and the integer element the
+    // `LLSDxmlEncode2` family does, zero and empty included.
+    let mut reply = Llsd::new_map();
+    reply.insert("folder_id", found.id);
+    reply.insert("name", found.name.clone());
+    reply.insert("parent_id", found.parent_id);
+    reply.insert("type", found.type_code);
+    status(StatusCode::OK, to_xml_builder(&reply))
+}
+
+/// 1276-1277: the one line every refusal reaches, and the 400 after it.
+fn bad_request() -> CapAnswer {
+    tracing::debug!("[CAPS]: CreateInventoryCategory failed to process request");
+    status(StatusCode::BAD_REQUEST, Vec::new())
+}
+
+/// 1252's `(short)folderType`: the low sixteen bits, re-read as signed, which is
+/// what C#'s narrowing cast of an `int` to a `short` does and what
+/// `InventoryFolderBase.Type` (61-65) then holds. The cast wraps at 32768 and not
+/// at 256, so a viewer sending 65480 gets -56 on the wire and in the reply while
+/// one sending 200 gets 200; [`the_type_is_narrowed_the_way_the_pins_short_cast_narrows_it`]
+/// holds the whole range and
+/// `a_type_over_the_short_range_is_narrowed_before_the_service_is_asked` the wire.
+fn short_of(value: i32) -> i32 {
+    (value as u16 as i16) as i32
+}
+
+/// A fault the pin answers by throwing, with the line the pin's own handler
+/// would log it on. The same shape `environment_caps.rs` 942-945 takes.
+fn internal(error: impl std::fmt::Display, what: &'static str) -> CapAnswer {
+    tracing::warn!(error = %error, "{what}");
+    status(StatusCode::INTERNAL_SERVER_ERROR, Vec::new())
+}
+
+fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status,
+        content_type: DEFAULT_MIME.to_owned(),
+        body,
+        content_range: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1252's narrowing, over the values a viewer's `type` can carry.
+    #[test]
+    fn the_type_is_narrowed_the_way_the_pins_short_cast_narrows_it() {
+        assert_eq!(short_of(0), 0, "the root folder's own type");
+        assert_eq!(short_of(1), 1, "Objects");
+        assert_eq!(short_of(63), 63, "the last value the cast leaves alone");
+        assert_eq!(short_of(64), 64);
+        assert_eq!(short_of(32_767), 32_767, "i16::MAX");
+        assert_eq!(short_of(32_768), -32_768, "the first value that wraps");
+        assert_eq!(short_of(65_535), -1, "the cast of -1 as an int");
+        assert_eq!(short_of(-1), -1, "and a negative one survives");
+        assert_eq!(short_of(i32::MIN), 0, "the low sixteen bits of it");
+        assert_eq!(short_of(i32::MAX), -1, "as those of the largest are");
+    }
+
+    /// The reply's four elements, in the pin's order and over the row the
+    /// service read back rather than over the one the request built.
+    #[test]
+    fn the_reply_names_the_four_fields_in_the_pins_order() {
+        let found = crate::inventory::InvFolder {
+            id: uuid::uuid!("11111111-1111-1111-1111-111111111111"),
+            parent_id: uuid::uuid!("22222222-2222-2222-2222-222222222222"),
+            name: "New Folder".to_owned(),
+            type_code: 5,
+            version: 1,
+            owner: uuid::uuid!("33333333-3333-3333-3333-333333333333"),
+        };
+        let mut reply = Llsd::new_map();
+        reply.insert("folder_id", found.id);
+        reply.insert("name", found.name.clone());
+        reply.insert("parent_id", found.parent_id);
+        reply.insert("type", found.type_code);
+        let text = String::from_utf8(to_xml_builder(&reply)).expect("the builder writes UTF-8");
+        assert_eq!(
+            text,
+            "<llsd><map><key>folder_id</key><uuid>11111111-1111-1111-1111-111111111111</uuid>"
+                .to_owned()
+                + "<key>name</key><string>New Folder</string>"
+                + "<key>parent_id</key><uuid>22222222-2222-2222-2222-222222222222</uuid>"
+                + "<key>type</key><integer>5</integer></map></llsd>"
+        );
+    }
+
+    /// The two spellings the builder family's zero rule turns on, both of which
+    /// a real folder carries: a root-type folder answers `<integer />` and a
+    /// service that read an empty name back answers `<string />`.
+    #[test]
+    fn the_zero_type_and_the_empty_name_take_the_self_closing_spellings() {
+        let mut reply = Llsd::new_map();
+        reply.insert("type", 0);
+        reply.insert("name", String::new());
+        let text = String::from_utf8(to_xml_builder(&reply)).expect("the builder writes UTF-8");
+        assert!(text.contains("<key>type</key><integer />"), "{text}");
+        assert!(text.contains("<key>name</key><string />"), "{text}");
+    }
+
+    /// 1245-1246's cut, taken over the helper the upload cap uses: an astral
+    /// character is the two UTF-16 code units it is, so 63 units of them cut at
+    /// 31 characters and not at 63.
+    #[test]
+    fn the_name_cut_counts_utf16_units_and_not_characters() {
+        let ascii = "a".repeat(80);
+        assert_eq!(
+            truncate_utf16(&ascii, MAX_FOLDER_NAME_UNITS)
+                .chars()
+                .count(),
+            MAX_FOLDER_NAME_UNITS
+        );
+        let astral = "\u{1F600}".repeat(80);
+        let cut = truncate_utf16(&astral, MAX_FOLDER_NAME_UNITS);
+        assert_eq!(cut.chars().count(), 31, "63 units, 31 characters");
+        assert_eq!(cut.encode_utf16().count(), 62, "and no partial character");
+        let short = "Folder".to_owned();
+        assert_eq!(
+            truncate_utf16(&short, MAX_FOLDER_NAME_UNITS),
+            short,
+            "a name under the cut is left alone"
+        );
+    }
+
+    /// A body that is not LLSD XML, and one that is LLSD but not a map, both
+    /// take 1219's 400 — the first through the `catch` at 1217 and the second
+    /// through the cast at 1215.
+    #[test]
+    fn a_body_that_is_not_a_map_is_the_parse_failure() {
+        assert!(from_xml(b"<llsd><array><integer>1</integer></array></llsd>").is_ok());
+        let array = from_xml(b"<llsd><array><integer>1</integer></array></llsd>")
+            .expect("an array is LLSD");
+        assert!(
+            !array.is_map(),
+            "and is not a map, which 1215's cast refuses"
+        );
+        assert!(from_xml(b"not llsd at all").is_err());
+    }
+
+    /// The grant is the name the pin registers, and it is local.
+    #[test]
+    fn the_grant_is_the_names_the_pin_registers() {
+        assert_eq!(CAP, "CreateInventoryCategory");
+        let mut grants = CapGrantSet::default();
+        grant(&mut grants);
+        assert!(
+            grants.contains(CAP),
+            "the cap is granted after the grant runs"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The handler over a real frame and a real client
+    // -----------------------------------------------------------------------
+
+    use std::sync::Mutex;
+
+    use axum::response::IntoResponse;
+    use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink, terse::ViewerFeed};
+    use uuid::Uuid;
+
+    /// The agent the rig seats. The handler reads it off the exchange and not off
+    /// the body — 1203 asks for this presence and 1252 writes it as the row's
+    /// owner — so every test below asserts the owner on the wire.
+    const VIEWER: Uuid = Uuid::from_u128(0x911c_0000_0000_4000_8000_0000_0000_0001);
+    /// A viewer the frame holds no presence for: 1203-1208's null.
+    const STRANGER: Uuid = Uuid::from_u128(0x911c_0000_0000_4000_8000_0000_0000_0002);
+    /// The folder the body names, and not the zero id 1231-1232 refuses.
+    const FOLDER: Uuid = Uuid::from_u128(0x911c_0000_0000_0000_0000_0000_0000_9001);
+    /// The parent the body names.
+    const PARENT: Uuid = Uuid::from_u128(0x911c_0000_0000_0000_0000_0000_0000_9002);
+
+    /// A frame with [`VIEWER`] seated in it, the way the login flow leaves it: an
+    /// attached feed with an open circuit and a presence at the region's middle.
+    /// The feed's hold is returned because the circuit closes with it.
+    async fn frame_with_viewer() -> (Arc<TerrainFrame>, Arc<ViewerFeed>) {
+        let frame = Arc::new(
+            TerrainFrame::start_without_map()
+                .expect("a region with no heightmap still starts a frame"),
+        );
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                VIEWER,
+                ViewerLink {
+                    rights: DeleteRights::default(),
+                    god: ferroan_scene::GodController::default(),
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Q911".to_string(),
+                        last_name: "Category".to_string(),
+                        title: String::new(),
+                        visual_params: Vec::new(),
+                        texture: Vec::new(),
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(
+                VIEWER,
+                Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0; 3],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                [1.0, 0.0, 0.0],
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        (frame, feed)
+    }
+
+    /// The mock inventory service this handler reads and writes: `ADDFOLDER`,
+    /// whose answer the knob holds, and `GETFOLDER`, whose row the reply is built
+    /// over. Every body is recorded in order, so a test reads the owner, the name
+    /// and the version off the wire and not off the struct the handler built.
+    #[derive(Clone)]
+    struct MockCategory {
+        /// What `ADDFOLDER` answers: 1254's `if (!added) break` on false.
+        answer: Arc<Mutex<bool>>,
+        /// The row `GETFOLDER` answers, or `None` for the null 1257 breaks on. An
+        /// outage and a folder that is not there read alike, as `GetFolder`
+        /// (630-648) catches everything.
+        found: Arc<Mutex<Option<String>>>,
+        recorded: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl MockCategory {
+        fn new() -> Self {
+            Self {
+                answer: Arc::new(Mutex::new(true)),
+                found: Arc::new(Mutex::new(None)),
+                recorded: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+        /// The request bodies, in order.
+        fn bodies(&self) -> Vec<String> {
+            self.recorded.lock().unwrap().clone()
+        }
+    }
+
+    async fn category_service(mock: MockCategory) -> InventoryClient {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let route = mock.clone();
+            let app = axum::Router::new().route(
+                "/xinventory",
+                axum::routing::post(move |request: axum::extract::Request| {
+                    let mock = route.clone();
+                    async move {
+                        let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                            .await
+                            .unwrap();
+                        let body = String::from_utf8_lossy(&bytes).into_owned();
+                        mock.recorded.lock().unwrap().push(body.clone());
+                        let method = field(&body, "METHOD");
+                        let answer = match method.as_str() {
+                            "ADDFOLDER" => *mock.answer.lock().unwrap(),
+                            "GETFOLDER" => true,
+                            _ => false,
+                        };
+                        let reply = match method.as_str() {
+                            "GETFOLDER" => mock.found.lock().unwrap().clone(),
+                            _ => None,
+                        };
+                        let reply = reply.unwrap_or_else(|| {
+                            format!(
+                                "<?xml version=\"1.0\"?><ServerResponse><RESULT>{}</RESULT></ServerResponse>",
+                                if answer { "True" } else { "False" }
+                            )
+                        });
+                        (axum::http::StatusCode::OK, reply).into_response()
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        InventoryClient::new(&base, http).expect("the mock service has a uri")
+    }
+
+    /// The LLSD XML body a viewer's `CreateInventoryCategory` POST carries, over
+    /// the four keys 1225-1250 reads.
+    fn body_str(folder: Uuid, parent: Uuid, name: &str, type_code: i32) -> String {
+        format!(
+            "<llsd><map><key>folder_id</key><uuid>{folder}</uuid><key>parent_id</key>\
+             <uuid>{parent}</uuid><key>name</key><string>{name}</string><key>type</key>\
+             <integer>{type_code}</integer></map></llsd>"
+        )
+    }
+
+    /// [`body_str`] as the bytes the exchange carries.
+    fn body(folder: Uuid, parent: Uuid, name: &str, type_code: i32) -> Vec<u8> {
+        body_str(folder, parent, name, type_code).into_bytes()
+    }
+
+    fn post(agent: Uuid, method: &str, body: Vec<u8>) -> CapExchange {
+        CapExchange {
+            name: CAP.to_owned(),
+            path: format!("/CAPS/{CAP}/0000/"),
+            method: method.to_owned(),
+            query: String::new(),
+            range: None,
+            body,
+            agent_id: agent,
+            peer: None,
+        }
+    }
+
+    /// One `Key=VALUE` term of a recorded body, empty when the body carries none.
+    /// The prefix is taken at the start of a term, so `ID=` does not match the
+    /// tail of `ParentID=`.
+    fn field(body: &str, key: &str) -> String {
+        body.split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// The row `GETFOLDER` answers, over the six fields the connector reads back
+    /// (`XInventoryServicesConnector.cs` 630-648).
+    fn found_row(id: Uuid, parent: Uuid, name: &str, type_code: i32, owner: Uuid) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT><folder type=\"List\">\
+             <ParentID>{parent}</ParentID><Type>{type_code}</Type><Version>7</Version>\
+             <Name>{name}</Name><Owner>{owner}</Owner><ID>{id}</ID></folder></ServerResponse>"
+        )
+    }
+
+    /// The success road, held over a frame, a client and a seated viewer: 1252's
+    /// row goes out over the circuit's agent, and the reply carries the row the
+    /// service read back and not the one the request built. The name, the type and
+    /// the version seeded below differ from the request's on purpose, so a reply
+    /// built over the request instead of the read-back fails here.
+    #[tokio::test]
+    async fn a_post_over_a_seated_viewer_adds_the_folder_and_answers_the_row_read_back() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        *mock.found.lock().unwrap() = Some(found_row(
+            FOLDER,
+            PARENT,
+            "Renamed By The Service",
+            9,
+            VIEWER,
+        ));
+        let client = category_service(mock.clone()).await;
+        let answer = create_category(
+            &post(VIEWER, "POST", body(FOLDER, PARENT, "Q911Category", 3)),
+            Some(&frame),
+            Some(&client),
+        )
+        .await;
+        assert!(answer.handled, "the cap handled the request");
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.content_type, DEFAULT_MIME);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            format!(
+                "<llsd><map><key>folder_id</key><uuid>{FOLDER}</uuid><key>name</key>\
+                 <string>Renamed By The Service</string><key>parent_id</key><uuid>{PARENT}</uuid>\
+                 <key>type</key><integer>9</integer></map></llsd>"
+            ),
+            "1261-1270's four elements, in the pin's order, over the read-back row"
+        );
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "1253's add and 1257's double check, and nothing else: {bodies:?}"
+        );
+        let added = &bodies[0];
+        assert_eq!(field(added, "METHOD"), "ADDFOLDER");
+        assert_eq!(field(added, "ID"), FOLDER.to_string(), "1225's folder_id");
+        assert_eq!(
+            field(added, "ParentID"),
+            PARENT.to_string(),
+            "1228's parent_id"
+        );
+        assert_eq!(field(added, "Name"), "Q911Category", "1230's name");
+        assert_eq!(field(added, "Type"), "3", "1249's type, un-narrowed at 3");
+        assert_eq!(
+            field(added, "Version"),
+            "1",
+            "the six-argument constructor's literal, and not a field of the packet"
+        );
+        assert_eq!(
+            field(added, "Owner"),
+            VIEWER.to_string(),
+            "1252's `remoteClient.AgentId`: no field of the body names an owner"
+        );
+        assert_eq!(field(&bodies[1], "METHOD"), "GETFOLDER");
+        assert_eq!(
+            field(&bodies[1], "PRINCIPAL"),
+            VIEWER.to_string(),
+            "1257 reads back as the circuit's agent"
+        );
+    }
+
+    /// 1249's `(short)` narrowing, carried onto the wire: a viewer sending 65480
+    /// gets -56 in the add, which is the value the reply then reads back. A value
+    /// under 32768 passes through untouched, as
+    /// [`the_type_is_narrowed_the_way_the_pins_short_cast_narrows_it`] holds over
+    /// the whole range.
+    #[tokio::test]
+    async fn a_type_over_the_short_range_is_narrowed_before_the_service_is_asked() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        *mock.found.lock().unwrap() = Some(found_row(FOLDER, PARENT, "Narrowed", -56, VIEWER));
+        let client = category_service(mock.clone()).await;
+        let answer = create_category(
+            &post(VIEWER, "POST", body(FOLDER, PARENT, "Narrowed", 65_480)),
+            Some(&frame),
+            Some(&client),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            field(&mock.bodies()[0], "Type"),
+            "-56",
+            "the low sixteen bits of 65480 re-read as signed"
+        );
+        assert!(
+            String::from_utf8_lossy(&answer.body).contains("<integer>-56</integer>"),
+            "and the reply carries the same narrowed value"
+        );
+    }
+
+    /// 1192-1196: the registration restricts no verb and the handler checks it
+    /// itself, so a `GET` on this cap path is a 404 of its own and reaches no
+    /// scene read and no service call.
+    #[tokio::test]
+    async fn a_verb_that_is_not_post_is_the_404_the_handler_gives() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        let client = category_service(mock.clone()).await;
+        for method in ["GET", "PUT", "HEAD", "POST "] {
+            let answer = create_category(
+                &post(VIEWER, method, body(FOLDER, PARENT, "Q911Category", 3)),
+                Some(&frame),
+                Some(&client),
+            )
+            .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::NOT_FOUND,
+                "{method:?} is not POST, and 1192-1196 answers 404"
+            );
+            assert!(answer.body.is_empty(), "and answers no body");
+        }
+        assert!(
+            mock.bodies().is_empty(),
+            "the verb is checked before anything is read: {:?}",
+            mock.bodies()
+        );
+    }
+
+    /// 1197-1201: a region with no inventory connector answers 501, before the
+    /// presence is read.
+    #[tokio::test]
+    async fn a_region_with_no_inventory_service_answers_the_501() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let answer = create_category(
+            &post(VIEWER, "POST", body(FOLDER, PARENT, "Q911Category", 3)),
+            Some(&frame),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::NOT_IMPLEMENTED);
+        assert!(answer.body.is_empty());
+    }
+
+    /// 1203-1208: a viewer the frame holds no presence for is refused with a 503
+    /// and no body, and the refusal is before the body is parsed — a stranger's
+    /// unreadable document takes the 503 and not the 400.
+    #[tokio::test]
+    async fn a_viewer_the_frame_holds_no_presence_gets_the_503_before_the_body_is_read() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        let client = category_service(mock.clone()).await;
+        let answer = create_category(
+            &post(STRANGER, "POST", b"not llsd at all".to_vec()),
+            Some(&frame),
+            Some(&client),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(answer.body.is_empty());
+        assert!(
+            mock.bodies().is_empty(),
+            "no service call is made for a viewer who is not here: {:?}",
+            mock.bodies()
+        );
+    }
+
+    /// The six body tests at 1225-1250, each of which `break`s to the one refusal
+    /// at 1276-1277, and the two read failures at 1211-1221. Every one of the
+    /// eight answers the same 400 with the same empty body, and none of them
+    /// reaches the service.
+    #[tokio::test]
+    async fn every_body_the_pin_refuses_is_the_same_400_and_spends_no_request() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        let client = category_service(mock.clone()).await;
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("not LLSD at all", b"not llsd at all".to_vec()),
+            (
+                "LLSD that is not a map",
+                b"<llsd><array><integer>1</integer></array></llsd>".to_vec(),
+            ),
+            (
+                "no folder_id",
+                body_str(PARENT, PARENT, "Q911Category", 3)
+                    .replace(
+                        &format!("<key>folder_id</key><uuid>{PARENT}</uuid>"),
+                        "",
+                    )
+                    .into_bytes(),
+            ),
+            (
+                "a zero folder_id",
+                body(Uuid::nil(), PARENT, "Q911Category", 3),
+            ),
+            (
+                "a parent_id that is not a uuid",
+                body_str(FOLDER, PARENT, "Q911Category", 3)
+                    .replace(
+                        &format!("<key>parent_id</key><uuid>{PARENT}</uuid>"),
+                        "<key>parent_id</key><integer>1</integer>",
+                    )
+                    .into_bytes(),
+            ),
+            (
+                "a name that is not a string",
+                body_str(FOLDER, PARENT, "Q911Category", 3)
+                    .replace(
+                        "<key>name</key><string>Q911Category</string>",
+                        "<key>name</key><integer>1</integer>",
+                    )
+                    .into_bytes(),
+            ),
+            ("an empty name", body(FOLDER, PARENT, "", 3)),
+            (
+                "a type that is not an integer",
+                body_str(FOLDER, PARENT, "Q911Category", 3)
+                    .replace(
+                        "<key>type</key><integer>3</integer>",
+                        "<key>type</key><string>three</string>",
+                    )
+                    .into_bytes(),
+            ),
+        ];
+        for (name, request) in cases {
+            let answer = create_category(
+                &post(VIEWER, "POST", request),
+                Some(&frame),
+                Some(&client),
+            )
+            .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::BAD_REQUEST,
+                "{name} is the 400 at 1276-1277"
+            );
+            assert!(answer.body.is_empty(), "{name} carries no body");
+            assert_eq!(answer.content_type, DEFAULT_MIME, "{name}");
+        }
+        assert!(
+            mock.bodies().is_empty(),
+            "every refusal is before 1253's add: {:?}",
+            mock.bodies()
+        );
+    }
+
+    /// 1253-1254: an add the service refuses is the same 400 as a body that could
+    /// not be read, and the refusal ends the handler — no double check follows it.
+    #[tokio::test]
+    async fn a_folder_the_service_refused_to_add_is_the_same_400_and_stops_there() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        *mock.answer.lock().unwrap() = false;
+        let client = category_service(mock.clone()).await;
+        let answer = create_category(
+            &post(VIEWER, "POST", body(FOLDER, PARENT, "Q911Category", 3)),
+            Some(&frame),
+            Some(&client),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.body.is_empty());
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "1253's add and nothing after it, because 1254 `break`s: {bodies:?}"
+        );
+        assert_eq!(field(&bodies[0], "METHOD"), "ADDFOLDER");
+    }
+
+    /// 1256-1259: the double check answering null — an outage and a folder that is
+    /// not there read alike — is the same 400, and the add was already made.
+    #[tokio::test]
+    async fn a_folder_the_service_cannot_read_back_is_the_same_400() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        let client = category_service(mock.clone()).await;
+        let answer = create_category(
+            &post(VIEWER, "POST", body(FOLDER, PARENT, "Q911Category", 3)),
+            Some(&frame),
+            Some(&client),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "both calls were made, and the answer is the null at 1257: {bodies:?}"
+        );
+        assert_eq!(field(&bodies[0], "METHOD"), "ADDFOLDER");
+        assert_eq!(field(&bodies[1], "METHOD"), "GETFOLDER");
+    }
+
+    /// 1245-1246: the name is cut to 63 UTF-16 code units before the row is built,
+    /// so the cut reaches the wire and not only the reply.
+    #[tokio::test]
+    async fn a_name_over_the_cut_is_cut_before_the_service_is_asked() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        *mock.found.lock().unwrap() = Some(found_row(FOLDER, PARENT, "cut", 3, VIEWER));
+        let client = category_service(mock.clone()).await;
+        let long = "Q".repeat(80);
+        let answer = create_category(
+            &post(VIEWER, "POST", body(FOLDER, PARENT, &long, 3)),
+            Some(&frame),
+            Some(&client),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let added = &mock.bodies()[0];
+        assert_eq!(
+            field(added, "Name"),
+            "Q".repeat(63),
+            "1245-1246's cut, and not the viewer's 80 characters"
+        );
+    }
+}

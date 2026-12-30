@@ -496,6 +496,19 @@ impl FetchCaps {
             // the compile-and-start saver, are the row's second part.
             "UpdateNotecardAgentInventory" => self.save_offer(&exchange, SAVE_ASSET_NOTECARD).await,
             "UpdateScriptAgent" => self.save_offer(&exchange, SAVE_ASSET_LSL_TEXT).await,
+            // `BunchOfCaps.RegisterInventoryServiceHandlers` 293-294 registers
+            // this one with a `SimpleStreamHandler` — no verb of its own — and
+            // outside the `ItemUpdatedCall is not null` gate at 249, so the
+            // handler checks the verb itself (1192-1196) and the body of the
+            // cap is `inventory_category_caps` (Q911).
+            "CreateInventoryCategory" => {
+                crate::inventory_category_caps::create_category(
+                    &exchange,
+                    self.frame.get(),
+                    self.inventory.as_ref(),
+                )
+                .await
+            }
             "" => self.complete(&exchange).await,
             _ => CapAnswer::miss(),
         }
@@ -2098,7 +2111,12 @@ fn mesh_fee_data() -> Llsd {
     data
 }
 
-fn truncate_utf16(text: &str, units: usize) -> String {
+/// C#'s `Substring(0, units)` over a string's UTF-16 length: the cut keeps the
+/// whole characters that fit and drops the rest, so an astral character — two
+/// units — is never cut in half. Two readers share it: the upload and save
+/// caps' name and description, and `inventory_category_caps`' folder name at
+/// `BunchOfCaps.cs` 1245-1246, which cuts to 63 (Q911).
+pub(crate) fn truncate_utf16(text: &str, units: usize) -> String {
     let mut count = 0;
     let mut end = 0;
     for ch in text.chars() {

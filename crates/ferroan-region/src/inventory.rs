@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use ferroan_diag::{self, INVENTORY_CONTENT_ROWS, INVENTORY_REPLY, Kind};
 use ferroan_http::{
-    Field, FieldMap, build_query_string, parse_xml_response, parse_xml_response_stream,
+    Field, FieldMap, build_query_string, parse_xml_response, parse_xml_response_stream, url_encode,
 };
 use uuid::Uuid;
 
@@ -544,7 +544,60 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but the move and the folder delete: the reply is decoded as
+    /// `UpdateFolder` (`XInventoryServicesConnector.cs` 360–366): the query
+    /// the connector writes by string interpolation, in the pin's own order
+    /// and encoding — `METHOD`, `ParentID`, `Type`, `Version`, `Name`,
+    /// `Owner`, `ID`, with `Name` alone through [`url_encode`], which is
+    /// `HttpUtility.UrlEncode` byte for byte. A uuid's hex and hyphens and an
+    /// integer's digits are all url-safe, so the six terms that are not
+    /// `Name` build to the same bytes the dictionary form would, and this
+    /// body is built by interpolation anyway because one term differs: an
+    /// empty `Name` still writes `Name=` at the pin, while
+    /// [`build_query_string`] writes a bare key with no `=` and no value for
+    /// an empty term (Q911).
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' and
+    /// [`delete_folders`]' do: the pin's site (362) catches nothing,
+    /// `MakePostDicRequest` rethrows what it catches at 844–848, and
+    /// `Scene.PacketHandlers.HandleUpdateInventoryFolder`
+    /// (`Scene.PacketHandlers.cs` 666–678) has no `try` of its own, so a
+    /// body the reader cannot parse escapes the per-raise walk and the raises
+    /// behind it are never attempted. The caller builds the row this sends —
+    /// `GetFolder` at 666, then `Name`, `Type` and `ParentID` written at
+    /// 669–671 — and spends the answer on the `LogError` at 674–676.
+    pub async fn update_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
+        let body = format!(
+            "METHOD=UPDATEFOLDER&ParentID={}&Type={}&Version={}&Name={}&Owner={}&ID={}",
+            folder.parent_id,
+            folder.type_code,
+            folder.version,
+            url_encode(&folder.name),
+            folder.owner,
+            folder.id
+        );
+        let reply = self.post_raw_stream(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `PurgeFolder` (`XInventoryServicesConnector.cs` 406–411): the query is
+    /// the interpolation `METHOD=PURGEFOLDER&ID=` over the folder's id and
+    /// nothing else — no principal, no owner, no encoding, because a uuid's
+    /// hex and hyphens are url-safe. The pin's caller is
+    /// `PurgeFolderAsync` (`Scene.PacketHandlers.cs` 720–735), which the
+    /// purge handler's `FireAndForget` (709–712) runs on the thread pool
+    /// inside its own `try`: a body the reader cannot parse throws inside
+    /// `MakePostDicRequest`, which rethrows at 844–848, and the `catch` at
+    /// 731–734 logs the exception line — so this decodes strictly
+    /// ([`Decode::Throwing`]) and an `Err` here is that line, while `Ok(false)`
+    /// is the `LogWarning` at 729 and `Ok(true)` the debug at 727.
+    pub async fn purge_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
+        let body = format!("METHOD=PURGEFOLDER&ID={}", folder.id);
+        let reply = self.post_raw_stream(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// Every call but [`move_items`], [`delete_folders`], [`update_folder`]
+    /// and [`purge_folder`]: the reply is decoded as
     /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
     /// cannot parse answers the empty map and [`check_return`] reads it as a
     /// refusal. See [`Decode`] for which sites that matches.
@@ -552,9 +605,10 @@ impl InventoryClient {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The two requests whose pin site catches nothing, [`move_items`] and
-    /// [`delete_folders`], which keep a body the reader cannot parse as a
-    /// failure instead of as a refusal.
+    /// The requests whose pin site catches nothing — [`move_items`] and
+    /// [`delete_folders`] (Q854, Q855), [`update_folder`] and [`purge_folder`]
+    /// (Q911) — which keep a body the reader cannot parse as a failure instead
+    /// of as a refusal.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }

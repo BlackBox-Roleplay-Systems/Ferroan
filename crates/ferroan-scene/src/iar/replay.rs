@@ -1674,6 +1674,9 @@ fn item_from_event_fields(value: &Value, context: &str) -> PushItem {
         name: text_field(&value["name"], context).to_owned(),
         description: text_field(&value["description"], context).to_owned(),
         creation_date: number_field(&value["creation_date"], context) as i32,
+        // A recorded row is a bulk update, and a bulk-update block carries no
+        // callback id; only the 267 a create answers with does (Q911).
+        callback_id: 0,
     }
 }
 
@@ -1704,6 +1707,9 @@ fn item_from_walk_input(value: &Value, context: &str) -> PushItem {
         name: text_field(&value["name"], context).to_owned(),
         description: text_field(&value["description"], context).to_owned(),
         creation_date: number_field(&value["creation_date"], context) as i32,
+        // A recorded row is a bulk update, and a bulk-update block carries no
+        // callback id; only the 267 a create answers with does (Q911).
+        callback_id: 0,
     }
 }
 

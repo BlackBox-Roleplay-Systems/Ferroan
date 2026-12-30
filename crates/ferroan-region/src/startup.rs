@@ -2001,12 +2001,20 @@ async fn stage_workers(
                 let inventory = http.as_ref().and_then(|http| {
                     InventoryClient::new(&config.inventory_server_uri, http.clone())
                 });
+                // Q911: the landmark branch of a create stores one asset
+                // (`InventoryAccessModule.cs` 214-215), and a region with no
+                // asset service URI holds `None` there, which is the pin's null
+                // `m_ServerURI` (`AssetServicesConnector.cs` 347-348): `Store`
+                // answers null without a request and the item keeps the random
+                // id `CreateAsset` made. Every other job kind ignores it.
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
                 match inventory {
                     Some(inventory) => {
                         inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn(
                             Arc::clone(frame),
                             inbox,
                             inventory,
+                            assets,
                         ));
                     }
                     None => tracing::warn!(

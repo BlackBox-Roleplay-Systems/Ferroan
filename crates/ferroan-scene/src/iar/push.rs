@@ -628,6 +628,9 @@ mod tests {
             name: String::new(),
             description: String::new(),
             creation_date: 0,
+            // A bulk-update block carries no callback id; only the 267 a create
+            // answers with does (Q911).
+            callback_id: 0,
         }
     }
 }

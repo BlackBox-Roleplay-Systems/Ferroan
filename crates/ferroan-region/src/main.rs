@@ -17666,8 +17666,11 @@ mod tests {
         // The worker `startup.rs` spawns, on the frame's own receiver and with a
         // client of the test's own, so the chain below is the production one and
         // only the service's address differs.
+        // No asset service: the Q855 jobs this harness exercises never reach
+        // `perform_create`, and a landmark create against a `None` client takes
+        // the pin's null-`m_ServerURI` road (Q911).
         let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, None);
 
         let mut harness = Harness::with_scene(
             false,
@@ -17751,6 +17754,496 @@ mod tests {
                 expect.agent_id, first_item, second_item
             ),
             "then the items in packet order, and the packet named no agent of its own"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The value of one `Key=VALUE` term of a recorded service body. A term the
+    /// body does not carry panics naming the body, so a wrong key reads as a
+    /// missing term and not as an empty one.
+    fn service_field(body: &str, key: &str) -> String {
+        let fields = ferroan_http::parse_query_string(body)
+            .unwrap_or_else(|error| panic!("the recorded body parses: {error}: {body}"));
+        fields
+            .get(key)
+            .map(|value| match value {
+                ferroan_http::Field::Str(text) | ferroan_http::Field::Uuid(text) => text.clone(),
+                other => panic!("the {key} term of {body} is not a string: {other:?}"),
+            })
+            .unwrap_or_else(|| panic!("the body carried no {key} term: {body}"))
+    }
+
+    /// The .NET serializer string document the inventory service answers a bool
+    /// with (`ServerResponse`/`RESULT`, the form the pin's `CheckReturn` reads).
+    fn service_result(success: bool) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>{}</RESULT></ServerResponse>",
+            if success { "True" } else { "False" }
+        )
+    }
+
+    /// The `GETFOLDER` reply the pin's connector reads at
+    /// `XInventoryServicesConnector.cs` 630-648: the folder row, owned by the
+    /// principal that asked, so the create's gate test at
+    /// `InventoryAccessModule.cs` 182-183 passes and the create reaches the
+    /// frame. The type and the version are the two the buy's stub answers, which
+    /// no branch of a create reads.
+    fn service_folder(id: &str, owner: &str) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>-1</Type><Version>1</Version><Name>Q911 fixture</Name><Owner>{owner}</Owner><ID>{id}</ID></folder></ServerResponse>"#
+        )
+    }
+
+    /// One `CreateInventoryItem` (305) over a real circuit, for a new notecard:
+    /// the production decode, the dispatch, the frame's bound and its one
+    /// receiver, a running worker as the two requests the pin's
+    /// `CreateNewInventoryItem` raises, and the `UpdateCreateInventoryItem`
+    /// (267) the creator waits on.
+    ///
+    /// Q855's removal test above is the shape this follows and the reason it
+    /// exists: a create that only a unit test reaches is not a door. The decode
+    /// leg of 305 is witnessed by `circuit_tests.rs`, the worker's branches by
+    /// `inventory_ops_drive.rs`'s own tests, which call `perform_create` over a
+    /// mock service and so never pass a frame; neither holds the chain at once.
+    /// This one does — the circuit's own id gate and `NeedValidateIDs` match,
+    /// the production `scene_call` arm, the frame's `MoveSlot` reservation and
+    /// its one receiver, the worker `ferroan_region::startup` spawns from the
+    /// config's inventory URI, and the delivery back over the same socket the
+    /// packet arrived on.
+    ///
+    /// What it witnesses is the pin's order and the pin's two answers. A 305
+    /// over a notecard reads the folder the packet named (`InventoryAccessModule.cs`
+    /// 173, under the circuit's principal and not any id the packet carried for
+    /// an agent), stores the item under that same folder id at 1775 with the
+    /// grid's empty notecard asset (`Constants.cs` 78) and the four permission
+    /// words 1764-1768 fix, and answers the creator with the 267 whose
+    /// `CallbackID` is the packet's own counter carried through unmasked
+    /// (`Scene.Inventory.cs` 1777 into `LLClientView.cs` 2896) — without which
+    /// the viewer shows nothing it created. The stored item and the answered
+    /// packet are read against each other: the 267's `ItemID` is the `ID` term
+    /// of the `ADDITEM` body, and its `CreationDate` is the one the decode
+    /// captured at `Util.UnixTimeSinceEpoch()` (`LLClientView.cs` 10426), which
+    /// is neither zero nor the test's own clock reading.
+    ///
+    /// Two things this road does not reach, each named where it belongs. The
+    /// landmark branch stores an asset and this worker is spawned with no asset
+    /// client, so it takes the pin's null-`m_ServerURI` road
+    /// (`AssetServicesConnector.cs` 347-348); a worker test covers the store.
+    /// And the 267's `CRC` is `Helpers.InventoryCRC` over six ids one of which
+    /// is the item's own random id, so no literal belongs here: its arithmetic
+    /// is witnessed against the take oracle's recorded sums
+    /// (`crates/ferroan-scene/src/create_update.rs` 239-248) and by the Q213
+    /// leg, and restating Ferroan's own function here would prove only that it
+    /// agrees with itself.
+    #[tokio::test]
+    async fn a_packet_305_over_a_real_circuit_stores_the_item_and_answers_the_267() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the two requests a create makes; every other method is
+        // refused, so a create that read somewhere the pin does not would leave
+        // a body this test names rather than pass on an answer it never asked
+        // for.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let reply = match service_field(&body, "METHOD").as_str() {
+                            "GETFOLDER" => {
+                                service_folder(&service_field(&body, "ID"), &service_field(&body, "PRINCIPAL"))
+                            }
+                            "ADDITEM" => service_result(true),
+                            _ => service_result(false),
+                        };
+                        (axum::http::StatusCode::OK, reply)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs. No asset service: a notecard names
+        // the grid's empty document and stores nothing (254).
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, None);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        // The empty notecard asset every viewer's new notecard names, written
+        // out rather than read from the worker's constant so the assertion is
+        // about the pin's and not about Ferroan's copy of it.
+        let empty_notecard = uuid::uuid!("4b6a777d-7bcd-4fc4-b06f-929b21e32925");
+        let folder = Uuid::from_u128(0x911_0020);
+        let callback_id = 0x911;
+        let mut packet = ferroan_protocol::msgs::CreateInventoryItem::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.inventory_block = ferroan_protocol::msgs::create_inventory_item::InventoryBlock {
+            callback_id,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            next_owner_mask: 0x82_000,
+            type_: 7,
+            inv_type: 7,
+            wearable_type: 0,
+            name: b"Q911NoteCard\0".to_vec(),
+            description: b"made-by-Q911\0".to_vec(),
+        };
+        // The window the decode's own date has to fall in: before the packet
+        // went out and after the answer came back.
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i32;
+        send(&socket, &packet, 3).await;
+
+        // A deadline and not a bare wait, so a worker that drops the job leaves
+        // an assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.clone()
+                };
+                if seen
+                    .iter()
+                    .any(|body| body.starts_with("METHOD=ADDITEM"))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker stored packet 305's item within 20 s");
+        let update = only_packet::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(
+            &socket,
+            ferroan_protocol::msgs::UpdateCreateInventoryItem::ID,
+        )
+        .await;
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i32;
+        // A settle, because the worker is done when the 267 is out and a third
+        // request would be a bug this test has to name rather than miss by
+        // reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+        let methods: Vec<String> = bodies
+            .iter()
+            .map(|body| service_field(body, "METHOD"))
+            .collect();
+
+        assert_eq!(
+            methods,
+            ["GETFOLDER", "ADDITEM"],
+            "the gate's read at 173 and then the add at 1775, and no third: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!("METHOD=GETFOLDER&ID={folder}&PRINCIPAL={}", expect.agent_id),
+            "the folder the packet named, read under the circuit's principal"
+        );
+
+        // The 267, field by field: the answer the viewer shows its new item
+        // from, and the only one a create sends.
+        assert_eq!(
+            update.inventory_data.len(),
+            1,
+            "one block, as 2881-2905 writes it"
+        );
+        let block = &update.inventory_data[0];
+        assert_eq!(update.agent_data.agent_id, expect.agent_id);
+        assert!(
+            update.agent_data.sim_approved,
+            "the two-argument overload's `true` (2877)"
+        );
+        assert_eq!(
+            block.callback_id, callback_id,
+            "the viewer's own counter, carried through unmasked (1777, 2896)"
+        );
+        assert_eq!(block.item_id.to_string(), service_field(&bodies[1], "ID"),
+            "the item the service stored is the item the viewer was told about");
+        assert_eq!(block.folder_id, folder, "1777 sends the folder the item ended in");
+        assert_eq!(block.owner_id, expect.agent_id);
+        assert_eq!(block.creator_id, expect.agent_id);
+        assert!(block.group_id.is_nil() && !block.group_owned, "the two the literal does not name");
+        assert_eq!(block.base_mask, 0x9e_000, "1768 `baseMask`");
+        assert_eq!(block.owner_mask, 0x9e_000, "1764 `currentMask`");
+        assert_eq!(block.group_mask, 0, "1767, zero outside the landmark branch");
+        assert_eq!(block.everyone_mask, 0, "1766, zero outside the landmark branch");
+        assert_eq!(block.next_owner_mask, 0x82_000, "1765, the packet's own");
+        assert_eq!(block.asset_id, empty_notecard, "254's `Constants.EmptyNotecardID`");
+        assert_eq!(block.type_, 7, "1761, the packet's asset type unchanged");
+        assert_eq!(block.inv_type, 7, "1762, the packet's inventory type unchanged");
+        assert_eq!(block.flags, 0, "224-287's switch leaves a notecard's at zero");
+        assert_eq!(block.sale_type, 0);
+        assert_eq!(block.sale_price, 0);
+        assert_eq!(block.name, b"Q911NoteCard\0", "1758-1759's two strings");
+        assert_eq!(block.description, b"made-by-Q911\0");
+        assert!(
+            (before..=after).contains(&block.creation_date),
+            "10426's `Util.UnixTimeSinceEpoch()`, captured at the decode: {} is not in {before}..={after}",
+            block.creation_date
+        );
+
+        // The stored item, term for term against what the pin's
+        // `BuildQueryString` writes over `Scene.CreateNewInventoryItem`'s item
+        // literal (1751-1771): the empty `CreatorData` takes no `=` and no
+        // value, as `build_query_string`'s scalar arm writes an empty text.
+        assert_eq!(
+            bodies[1],
+            format!(
+                "METHOD=ADDITEM&AssetID={empty_notecard}&AssetType=7&Name=Q911NoteCard&Owner={}&ID={}&InvType=7&Folder={folder}&CreatorId={}&CreatorData&Description=made-by-Q911&NextPermissions=532480&CurrentPermissions=647168&BasePermissions=647168&EveryOnePermissions=0&GroupPermissions=0&GroupID=00000000-0000-0000-0000-000000000000&GroupOwned=False&SalePrice=0&SaleType=0&Flags=0&CreationDate={}&ExperienceID=00000000-0000-0000-0000-000000000000",
+                expect.agent_id,
+                block.item_id,
+                expect.agent_id,
+                block.creation_date
+            ),
+            "one add, over the circuit's agent, the packet's folder and the branch's words"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The four folder-family packets — 273, 274, 275 and 285 — over one real
+    /// circuit, each reaching the inventory service in the pin's order and with
+    /// the pin's terms.
+    ///
+    /// This is the folder half of the same chain the 305 test above holds at
+    /// once: the circuit's id gate, the production `scene_call` arm, the frame's
+    /// `MoveSlot` reservation and its one receiver, and the worker `startup.rs`
+    /// spawns. None of the four answers the viewer
+    /// (`Scene.PacketHandlers.cs` 639-735 sends nothing back), so what is
+    /// witnessed here is the order of the requests and the row each carries.
+    ///
+    /// Three things the order says and a per-module test cannot. A 274 raises
+    /// once per `FolderData` block (`LLClientView.cs` 10389-10395) and a 275
+    /// once per `InventoryData` block (10404-10408), so two blocks each make two
+    /// read-write pairs and not one — the pin's scene method reads the folder
+    /// back before writing it (666, 683) and the read is what supplies the
+    /// version and the owner the write carries. A 273 makes no read at all: its
+    /// row is built from the packet and the circuit's agent
+    /// (`InventoryFolderBase.cs` 93-98), version 1 being the pin's own literal
+    /// and not a field of the packet. And a 285 sends nothing but the folder's
+    /// id (`XInventoryServicesConnector.cs` 406-411), the trash being emptied by
+    /// id alone.
+    #[tokio::test]
+    async fn the_four_folder_packets_over_a_real_circuit_reach_the_service_in_order() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let reply = match service_field(&body, "METHOD").as_str() {
+                            "GETFOLDER" => service_folder(
+                                &service_field(&body, "ID"),
+                                &service_field(&body, "PRINCIPAL"),
+                            ),
+                            "ADDFOLDER" | "UPDATEFOLDER" | "MOVEFOLDER" | "PURGEFOLDER" => {
+                                service_result(true)
+                            }
+                            _ => service_result(false),
+                        };
+                        (axum::http::StatusCode::OK, reply)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, None);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        let root = Uuid::from_u128(0x911_0000);
+        let created = Uuid::from_u128(0x911_0040);
+        let renamed_two = Uuid::from_u128(0x911_0041);
+        let renamed_six = Uuid::from_u128(0x911_0046);
+        let moved_two = Uuid::from_u128(0x911_0044);
+        let moved_six = Uuid::from_u128(0x911_0047);
+        let purged = Uuid::from_u128(0x911_0045);
+        let agent = expect.agent_id;
+
+        // 273 `HandleCreateInventoryFolder` (10372-10379): the one block, the
+        // type as the wire's signed byte and the name through `FieldToString`.
+        let mut folder_packet = ferroan_protocol::msgs::CreateInventoryFolder::default();
+        folder_packet.agent_data.agent_id = agent;
+        folder_packet.agent_data.session_id = expect.session_id;
+        folder_packet.folder_data =
+            ferroan_protocol::msgs::create_inventory_folder::FolderData {
+                folder_id: created,
+                parent_id: root,
+                type_: 3,
+                name: b"Q911Folder\0".to_vec(),
+            };
+        send(&socket, &folder_packet, 3).await;
+
+        // 274 `HandleUpdateInventoryFolder` (10381-10396): two blocks, raised in
+        // packet order.
+        let mut update_packet = ferroan_protocol::msgs::UpdateInventoryFolder::default();
+        update_packet.agent_data.agent_id = agent;
+        update_packet.agent_data.session_id = expect.session_id;
+        update_packet.folder_data = vec![
+            ferroan_protocol::msgs::update_inventory_folder::FolderData {
+                folder_id: renamed_two,
+                parent_id: root,
+                type_: 4,
+                name: b"RenamedTwo\0".to_vec(),
+            },
+            ferroan_protocol::msgs::update_inventory_folder::FolderData {
+                folder_id: renamed_six,
+                parent_id: root,
+                type_: 5,
+                name: b"RenamedSix\0".to_vec(),
+            },
+        ];
+        send(&socket, &update_packet, 4).await;
+
+        // 275 `HandleMoveInventoryFolder` (10398-10409): two blocks. `Stamp` is
+        // written because the field exists and the pin never reads it — the
+        // template's own question beside it (`message_template.msg` 6122) is
+        // unanswered by the raise and by the scene method alike — so no
+        // assertion below depends on its value.
+        let mut move_packet = ferroan_protocol::msgs::MoveInventoryFolder::default();
+        move_packet.agent_data.agent_id = agent;
+        move_packet.agent_data.session_id = expect.session_id;
+        move_packet.agent_data.stamp = true;
+        move_packet.inventory_data = vec![
+            ferroan_protocol::msgs::move_inventory_folder::InventoryData {
+                folder_id: renamed_two,
+                parent_id: moved_two,
+            },
+            ferroan_protocol::msgs::move_inventory_folder::InventoryData {
+                folder_id: renamed_six,
+                parent_id: moved_six,
+            },
+        ];
+        send(&socket, &move_packet, 5).await;
+
+        // 285 `HandlePurgeInventoryDescendents` (10473-10480): the trash.
+        let mut purge_packet = ferroan_protocol::msgs::PurgeInventoryDescendents::default();
+        purge_packet.agent_data.agent_id = agent;
+        purge_packet.agent_data.session_id = expect.session_id;
+        purge_packet.inventory_data =
+            ferroan_protocol::msgs::purge_inventory_descendents::InventoryData {
+                folder_id: purged,
+            };
+        send(&socket, &purge_packet, 6).await;
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.len()
+                };
+                if seen >= 10 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent all four packets' requests within 20 s");
+        // A settle, because the worker is done when the purge is on the wire and
+        // an eleventh request would be a bug this test has to name rather than
+        // miss by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies,
+            vec![
+                format!(
+                    "METHOD=ADDFOLDER&ParentID={root}&Type=3&Version=1&Name=Q911Folder&Owner={agent}&ID={created}"
+                ),
+                format!("METHOD=GETFOLDER&ID={renamed_two}&PRINCIPAL={agent}"),
+                format!(
+                    "METHOD=UPDATEFOLDER&ParentID={root}&Type=4&Version=1&Name=RenamedTwo&Owner={agent}&ID={renamed_two}"
+                ),
+                format!("METHOD=GETFOLDER&ID={renamed_six}&PRINCIPAL={agent}"),
+                format!(
+                    "METHOD=UPDATEFOLDER&ParentID={root}&Type=5&Version=1&Name=RenamedSix&Owner={agent}&ID={renamed_six}"
+                ),
+                format!("METHOD=GETFOLDER&ID={renamed_two}&PRINCIPAL={agent}"),
+                format!("METHOD=MOVEFOLDER&ParentID={moved_two}&ID={renamed_two}&PRINCIPAL={agent}"),
+                format!("METHOD=GETFOLDER&ID={renamed_six}&PRINCIPAL={agent}"),
+                format!("METHOD=MOVEFOLDER&ParentID={moved_six}&ID={renamed_six}&PRINCIPAL={agent}"),
+                format!("METHOD=PURGEFOLDER&ID={purged}"),
+            ],
+            "the create's one row, then each block's read-write pair in packet order, then the purge's bare id"
         );
 
         worker.abort();

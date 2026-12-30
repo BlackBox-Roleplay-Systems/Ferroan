@@ -56,7 +56,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::{
     ASSET_TYPE_OBJECT, BackupBatch, CreateUpdateItem, DerezAction, FolderSpec, QueuedBackup,
-    TakeBundle, TakeInbox, TakeJob, TerrainFrame, to_coalesced_xml, to_original_xml,
+    TakeBundle, TakeInbox, TakeJob, TerrainFrame, inventory_transfer::folder_type_defined,
+    to_coalesced_xml, to_original_xml,
 };
 use ferroan_services::Asset;
 use uuid::Uuid;
@@ -367,6 +368,7 @@ async fn copy_bundle(
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
+        callback_id: 0,
     };
     if let Err(error) = frame.inventory_create_update(agent, reply) {
         tracing::error!(
@@ -483,14 +485,31 @@ pub(crate) async fn add_inventory_item(inventory: &InventoryClient, item: &mut I
     if !original.is_nil() && inventory.add_item(item).await.unwrap_or(false) {
         return true;
     }
-    // The type folder first (`Enum.IsDefined(typeof(FolderType), item.AssetType)`
-    // holds for the object type this module creates); the root folder when the
-    // service has no folder of that type.
-    let typed = inventory
-        .folder_for_type(item.owner, item.asset_type)
-        .await
-        .ok()
-        .flatten();
+    // 628-629: the type folder first, and only when
+    // `Enum.IsDefined(typeof(FolderType), (sbyte)item.AssetType)` holds — a
+    // type outside the set skips the lookup entirely and goes straight to the
+    // root folder at 639. `ferroan_scene::inventory_transfer::folder_type_defined`
+    // is that test over the 31 members the pin's `FolderType` enum defines, and
+    // `give_drive.rs` 846-859 runs it the same way over the same method; Q911
+    // added it here because a created item's asset type is the viewer's own
+    // byte and not one of the types this module mints, so the gate is reachable
+    // on this road and was not before. The lookup's `Err` keeps folding into
+    // the root folder below, as it did before: the pin's
+    // `GetFolderForType` (190-199) catches nothing and its throw would escape
+    // `AddInventoryItem`, which is a divergence of this shared path and not one
+    // Q911 introduces.
+    let mut typed = None;
+    if folder_type_defined(item.asset_type as i8) {
+        match inventory.folder_for_type(item.owner, item.asset_type).await {
+            Ok(folder) => typed = folder,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the folder-for-type read failed for {}: {error}",
+                    item.owner
+                );
+            }
+        }
+    }
     let folder = match typed {
         Some(folder) => folder,
         None => match inventory.root_folder(item.owner).await {

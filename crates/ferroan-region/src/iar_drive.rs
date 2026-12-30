@@ -356,6 +356,9 @@ fn push_item(item: &InvItem) -> PushItem {
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
+        // Only the 267 writer reads the callback id; a bulk-update block has
+        // none to carry (Q911).
+        callback_id: 0,
     }
 }
 
@@ -1010,6 +1013,8 @@ mod tests {
                 // The mock stamps `1_700_000_000 + slot`, and the slot is the
                 // hex `0x55` — eighty-five, not fifty-five.
                 creation_date: 1_700_000_085,
+                // A bulk-update block carries no callback id (Q911).
+                callback_id: 0,
             },
             drawn,
         );

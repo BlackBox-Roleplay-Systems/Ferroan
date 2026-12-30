@@ -260,6 +260,7 @@ async fn copy_job(
             name: item.name.clone(),
             description: item.description.clone(),
             creation_date: item.creation_date,
+            callback_id: 0,
         };
         if let Err(error) = frame.inventory_create_update(job.buyer, reply) {
             tracing::error!(
