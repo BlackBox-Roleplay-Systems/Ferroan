@@ -571,7 +571,7 @@ pub struct RegionConfig {
     /// nothing catches that throw before the region's load ends.
     ///
     /// Only `ExportSupported` is read. The section's other key, `ScriptSyntax`
-    /// (83), belongs to the script-syntax leg — `ReadScriptSyntax` (450–494)
+    /// (84), belongs to the script-syntax leg — `ReadScriptSyntax` (450–493)
     /// and the `LSLSyntax` cap (241–245) — which is the phase 6 plan's question
     /// 11, so a region that sets it gets the same answer as one that does not.
     pub simulator_features: ferroan_scene::features::SimulatorFeaturesConfig,
@@ -1946,7 +1946,7 @@ fn money_config(
 ///
 /// The pin's own guard is `if (config != null)`, so a section that is present
 /// but empty answers the field initialisers too, and [`boolean_or`] gives the
-/// same answer for a key that is not there. `ScriptSyntax` (83) is not read;
+/// same answer for a key that is not there. `ScriptSyntax` (84) is not read;
 /// the field's own doc says why.
 fn simulator_features_config(
     server: &Config,
@@ -5693,6 +5693,32 @@ mod tests {
         server.set("Startup", "LegacySitOffsets", "True");
         assert!(read(&server).unwrap().legacy_sit_offsets);
         server.set("Startup", "LegacySitOffsets", "maybe");
+        assert!(read(&server).is_err());
+    }
+
+    /// `[SimulatorFeatures] ExportSupported` reads false unless the ini says
+    /// true — the field initialiser at `SimulatorFeaturesModule.cs` 68, read at
+    /// 83 — and the section's other key `ScriptSyntax` (84) moves nothing,
+    /// because the leg it belongs to is not here. The shipped ini's
+    /// `[ClientStack.LindenCaps]` key `Cap_SimulatorFeatures` also moves
+    /// nothing: the pin's module reads no such key, and the oracle's
+    /// `script-syntax-false` row records the same 1301 bytes as its
+    /// no-section row. A value Nini's `GetBoolean` refuses stops startup as the
+    /// pin's `ArgumentException` out of `Initialise` does.
+    #[test]
+    fn export_supported_reads_its_own_section_and_no_cap_key() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ScriptSyntax", "True");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "True");
+        assert!(read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "false");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("ClientStack.LindenCaps", "Cap_SimulatorFeatures", "");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "maybe");
         assert!(read(&server).is_err());
     }
 

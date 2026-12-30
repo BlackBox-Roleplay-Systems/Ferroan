@@ -1177,6 +1177,12 @@ fn main() -> ExitCode {
         ["estate-access", "verify"] => {
             access_oracle::run("estate-access", "EstateAccessOracle", false)
         }
+        ["simulator-features", "generate"] => {
+            access_oracle::run("simulator-features", "SimulatorFeaturesOracle", true)
+        }
+        ["simulator-features", "verify"] => {
+            access_oracle::run("simulator-features", "SimulatorFeaturesOracle", false)
+        }
         ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
         ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
         ["xfer", "generate"] => access_oracle::run("xfer", "XferOracle", true),
