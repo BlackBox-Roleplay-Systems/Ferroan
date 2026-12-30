@@ -266,6 +266,24 @@ pub struct TransferClaim {
     /// The viewer the request arrived on, whose feed carries the answers and
     /// whose two bounds this counts against.
     pub agent: Uuid,
+    /// The **seat generation** this claim was admitted under: the local id of
+    /// the seat the scene held for `agent` when the claim was built, or `None`
+    /// when it held none. `Request::Attach` writes the seat and
+    /// `Request::Remove` takes it, and `LocalIds::allocate` (`frame.rs`
+    /// 17965-17971) is a monotonic counter that skips zero and never answers the
+    /// same id twice, so a viewer who leaves and comes back carries a different
+    /// one.
+    ///
+    /// **Ferroan's own field, and no answer reads it.** The pin's
+    /// `AssetRequestToClient` carries nothing like it, because the pin spawns
+    /// each gated read on a thread (10203-10207) and holds no queue a viewer can
+    /// leave behind; Ferroan's frame posts the read to the region's worker and
+    /// keeps serving (D39), so an answer can land after the seat it was admitted
+    /// under is gone. `Scene::transfer_fetched` compares this against the seated
+    /// viewer's and drops a mismatch before it releases a slot, charges a byte or
+    /// sends, which is what keeps one stale answer from spending the replacement
+    /// session's `transfer.inflight` and `transfer.bytes`.
+    pub seat: Option<u32>,
     /// `TransferRequestID`: the request's `TransferID`, echoed into every answer
     /// — `SendAsset`'s at 3756, its two chunk loops' at 3765 and 3784, and
     /// `SendAssetNotFound`'s at 3818.
@@ -581,6 +599,10 @@ mod tests {
     fn claim(source: u8) -> TransferClaim {
         TransferClaim {
             agent: Uuid::from_u128(7),
+            // The arithmetic below never reads the seat, and the two sources it
+            // compares are both answered over one seat, so one generation stands
+            // for every claim the helper builds.
+            seat: Some(1),
             transfer_id: Uuid::from_u128(9),
             channel_type: 5,
             request_source: i32::from(source),

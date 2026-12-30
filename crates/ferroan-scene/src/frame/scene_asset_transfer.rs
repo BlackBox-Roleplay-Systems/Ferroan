@@ -559,6 +559,14 @@ impl Scene {
         };
         TransferClaim {
             agent,
+            // The seat generation, read off the seat this request arrived on.
+            // `None` is a request the frame holds no seat for; the circuit posts
+            // a (153) with the authenticated circuit's own agent id
+            // (`crates/ferroan-client/src/circuit.rs` 7514-7523) and holds no rule
+            // that the seat exists, so the arm is reachable and
+            // `transfer_fetched` drops such a claim rather than answering it: a
+            // claim with no generation cannot be tied to the seat an answer finds.
+            seat: self.viewers.get(&agent).map(|viewer| viewer.local_id),
             transfer_id,
             channel_type,
             request_source: source_type,
@@ -711,8 +719,10 @@ impl Scene {
     /// second half of `CanGetAgentInventoryItem` (1358-1388) for the item read;
     /// the worker does not wait, and a stopped frame refuses the post.
     pub(super) fn transfer_fetched(&mut self, job: TransferJob, fetch: TransferFetch) {
-        let agent = match &job {
-            TransferJob::Item { claim, .. } | TransferJob::Asset { claim } => claim.agent,
+        let (agent, seat) = match &job {
+            TransferJob::Item { claim, .. } | TransferJob::Asset { claim } => {
+                (claim.agent, claim.seat)
+            }
         };
         // A viewer who left while the read was in flight takes their seat and
         // their tally with it — `frame.rs` 15311 removes the seat and 15338 the
@@ -729,13 +739,32 @@ impl Scene {
         // mid-read and came back would otherwise be charged against the figure
         // the abandoned read left.
         //
-        // The seat is the predicate `Scene::send` reads at `frame.rs` 20951, so
-        // the drop and the silence it replaces are one condition and not two:
+        // **The seat alone is not enough, and the generation is the second
+        // half.** A viewer who left and came back is seated again by the time the
+        // abandoned answer lands, so a seat check passes and the answer is then
+        // spent against the *replacement* session's tally: `release_transfer`
+        // takes a slot off reads the new arrival never held, which lets it hold
+        // one more past `TRANSFER_INFLIGHT` than the bound allows for every
+        // stale answer still queued, and `send_asset_answer` charges
+        // `transfer.bytes` against a figure the departure zeroed. Neither is
+        // visible on the wire — the answers go to the seat either way — so the
+        // only witness is the two figures.
+        //
+        // The generation is the seat's own local id, which `Self::transfer_claim`
+        // stamps and which attach writes and departure takes with the seat, so the
+        // two can never part company: `LocalIds::allocate` is a monotonic counter
+        // that skips zero and never answers the same id twice (`frame.rs`
+        // 17965-17971), a re-arrival draws a fresh one, and a claim with no
+        // generation at all — a request the frame held no seat for — matches
+        // nothing. The drop runs ahead of both figures and of the match, so a
+        // stale answer releases no slot, is charged nothing and sends nothing.
+        //
+        // The seat is also the predicate `Scene::send` reads at `frame.rs` 20951,
+        // so the drop and the silence it replaces are one condition and not two:
         // an answer that would have reached nobody is the answer that is not
-        // charged. Attach writes the seat and departure takes it beside the
-        // tally, so for an agent that ever held a read the two never part
-        // company and the replay test stages the two together.
-        if !self.viewers.contains_key(&agent) {
+        // charged.
+        let seated = self.viewers.get(&agent).map(|viewer| viewer.local_id);
+        if seated.is_none() || seat != seated {
             return;
         }
         // The read is answered or refused, so the viewer holds one fewer open
@@ -899,6 +928,7 @@ mod answers {
     fn the_not_found_answer_is_the_pins() {
         let claim = TransferClaim {
             agent: Uuid::from_u128(7),
+            seat: Some(1),
             transfer_id: Uuid::from_u128(9),
             channel_type: 5,
             request_source: SOURCE_SIM_INVENTORY_ITEM,
@@ -922,6 +952,7 @@ mod answers {
     fn nil_and_empty_are_not_the_same_answer() {
         let claim = TransferClaim {
             agent: Uuid::from_u128(7),
+            seat: Some(1),
             transfer_id: Uuid::from_u128(9),
             channel_type: 5,
             request_source: SOURCE_ASSET,
@@ -960,6 +991,7 @@ mod answers {
     fn a_direct_script_read_is_refused_and_an_indirect_one_is_not() {
         let claim = TransferClaim {
             agent: Uuid::from_u128(7),
+            seat: Some(1),
             transfer_id: Uuid::from_u128(9),
             channel_type: 5,
             request_source: SOURCE_ASSET,

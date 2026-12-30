@@ -15333,8 +15333,8 @@ fn answer(
             // released, and the session's byte figure goes too, so a re-arrival
             // is charged afresh rather than against the id the arrival reuses.
             // The abandoned read's answer still lands, and `transfer_fetched`
-            // drops it for want of a seat instead of charging a tally for an
-            // agent the region no longer seats.
+            // drops it — for want of a seat while the agent is gone, and for
+            // want of the generation a re-arrival stamps over the one it left.
             scene.transfers.remove(&agent);
             // Q571e: a departure takes the stored rows an arrival never drained
             // with the viewer and the presence beside it, so the map holds one

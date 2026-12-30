@@ -84,6 +84,11 @@
 //!   the counter's delta beside the feed's emptiness.
 //! - [`Scene::apply_transfer_abort`]'s empty handler against a read that is still
 //!   queued, which the recording's single-world single-viewer setup cannot stage.
+//! - A departure a re-arrival answers, which the recording's one viewer and one
+//!   session cannot stage either:
+//!   [`an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing`] drives
+//!   `Request::Remove` and `Request::Attach` and holds the two figures a stale
+//!   answer must not spend against the session that replaced it.
 //!
 //! Three of the fifteen recorded gate readings are the oracle's stub rather than
 //! a fact a real permissions module would answer, and the walk below leaves all
@@ -636,6 +641,21 @@ impl Rig {
         self.seen()
     }
 
+    /// Take **one** job — the oldest in the queue — answer it, and hand back what
+    /// landed on the viewer's feed, or `None` when the queue is empty.
+    ///
+    /// [`Self::answer_queued`] drains everything, which cannot stage an answer
+    /// that lands out of order: the stale read of a session that has left has to
+    /// be answered *before* the read of the session that replaced it, or the two
+    /// collapse into one figure. This is the only place the order is under the
+    /// test's control.
+    fn answer_one(&mut self) -> Option<Vec<AvatarPacket>> {
+        let job = self.inbox.try_recv().ok()?;
+        let fetch = self.fetch(&job);
+        self.scene.transfer_fetched(job, fetch);
+        Some(self.seen())
+    }
+
     /// Post one request and answer every read it admitted.
     fn request(&mut self, source_type: i32, params: Vec<u8>) -> Vec<AvatarPacket> {
         self.post_request(source_type, params);
@@ -675,6 +695,16 @@ impl Rig {
     /// Everything on the viewer's feed since the last drain.
     fn seen(&self) -> Vec<AvatarPacket> {
         self.feed.take_avatar_packets(usize::MAX)
+    }
+
+    /// The generation the seated viewer carries, which is what a queued read's
+    /// `seat` ties it to: `Request::Attach` writes the seat and this id with it
+    /// (`frame.rs` 13653) and `Request::Remove` takes the two together (15311),
+    /// and `LocalIds::allocate` is a monotonic counter that never answers the same
+    /// id twice (17965-17971), so a viewer who leaves and comes back carries a
+    /// different one.
+    fn seat(&self) -> Option<u32> {
+        self.scene.viewers.get(&self.agent).map(|viewer| viewer.local_id)
     }
 
     /// The viewer's in-flight count, which `transfer.inflight` bounds at
@@ -1544,7 +1574,8 @@ fn a_notecard_item_never_has_its_asset_id_compared_and_a_texture_item_does() {
     assert_eq!(
         rig.waiting(),
         0,
-        "and the notecard's two reads came off the queue while the texture's never went on"
+        "and the queue drained: the notecard's read came off it, while the texture's refusal never \
+         put one on"
     );
 }
 
@@ -2157,4 +2188,124 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
         "and the queue's slot is freed by the drain's own `try_recv`, which is the same slot the \
          worker's loop frees: a departure does not cancel the read and does not give the slot back"
     );
+}
+
+/// A departure a re-arrival answers, and the abandoned read's answer landing on
+/// the seat that replaced the one it was admitted under.
+///
+/// The recording cannot stage this either — its one viewer is present for every
+/// answer and never leaves — so both halves are driven here through the arms the
+/// circuit drives. The departure is `Request::Remove` (`frame.rs` 15284), which
+/// takes the seat at 15311 and the tally at 15338 together and cancels nothing the
+/// queue holds; the re-arrival is `Request::Attach` (13653), which writes a fresh
+/// seat and a fresh local id over the id the departure took.
+///
+/// Without the generation `transfer_fetched` compares, this fails three times over
+/// and all three are the same finding: the abandoned answer's seat check passes,
+/// because the agent *is* seated again, so `release_transfer` — which runs ahead
+/// of the match — takes an in-flight slot off a read the new session never held,
+/// which is how one stale answer lets a viewer hold one more read past
+/// [`TRANSFER_INFLIGHT`]; `charge_transfer_bytes` then charges the new session's
+/// 130 bytes against a figure the departure zeroed; and `Scene::send` at
+/// `frame.rs` 20950 reads the seat the answer now finds, so the abandoned asset
+/// goes out to a viewer who asked for it once, in a session that has ended. None of
+/// the three is visible on the wire — the packet that goes out is a legitimate
+/// `SendAsset` — so the two figures and the feed are the whole of the witness.
+#[test]
+fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
+    let mut rig = Rig::seated(Vec::new(), AGENT, true).with_asset(TEXTURE_ASSET, 0, 130);
+
+    // The first session's read, queued and unanswered.
+    rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
+    assert_eq!(
+        rig.inflight(),
+        1,
+        "and it holds one of the viewer's in-flight slots"
+    );
+    let left = rig.seat().expect("the first session holds a seat");
+
+    // The departure, through the arm the circuit's hop task drives.
+    let (reply, _stored) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent: rig.agent,
+            owner: None,
+            reply,
+        },
+        &mut rig.scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    assert!(
+        !rig.scene.transfers.contains_key(&rig.agent),
+        "and it took the tally with the seat, as `frame.rs` 15338 does, so the figure a returning \
+         viewer is charged against starts at nothing"
+    );
+
+    // The re-arrival, through the arm the circuit's attach drives. The seat's own
+    // packets come off before anything is posted, for the reason
+    // [`Rig::seated`] gives.
+    rig.feed = open_stored_viewer(&mut rig.scene, rig.agent);
+    rig.feed.take_avatar_packets(usize::MAX);
+    let returned = rig.seat().expect("the re-arrival seats");
+    assert_ne!(
+        left, returned,
+        "and it draws a fresh generation, which is what the guard compares: `LocalIds::allocate` \
+         is monotonic (`frame.rs` 17965-17971), so a recycled id would make a stale answer \
+         indistinguishable from a current one and no figure could tell them apart"
+    );
+
+    // The new session's own read, so the queue holds the stale one first and the
+    // two answers land out of the order the requests went out in.
+    rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
+    assert_eq!(
+        rig.inflight(),
+        1,
+        "and the new session's read holds a slot of its own"
+    );
+    assert_eq!(rig.waiting(), 2, "with both reads still queued");
+
+    // The stale answer lands first, which is the only ordering
+    // [`Rig::answer_one`] exists to stage.
+    let seen = rig
+        .answer_one()
+        .expect("the abandoned read is still queued: nothing cancels it");
+    assert!(
+        seen.is_empty(),
+        "and it sends nothing, because the viewer it was admitted under is gone and the one \
+         seated now never asked for this answer"
+    );
+    assert_eq!(
+        rig.inflight(),
+        1,
+        "and it releases no slot. This is the assertion the generation buys: without it \
+         `release_transfer` runs and takes the new session's slot, and the bound it counts \
+         against is one read looser than `docs/limits/transfer.inflight.md` states"
+    );
+    assert_eq!(
+        rig.bytes(),
+        0,
+        "and it is charged nothing, so the new session's figure is not spent on an answer it \
+         did not ask for"
+    );
+
+    // The new session's own answer lands after it, and the road still works end
+    // to end: the guard drops a stale claim and no current one.
+    let seen = rig.answer_one().expect("the new session's read is queued");
+    assert_eq!(
+        kinds(&seen),
+        ["transfer_info", "transfer_packet"],
+        "and the answer the new session asked for goes out whole"
+    );
+    assert_eq!(
+        rig.bytes(),
+        130,
+        "charged to the session that asked for it, which is the figure \
+         `docs/limits/transfer.bytes.md` bounds per arrival"
+    );
+    assert_eq!(rig.inflight(), 0, "and its slot is given back");
+    assert_eq!(rig.waiting(), 0, "with both queue slots freed");
 }

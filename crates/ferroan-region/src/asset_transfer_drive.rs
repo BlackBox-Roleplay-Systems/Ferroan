@@ -433,6 +433,10 @@ mod tests {
     fn claim(fetch_asset: Uuid) -> TransferClaim {
         TransferClaim {
             agent: AGENT,
+            // The seat generation the frame stamps. The worker never reads it —
+            // it is the frame's tie between a queued read and the seat it was
+            // admitted under — so any generation stands in for one.
+            seat: Some(1),
             transfer_id: Uuid::from_u128(0x939_0061),
             channel_type: 2,
             request_source: 3,
