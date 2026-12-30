@@ -129,12 +129,10 @@ fn hold_together(
         } else {
             group_of[slot]
         };
-        layers[index]
-            .1
-            .add(AppearanceItem {
-                item: row.item,
-                asset: Uuid::nil(),
-            });
+        layers[index].1.add(AppearanceItem {
+            item: row.item,
+            asset: Uuid::nil(),
+        });
     }
     let mut rows = Vec::with_capacity(latest.len() + held.len());
     for (slot, layer) in &layers {
@@ -144,12 +142,15 @@ fn hold_together(
                 slot: *slot,
             });
         } else {
-            rows.extend(layer.items().iter().map(|item| {
-                ferroan_scene::now_wearing::Wearing {
-                    item: item.item,
-                    slot: *slot,
-                }
-            }));
+            rows.extend(
+                layer
+                    .items()
+                    .iter()
+                    .map(|item| ferroan_scene::now_wearing::Wearing {
+                        item: item.item,
+                        slot: *slot,
+                    }),
+            );
         }
     }
     rows.extend_from_slice(latest);
