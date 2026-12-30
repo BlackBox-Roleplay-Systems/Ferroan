@@ -1012,10 +1012,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 // from the presence's construction, posted between the attach
                 // and the arrival the circuit raises inside `serve_login`
                 // below. The frame answers requests in the order they arrive,
-                // so the arrival finds them; a refusal leaves the arriving
-                // presence with the constructor's empty attachment half, as a
-                // failed `getavatar` does. An attach that failed posts nothing,
-                // because there is no viewer for the rows to wait beside.
+                // so the arrival finds them. `None` is the failed `getavatar`
+                // `load` answers with (Q571g), and it rides the same post: the
+                // arrival marks the presence as never having read the rows, so
+                // the next appearance save keeps the resident's stored ones
+                // instead of writing an empty set over them. A refusal leaves
+                // the arriving presence with the constructor's empty attachment
+                // half. An attach that failed posts nothing, because there is no
+                // viewer for the rows to wait beside.
                 if let Err(error) = frame.stored_attachments(expect.agent_id, stored_attachments) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"
