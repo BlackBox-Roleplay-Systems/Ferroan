@@ -128,6 +128,27 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // own comment says so beside the key — and the pin registers the two names
     // together or not at all.
     crate::environment_caps::grant(&mut grants, config);
+    // MaterialsModule.OnRegisterCaps registers RenderMaterials and
+    // ModifyMaterialParams on the region's own event (230-240), at a random path
+    // each, so the first belongs in this unconditional group above the section
+    // check. The module's gate is `Initialise`'s 71-76: `[Materials]
+    // enable_materials` reads as the field's own true, so a stock region is on,
+    // and `AddRegion` 91-101 returns before it subscribes when the key reads
+    // false. `grant` reads both keys, because `Initialise` reads both before
+    // `AddRegion` tests the first.
+    //
+    // Only the first name is granted. `ModifyMaterialParams` is the PBR pair —
+    // the shape's `RenderMaterials` entries and the `MatOvrd` overrides — whose
+    // scene side is on main from Q505 and whose negotiated UDP send is Q65c3b,
+    // but whose capability handler is not ported: it writes a stored prim and
+    // schedules an update, and Ferroan has no path from a capability handler to
+    // a stored prim yet. A grant whose handler is a refusal is a URL a viewer is
+    // given and cannot use, so the name stays ungranted and
+    // `docs/found/Q923.md` records it. The seed flag the name carries is
+    // unaffected — `CapsFlags.PBR` is set from the name a viewer asks for, not
+    // from what the region registered (`crates/ferroan-client/src/caps.rs`
+    // 236-241, `docs/found/Q65c3b.md`) — so Q65c3b's viewer keeps its bit.
+    crate::materials::grant(&mut grants, config)?;
     if !config.section_names().any(|name| name == SECTION) {
         return Ok(grants);
     }

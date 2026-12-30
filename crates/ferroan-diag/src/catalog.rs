@@ -3629,3 +3629,26 @@ pub const REGION_PROFILE_REDIRECT_SCHEME: &str = "region.profile-redirect-scheme
 /// The configured count is the bound and the observed count is the ids the
 /// capture registered when the check ran.
 pub const LIVE_ATTACH_TOKENS: &str = "live.attach-tokens";
+
+/// The largest one `Zipped` element may inflate to (Q923): the cap's envelope,
+/// which `MaterialsModule.ZDecompressBytesToOsd` (805-813 at Pin10
+/// `7dbaf74dd6`) decompresses straight into a `MemoryStream` with no bound at
+/// all, so a few hundred compressed bytes carry a gigabyte of LLSD. The bound is
+/// on the **inflated** size and not on the compressed one, and it is checked
+/// before a single LLSD node exists; a hit refuses the request, which the pin's
+/// own decompress `catch` answers with HTTP 400 (536-540, 713-719). The
+/// configured value is the byte cap and the observed value is the compressed
+/// length the element carried, the two numbers that say whether the payload was
+/// large or merely dense.
+pub const MATERIALS_ZIPPED_BYTES: &str = "materials.zipped-bytes";
+
+/// The most material ids one `RenderMaterials` POST may name (Q923): the pin's
+/// `RenderMaterialsPostCap` (505-535 at Pin10 `7dbaf74dd6`) loops over whatever
+/// the viewer sent with no count in sight, and every element is a dictionary
+/// lookup and a seventeen-key encode. `[Materials] MaxMaterialsPerTransaction`
+/// (58, read at 78) is published as a simulator feature and never compared
+/// against anything, so the pin has no count bound to reproduce; this is the
+/// bound AGENTS.md §6 asks for instead. A hit refuses the whole request rather
+/// than answering the first N ids, because a short reply would tell the viewer
+/// its materials were absent.
+pub const MATERIALS_REQUEST_IDS: &str = "materials.request-ids";

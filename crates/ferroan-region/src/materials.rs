@@ -1,0 +1,813 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.OptionalModules/Materials/MaterialsModule.cs
+//     (the fields and the two response constants 55-68, Initialise 70-82,
+//      AddRegion 91-101, RegionLoaded 116-127, OnRegisterCaps 230-240,
+//      preprocess 242-261, RenderMaterialsPostCap 473-536,
+//      RenderMaterialsGetCap 750-782 and ZCompressOSD/ZDecompressBytesToOsd
+//      796-813)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The record codec and the collection behind these handlers live in
+// crates/ferroan-scene/src/materials.rs and
+// crates/ferroan-scene/src/materials_store.rs, ported from SOPMaterial.cs and
+// from the same module's 129-210, 269-334, 339-471 and 735-744. This file is
+// the capability's own surface: which name and which verb reaches which
+// handler, the status each answers, and the bounds it reports.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The region's `RenderMaterials` capability: what a viewer's older-materials
+//! read and write look like on the wire, and which half of it Ferroan answers.
+//!
+//! `MaterialsModule` registers two names from `OnRegisterCaps` (230-240), each
+//! at its own random path per agent. `RenderMaterials` is the older-materials
+//! pair — the `osmaterial` asset a face's normal and specular maps ride in —
+//! and `ModifyMaterialParams` is the PBR pair, the `RenderMaterials.entries`
+//! and `overrides` on a prim's shape. They are two different systems that share
+//! a file name, and this module answers only the first.
+//!
+//! Of the first, `preprocess` (242-261) routes three verbs. **GET**
+//! (`RenderMaterialsGetCap` 750-782) answers the whole store as one zipped
+//! document, cached for thirty seconds. **POST**
+//! (`RenderMaterialsPostCap` 473-536) answers the subset a request names, in
+//! the request's own order. **PUT** (`RenderMaterialsPutCap` 553-733) is the
+//! viewer writing a face's materials, and it is **not** answered here: it needs
+//! a path from a capability handler to a stored prim's texture entry that
+//! Ferroan does not have, and it is named in `docs/found/Q923.md` as the rest
+//! of the row. A PUT meets a 404 and a log line, never a 200 that wrote
+//! nothing.
+//!
+//! The second name is not granted at all. Its scene side — the shape's
+//! `RenderMaterials` entries and the `MatOvrd` overrides — is on main from Q505
+//! (`crates/ferroan-scene/src/gltf.rs`) and its negotiated UDP send from Q65c3b,
+//! but no viewer can drive it until this cap is answered, and a grant whose
+//! handler is a refusal is a URL a viewer is given and cannot use. The seed flag
+//! the name carries is unaffected: `CapsFlags.PBR` is set from the name a viewer
+//! asks for in its seed, not from what the region registered
+//! (`crates/ferroan-client/src/caps.rs` 236-241, `docs/found/Q65c3b.md`).
+//!
+//! Three divergences are recorded in `docs/found/Q923.md` and each is a bound
+//! or an order the pin leaves open: the whole-store reply sorts by id where the
+//! pin enumerates a dictionary, one `Zipped` element is refused past
+//! [`MAX_ZIPPED_BYTES`](ferroan_scene::materials_store::MAX_ZIPPED_BYTES) where
+//! the pin inflates without a cap, and one request is refused past
+//! [`MAX_REQUEST_IDS`](ferroan_scene::materials_store::MAX_REQUEST_IDS) ids
+//! where the pin counts nothing.
+
+use std::sync::{Arc, Mutex};
+
+use axum::http::StatusCode;
+use uuid::Uuid;
+
+use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
+use ferroan_config::Config;
+use ferroan_llsd::Llsd;
+use ferroan_scene::materials::parse_request;
+use ferroan_scene::materials_store::{MaterialsStore, request_ids_within_bound};
+
+use crate::config::RegionConfigError;
+use crate::service_door::{Now, region_clock};
+
+/// `OnRegisterCaps` (232) registers this name on every agent's cap set at
+/// `"/" + UUID.Random()`. A [`CapTarget::Local`] grant allocates that path the
+/// same way (`crates/ferroan-client/src/caps.rs` 307-314).
+///
+/// The module's other name, `ModifyMaterialParams` (238), is not granted here;
+/// the module doc says why.
+pub const RENDER_MATERIALS_CAP: &str = "RenderMaterials";
+
+/// `[Materials]` (73), the section `Initialise` reads.
+const SECTION: &str = "Materials";
+/// `enable_materials` (74), read with the field's own true as its default.
+const ENABLED_KEY: &str = "enable_materials";
+/// `MaxMaterialsPerTransaction` (75), read with the field's own 50 (59).
+const MAX_KEY: &str = "MaxMaterialsPerTransaction";
+/// `private int m_maxMaterialsPerTransaction = 50;` (59).
+pub const DEFAULT_MAX_MATERIALS_PER_TRANSACTION: i32 = 50;
+
+/// `HttpResponse`'s default content type
+/// (`OSHttpServer/HttpResponse.cs` 10). Neither handler sets one: `GET` writes
+/// `RawBuffer` at 778 and `POST` at 545, and the pin's HTTP layer writes the
+/// default beside both, as it does for every caps answer that names none
+/// (`crates/ferroan-region/src/world_map.rs` 266-272).
+const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
+
+/// `m_enabled = true; // default is enabled` (71), over the section check at 73.
+///
+/// An absent section and a section that carries no key both leave the module on,
+/// which is the reverse of the media module's default (`crate::object_media`'s
+/// `enabled` starts false) and the reason this reader does not take the
+/// section's presence as its own test: Nini answers the key against the default
+/// the field already holds.
+///
+/// A value that is neither `true` nor `false` in any case throws
+/// `ArgumentException` out of `Initialise`, and nothing catches that throw on the
+/// way out (`RegionModulesControllerPlugin.cs` 401, `OpenSimBase.cs` 457,
+/// `LoadRegionsPlugin.cs` 131), so at the pin the region does not start.
+/// Ferroan refuses the same start with a structured config error instead of
+/// reading the value as false, as `object_media::enabled` does for its own.
+pub fn enabled(config: &Config) -> Result<bool, RegionConfigError> {
+    crate::config::boolean_or(config, SECTION, ENABLED_KEY, true)
+}
+
+/// `[Materials] MaxMaterialsPerTransaction` (75): the pin's field initial 50
+/// when the key is absent, and Nini's `GetInt` throw when it is not a signed
+/// 32-bit integer.
+///
+/// The number is read and not used. Its only reader at the pin is `RegionLoaded`
+/// 118-127, which advertises it and `RenderMaterialsCapability` 4 through
+/// `ISimulatorFeaturesModule`, and no Ferroan viewer reads that module yet. What
+/// the read buys here is the refusal: `2147483648` and `3.5` end the region's
+/// startup at the pin, and reading the key is what makes Ferroan end it too
+/// rather than start a region the pin would not have built.
+pub fn max_materials_per_transaction(config: &Config) -> Result<i32, RegionConfigError> {
+    let Some(text) = config.get(SECTION, MAX_KEY) else {
+        return Ok(DEFAULT_MAX_MATERIALS_PER_TRANSACTION);
+    };
+    ferroan_services::parse_i32(text).ok_or_else(|| RegionConfigError::Value {
+        section: SECTION.to_owned(),
+        key: MAX_KEY,
+        reason: "expected a signed 32-bit integer",
+    })
+}
+
+/// Grant the one name `OnRegisterCaps` registers when the module is on.
+///
+/// `AddRegion` (91-101) returns before it subscribes to `OnRegisterCaps` when
+/// `m_enabled` is false, so a disabled module registers nothing and a viewer's
+/// seed is not given the path. Both keys are read before that test, because
+/// `Initialise` reads both first (74-75) and a throw in either ends the startup
+/// whether or not the module would have been on.
+///
+/// An `Err` is one of those throws, so the region does not start and there is no
+/// seed to grant into.
+pub fn grant(grants: &mut CapGrantSet, config: &Config) -> Result<(), RegionConfigError> {
+    let on = enabled(config)?;
+    max_materials_per_transaction(config)?;
+    if !on {
+        return Ok(());
+    }
+    grants.grant(RENDER_MATERIALS_CAP, CapTarget::Local);
+    Ok(())
+}
+
+/// The region's `RenderMaterials` capability, for the caps chain.
+///
+/// The store is held by reference rather than built here, because the two paths
+/// that fill it are not this module's: the pin fills `m_Materials` from a part's
+/// texture entry when an object joins the scene (339-372, through the asset
+/// service at 388-396) and from a viewer's PUT (553-733). Neither has a Ferroan
+/// counterpart yet, so a region built today holds an empty store and answers the
+/// empty document, which is what the pin answers for a region with no legacy
+/// materials. [`MaterialsCaps::store`] is the handle the rest of the row takes.
+pub struct MaterialsCaps {
+    store: Arc<Mutex<MaterialsStore>>,
+    /// `Util.GetTimeStamp()` (754), the reading the thirty-second cache at 756
+    /// counts against. The region supplies it as it supplies every reading a
+    /// ported module takes (`crate::service_door::Now`), and the tests drive it
+    /// with an explicit one.
+    now: Now,
+}
+
+impl MaterialsCaps {
+    /// A capability over `store`, reading the clock `region_clock` answers.
+    pub fn new(store: Arc<Mutex<MaterialsStore>>) -> Self {
+        Self {
+            store,
+            now: region_clock(),
+        }
+    }
+
+    /// A capability over `store` with an explicit clock, for a test that has to
+    /// cross the thirty-second window at 756.
+    pub fn with_clock(store: Arc<Mutex<MaterialsStore>>, now: Now) -> Self {
+        Self { store, now }
+    }
+
+    /// The store this capability reads and the rest of the row fills.
+    pub fn store(&self) -> &Arc<Mutex<MaterialsStore>> {
+        &self.store
+    }
+
+    /// The capability handler for the region's caps chain.
+    pub fn service(self: &Arc<Self>) -> CapService {
+        let this = Arc::clone(self);
+        Arc::new(move |exchange| {
+            let this = Arc::clone(&this);
+            Box::pin(async move { this.handle(exchange).await })
+        })
+    }
+
+    /// 242-261: which handler each name's verb reaches.
+    ///
+    /// A name this module does not own misses the chain rather than answering,
+    /// so the services composed beside it keep their paths. Every other verb on
+    /// the materials name takes the pin's own `default` arm: a 404 with no body,
+    /// which is a handled answer and not a miss, because the pin's HTTP layer
+    /// has already committed to this path by the time it dispatches.
+    async fn handle(&self, exchange: CapExchange) -> CapAnswer {
+        if exchange.name != RENDER_MATERIALS_CAP {
+            return CapAnswer::miss();
+        }
+        match exchange.method.as_str() {
+            "GET" => self.get(),
+            "POST" => self.post(&exchange.body),
+            // 553-733, the viewer's write. Not answered: see the module doc and
+            // `docs/found/Q923.md`. The 404 is the pin's own `default` status
+            // (259) and not a 501, because what a viewer here receives is
+            // recorded and compared; what it means is in the log line.
+            "PUT" => {
+                tracing::warn!(
+                    agent = %exchange.agent_id,
+                    body_bytes = exchange.body.len(),
+                    "the RenderMaterials PUT is not ported; the write is dropped"
+                );
+                status(StatusCode::NOT_FOUND, Vec::new())
+            }
+            _ => status(StatusCode::NOT_FOUND, Vec::new()),
+        }
+    }
+
+    /// `RenderMaterialsGetCap` (750-782): the whole store, cached thirty
+    /// seconds, under the module's own lock.
+    ///
+    /// The pin sets no status and no content type, so the answer is a 200 with
+    /// the default MIME beside the cached document. `CacheGet` is never null on
+    /// this path — 766-777 always assigns it — so the `?? GetPutEmptyResponseBytes`
+    /// at 778 is unreachable and the constant is the empty store's own encoding;
+    /// `a_fresh_store_answers_the_pins_empty_reply` in the scene's own tests
+    /// witnesses the two agreeing.
+    fn get(&self) -> CapAnswer {
+        let now = (self.now)();
+        let Ok(mut store) = self.store.lock() else {
+            return poisoned();
+        };
+        status(StatusCode::OK, store.get_cap_reply(now))
+    }
+
+    /// `RenderMaterialsPostCap` (473-536): the subset a request names.
+    ///
+    /// Three failures answer a 400 with no body, and each is the pin's own: a
+    /// body that is not LLSD XML (477-483), and a `Zipped` element that will not
+    /// inflate (531-540, whose `catch` also covers the bound this file adds). A
+    /// request with no `Zipped` key at all is not a failure — 485's
+    /// `TryGetValue` falls through to 542 and answers the empty array's
+    /// encoding — and neither is an element that is not a binary, which 519-524
+    /// skips with a log line and carries on.
+    fn post(&self, body: &[u8]) -> CapAnswer {
+        let request = match parse_request(body) {
+            Ok(request) => request,
+            Err(_) => return status(StatusCode::BAD_REQUEST, Vec::new()),
+        };
+        // 477 casts to `OSDMap`, so a document that parses and is not a map
+        // throws inside the `try` and the `catch` at 479 answers a 400.
+        let Some(map) = request.as_map() else {
+            return status(StatusCode::BAD_REQUEST, Vec::new());
+        };
+        // 485: `TryGetValue` falls through when the key is absent and the reply
+        // is the empty array's, which is the constant at 68 and not a 400. A key
+        // that is *present* is the other case: `AsBinary` on an undef throws
+        // inside the `try` at 491, the `catch` at 531 takes it, and the answer is
+        // a 400. `Llsd::get` answers Undef for both, so the key's presence is the
+        // test and not its value.
+        let Some(zipped) = map.get("Zipped") else {
+            return self.reply_empty();
+        };
+        // One hold over the read and the reply the read decides. The pin holds
+        // `materialslock` per element inside its loop (503-529) and not over the
+        // compress at 542; a store that changed between the two would answer a
+        // document no single moment held, and Ferroan reads the store once.
+        let Ok(store) = self.store.lock() else {
+            return poisoned();
+        };
+        let inner = match store.inflate(zipped.as_binary()) {
+            Ok(inner) => inner,
+            // 531-540, and the bound's refusal reports `materials.zipped-bytes`
+            // inside `inflate` before it gets here.
+            Err(_) => return status(StatusCode::BAD_REQUEST, Vec::new()),
+        };
+        // 495: an element that is not an array is skipped whole, and the reply
+        // is the empty array's.
+        if !inner.is_array() {
+            return self.zipped_locked(&store, &Llsd::Array(vec![]));
+        }
+        let wanted = to_osd_row_ids(inner.as_array());
+        // Ferroan's bound. The pin counts nothing at 495-531, so a request may
+        // name as many ids as its body carries; the refusal is reported as
+        // `materials.request-ids` inside the check and answers the same 400 the
+        // pin's own decode failure does.
+        if !request_ids_within_bound(wanted.len()) {
+            return status(StatusCode::BAD_REQUEST, Vec::new());
+        }
+        let array = store.reply_array(Some(&wanted));
+        self.zipped_locked(&store, &array)
+    }
+
+    /// The reply an empty request gets: `ZCompressOSD(new OSDArray(), false)`
+    /// (542-545) over no rows, which is the twelve bytes the constant at 68
+    /// carries inside its own `<binary>`.
+    fn reply_empty(&self) -> CapAnswer {
+        let Ok(store) = self.store.lock() else {
+            return poisoned();
+        };
+        self.zipped_locked(&store, &Llsd::Array(vec![]))
+    }
+
+    /// 542-545: compress the array and write it as the cap's own document, with
+    /// the store already held. `ZCompressOSD` cannot fail on an array the store
+    /// just built, so the error arm is the encoder's own and not the pin's; the
+    /// pin has no status for it because it has no failure there.
+    fn zipped_locked(&self, store: &MaterialsStore, array: &Llsd) -> CapAnswer {
+        match store.zipped_reply(array) {
+            Ok(bytes) => status(StatusCode::OK, bytes),
+            Err(error) => {
+                tracing::warn!(error = %error, "the materials cap could not compress its reply");
+                status(StatusCode::INTERNAL_SERVER_ERROR, Vec::new())
+            }
+        }
+    }
+}
+
+/// `new(elem.AsBinary(), 0)` (497), for one element of the request's array.
+///
+/// The pin's `AsBinary` throws on an element that is not a binary and its
+/// `catch` at 519-524 logs and skips it, and `new(UUID, int)` throws on fewer
+/// than sixteen bytes, which the same `catch` takes. So an element that is not
+/// a binary of at least sixteen bytes contributes no id and the request carries
+/// on. A binary longer than sixteen is read from its first sixteen, as the
+/// offset argument says; Ferroan's `Uuid::from_slice` would refuse it, so the
+/// slice is taken here instead.
+///
+/// This is called once per element and its results are handed to
+/// [`MaterialsStore::reply_array`], which appends one row per id the store
+/// holds — so an element naming an id the region does not have contributes
+/// nothing, which is 523-526's `LogWarning` and its commented-out asset-service
+/// fallback.
+pub fn to_osd_row_ids(array: &[Llsd]) -> Vec<Uuid> {
+    array
+        .iter()
+        .filter_map(|element| {
+            let Llsd::Binary(bytes) = element else {
+                return None;
+            };
+            Uuid::from_slice(bytes.get(..16)?).ok()
+        })
+        .collect()
+}
+
+fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status,
+        content_type: DEFAULT_MIME.to_owned(),
+        body,
+        content_range: None,
+    }
+}
+
+/// A poisoned store lock. The pin has no equivalent: `materialslock` (57) is a
+/// `lock` object and a thread that died inside it takes the next caller with it.
+/// Ferroan answers the 500 the pin's own uncaught throw reaches
+/// `SimpleStreamHandler.Handle` 98-101 for, and logs it, rather than unwinding
+/// the request.
+fn poisoned() -> CapAnswer {
+    tracing::warn!("the materials store lock was poisoned");
+    status(StatusCode::INTERNAL_SERVER_ERROR, Vec::new())
+}
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::http::StatusCode;
+    use uuid::Uuid;
+
+    use ferroan_client::{CapExchange, CapGrantSet};
+    use ferroan_config::Config;
+    use ferroan_diag::{MATERIALS_REQUEST_IDS, MATERIALS_ZIPPED_BYTES};
+    use ferroan_llsd::{Llsd, Map, from_xml, to_binary, to_xml};
+    use ferroan_scene::materials::{
+        EMPTY_MATERIALS_RESPONSE, FaceMaterial, z_compress_osd, z_decompress_to_osd,
+    };
+    use ferroan_scene::materials_store::{
+        DecodedAsset, MAX_REQUEST_IDS, MAX_ZIPPED_BYTES, MaterialsStore,
+    };
+
+    use super::*;
+
+    /// A cap over an empty store, reading a clock the test moves by hand.
+    fn wired() -> (Arc<MaterialsCaps>, Arc<Mutex<f64>>, Arc<Mutex<MaterialsStore>>) {
+        let now = Arc::new(Mutex::new(0.0f64));
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let ticker = Arc::clone(&now);
+        let caps = Arc::new(MaterialsCaps::with_clock(
+            Arc::clone(&store),
+            Arc::new(move || *ticker.lock().unwrap()),
+        ));
+        (caps, now, store)
+    }
+
+    /// One legacy material, stored the way the asset service would hand it over:
+    /// the face names an `osmaterial` asset by its content hash and the store
+    /// decodes those bytes (`GetStoredMaterialInFace` 377-435).
+    fn store_material(store: &mut MaterialsStore, byte: u8) -> Uuid {
+        let mut face = FaceMaterial::default();
+        face.normal_map_id = Uuid::from_bytes([byte; 16]);
+        face.gen_id();
+        let id = face.id;
+        let data = face.to_asset_bytes();
+        match store.decode_asset(id, &data) {
+            DecodedAsset::Stored(stored) => {
+                assert_eq!(stored.id, id);
+                id
+            }
+            other => panic!("{other:?} for a material asset"),
+        }
+    }
+
+    /// One material, stored through the region's own store handle.
+    fn store_material_at(caps: &MaterialsCaps, byte: u8) -> Uuid {
+        let store = caps.store();
+        let mut guard = store.lock().unwrap();
+        store_material(&mut guard, byte)
+    }
+
+    fn exchange(name: &str, method: &str, body: Vec<u8>) -> CapExchange {
+        CapExchange {
+            name: name.to_owned(),
+            path: "/materials".to_owned(),
+            method: method.to_owned(),
+            query: String::new(),
+            range: None,
+            body,
+            agent_id: Uuid::nil(),
+            peer: None,
+        }
+    }
+
+    /// The viewer's request: one LLSD map whose `Zipped` element carries the
+    /// array, compressed the way 796-803 compresses it.
+    fn request(array: &[Llsd]) -> Vec<u8> {
+        let mut map = Map::new();
+        map.insert(
+            "Zipped".to_owned(),
+            Llsd::Binary(z_compress_osd(&Llsd::Array(array.to_vec())).unwrap()),
+        );
+        to_xml(&Llsd::Map(map))
+    }
+
+    /// The answer's rows, inflated the way 512-517 reads them.
+    fn rows_of(body: &[u8]) -> Vec<Llsd> {
+        let document = from_xml(body).unwrap();
+        let zipped = document.get("Zipped").as_binary().to_vec();
+        let inner = z_decompress_to_osd(&zipped, MAX_ZIPPED_BYTES).unwrap();
+        inner.as_array().to_vec()
+    }
+
+    fn id_of(row: &Llsd) -> Uuid {
+        Uuid::from_slice(row.get("ID").as_binary()).unwrap()
+    }
+
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn a_get_over_an_empty_store_answers_the_pins_constant() {
+        let (caps, _now, _store) = wired();
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "GET", Vec::new()))
+            .await;
+        assert!(answer.handled);
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.content_type, DEFAULT_MIME);
+        // 778's `CacheGet` over an empty `m_Materials`, which is the constant at
+        // 68 and not a document this file builds.
+        assert_eq!(answer.body, EMPTY_MATERIALS_RESPONSE);
+    }
+
+    #[tokio::test]
+    async fn a_get_answers_what_the_store_holds_and_caches_it_for_thirty_seconds() {
+        let (caps, now, _store) = wired();
+        let empty = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "GET", Vec::new()))
+            .await
+            .body;
+        let low = store_material_at(&caps, 9);
+        *now.lock().unwrap() = 29.0;
+        assert_eq!(
+            caps.handle(exchange(RENDER_MATERIALS_CAP, "GET", Vec::new()))
+                .await
+                .body,
+            empty,
+            "756: inside the window the cached document answers again"
+        );
+        *now.lock().unwrap() = 31.0;
+        let fresh = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "GET", Vec::new()))
+            .await
+            .body;
+        assert_ne!(fresh, empty);
+        // The answer and what is stored: one row, keyed by the asset's own id,
+        // carrying the seventeen keys `toOSD` (254-285) writes.
+        let rows = rows_of(&fresh);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(id_of(&rows[0]), low);
+        assert_eq!(rows[0].get("Material").as_map().unwrap().len(), 17);
+    }
+
+    #[tokio::test]
+    async fn a_post_answers_the_ids_it_named_in_the_order_it_named_them() {
+        let (caps, _now, _store) = wired();
+        let low = store_material_at(&caps, 1);
+        let high = store_material_at(&caps, 2);
+        // The request names the second id first. 511-521 appends one row per
+        // element, so the answer follows the viewer's order and not the store's.
+        let body = request(&[
+            Llsd::Binary(high.as_bytes().to_vec()),
+            Llsd::Binary(low.as_bytes().to_vec()),
+        ]);
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "POST", body))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let rows = rows_of(&answer.body);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(id_of(&rows[0]), high);
+        assert_eq!(id_of(&rows[1]), low);
+        // And the document is the cap's encoder, so a zero is `<integer>0</integer>`.
+        assert!(answer.body.starts_with(b"<llsd><map><key>Zipped</key><binary>"));
+    }
+
+    #[tokio::test]
+    async fn a_post_skips_what_it_cannot_decode_and_what_the_store_does_not_hold() {
+        let (caps, _now, _store) = wired();
+        let held = store_material_at(&caps, 3);
+        let unknown = Uuid::from_u128(77);
+        let body = request(&[
+            // 523-526: an id the region does not hold is skipped with a log line
+            // and the asset-service fallback stays commented out.
+            Llsd::Binary(unknown.as_bytes().to_vec()),
+            // 519-524: an element that is not a binary throws out of `AsBinary`
+            // and the same catch carries on.
+            Llsd::String("not a uuid at all".to_owned()),
+            Llsd::Integer(4),
+            // `new(UUID, byte[])` at 497 needs sixteen bytes; eight throw and the
+            // catch skips them too.
+            Llsd::Binary(vec![8u8; 8]),
+            Llsd::Binary(held.as_bytes().to_vec()),
+        ]);
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "POST", body))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let rows = rows_of(&answer.body);
+        assert_eq!(rows.len(), 1, "only the id the store holds answers");
+        assert_eq!(id_of(&rows[0]), held);
+    }
+
+    #[tokio::test]
+    async fn a_request_with_no_zipped_key_answers_the_empty_array() {
+        let (caps, _now, _store) = wired();
+        store_material_at(&caps, 4);
+        // 485's `TryGetValue` falls through to 542, so the answer is the empty
+        // array's encoding — the same bytes the GET constant carries — and not a
+        // 400 and not the store's rows.
+        let body = to_xml(&Llsd::Map(Map::new()));
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "POST", body))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, EMPTY_MATERIALS_RESPONSE);
+    }
+
+    #[tokio::test]
+    async fn a_body_that_is_not_the_request_map_is_a_bad_request() {
+        let (caps, _now, _store) = wired();
+        // 477-483: not LLSD XML at all, and LLSD XML that is not a map, which
+        // the `(OSDMap)` cast throws on. Both answer a 400 with no body.
+        for body in [b"not xml at all".to_vec(), to_xml(&Llsd::Integer(1))] {
+            let answer = caps
+                .handle(exchange(RENDER_MATERIALS_CAP, "POST", body))
+                .await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+            assert!(answer.body.is_empty());
+            assert!(answer.handled);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zipped_element_past_the_cap_is_a_bad_request_and_reports_the_limit() {
+        let (caps, _now, _store) = wired();
+        // A million integers are five bytes each in the headerless binary form,
+        // so the plain document is past `MAX_ZIPPED_BYTES` and the stream that
+        // carries it is a few kilobytes. The pin inflates without a cap (805-813);
+        // Ferroan refuses at the cap and reports the id.
+        let plain = to_binary(&Llsd::Array(vec![Llsd::Integer(0); 1_000_000]));
+        assert!(plain.len() > MAX_ZIPPED_BYTES);
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut encoder, &plain).unwrap();
+        let mut map = Map::new();
+        map.insert("Zipped".to_owned(), Llsd::Binary(encoder.finish().unwrap()));
+        let before = ferroan_diag::metrics();
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "POST", to_xml(&Llsd::Map(map))))
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.body.is_empty());
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            refuse_count(&after, MATERIALS_ZIPPED_BYTES),
+            refuse_count(&before, MATERIALS_ZIPPED_BYTES) + 1,
+            "the refusal crossed the bound and was not reported"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_post_naming_too_many_ids_is_refused_whole() {
+        let (caps, _now, _store) = wired();
+        // The pin counts nothing at 495-531, so this is Ferroan's bound and the
+        // answer is the same 400 the pin's own decode failure gives rather than a
+        // reply trimmed to the first ids.
+        let ids: Vec<Llsd> = (0..=MAX_REQUEST_IDS as u128)
+            .map(|index| Llsd::Binary(Uuid::from_u128(index).as_bytes().to_vec()))
+            .collect();
+        assert_eq!(ids.len(), MAX_REQUEST_IDS + 1);
+        let before = ferroan_diag::metrics();
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "POST", request(&ids)))
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            refuse_count(&after, MATERIALS_REQUEST_IDS),
+            refuse_count(&before, MATERIALS_REQUEST_IDS) + 1
+        );
+        // One under the bound answers, and answers empty because the store
+        // holds none of them.
+        let asked: Vec<Llsd> = ids
+            .iter()
+            .take(MAX_REQUEST_IDS)
+            .cloned()
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|element| element.clone())
+            .collect();
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "POST", request(&asked)))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, EMPTY_MATERIALS_RESPONSE);
+    }
+
+    #[tokio::test]
+    async fn a_put_is_refused_loudly_and_stores_nothing() {
+        let (caps, _now, _store) = wired();
+        // 553-733 is not ported. The 404 is the pin's own `default` status (259)
+        // and the log line is the record; what it must not be is a 200 that
+        // wrote nothing, so the store is checked afterwards.
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "PUT", request(&[])))
+            .await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        assert!(answer.body.is_empty());
+        assert!(answer.handled, "the path is this cap's, so the chain stops");
+        assert_eq!(
+            caps.handle(exchange(RENDER_MATERIALS_CAP, "GET", Vec::new()))
+                .await
+                .body,
+            EMPTY_MATERIALS_RESPONSE
+        );
+    }
+
+    #[tokio::test]
+    async fn another_name_misses_and_another_verb_answers_the_pins_default() {
+        let (caps, _now, _store) = wired();
+        // 238's name is not granted and not answered here, so it misses the chain
+        // and the services composed beside this one keep their paths.
+        let answer = caps
+            .handle(exchange("ModifyMaterialParams", "POST", request(&[])))
+            .await;
+        assert!(!answer.handled);
+        // 256-260: `preprocess`'s own default arm, a 404 with no body.
+        for method in ["DELETE", "OPTIONS", "HEAD", ""] {
+            let answer = caps
+                .handle(exchange(RENDER_MATERIALS_CAP, method, Vec::new()))
+                .await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method}");
+            assert!(answer.body.is_empty(), "{method}");
+            assert!(answer.handled, "{method}");
+        }
+    }
+
+    #[test]
+    fn the_grant_follows_the_modules_own_switch() {
+        // 71: `m_enabled = true; // default is enabled`, so an empty
+        // configuration grants the name.
+        let mut grants = CapGrantSet::default();
+        grant(&mut grants, &Config::parse("").unwrap()).unwrap();
+        assert!(grants.contains(RENDER_MATERIALS_CAP));
+        assert_eq!(
+            grants
+                .iter()
+                .find(|(name, _)| *name == RENDER_MATERIALS_CAP)
+                .map(|(_, target)| format!("{target:?}")),
+            Some("Local".to_owned())
+        );
+        // 238's name is not granted: see the module doc.
+        assert!(!grants.contains("ModifyMaterialParams"));
+
+        // `AddRegion` (91-101) returns before it subscribes, so a disabled
+        // module registers nothing.
+        let mut off = CapGrantSet::default();
+        let config = Config::parse("[Materials]\nenable_materials = false\n").unwrap();
+        grant(&mut off, &config).unwrap();
+        assert!(!off.contains(RENDER_MATERIALS_CAP));
+
+        // Nini answers only the two words and throws on anything else, and
+        // nothing catches that throw out of `Initialise`.
+        // `TRUE` is not in this list: Nini trims a value's whitespace edges at
+        // load and the config parser trims them at parse, so `TRUE ` reaches the
+        // reader as `TRUE` and `boolean_or` reads it case-insensitively
+        // (`crate::config::boolean_or`, 4333).
+        for text in ["1", "yes", ""] {
+            let config = Config::parse(&format!("[Materials]\nenable_materials = {text}\n")).unwrap();
+            assert!(
+                grant(&mut CapGrantSet::default(), &config).is_err(),
+                "enable_materials = {text:?}"
+            );
+        }
+        // `Initialise` reads both keys before `AddRegion` tests the first, so a
+        // bad count ends the startup of a region whose materials are off too.
+        let config =
+            Config::parse("[Materials]\nenable_materials = false\nMaxMaterialsPerTransaction = 3.5\n")
+                .unwrap();
+        assert!(grant(&mut CapGrantSet::default(), &config).is_err());
+    }
+
+    #[test]
+    fn the_count_key_is_read_for_its_throw_and_not_for_its_number() {
+        let empty = Config::parse("").unwrap();
+        assert_eq!(
+            max_materials_per_transaction(&empty).unwrap(),
+            DEFAULT_MAX_MATERIALS_PER_TRANSACTION
+        );
+        let config = Config::parse("[Materials]\nMaxMaterialsPerTransaction = 12\n").unwrap();
+        assert_eq!(max_materials_per_transaction(&config).unwrap(), 12);
+        for text in ["3.5", "2147483648", "-1x", ""] {
+            let config =
+                Config::parse(&format!("[Materials]\nMaxMaterialsPerTransaction = {text}\n"))
+                    .unwrap();
+            assert!(
+                max_materials_per_transaction(&config).is_err(),
+                "MaxMaterialsPerTransaction = {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_element_is_an_id_only_when_it_carries_sixteen_bytes() {
+        let held = Uuid::from_bytes([5; 16]);
+        let mut long = held.as_bytes().to_vec();
+        long.extend_from_slice(&[9u8; 4]);
+        assert_eq!(
+            to_osd_row_ids(&[
+                Llsd::Binary(held.as_bytes().to_vec()),
+                Llsd::Binary(long),
+                Llsd::Binary(vec![5u8; 15]),
+                Llsd::String(held.to_string()),
+                Llsd::Undef,
+            ]),
+            vec![held, held],
+            "the pin reads sixteen from offset zero and tolerates a longer array"
+        );
+    }
+}
