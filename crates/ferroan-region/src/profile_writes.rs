@@ -674,6 +674,12 @@ fn flush_classifieds(profiles: &ProfilesClient, agent: Uuid) {
 mod tests {
     use super::*;
 
+    // Q921's (399). The handler is `user_preferences.rs`'s and not this module's,
+    // but the harness below is this module's — the same `Services`, the same stub
+    // and the same `SUCCESS`/`REFUSED` envelopes Q861's four writes are driven
+    // against — so the legs live here beside theirs and not in a third module of
+    // the same shape.
+    use crate::user_preferences::{no_subscriber, user_preferences_request};
     use ferroan_region::profiles::{PROFILE_CACHE_EXPIRE, ProfileCacheEntry};
     use ferroan_services::profiles::UserProfilePick;
     use serde_json::{Value, json};
@@ -2275,5 +2281,288 @@ mod tests {
                 other => panic!("{text}'s leg answered {other:?}"),
             }
         }
+    }
+
+    /// The (399)'s three preferences out of an answer, and a panic naming what
+    /// came instead. `SceneReply` carries no `PartialEq` and the crate's public
+    /// enum does not grow one for a test, so every Q921 leg below reads the
+    /// variant through this rather than comparing it whole.
+    async fn preferences(answer: SceneAnswer) -> (bool, bool, String) {
+        match answer.reply().await.expect("the answer") {
+            SceneReply::UserInfo {
+                im_via_email,
+                visible,
+                email,
+            } => (im_via_email, visible, email),
+            other => panic!("the (399) answered {other:?} and not the three preferences"),
+        }
+    }
+
+    /// 9549-9553's `else`, and the one difference between this row and Q861's
+    /// four: a region with no `[UserProfiles] ProfileServiceURL` answers the
+    /// viewer's profile window with three empty preferences rather than with
+    /// nothing. Every one of the four writes above answers `Missing` on the same
+    /// connector, which is why the probe is here and not only in
+    /// [`an_unregistered_region_writes_nothing_for_any_of_the_four`].
+    ///
+    /// The answer is `Ready` and not `wait`, which is the witness that 1516's
+    /// `GetUserProfileServerURI` never ran. [`no_subscriber`] is the one place the
+    /// pair is written and `scene_call.rs`'s exhaustive-match arm gives the same
+    /// because the frame holds no connector to ask; both are read here so the two
+    /// cannot drift apart.
+    #[tokio::test]
+    async fn a_region_with_no_subscriber_answers_the_three_preferences() {
+        let services = services(ProfilesClient::default());
+        assert!(
+            !services.profiles().registered(),
+            "the unregistered connector is what 9549-9553 answers"
+        );
+        let answer = user_preferences_request(services.clone(), Uuid::from_u128(1));
+        assert!(
+            matches!(answer, SceneAnswer::Ready(_)),
+            "9549-9553 answers at once, with no future to await"
+        );
+        assert_eq!(
+            preferences(answer).await,
+            (false, true, String::new()),
+            "9552's `SendUserInfoReply(false, true, \"\")`: `IMViaEMail` false, \
+             `DirectoryVisibility` the literal 4461 derives from `visible` true, \
+             and an `EMail` the one-argument `Utils.StringToBytes` turns into no \
+             bytes at all"
+        );
+        let SceneReply::UserInfo {
+            im_via_email,
+            visible,
+            email,
+        } = no_subscriber()
+        else {
+            panic!("`no_subscriber` did not answer the (399)'s three preferences")
+        };
+        assert_eq!(
+            (im_via_email, visible, email),
+            (false, true, String::new()),
+            "`scene_call.rs`'s exhaustive-match arm gives the pair this module \
+             writes, because the frame holds no connector to ask"
+        );
+    }
+
+    /// 1918-1934's foreign half with nothing seated behind it, and 1517-1519's
+    /// silent return: the account service holds no row for this id, so 1922 reads
+    /// the sender's `ProfileServerURI` out of the retained book, no arrival is
+    /// seated here, and 897's empty string is the answer. 1519 returns before
+    /// 1520's model is built, so the profiles stub records nothing while the
+    /// account stub records the one locality read 1920 makes — the same pair of
+    /// witnesses [`a_stranger_s_write_reaches_no_profile_service`] gives for the
+    /// four writes, over one request instead of four.
+    #[tokio::test]
+    async fn a_stranger_s_preferences_request_reaches_no_profile_service() {
+        let (addr, calls, _profiles) = stub(SUCCESS).await;
+        let (account, account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+        let scope = Uuid::from_u128(0x921a_0001);
+        let services = Services::new(
+            registered(addr),
+            account,
+            scope,
+            empty_frame(),
+            no_arrivals(),
+        );
+        let agent = Uuid::from_u128(0x921a_0002);
+        assert!(
+            matches!(
+                user_preferences_request(services, agent).reply().await,
+                Ok(SceneReply::Missing)
+            ),
+            "1519 returns with no packet, as the four writes do on 1460-1461"
+        );
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "1517-1519 returns before 1524's call, so the profile service sees nothing"
+        );
+        let bodies = account_calls.lock().expect("the calls").clone();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "1920 runs once for the one request: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getaccount&ScopeID={scope}&UserID={agent}"),
+            "the locality read is `grid::account_name`'s post, as \
+             `a_stranger_s_write_reaches_no_profile_service` pins for the same call"
+        );
+    }
+
+    /// 1523-1528: `JsonRpcRequest` answers `false` on an `error` member
+    /// (`JsonRpcRequestManager.cs` 106-111 and 174-180) and the method returns
+    /// with no packet. The log at 1526 and the alert at 1527 are both commented
+    /// out at the pin, so this row sends nothing and says nothing — the same
+    /// answer a blank endpoint gives, and a different one from the four writes
+    /// above, whose `false` raises 1504's alert.
+    #[tokio::test]
+    async fn a_preferences_request_the_service_refused_answers_nothing() {
+        let (addr, calls, _server) = stub(REFUSED).await;
+        let services = services(registered(addr));
+        assert!(
+            matches!(
+                user_preferences_request(services, Uuid::from_u128(1))
+                    .reply()
+                    .await,
+                Ok(SceneReply::Missing)
+            ),
+            "1528 returns with no packet"
+        );
+        assert_eq!(
+            calls.lock().expect("the calls").len(),
+            1,
+            "1524's call was made and refused, so the silence is 1523's and not \
+             a return before the call"
+        );
+    }
+
+    /// 1530's cast: the three fields are the ones the service answered and not the
+    /// ones 1522 built. The request carried a `UserId` and three defaults, so a
+    /// reply that answers two of them and not the third leaves the third at what
+    /// the request put there — `JsonRpcRequestManager.cs` 120's
+    /// `DeserializeMembers(ref parameters, resultmap)` runs over the same
+    /// instance, which is what
+    /// `profile_bridge.rs`'s `a_member_the_reply_does_not_answer_keeps_what_the_request_carried`
+    /// probes for the (184).
+    ///
+    /// The first reply is the captured envelope step 50 of
+    /// `fixtures/profiles/service.json` carries, decoded: the service's
+    /// `response.Result = OSD.SerializeMembers(prefs)` (`UserProfilesHandlers.cs`
+    /// 447) with `IMViaEmail` false and so dropped by the writer. Its `UserId` is
+    /// **capital**, the wire key
+    /// `crates/ferroan-services/src/profiles/wire/members.rs` 487-516's `to_osd`
+    /// writes and `apply_osd` reads; the lowercase `{"userId": …}` bodies the
+    /// oracle's own `user_preferences_request` steps carry
+    /// (`tools/profiles-oracle/ServiceCases.cs` 179-182) are hand-written and are
+    /// not what the module sends, so nothing here copies them.
+    #[tokio::test]
+    async fn a_preferences_request_answers_the_deserialized_model() {
+        // Step 50's reply verbatim: `Visible` true and an `EMail`, `IMViaEmail`
+        // dropped as a default.
+        let (addr, _calls, _server) = stub(
+            r#"{"id":"1","jsonrpc":"2.0","result":{"UserId":"11111111-1111-4111-8111-111111111111","Visible":true,"EMail":"Someone@Example.invalid"}}"#,
+        )
+        .await;
+        let agent = Uuid::from_u128(0x921b_0001);
+        assert_eq!(
+            preferences(user_preferences_request(services(registered(addr)), agent)).await,
+            (false, true, "Someone@Example.invalid".to_owned()),
+            "1530-1532: the reply's two members reached the answer and the third \
+             kept the default 1522 built, because a member the reply does not \
+             carry is left where the request left it"
+        );
+
+        // The same shape with all three answered, `Visible` false this time — the
+        // one the (400)'s 4461 turns into the literal `"hidden"`.
+        let (addr, _calls, _server) = stub(
+            r#"{"id":"1","jsonrpc":"2.0","result":{"UserId":"11111111-1111-4111-8111-111111111111","IMViaEmail":true,"Visible":false,"EMail":"a@b.invalid"}}"#,
+        )
+        .await;
+        assert_eq!(
+            preferences(user_preferences_request(services(registered(addr)), agent)).await,
+            (true, false, "a@b.invalid".to_owned()),
+            "all three are the service's, and `visible` false is not turned into \
+             true anywhere on the way"
+        );
+    }
+
+    /// What the (399) puts on the wire, member for member: the method string the
+    /// module's call site names at 1524, the asker's own id 1520 and 1522 build
+    /// the model with, and nothing else — `Visible` and `IMViaEmail` take their
+    /// type's default and `EMail` the `string.Empty` of `UserProfiles.cs` 99, and
+    /// `OSD.SerializeMembers` drops a member carrying its type's default, so the
+    /// three go out **absent** and not false. The `id` is 1524's fourth argument,
+    /// `UUID.Random().ToString()`.
+    #[tokio::test]
+    async fn the_preferences_request_carries_the_asker_s_own_id_alone() {
+        let (addr, calls, _server) = stub(SUCCESS).await;
+        let services = services(registered(addr));
+        let agent = Uuid::from_u128(0x921c_0001);
+        assert_eq!(
+            preferences(user_preferences_request(services, agent)).await,
+            (false, false, String::new()),
+            "an empty `result` map leaves the three at the defaults 1522 built"
+        );
+        let bodies: Vec<Value> = calls
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect();
+        assert_eq!(bodies.len(), 1, "one call, as 1524 makes");
+        assert_eq!(bodies[0]["jsonrpc"], json!("2.0"));
+        assert_eq!(
+            bodies[0]["method"],
+            json!("user_preferences_request"),
+            "1524's method string"
+        );
+        assert_eq!(
+            bodies[0]["params"],
+            json!({"UserId": agent.to_string()}),
+            "1520-1522: the asker's own id and nothing else, under the capital \
+             `UserId` the wire writes"
+        );
+        assert_eq!(
+            bodies[0]["params"]
+                .as_object()
+                .map_or(0, |members| members.len()),
+            1,
+            "the three members holding their type's default are absent and not \
+             false, as `fixtures/profiles/members.json`'s \"UserPreferences \
+             defaults\" row serializes to `{{}}`"
+        );
+        let id = bodies[0]["id"].as_str().expect("a json-rpc id");
+        assert!(
+            Uuid::parse_str(id).is_ok(),
+            "1524's fourth argument is `UUID.Random().ToString()`, and this is {id}"
+        );
+    }
+
+    /// 1918-1934's foreign half with a URI seated behind it: 1518 resolves the
+    /// sender's home grid and 1524 posts **there**, and not to the region's own
+    /// `[UserProfiles] ProfileServiceURL`, exactly as 1464, 1362 and 1501 do for
+    /// the four writes. Without this leg a handler that dropped 1518's `target`
+    /// and always posted to the configured endpoint would pass every test above.
+    #[tokio::test]
+    async fn a_visitor_s_preferences_request_lands_at_its_home_grid() {
+        let (home_addr, home_calls, _home) = stub(SUCCESS).await;
+        let (local_addr, local_calls, _local) = stub(SUCCESS).await;
+        let (account, _account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+        let agent = Uuid::from_u128(0x921d_0002);
+        let services = Services::new(
+            registered(local_addr),
+            account,
+            Uuid::from_u128(0x921d_0001),
+            empty_frame(),
+            // `LLLoginService.cs` 1109-1110 appends a `/` to every value, so this
+            // is the shape the arriving circuit carries.
+            arrivals(vec![(agent, format!("http://{home_addr}/"))]),
+        );
+        assert_eq!(
+            preferences(user_preferences_request(services, agent)).await,
+            (false, false, String::new()),
+            "the home grid answered an empty `result`, so the three are the \
+             defaults 1522 built"
+        );
+        let methods: Vec<Value> = home_calls
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str::<Value>(body).expect("the envelope"))
+            .map(|body| body["method"].clone())
+            .collect();
+        assert_eq!(
+            methods,
+            vec![json!("user_preferences_request")],
+            "1524 posted to the URI 1922 resolved for the visitor"
+        );
+        assert!(
+            local_calls.lock().expect("the calls").is_empty(),
+            "1928-1932's `ProfileServerUri` is the local answer and a foreign \
+             sender never reaches it"
+        );
     }
 }
