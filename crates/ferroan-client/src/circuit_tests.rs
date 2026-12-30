@@ -1293,13 +1293,16 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
-            // The four groups-module requests (Q758). This scene records poses
-            // and holds no group row, so it answers the way the region's own
-            // bridge answers with the groups module off: no record, no reply.
+            // The four groups-module requests (Q758) and the two group notice
+            // requests (Q767). This scene records poses and holds no group row,
+            // so it answers the way the region's own bridge answers with the
+            // groups module off: no record, no reply.
             SceneCall::ActivateGroup(_)
             | SceneCall::GroupNames(_)
             | SceneCall::GroupTitles(_)
-            | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            | SceneCall::GroupProfile(_)
+            | SceneCall::GroupNoticesList(_)
+            | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
             // Q860's (261) generic messages are answered by the profiles module
             // and not by a scene, so this stub answers them the way the region's
             // own bridge answers with the connector unregistered. Q861's four
