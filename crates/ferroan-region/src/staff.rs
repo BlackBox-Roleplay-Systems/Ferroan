@@ -1148,12 +1148,28 @@ impl StaffGate {
     /// the frame publishes off a controller built here at attach and moves off
     /// it at every toggle. What the toggle does is recorded in
     /// [docs/found/Q858.md](../../../docs/found/Q858.md).
+    ///
+    /// Q759's third FIX added `GodController::with_user_level` to the chain,
+    /// which carries the account level the constructor stores as `m_userLevel`
+    /// (`GodController.cs` 53, 66) beside the two levels it derives. The pin's
+    /// `ScenePresence` passes `account.UserLevel` in at 1209-1213 — or 0 when
+    /// the account could not be read, 1214-1218 — and the level is then the
+    /// presence's for as long as it lives: [`Self::god_level`] is the account
+    /// cache's answer and expires, while this does not. One reader needs it.
+    /// `GroupsModule.CreateGroup` 985 compares `avatar.GodController.UserLevel`
+    /// with the configured gate, and it reads the stored level and not the
+    /// rights level, so a group gate of 200 admits a grid god whose rights
+    /// level was folded down and refuses one whose stored level is below it.
+    /// The frame publishes the field to its `LiveGodFlags` mirror at attach
+    /// (`frame.rs`) and at every toggle (`frame/scene_god_mode.rs`), and
+    /// `group_bridge::group_create` reads it back from there.
     pub fn god_controller(&self, agent: Uuid, level: Option<i32>) -> ferroan_scene::GodController {
         ferroan_scene::GodController::new(
             self.rights_god_level(agent, level),
             self.implicit_gods,
             self.automatic_gods,
         )
+        .with_user_level(level.unwrap_or(0))
     }
 
     /// The initial `ScenePresence.IsViewerUIGod` (`GodController.cs`
@@ -2411,6 +2427,48 @@ mod tests {
         assert_eq!(gate.cached_level(younger), Some(199));
         tokio::time::advance(Duration::from_secs(100)).await;
         assert_eq!(gate.cached_level(younger), None);
+    }
+
+    /// Q759 FIX 3: the level a controller holds is the presence's for as long as
+    /// it lives, and the account cache's is not.
+    ///
+    /// `GodController.cs` 53 and 66 store `m_userLevel` once, from
+    /// `account.UserLevel` (`ScenePresence.cs` 1209-1213), and nothing moves it
+    /// afterwards, while [`Self::god_level`] reads `UserAccountCache`, whose
+    /// entry for a local account expires after an hour and which purges on
+    /// access rather than on a timer. `GroupsModule.CreateGroup` 985 compares the
+    /// stored level with the configured gate, so a resident who was eligible when
+    /// they arrived stays eligible for the session after the cache has forgotten
+    /// the level. That is what `group_bridge::group_create` reads, off the frame's
+    /// `LiveGodFlags` mirror, and this row is the half of that a frame test cannot
+    /// reach: `group_bridge.rs`'s tests attach a presence to a bare frame and drive
+    /// the gate off the mirror, and a bare frame has no account cache to expire, so
+    /// the expiry is witnessed here and the gate's reading of the mirror is
+    /// witnessed there.
+    #[tokio::test(start_paused = true)]
+    async fn the_level_a_controller_holds_outlives_the_account_cache() {
+        let gate = sample(true, false, false, false);
+        let resident = Uuid::from_u128(7);
+        gate.note_level(resident, 5);
+        assert_eq!(gate.cached_level(resident), Some(5));
+        // The attach chain, `circuit_dispatch.rs` 1098-1099: the level is read
+        // once and handed to the controller, which keeps it.
+        let controller = gate.god_controller(resident, gate.cached_level(resident));
+        assert_eq!(controller.user_level(), 5);
+
+        // An hour and a second: the entry is past its lifetime, and the purge
+        // runs on the access below.
+        tokio::time::advance(Duration::from_secs(3601)).await;
+        assert_eq!(
+            gate.cached_level(resident),
+            None,
+            "the account cache has forgotten the level"
+        );
+        assert_eq!(
+            controller.user_level(),
+            5,
+            "the controller the presence holds still carries it"
+        );
     }
 
     #[test]

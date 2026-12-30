@@ -53,12 +53,12 @@ pub use chat::{
 };
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
-    CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
-    LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
-    PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
-    SceneAvatarNotes, SceneCall, SceneDeparture, SceneGroupMembership, SceneGroupProfile,
-    SceneGroupReply, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneMove,
-    ScenePickInfo, ScenePresenceNotifications, SceneRefused, SceneReply, SceneResult,
+    CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, GROUP_ANSWER_PARTS, InventoryRez,
+    LoginPose, LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit,
+    ObjectSurface, PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData,
+    SceneAnswer, SceneAvatarNotes, SceneCall, SceneDeparture, SceneGroupMembership,
+    SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate,
+    SceneMove, ScenePickInfo, ScenePresenceNotifications, SceneRefused, SceneReply, SceneResult,
     SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
 };
 pub use cross_attachment::CrossAttachment;

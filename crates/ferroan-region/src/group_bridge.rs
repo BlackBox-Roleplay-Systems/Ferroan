@@ -28,8 +28,8 @@
 
 use super::*;
 use ferroan_client::{
-    SceneGroupMembership, SceneGroupProfile, SceneGroupReply, SceneGroupSettings, SceneGroupTitle,
-    SceneGroupUpdate,
+    GROUP_ANSWER_PARTS, SceneGroupMembership, SceneGroupProfile, SceneGroupReply,
+    SceneGroupSettings, SceneGroupTitle, SceneGroupUpdate, SceneResult,
 };
 
 /// `GroupsModule.ActivateGroup` (788-799) for one (368): the choice stored
@@ -86,11 +86,40 @@ pub(super) fn group_activate(
 /// 1580-1588 never runs and every row passes (1589-1592). `title` is the
 /// `activeGroupTitle` `SendDataUpdate` hands `SendScenePresenceUpdate` (1644),
 /// and the circuit posts it to the frame between the two packets.
+///
+/// Q759's second FIX took the two reads apart into [`agent_group_data`] and
+/// [`agent_group_rows`] and left this as their composition, because a create
+/// that took answers in parts and needs the 387 and the title on their own —
+/// 1550 runs before 1552, and the pin has no `try`/`catch` around either, so a
+/// throw at 1550 prevents 1552 and not the reverse. The (368) still wants all
+/// three at once and still gets them from here.
 async fn agent_group_update(
     groups: GroupsClient,
     names: Arc<dyn NameSource>,
     agent: Uuid,
 ) -> Result<SceneGroupUpdate, SceneRefused> {
+    let (agent_data, title) = agent_group_data(groups.clone(), names, agent).await?;
+    Ok(SceneGroupUpdate {
+        agent_data,
+        title,
+        memberships: agent_group_rows(groups, agent).await?,
+    })
+}
+
+/// `SendDataUpdate` (1608-1650) on its own: the agent's active membership
+/// (1618-1624), its name (1627, with the `Unknown`/`Unknown` fallback at
+/// 1634-1638), and the 387 and the title those two answers build (1640-1649).
+///
+/// This is the first of the two reads `SendAgentGroupDataUpdate` makes, and
+/// nothing of the second depends on it: the rows at 1552 are a separate query
+/// over the same agent. Splitting them is what lets a create that took send the
+/// 387 before the rows are read, and what keeps a failure of the rows from
+/// taking the 387 with it.
+async fn agent_group_data(
+    groups: GroupsClient,
+    names: Arc<dyn NameSource>,
+    agent: Uuid,
+) -> Result<(SceneAgentData, String), SceneRefused> {
     let membership = match groups.active_membership(agent).await {
         Ok(membership) => membership,
         Err(error) => {
@@ -106,15 +135,8 @@ async fn agent_group_update(
         .map_or((Uuid::nil(), String::new(), String::new(), 0), |m| {
             (m.group_id, m.group_name, m.group_title, m.group_powers)
         });
-    let rows = match groups.agent_group_memberships(agent, agent).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!("ferroan-region: group membership rows lookup failed: {error}");
-            return Err(SceneRefused);
-        }
-    };
-    Ok(SceneGroupUpdate {
-        agent_data: SceneAgentData {
+    Ok((
+        SceneAgentData {
             first_name: name.first,
             last_name: name.last,
             group_title: group_title.clone(),
@@ -122,21 +144,41 @@ async fn agent_group_update(
             active_group_id,
             group_powers,
         },
-        title: group_title,
-        memberships: rows
-            .into_iter()
-            .map(|row| SceneGroupMembership {
-                group_id: row.group_id,
-                group_name: row.group_name,
-                group_powers: row.group_powers,
-                accept_notices: row.accept_notices,
-                // `GroupInsigniaID = data[i].GroupPicture` (4238).
-                group_insignia_id: row.group_picture,
-                contribution: row.contribution,
-                list_in_profile: row.list_in_profile,
-            })
-            .collect(),
-    })
+        group_title,
+    ))
+}
+
+/// `GetProfileListedGroupMemberships` (1564-1605), read at 1552 and sent by
+/// `SendAgentGroupDataUpdate` at 1555: the agent's rows, every one of them
+/// passing because the requester is the agent itself and the filter at
+/// 1580-1588 never runs.
+///
+/// The second of the two reads, and the one Q759's second FIX left for last:
+/// a failure here costs the rows and nothing already sent.
+async fn agent_group_rows(
+    groups: GroupsClient,
+    agent: Uuid,
+) -> Result<Vec<SceneGroupMembership>, SceneRefused> {
+    let rows = match groups.agent_group_memberships(agent, agent).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!("ferroan-region: group membership rows lookup failed: {error}");
+            return Err(SceneRefused);
+        }
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| SceneGroupMembership {
+            group_id: row.group_id,
+            group_name: row.group_name,
+            group_powers: row.group_powers,
+            accept_notices: row.accept_notices,
+            // `GroupInsigniaID = data[i].GroupPicture` (4238).
+            group_insignia_id: row.group_picture,
+            contribution: row.contribution,
+            list_in_profile: row.list_in_profile,
+        })
+        .collect())
 }
 
 /// `GroupsModule.HandleUUIDGroupNameRequest` (323-340), once per block the (237)
@@ -355,15 +397,25 @@ async fn is_member(groups: &GroupsClient, agent: Uuid, group: Uuid) -> Result<bo
 /// here and `docs/found/Q759.md` records why the row names a text the pin
 /// cannot send.
 ///
-/// Divergence: the pin reads the requester's level off the scene presence
-/// (`TryGetScenePresence` at 981) and skips the test when there is none.
-/// Ferroan reads the same number off the staff gate the frame's parcel element
-/// holds — `install_agent_rules` in the region's `main.rs` is what feeds
-/// `GodController.UserLevel` — and applies the test whether or not the frame
-/// holds a presence, reading a missing level as the 0 a missing account stores.
-/// The gate is a permission check, so the difference refuses where the pin would
-/// allow and never the reverse; at the shipped `LevelGroupCreate` of 0 both admit
-/// everyone. `docs/found/Q759.md` records it.
+/// Q759's third FIX moved the level this gate reads. The pin reads it off the
+/// scene presence — `TryGetScenePresence` at 981, `avatar.GodController.UserLevel`
+/// at 985 — and **skips the test entirely when there is no presence**, so an
+/// agent the region has not attached creates a group at any gate. Ferroan read
+/// the same number off the staff cache the frame's parcel element holds
+/// (`install_agent_rules` in `main.rs` feeds it), which expires after an hour
+/// and purges on access (`staff.rs` `LevelCache`), and applied the test
+/// whatever the frame held. A resident who was attached, eligible and sitting
+/// in the region therefore lost the right to create a group an hour after their
+/// last account read, which the pin cannot do: `ScenePresence` stores the level
+/// on the controller at construction (`ScenePresence.cs` 1208-1217) and never
+/// reads the cache again.
+///
+/// The level now comes from the presence's own controller, through the frame's
+/// `LiveGodFlags` mirror, which is written at attach and at every toggle and
+/// removed at departure. `None` is the pin's `avatar == null` and skips the
+/// test, so the divergence above is gone in the direction that matters: the
+/// mirror can only refuse what the presence itself holds, and it holds what the
+/// account said when the viewer arrived. `docs/found/Q759.md` records the change.
 pub(super) fn group_create(
     groups: GroupsClient,
     names: Arc<dyn NameSource>,
@@ -375,90 +427,165 @@ pub(super) fn group_create(
     if !groups.registered() {
         return SceneAnswer::Ready(Ok(SceneReply::Missing));
     }
-    SceneAnswer::wait(async move {
-        let existing = match groups.group_record(agent, Uuid::nil(), Some(&name)).await {
-            Ok(existing) => existing,
-            Err(error) => {
-                tracing::error!("ferroan-region: group name lookup failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        if existing.is_some() {
-            return Ok(SceneReply::CreateGroup(SceneGroupReply {
+    // Q759's second FIX: the create answers in three parts and not one, because
+    // the pin sends them at three moments behind three reads. The channel is
+    // bounded at the count of parts one create can raise — the (340) at 1013,
+    // the 387 and the title at 1640-1649, the rows at 1552 — so the driver
+    // never waits for room and no readout is due: the bound that can be hit is
+    // the circuit's queue of requests, which is `client.group-requests` and
+    // already reported.
+    let (parts, answers) = mpsc::channel(GROUP_ANSWER_PARTS);
+    SceneAnswer::parts(
+        create_parts(parts, groups, names, frame, agent, name, settings),
+        answers,
+    )
+}
+
+/// The driver behind [`group_create`], in the pin's order and with the pin's
+/// stopping points: every return below is a place `CreateGroup` (968-1022)
+/// sends its (340) and stops.
+///
+/// A refusal the frame made — a connector that errored — is pushed as
+/// [`SceneRefused`] rather than returned, because the parts shape has one
+/// answer per part and the circuit's worker forwards each through the same
+/// closure a single answer goes through. That closure maps a refusal to no
+/// packet, which is what the old single-answer form did with `Err(SceneRefused)`.
+///
+/// The two reads after 1013 are the pin's and are not wrapped in anything:
+/// `SendAgentGroupDataUpdate` (1529-1556) has no `try`/`catch`, so a throw in
+/// `SendDataUpdate` at 1550 prevents the rows read at 1552 from running, and a
+/// throw there prevents 1555. What each failure costs is therefore the parts
+/// behind it and nothing in front of it: one whose founder data could not be read
+/// answers the (340) alone, and one whose rows could not be read answers the
+/// (340) and the 387. Neither answers nothing, because by then the group is
+/// stored and the charge spent either way, and silence about a create that took
+/// is the one answer the pin cannot give.
+async fn create_parts(
+    parts: mpsc::Sender<SceneResult>,
+    groups: GroupsClient,
+    names: Arc<dyn NameSource>,
+    frame: Arc<ferroan_scene::TerrainFrame>,
+    agent: Uuid,
+    name: String,
+    settings: SceneGroupSettings,
+) {
+    // 972-976: a name the store already answers refuses before anything else is
+    // read or written.
+    let existing = match groups.group_record(agent, Uuid::nil(), Some(&name)).await {
+        Ok(existing) => existing,
+        Err(error) => {
+            tracing::error!("ferroan-region: group name lookup failed: {error}");
+            let _ = parts.send(Err(SceneRefused)).await;
+            return;
+        }
+    };
+    if existing.is_some() {
+        let _ = parts
+            .send(Ok(SceneReply::CreateGroup(SceneGroupReply {
                 group_id: Uuid::nil(),
                 success: false,
                 message: "A group with the same name already exists.".to_string(),
-                update: None,
-            }));
-        }
-        let level = frame
-            .parcels()
-            .and_then(|parcels| parcels.user_level(agent));
+            })))
+            .await;
+        return;
+    }
+    // 981-988: the level gate, and only for an agent the region holds a
+    // presence for. `LiveGodFlags` is written at attach and removed at
+    // departure, so `None` is the pin's `avatar == null` and the pin skips the
+    // test; `level` is the controller's stored `m_userLevel`
+    // (`GodController.cs` 53, 66), which is the account level the presence was
+    // built with and not a cache read.
+    if let Some(level) = frame.live_god_flags().level(agent) {
         let required = groups.level_group_create();
-        if level.unwrap_or(0) < required {
-            return Ok(SceneReply::CreateGroup(SceneGroupReply {
-                group_id: Uuid::nil(),
-                success: false,
-                message: format!(
-                    "Insufficient permissions to create a group. Requires level {required}"
-                ),
-                update: None,
-            }));
+        if level < required {
+            let _ = parts
+                .send(Ok(SceneReply::CreateGroup(SceneGroupReply {
+                    group_id: Uuid::nil(),
+                    success: false,
+                    message: format!(
+                        "Insufficient permissions to create a group. Requires level {required}"
+                    ),
+                })))
+                .await;
+            return;
         }
-        let (group_id, reason) = match groups
-            .create_group(
-                agent,
-                &name,
-                &settings.charter,
-                settings.show_in_list,
-                settings.insignia_id,
-                settings.membership_fee,
-                settings.open_enrollment,
-                settings.allow_publish,
-                settings.mature_publish,
-                agent,
-            )
-            .await
-        {
-            Ok(created) => created,
-            Err(error) => {
-                tracing::error!("ferroan-region: group create failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        if group_id.is_nil() {
-            // 1019: the service refused, and its own reason is the message.
-            // On a remote connector that reason is text from the grid, which the
-            // circuit cuts to the (340)'s field width and reports.
-            return Ok(SceneReply::CreateGroup(SceneGroupReply {
+    }
+    // 990-1000's funds test is unreachable with the shipped connector and is
+    // not ported; the doc above says why.
+    let (group_id, reason) = match groups
+        .create_group(
+            agent,
+            &name,
+            &settings.charter,
+            settings.show_in_list,
+            settings.insignia_id,
+            settings.membership_fee,
+            settings.open_enrollment,
+            settings.allow_publish,
+            settings.mature_publish,
+            agent,
+        )
+        .await
+    {
+        Ok(created) => created,
+        Err(error) => {
+            tracing::error!("ferroan-region: group create failed: {error}");
+            let _ = parts.send(Err(SceneRefused)).await;
+            return;
+        }
+    };
+    if group_id.is_nil() {
+        // 1019: the service refused, and its own reason is the message.
+        // On a remote connector that reason is text from the grid, which the
+        // circuit cuts to the (340)'s field width and reports.
+        let _ = parts
+            .send(Ok(SceneReply::CreateGroup(SceneGroupReply {
                 group_id,
                 success: false,
                 message: reason,
-                update: None,
-            }));
-        }
-        // 1013: the reply, then 1016 the founder's group data. The pin sends
-        // the 340 *before* it reads the data, so a read that fails loses the
-        // 387 and not the reply: the group is stored and the charge spent by
-        // then either way, and refusing here would leave the viewer with
-        // silence about a create that took. `agent_group_update` has already
-        // logged the cause, so what is logged here is the consequence.
-        let update = match agent_group_update(groups, names, agent).await {
-            Ok(update) => Some(Box::new(update)),
-            Err(SceneRefused) => {
-                tracing::warn!(
-                    "ferroan-region: a create took but its founder's group data could not be read, so no 387 follows the 340"
-                );
-                None
-            }
-        };
-        Ok(SceneReply::CreateGroup(SceneGroupReply {
+            })))
+            .await;
+        return;
+    }
+    // 1013: the reply, before any read below it. This is the part Q759's second
+    // FIX exists for: the account read at 1627 has nothing to do with the
+    // viewer's create, and carrying the reply behind it made the viewer wait
+    // for a lookup of its own name.
+    let _ = parts
+        .send(Ok(SceneReply::CreateGroup(SceneGroupReply {
             group_id,
             success: true,
             message: "Group created successfully".to_string(),
-            update,
-        }))
-    })
+        })))
+        .await;
+    // 1016, and 1550 inside it: the 387 and the title.
+    let (agent_data, title) = match agent_group_data(groups.clone(), names, agent).await {
+        Ok(update) => update,
+        Err(SceneRefused) => {
+            // The cause is logged at the read; what is logged here is the
+            // consequence, which is the rows never being asked for.
+            tracing::warn!(
+                "ferroan-region: a create took but its founder's group data could not be read, so no 387 follows the 340"
+            );
+            return;
+        }
+    };
+    let _ = parts
+        .send(Ok(SceneReply::CreateGroupAgentData(agent_data, title)))
+        .await;
+    // 1552-1555: the rows, last.
+    let memberships = match agent_group_rows(groups, agent).await {
+        Ok(rows) => rows,
+        Err(SceneRefused) => {
+            tracing::warn!(
+                "ferroan-region: a create took and its 387 went out, but the membership rows could not be read"
+            );
+            return;
+        }
+    };
+    let _ = parts
+        .send(Ok(SceneReply::CreateGroupMemberships(memberships)))
+        .await;
 }
 
 /// `GroupsModule.UpdateGroupInfo` (949-958) for one (341): the service call and
@@ -575,13 +702,85 @@ mod tests {
         }
     }
 
-    /// A frame with no parcel map, so `parcels()` is `None` and `group_create`
-    /// reads the level as zero — the level an agent the region knows nothing
-    /// about holds. `GodController.UserLevel` feeds the real map from
-    /// `main.rs` 330; the frame's parcel field is private and assigned only
-    /// inside it, so no test outside `ferroan-scene` can raise it.
+    /// A frame with no parcel map and no presence. Q759's third FIX reads the
+    /// create gate off the frame's `LiveGodFlags` mirror and not off the parcel
+    /// element, so an empty frame is the pin's `avatar == null` (981-983) and
+    /// the gate is skipped; [`attach`] is what puts a level there.
     fn frame() -> Arc<ferroan_scene::TerrainFrame> {
         Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap())
+    }
+
+    /// Seat `agent` on `frame` with a controller carrying `level`, the way a
+    /// viewer arrives in production: `circuit_dispatch.rs` 1098-1099 reads the
+    /// account level, `StaffGate::god_controller` builds the controller with it
+    /// as `m_userLevel` (`GodController.cs` 66), and the frame's attach arm
+    /// publishes the controller to the `LiveGodFlags` mirror. The pose and the
+    /// look are the ones `main.rs`'s own attach helper uses and nothing here
+    /// reads them; the arrival is left out because the mirror is written at
+    /// attach and not at arrival.
+    async fn attach(frame: &ferroan_scene::TerrainFrame, agent: Uuid, level: i32) {
+        let link = ferroan_scene::ViewerLink {
+            feed: frame.new_feed(),
+            seeds_sent: Arc::new(true.into()),
+            circuit_open: Arc::new(true.into()),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Test".into(),
+                last_name: "User".into(),
+                title: String::new(),
+                texture: Vec::new(),
+                visual_params: Vec::new(),
+                height: 1.8,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: Default::default(),
+            god: ferroan_scene::GodController::new(0, false, false).with_user_level(level),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+    }
+
+    /// Every part a bridge's driver raises, in the order it raised them.
+    ///
+    /// Q759's second FIX made the create a [`SceneAnswer::Parts`], which hands
+    /// the circuit's worker the driver and the receiver and which
+    /// [`SceneAnswer::reply`] refuses — it drives the driver, drops every part
+    /// and answers the refusal, because a caller that cannot express three parts
+    /// is told the post produced no answer rather than handed one of the three.
+    /// A test plays the worker: the same two operations `spawn_group_requests`
+    /// performs, read together so that neither the driver nor the receiver can
+    /// block on the other.
+    async fn parts_of(answer: SceneAnswer) -> Vec<SceneResult> {
+        let SceneAnswer::Parts(mut driver, mut parts) = answer else {
+            panic!("the bridge did not answer in parts");
+        };
+        let mut collected = Vec::new();
+        loop {
+            tokio::select! {
+                part = parts.recv() => match part {
+                    Some(result) => collected.push(result),
+                    None => break,
+                },
+                _ = &mut driver => {
+                    while let Some(result) = parts.recv().await {
+                        collected.push(result);
+                    }
+                    break;
+                }
+            }
+        }
+        collected
+    }
+
+    /// The record the store holds for `group` now, which is the read-back Q759's
+    /// fourth FIX asks for: the bridge's bool says nothing about the write,
+    /// because the local connector's true is unconditional
+    /// (`groups.rs` 2636-2651).
+    async fn record(groups: &GroupsClient, group: Uuid) -> ferroan_services::groups::GroupRecord {
+        groups
+            .group_record(Uuid::nil(), group, None)
+            .await
+            .expect("the seeded store answers a record")
+            .expect("the seeded group has a record")
     }
 
     fn names() -> Arc<dyn NameSource> {
@@ -776,75 +975,193 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_is_taken_is_refused_before_the_service_is_asked() {
         let (scratch, groups) = seeded(None).await;
-        let answer = group_create(
+        let parts = parts_of(group_create(
             groups,
             names(),
             frame(),
             OWNER,
             "East".to_owned(),
             settings("A charter"),
+        ))
+        .await;
+        // One part and not three: 974 sends the reply and returns, so nothing
+        // the founder's group data would carry is read or sent. Q759's second
+        // FIX is what makes this countable — the old shape had one answer and
+        // no way to say how much of it there should have been.
+        assert_eq!(
+            parts.len(),
+            1,
+            "974: a taken name raised {} part(s) and the module sends the reply and stops",
+            parts.len()
         );
         assert!(
             matches!(
-                answer.reply().await,
+                &parts[0],
                 Ok(SceneReply::CreateGroup(reply))
                     if reply.group_id.is_nil()
                         && !reply.success
                         && reply.message == "A group with the same name already exists."
-                        && reply.update.is_none()
             ),
             "974: a taken name answered something other than the module's refusal"
         );
         scratch.dir.assert_removed();
     }
 
-    /// 985-987: the requester's staff level against `m_levelGroupCreate`. The
-    /// frame carries no parcel map, so the level reads zero and a gate of five
-    /// refuses; the text is `String.Format`'s with the configured level in it.
+    /// 985-987: the requester's level against `m_levelGroupCreate`, and the
+    /// text is `String.Format`'s with the configured level in it.
+    ///
+    /// Q759's third FIX moved where the level comes from. It is the presence's
+    /// own `m_userLevel` — `ScenePresence.cs` 1208-1217 stores the account level
+    /// on the controller once and `GroupsModule.cs` 985 reads it back off the
+    /// presence — and not the staff cache the frame's parcel element holds,
+    /// which expires after an hour and purges on access (`staff.rs`
+    /// `LevelCache`). An eligible resident therefore keeps the right to create a
+    /// group for as long as they are attached, whatever the cache did. The half
+    /// of that which is about the cache is measured in `staff.rs`, in
+    /// `the_level_a_controller_holds_outlives_the_account_cache`, where the
+    /// cache and the clock are; what is measured here is the read.
+    ///
+    /// Both halves are red on the code this replaced, which read
+    /// `frame.parcels().user_level(agent)` and so answered `None` for a frame
+    /// with no parcel map — the level an agent the region knows nothing about
+    /// holds — and refused it at any positive gate.
     #[tokio::test]
     async fn a_level_below_the_configured_gate_is_refused_with_the_gate_in_the_text() {
         // The first store stays open behind the second: the client holds a
         // pool on the file, and a `TempDir` dropped mid-test takes it away.
         let (_scratch, groups) = seeded(Some("5")).await;
         assert_eq!(groups.level_group_create(), 5);
-        let answer = group_create(
+        let resident = frame();
+        attach(&resident, OWNER, 1).await;
+        let parts = parts_of(group_create(
             groups,
             names(),
-            frame(),
+            resident,
             OWNER,
             "New Group".to_owned(),
             settings("A charter"),
+        ))
+        .await;
+        assert_eq!(
+            parts.len(),
+            1,
+            "987: a refused create raised {} part(s) and the module sends the reply and stops",
+            parts.len()
         );
         assert!(
             matches!(
-                answer.reply().await,
+                &parts[0],
                 Ok(SceneReply::CreateGroup(reply))
                     if reply.group_id.is_nil()
                         && !reply.success
                         && reply.message
                             == "Insufficient permissions to create a group. Requires level 5"
-                        && reply.update.is_none()
             ),
             "985-987: a level below the gate answered something other than the refusal"
         );
+
+        // An eligible resident is admitted, and the level is the one the
+        // presence was built with: five against a gate of five, which is the
+        // boundary `GroupsModule.cs` 985's `<` draws.
+        let (_scratch, groups) = seeded(Some("5")).await;
+        let resident = frame();
+        attach(&resident, OWNER, 5).await;
+        let parts = parts_of(group_create(
+            groups,
+            names(),
+            resident,
+            OWNER,
+            "New Group".to_owned(),
+            settings("A charter"),
+        ))
+        .await;
+        assert!(
+            matches!(
+                &parts[0],
+                Ok(SceneReply::CreateGroup(reply)) if reply.success && !reply.group_id.is_nil()
+            ),
+            "985: a resident at the gate was refused, which is the gate's own `<` read as `<=`"
+        );
+
         // The gate is the shipped zero, and with it every level passes: the
         // same request reaches the service and creates the group.
         let (scratch, groups) = seeded(None).await;
         assert_eq!(groups.level_group_create(), 0);
-        let answer = group_create(
+        let resident = frame();
+        attach(&resident, OWNER, 0).await;
+        let parts = parts_of(group_create(
             groups,
             names(),
-            frame(),
+            resident,
             OWNER,
             "New Group".to_owned(),
             settings("A charter"),
-        );
+        ))
+        .await;
         assert!(
             matches!(
-                answer.reply().await,
+                &parts[0],
                 Ok(SceneReply::CreateGroup(reply)) if reply.success && !reply.group_id.is_nil()
             ),
             "the shipped gate of zero refused a create it should have allowed"
+        );
+        scratch.dir.assert_removed();
+    }
+
+    /// 981-983: `TryGetScenePresence` answers whether to look at all, and the
+    /// pin takes its caller past the gate when there is no presence — an agent
+    /// the region has not attached creates a group at any configured level.
+    ///
+    /// Q759's third FIX removed the divergence this used to record. Ferroan read
+    /// the level off the staff cache and applied the gate whatever the frame
+    /// held, reading a missing level as the 0 a missing account stores, which
+    /// refused where the pin allows. The frame's mirror is written at attach and
+    /// removed at departure, so `None` is the pin's `avatar == null` and the
+    /// test is skipped with it. `docs/found/Q759.md` records the change.
+    #[tokio::test]
+    async fn the_gate_is_skipped_for_an_agent_the_region_holds_no_presence() {
+        let (scratch, groups) = seeded(Some("5")).await;
+        assert_eq!(groups.level_group_create(), 5);
+        // A frame the region has attached nobody to, and an agent it has never
+        // heard of: the mirror answers `None` for both.
+        let resident = frame();
+        assert_eq!(resident.live_god_flags().level(OWNER), None);
+        let parts = parts_of(group_create(
+            groups,
+            names(),
+            resident,
+            OWNER,
+            "New Group".to_owned(),
+            settings("A charter"),
+        ))
+        .await;
+        assert!(
+            matches!(
+                &parts[0],
+                Ok(SceneReply::CreateGroup(reply)) if reply.success && !reply.group_id.is_nil()
+            ),
+            "981-983: an agent with no presence was put through a gate the pin skips"
+        );
+        // And the same request from an agent seated at a level below it is
+        // refused, so the skip is the presence and not the frame.
+        let (_scratch, groups) = seeded(Some("5")).await;
+        let resident = frame();
+        attach(&resident, OWNER, 1).await;
+        let parts = parts_of(group_create(
+            groups,
+            names(),
+            resident,
+            OWNER,
+            "Other Group".to_owned(),
+            settings("A charter"),
+        ))
+        .await;
+        assert!(
+            matches!(
+                &parts[0],
+                Ok(SceneReply::CreateGroup(reply)) if !reply.success
+            ),
+            "985: seating a presence below the gate did not put the create through it"
         );
         scratch.dir.assert_removed();
     }
@@ -862,49 +1179,133 @@ mod tests {
     #[tokio::test]
     async fn a_create_that_takes_replies_success_and_carries_the_founder_update() {
         let (scratch, groups) = seeded(None).await;
-        let answer = group_create(
+        let parts = parts_of(group_create(
             groups,
             names(),
             frame(),
             MEMBER,
             "New Group".to_owned(),
             settings("The new charter"),
+        ))
+        .await;
+        // Three parts, and the order is the pin's: 1013's reply, then 1550's 387
+        // and title, then 1552's rows. Q759's second FIX is what makes the three
+        // separable; before it one answer carried all three and the order could
+        // not be read at all.
+        assert_eq!(
+            parts.len(),
+            3,
+            "1013-1016: a create that took raised {} part(s), and the pin sends three",
+            parts.len()
         );
-        let (group_id, update) = match answer.reply().await {
+        let group_id = match &parts[0] {
             Ok(SceneReply::CreateGroup(reply)) => {
                 assert!(!reply.group_id.is_nil(), "1013: the create answered no id");
                 assert!(reply.success, "1013: a create that took answered false");
                 assert_eq!(reply.message, "Group created successfully");
-                (
-                    reply.group_id,
-                    reply
-                        .update
-                        .expect("1016: no group data followed the create"),
-                )
+                reply.group_id
             }
             other => panic!("1013: a create that took answered {other:?}"),
         };
-        assert_eq!(update.agent_data.active_group_id, group_id);
-        assert_eq!(update.agent_data.group_name, "New Group");
+        let (agent_data, title) = match &parts[1] {
+            Ok(SceneReply::CreateGroupAgentData(agent_data, title)) => (agent_data, title),
+            other => panic!("1640-1649: the second part was not the 387 and the title: {other:?}"),
+        };
+        let memberships = match &parts[2] {
+            Ok(SceneReply::CreateGroupMemberships(rows)) => rows,
+            other => panic!("1552-1555: the third part was not the rows: {other:?}"),
+        };
+        assert_eq!(agent_data.active_group_id, group_id);
+        assert_eq!(agent_data.group_name, "New Group");
         // The title is the selected role's (789 and 804-805): 211 stores the
         // Owners role as the membership's and 212 returns at 974-975 without
         // changing it, so the title is 208's `"Owner of " + name`. The role's
         // description, `Owners of the group`, is the adjacent argument and is
         // not what the 387 carries.
-        assert_eq!(update.agent_data.group_title, "Owner of New Group");
-        assert_eq!(update.title, update.agent_data.group_title);
+        assert_eq!(agent_data.group_title, "Owner of New Group");
+        assert_eq!(title.as_str(), agent_data.group_title.as_str());
         // The name source knows nobody, so 1634-1638's fallback is what the
         // 387 carries.
-        assert_eq!(update.agent_data.first_name, "Unknown");
-        assert_eq!(update.agent_data.last_name, "Unknown");
-        let mut rows: Vec<&str> = update
-            .memberships
+        assert_eq!(agent_data.first_name, "Unknown");
+        assert_eq!(agent_data.last_name, "Unknown");
+        let mut rows: Vec<&str> = memberships
             .iter()
             .map(|row| row.group_name.as_str())
             .collect();
         rows.sort_unstable();
         assert_eq!(rows, ["East", "New Group", "West"]);
         scratch.dir.assert_removed();
+    }
+
+    /// Q759's second FIX, its second verification: the 387 and the title reach
+    /// the viewer when **only the last read fails**.
+    ///
+    /// `SendAgentGroupDataUpdate` (1529-1556) has no `try`/`catch`, so 1550's
+    /// `SendDataUpdate` and 1552's `GetProfileListedGroupMemberships` fail
+    /// independently and in that order: a throw at 1550 prevents 1552 from ever
+    /// running, and a throw at 1552 costs the rows and nothing already sent. The
+    /// test below is the first half of that pair — the read at 1618 fails and
+    /// the reply stands alone — and this is the second: the read at 1618 answers,
+    /// the 387 and the title go out, and the rows do not.
+    ///
+    /// What fails is the `ALL=true` form of `METHOD=GETMEMBERSHIP` (1552),
+    /// spoiled the way the test below spoils the other form: a `RESULT` map whose
+    /// `GroupID` is not an id, the shape `groups.rs`'s own `an id that is not an
+    /// id` row spoils a record with. The two forms are told apart by that key,
+    /// which the active membership's request does not carry (`GroupsService.cs`
+    /// 228-229 posts it only when the group is not the zero id).
+    #[tokio::test]
+    async fn the_group_data_reaches_the_viewer_when_only_the_rows_read_fails() {
+        let (groups, task) = stub_robust(|body| {
+            if body.contains("METHOD=PUTGROUP") {
+                format!(
+                    "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>{CREATED}</GroupID></RESULT></ServerResponse>"
+                )
+            } else if body.contains("ALL=true") {
+                "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>broken</GroupID></RESULT></ServerResponse>"
+                    .to_owned()
+            } else if body.contains("METHOD=GETMEMBERSHIP") {
+                format!(
+                    "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>{CREATED}</GroupID><GroupName>New Group</GroupName><GroupTitle>Owner of New Group</GroupTitle><GroupPowers>8</GroupPowers></RESULT></ServerResponse>"
+                )
+            } else {
+                NO_RECORD.to_owned()
+            }
+        })
+        .await;
+        let parts = parts_of(group_create(
+            groups,
+            names(),
+            frame(),
+            MEMBER,
+            "New Group".to_owned(),
+            settings("The new charter"),
+        ))
+        .await;
+        assert_eq!(
+            parts.len(),
+            2,
+            "1550 before 1552: a create whose rows could not be read raised {} \
+             part(s), and the 387 was already out",
+            parts.len()
+        );
+        assert!(
+            matches!(
+                &parts[0],
+                Ok(SceneReply::CreateGroup(reply))
+                    if reply.group_id == CREATED && reply.success && !reply.group_id.is_nil()
+            ),
+            "1013: the reply did not come first"
+        );
+        match &parts[1] {
+            Ok(SceneReply::CreateGroupAgentData(agent_data, title)) => {
+                assert_eq!(agent_data.active_group_id, CREATED);
+                assert_eq!(agent_data.group_name, "New Group");
+                assert_eq!(title.as_str(), "Owner of New Group");
+            }
+            other => panic!("1640-1649: the second part was not the 387 and the title: {other:?}"),
+        }
+        task.abort();
     }
 
     /// 1013 before 1016, and the order is the whole of the test: the pin sends
@@ -936,22 +1337,29 @@ mod tests {
             }
         })
         .await;
-        let answer = group_create(
+        let parts = parts_of(group_create(
             groups,
             names(),
             frame(),
             MEMBER,
             "New Group".to_owned(),
             settings("The new charter"),
+        ))
+        .await;
+        assert_eq!(
+            parts.len(),
+            1,
+            "1550 before 1552: a create whose active membership could not be read \
+             raised {} part(s), and the pin's 1618 throw prevents 1552 from running",
+            parts.len()
         );
         assert!(
             matches!(
-                answer.reply().await,
+                &parts[0],
                 Ok(SceneReply::CreateGroup(reply))
                     if reply.group_id == CREATED
                         && reply.success
                         && reply.message == "Group created successfully"
-                        && reply.update.is_none()
             ),
             "1013: a create that took answered nothing because its founder data could not be read"
         );
@@ -973,46 +1381,115 @@ mod tests {
             }
         })
         .await;
-        let answer = group_create(
+        let parts = parts_of(group_create(
             groups,
             names(),
             frame(),
             MEMBER,
             "East".to_owned(),
             settings("A charter"),
+        ))
+        .await;
+        assert_eq!(
+            parts.len(),
+            1,
+            "1019: a create the service refused raised {} part(s) and the module sends the reply and stops",
+            parts.len()
         );
         assert!(
             matches!(
-                answer.reply().await,
+                &parts[0],
                 Ok(SceneReply::CreateGroup(reply))
                     if reply.group_id.is_nil()
                         && !reply.success
                         && reply.message == "A group with that name already exists"
-                        && reply.update.is_none()
             ),
             "1019: a refusal from the service answered something other than its reason"
         );
         task.abort();
     }
 
-    /// `GroupsModule.UpdateGroupInfo` (949-958): an update that took answers
-    /// and sends nothing, and one that did not raises an alert whose text is
-    /// empty, because neither connector ever assigns the out `reason` — the
-    /// local module sets it empty around an unconditional true
-    /// (`GroupsServiceLocalConnectorModule.cs` 152-158) and the remote one
-    /// around the wrapper's bool (`GroupsServiceRemoteConnectorModule.cs`
-    /// 171-179). The false arm is the remote one's alone: the local module
-    /// answers true whatever the service did.
+    /// `GroupsModule.UpdateGroupInfo` (949-958) over the store, **read back**.
+    ///
+    /// Q759's fourth FIX. The form this replaces asserted the bool the bridge
+    /// answered and then deleted the database, which checks nothing about the
+    /// update: the local connector's true is unconditional
+    /// (`groups.rs` 2636-2651, mirroring `GroupsServiceLocalConnectorModule.cs`
+    /// 152-157, which sets `reason` empty and returns the wrapper's bool
+    /// whatever the service did), so a bridge that sent an empty charter
+    /// answered `Applied` exactly as one that sent the charter did. The review
+    /// measured it: replacing the submitted charter at the `update_group` call
+    /// with `""` left all eight tests in this file green.
+    ///
+    /// Two read-backs, because `GroupsService.UpdateGroup` (232-246) separates
+    /// the settings into two halves by their own ability and writes each only
+    /// under its own: `identity` is `ChangeIdentity` and carries the charter,
+    /// the listing, the insignia and the two publish flags, and `enrollment` is
+    /// `ChangeOptions` and carries the fee and the enrollment. East's `Everyone`
+    /// role powers are 8 (`fixtures/group-memberships/seed.sql` 7), which is
+    /// `ChangeOptions` and nothing else, so a member of East may change the fee
+    /// and not the charter; East's owners role answers every bit
+    /// (`GroupRules.OwnerRoleOf`, 153-158), so its owner may change both. Both
+    /// updates answer `Applied` — the local connector's true is the pin's own —
+    /// and only the record tells them apart, which is why the record is what is
+    /// read.
     #[tokio::test]
-    async fn an_update_that_took_sends_nothing_and_one_that_did_not_alerts_empty() {
+    async fn an_update_stores_the_half_the_requester_may_change_and_nothing_beyond_it() {
         let (scratch, groups) = seeded(None).await;
-        let answer = group_update(groups, OWNER, EAST, settings("An updated charter"));
+        let before = record(&groups, EAST).await;
+        assert_ne!(
+            before.charter, "An updated charter",
+            "the seed already holds the charter this test submits"
+        );
+
+        // The owner holds East's owners role, so `identity` is true and the
+        // charter is one of the fields it writes (236-246).
+        let answer = group_update(groups.clone(), OWNER, EAST, settings("An updated charter"));
         assert!(
             matches!(answer.reply().await, Ok(SceneReply::Applied)),
             "955-956: an update that took answered something a packet would use"
         );
-        scratch.dir.assert_removed();
+        assert_eq!(
+            record(&groups, EAST).await.charter,
+            "An updated charter",
+            "955: the owner's update did not store the charter it submitted"
+        );
 
+        // The same call from a member of East, whose two roles carry
+        // `ChangeOptions` and bit 25 and not `ChangeIdentity`. The bridge
+        // answers the same `Applied`, the local connector's true being
+        // unconditional, and the record separates the two halves in one call:
+        // the fee is the member's to write (244-245) and the charter is not
+        // (236-243).
+        let mut submitted = settings("A member's charter");
+        submitted.membership_fee = 125;
+        let answer = group_update(groups.clone(), MEMBER, EAST, submitted);
+        assert!(
+            matches!(answer.reply().await, Ok(SceneReply::Applied)),
+            "955: a member's update answered something other than the local connector's true"
+        );
+        let after = record(&groups, EAST).await;
+        assert_eq!(
+            after.charter, "An updated charter",
+            "232-246: a member without ChangeIdentity overwrote the charter"
+        );
+        assert_eq!(
+            after.membership_fee, 125,
+            "244-245: the enrollment half a member may change did not store, so \
+             `may_change_group`'s two halves are not the pin's split"
+        );
+        scratch.dir.assert_removed();
+    }
+
+    /// `GroupsModule.UpdateGroupInfo` (949-958)'s false arm: an update that did
+    /// not take raises an alert whose text is **empty**, because neither
+    /// connector ever assigns the out `reason` — the local module sets it empty
+    /// around an unconditional true (`GroupsServiceLocalConnectorModule.cs`
+    /// 152-158) and the remote one around the wrapper's bool
+    /// (`GroupsServiceRemoteConnectorModule.cs` 171-179). The arm is the remote
+    /// one's alone: the local module answers true whatever the service did.
+    #[tokio::test]
+    async fn an_update_that_did_not_take_alerts_empty() {
         // The remote connector's two halves, in the order they fail. A
         // zero-length reply is `MakeRequest`'s null
         // (`GroupsServiceRemoteConnector.cs` 720-721), and the wrapper turns a

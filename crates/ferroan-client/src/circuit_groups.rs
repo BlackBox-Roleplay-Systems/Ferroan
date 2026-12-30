@@ -103,16 +103,22 @@ impl State {
     ///
     /// `answer` turns the region's reply into the packets the serve loop queues;
     /// a [`SceneReply::Missing`] — the shipped configuration's unregistered
-    /// groups module — maps to no answer at all and sends nothing.
+    /// groups module — maps to no answer at all and sends nothing. It is [`Fn`]
+    /// and not [`FnOnce`] because a create that took answers in three parts
+    /// (Q759 FIX 2) and the worker calls it once per part. Every caller here
+    /// writes a closure over copied captures, so the stronger bound costs none
+    /// of them a change.
     fn request_group(
         &mut self,
         expect: &CircuitExpect,
         call: SceneCall,
-        answer: impl FnOnce(SceneResult) -> Option<GroupRequest> + Send + 'static,
+        answer: impl Fn(SceneResult) -> Option<GroupRequest> + Send + 'static,
     ) -> Result<(), CircuitError> {
-        let Some(scene) = self.login_scene.clone() else {
+        // A circuit with no login scene has nothing to ask. The worker holds its
+        // own copy of the scene, so this is the only place the absence is read.
+        if self.login_scene.is_none() {
             return Ok(());
-        };
+        }
         let Some(group) = self.group_requests.clone() else {
             return Ok(());
         };
@@ -128,29 +134,43 @@ impl State {
             );
             return Ok(());
         }
-        let agent = expect.agent_id;
-        tokio::spawn(async move {
-            // A closed circuit is not answered for; its serve loop has gone.
-            if !group.tx.is_closed()
-                && let Some(request) = answer(scene(agent, call).reply().await)
-            {
-                match group.tx.try_send(request) {
-                    Ok(()) => {}
-                    // The serve loop has stopped draining the channel.
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        ferroan_diag::drop_bound(
-                            ferroan_diag::CLIENT_GROUP_REQUESTS,
-                            Kind::Hard,
-                            MAX_GROUP_REQUESTS as u64,
-                            MAX_GROUP_REQUESTS as u64 + 1,
-                            "groups",
-                        );
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
-                }
+        // Q759's first FIX: onto the circuit's one queue rather than into a task
+        // of its own. The pin registers these seven async (`LLClientView.cs`
+        // 555 and 8686-8688) and its single worker runs one action to completion
+        // (`JobEngine.cs` 246) before it takes the next, so a viewer's later
+        // edit cannot finish under an earlier one and overwrite it. The bound and
+        // its readout are unchanged, and now count what the queue has admitted
+        // and not finished — the depth of the queue as well as the number of
+        // requests in flight, which is the one figure the pin's 5000-job
+        // `BlockingCollection` bounds (`JobEngine.cs` 66, 182-215).
+        let job = GroupJob {
+            agent: expect.agent_id,
+            call,
+            answer: Box::new(answer),
+        };
+        match group.jobs.try_send(job) {
+            Ok(()) => {}
+            // Unreachable while the count above holds: one worker takes one job
+            // at a time and at most `MAX_GROUP_REQUESTS` are admitted, so the
+            // queue — sized to the same figure — always has room. Reported
+            // rather than dropped silently, and the count lowered, in case the
+            // two bounds ever come apart.
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                group.inflight.fetch_sub(1, Ordering::AcqRel);
+                ferroan_diag::drop_bound(
+                    ferroan_diag::CLIENT_GROUP_REQUESTS,
+                    Kind::Hard,
+                    MAX_GROUP_REQUESTS as u64,
+                    MAX_GROUP_REQUESTS as u64 + 1,
+                    "groups",
+                );
             }
-            group.inflight.fetch_sub(1, Ordering::AcqRel);
-        });
+            // The worker's queue is gone, which is the serve loop having gone:
+            // the circuit ended, so nothing is asked and nothing is reported.
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                group.inflight.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
         Ok(())
     }
 
@@ -338,6 +358,17 @@ impl State {
             },
             |result| match result {
                 Ok(SceneReply::CreateGroup(reply)) => Some(GroupRequest::Create(reply)),
+                // The second and third of a create's three points, each its own
+                // answer from the region's driver and queued the moment it
+                // arrives (Q759 FIX 2). A refusal answers the first and only
+                // that, as `GroupsModule.CreateGroup` (974, 987, 999 and 1016)
+                // sends the reply and stops.
+                Ok(SceneReply::CreateGroupAgentData(agent_data, title)) => {
+                    Some(GroupRequest::CreateAgentData(agent_data, title))
+                }
+                Ok(SceneReply::CreateGroupMemberships(memberships)) => {
+                    Some(GroupRequest::CreateMemberships(memberships))
+                }
                 _ => None,
             },
         )
@@ -566,9 +597,16 @@ impl State {
 
     /// `GroupsModule.SendAgentGroupDataUpdate` (1529-1556) in full: the 387,
     /// the title post that lands between the two packets, and the membership
-    /// rows. The (368) (798) and a create that took (1013) both end here, so
-    /// the serve loop's two arms call this rather than repeating the three
-    /// sends in the order the pin takes them.
+    /// rows. The (368) and a (798) both end here, so the serve loop's arm for
+    /// them calls this rather than repeating the three sends in the order the
+    /// pin takes them.
+    ///
+    /// Q759's second FIX took a create that took off this path. The pin's
+    /// `CreateGroup` sends the (340) at 1013 and then calls this, so the create
+    /// reaches the same three sends in the same order — but it reaches them as
+    /// three parts of one request, each sent when it is there and not when the
+    /// next read is done, so [`Self::send_group_agent_data`] and
+    /// [`Self::send_group_memberships`] serve it instead.
     pub(super) fn send_group_data_update(
         &mut self,
         expect: &CircuitExpect,
@@ -579,16 +617,34 @@ impl State {
             title,
             memberships,
         } = update;
-        // `SendAgentGroupDataUpdate` runs `SendDataUpdate` — the 387 and, inside
-        // it at 1645, `SendScenePresenceUpdate` — and then the membership
-        // packet, so the title lands between the two. The frame post is queued
-        // rather than run on this loop (D6), so its broadcast can reach a viewer
-        // after the 389; what the order does guarantee, and the pin's gives too,
-        // is that the actor's own 387 never follows the broadcast of its own
-        // title.
+        self.send_group_agent_data(expect, agent_data, title)?;
+        self.send_group_memberships(expect, memberships)?;
+        Ok(())
+    }
+
+    /// The first two of the three `GroupsModule.SendAgentGroupDataUpdate`
+    /// (1529-1556) sends: the (387), then the title post that lands between it
+    /// and the rows.
+    ///
+    /// `SendAgentGroupDataUpdate` runs `SendDataUpdate` — the 387 and, inside it
+    /// at 1640-1649, `SendAgentDataUpdate` followed by `SendScenePresenceUpdate`
+    /// with the active group's title — and then the membership packet. The frame
+    /// post is queued rather than run on this loop (D6), so its broadcast can
+    /// reach a viewer after the rows; what the order does guarantee, and the
+    /// pin's gives too, is that the actor's own (387) never follows the
+    /// broadcast of its own title.
+    ///
+    /// This stops before [`Self::send_group_memberships`] because the rows are a
+    /// separate read at the pin (1552) and a create whose rows cannot be read
+    /// still owes the viewer the two packets here (Q759 FIX 2).
+    pub(super) fn send_group_agent_data(
+        &mut self,
+        expect: &CircuitExpect,
+        agent_data: SceneAgentData,
+        title: String,
+    ) -> Result<(), CircuitError> {
         self.send_agent_data_update(expect, agent_data)?;
         self.post_scene(expect.agent_id, SceneCall::GroupTitle(title));
-        self.send_group_memberships(expect, memberships)?;
         Ok(())
     }
 
@@ -1185,12 +1241,17 @@ mod tests {
     }
 
     /// A circuit with the region's bridges armed: a login scene that records
-    /// what it was handed and answers the module-off `Missing`, and a request
+    /// what it was handed and answers the module-off `Missing`, and the request
     /// channel the serve loop would drain.
     ///
+    /// The scene goes to [`super::super::spawn_group_requests`], so these tests
+    /// run the real one-worker queue and not a hand-built channel: Q759's first
+    /// FIX is about what that worker's ordering does, and a test that replaced
+    /// it with the old shape would pass whatever the worker did.
+    ///
     /// The third element is that channel's receiver, and the caller has to hold
-    /// it: `request_group` tests `tx.is_closed()` before it calls the scene, and
-    /// `&&` short-circuits, so a dropped receiver means the scene never runs,
+    /// it: the worker checks whether the answers channel is closed before it
+    /// asks the scene at all, so a dropped receiver means the scene never runs,
     /// nothing reaches the second element, and a test awaiting it waits for a
     /// post that was never made.
     fn armed(
@@ -1206,12 +1267,9 @@ mod tests {
             let _ = calls.send(call);
             SceneAnswer::Ready(Ok(SceneReply::Missing))
         });
-        state.login_scene = Some(scene);
-        let (tx, bridges) = tokio::sync::mpsc::channel::<GroupRequest>(MAX_GROUP_REQUESTS);
-        state.group_requests = Some(GroupRequests {
-            tx,
-            inflight: Arc::new(AtomicUsize::new(0)),
-        });
+        state.login_scene = Some(Arc::clone(&scene));
+        let (engine, bridges) = super::super::spawn_group_requests(scene);
+        state.group_requests = Some(engine);
         (state, rx, bridges)
     }
 
@@ -1254,7 +1312,6 @@ mod tests {
                         group_id: case.uuid("groupid"),
                         success: case.flag("success"),
                         message: String::from_utf8_lossy(&case.field("message")).into_owned(),
-                        update: None,
                     },
                 )
                 .unwrap();
@@ -1726,8 +1783,16 @@ mod tests {
     /// out, and the handshake is waited for so the first recorded packet is not
     /// racing the circuit's start.
     async fn rig(answer: impl Fn(SceneCall) -> SceneResult + Send + Sync + 'static) -> Rig {
+        rig_answer(move |call| answer(call).into()).await
+    }
+
+    /// [`rig`] for a region that answers in something other than a finished
+    /// result: a create that took answers in three parts (Q759 FIX 2) and the
+    /// test for that order has to hand the worker a driver and a channel, which
+    /// [`SceneResult`] cannot carry.
+    async fn rig_answer(answer: impl Fn(SceneCall) -> SceneAnswer + Send + Sync + 'static) -> Rig {
         let server = CircuitServer::bind().await.unwrap();
-        server.set_login_scene(Arc::new(move |_agent, call| answer(call).into()));
+        server.set_login_scene(Arc::new(move |_agent, call| answer(call)));
         server.set_groups_module(true);
         let addr = server.local_addr().unwrap();
         let expect = CircuitExpect {
@@ -1811,9 +1876,26 @@ mod tests {
         budget: Duration,
         seen: &mut Vec<(MsgId, u32)>,
     ) -> Vec<IncomingPacket> {
+        arrivals_until(rig, buf, budget, seen, |_| false).await
+    }
+
+    /// [`arrivals`], stopping as soon as `stop` holds for what has arrived, so
+    /// the budget is a bound and not a wait.
+    ///
+    /// A create that took answers in three parts (Q759 FIX 2) and its test has
+    /// to show the (340) reached the viewer *while the region was still held*.
+    /// Reading a whole window instead would hide that fact behind the packets the
+    /// remaining parts produced, and the order alone would still come out right.
+    async fn arrivals_until(
+        rig: &Rig,
+        buf: &mut [u8],
+        budget: Duration,
+        seen: &mut Vec<(MsgId, u32)>,
+        stop: impl Fn(&[IncomingPacket]) -> bool,
+    ) -> Vec<IncomingPacket> {
         let mut found = Vec::new();
         let start = Instant::now();
-        while start.elapsed() < budget {
+        while start.elapsed() < budget && !stop(&found) {
             let Some(packet) = recv(&rig.sock, buf, Duration::from_millis(100)).await else {
                 continue;
             };
@@ -1879,13 +1961,23 @@ mod tests {
     /// `SendAgentGroupDataUpdate` at 1016, inside the `!groupID.IsZero()`
     /// branch.
     ///
+    /// Q759's second FIX is what makes those three leave as three parts, and the
+    /// region's driver is stood in for here by a real one
+    /// ([`founder_create`]): the 340 is pushed, the driver is then held on a
+    /// barrier the test opens from outside — standing in for the account read the
+    /// review held open at `GroupsModule.cs` 1627 — and the other two parts are
+    /// pushed after it. So this test shows the 340 reaching the viewer *while the
+    /// region was still held*, which the old shape could not: with one result
+    /// carrying all three, nothing left the circuit until the last read was
+    /// done, and the order alone came out the same either way.
+    ///
     /// This is the test the two sender-level ones are not.
     /// `the_create_reply_is_the_bytes_the_assembly_sends` calls
     /// `send_create_group_reply` directly and
     /// `the_three_requests_carry_what_the_assembly_put_on_the_wire` stops at the
     /// `SceneCall`, so before this test nothing drove the serve loop's
-    /// `GroupRequest::Create` arm: deleting its `if let Some(update)` block, or
-    /// the `CreateGroupRequest` arm that posts the call, left the suite green.
+    /// `GroupRequest::Create` arm: deleting the arm's body, or the
+    /// `CreateGroupRequest` arm that posts the call, left the suite green.
     /// The inbound datagram is the recording's `create-request-basic` and the
     /// 340 that comes back is the recording's `reply-created`, so the loop —
     /// packet in, decoder, bridge, serve loop, packet out — is one recorded path
@@ -1896,20 +1988,17 @@ mod tests {
         let created = Uuid::from_u128(0x1234_5678_1234_5678_1234_5678_1234_5678);
         let asked = Arc::new(Mutex::new(Vec::new()));
         let seen_asked = Arc::clone(&asked);
-        let rig = rig(move |call| match call {
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let seen_barrier = Arc::clone(&barrier);
+        let rig = rig_answer(move |call| match call {
             SceneCall::CreateGroup { name, .. } => {
                 seen_asked
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .push(name);
-                Ok(SceneReply::CreateGroup(SceneGroupReply {
-                    group_id: created,
-                    success: true,
-                    message: "Group created successfully".to_owned(),
-                    update: Some(Box::new(founder(created))),
-                }))
+                founder_create(created, Arc::clone(&seen_barrier))
             }
-            _ => Ok(SceneReply::Missing),
+            _ => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         })
         .await;
 
@@ -1917,23 +2006,18 @@ mod tests {
         replay(&rig.sock, rig.addr, case, 2).await;
         let mut buf = [0u8; 4096];
         let mut seen: Vec<(MsgId, u32)> = Vec::new();
-        let packets = arrivals(&rig, &mut buf, Duration::from_secs(2), &mut seen).await;
-
-        // The region was asked with the name the recording's packet carries. The
-        // clone keeps the guard inside this statement, so no lock is held across
-        // the await below.
-        let asked: Vec<String> = asked
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        assert_eq!(asked, ["Test Group"], "the create was not posted");
-
         // The three a create that took raises, taken out of everything else the
         // circuit sends inside the window. A packet that is not one of them says
         // nothing about this order, and indexing the whole list would let one
-        // that arrived in front of the 340 answer for it.
-        let raised: Vec<&IncomingPacket> = packets
-            .iter()
+        // that arrived in front of the 340 answer for it. The window stops at the
+        // 340 rather than running out, so what follows it is read after the
+        // barrier opens and not mixed in with what arrived before.
+        let raised: Vec<IncomingPacket> =
+            arrivals_until(&rig, &mut buf, Duration::from_secs(2), &mut seen, |found| {
+                found.iter().any(|packet| packet.id == CreateGroupReply::ID)
+            })
+            .await
+            .into_iter()
             .filter(|packet| {
                 packet.id == CreateGroupReply::ID
                     || packet.id == AgentDataUpdate::ID
@@ -1943,18 +2027,40 @@ mod tests {
         let order: Vec<MsgId> = raised.iter().map(|packet| packet.id).collect();
         assert_eq!(
             order,
-            [
-                CreateGroupReply::ID,
-                AgentDataUpdate::ID,
-                AgentGroupDataUpdate::ID
-            ],
-            "the reply and the group data did not leave in the order 1013-1016 \
-             produces: {packets:?}"
+            [CreateGroupReply::ID],
+            "the reply did not leave on its own while the region was still held: \
+             {order:?}"
         );
+
+        // The barrier opens, the driver runs to its end, and the two later parts
+        // follow it.
+        barrier.wait().await;
+        let rest: Vec<IncomingPacket> = arrivals(&rig, &mut buf, Duration::from_secs(2), &mut seen)
+            .await
+            .into_iter()
+            .filter(|packet| {
+                packet.id == AgentDataUpdate::ID || packet.id == AgentGroupDataUpdate::ID
+            })
+            .collect();
+        let order: Vec<MsgId> = rest.iter().map(|packet| packet.id).collect();
+        assert_eq!(
+            order,
+            [AgentDataUpdate::ID, AgentGroupDataUpdate::ID],
+            "the group data did not leave in the order 1640-1649 and 1552 produce: \
+             {rest:?}"
+        );
+
+        // The region was asked with the name the recording's packet carries. The
+        // clone keeps the guard inside this statement.
+        let asked: Vec<String> = asked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(asked, ["Test Group"], "the create was not posted");
 
         // And the 340 is the assembly's, field for field.
         let (id, body) = recorded_body(packet(&recording, "reply-created"));
-        let reply = raised[0];
+        let reply = &raised[0];
         assert_eq!(reply.id, id, "the first packet is not the (340)");
         assert_eq!(reply.body, body, "the (340) is not the assembly's");
         let decoded: CreateGroupReply = reply.decode().expect("the (340) does not decode");
@@ -1964,14 +2070,60 @@ mod tests {
 
         // The 387 carries the group the create made as the agent's active one,
         // and the 389 its one membership row.
-        let update: AgentDataUpdate = raised[1].decode().expect("the 387 does not decode");
+        let update: AgentDataUpdate = rest[0].decode().expect("the 387 does not decode");
         assert_eq!(update.agent_data.active_group_id, created);
         assert_eq!(field_str(&update.agent_data.group_name), "Test Group");
-        let members: AgentGroupDataUpdate = raised[2].decode().expect("the 389 does not decode");
+        let members: AgentGroupDataUpdate = rest[1].decode().expect("the 389 does not decode");
         assert_eq!(members.group_data.len(), 1, "the founder's row is missing");
         assert_eq!(members.group_data[0].group_id, created);
 
         close(rig, 3).await;
+    }
+
+    /// A create that took, answered the way `GroupsModule.CreateGroup` answers
+    /// it: the (340) at 1013, then a hold standing in for the account read the
+    /// review held open at 1627, then the 387 and the title at 1640-1649, then
+    /// the rows at 1552.
+    ///
+    /// `barrier` is that hold, and the test holds the other side of it, so the
+    /// two later parts cannot be produced before the test has read the first. A
+    /// barrier and not a notification: the test reads a window of up to two
+    /// seconds before opening it, and a notification sent to a waiter that has
+    /// not registered yet is lost.
+    fn founder_create(group: Uuid, barrier: Arc<tokio::sync::Barrier>) -> SceneAnswer {
+        let (parts, rx) = tokio::sync::mpsc::channel(GROUP_ANSWER_PARTS);
+        let founder = founder(group);
+        let driver = async move {
+            // `GroupsModule.cs` 1013: the reply, and before any read below it.
+            // Each send is awaited: an unawaited one is a future dropped on the
+            // floor, and the driver then runs to its end without having pushed
+            // anything, which closes the channel and leaves the worker nothing
+            // to forward.
+            let _ = parts
+                .send(Ok(SceneReply::CreateGroup(SceneGroupReply {
+                    group_id: group,
+                    success: true,
+                    message: "Group created successfully".to_owned(),
+                })))
+                .await;
+            // 1627, `SendDataUpdate`'s `GetUserAccount`. Nothing here is the
+            // viewer's to wait for, which is what FIX 2 is about.
+            barrier.wait().await;
+            let SceneGroupUpdate {
+                agent_data,
+                title,
+                memberships,
+            } = founder;
+            // 1640-1649.
+            let _ = parts
+                .send(Ok(SceneReply::CreateGroupAgentData(agent_data, title)))
+                .await;
+            // 1552-1555.
+            let _ = parts
+                .send(Ok(SceneReply::CreateGroupMemberships(memberships)))
+                .await;
+        };
+        SceneAnswer::parts(driver, rx)
     }
 
     /// A false update leaves the one 135 and no group packet at all.
