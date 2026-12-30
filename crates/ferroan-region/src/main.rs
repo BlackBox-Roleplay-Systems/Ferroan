@@ -12907,6 +12907,47 @@ mod tests {
         drop(frame);
     }
 
+    /// Q897's call-site pin, in the ban keys' shape above: the
+    /// `allowed_script_creators` install is one line in `load_terrain`,
+    /// argument whole, and the text match reddens when the line moves or the
+    /// argument is re-spelled.
+    ///
+    /// This is structural and not driven, for the reason the ban keys' driven
+    /// witness does not apply here: the flag has no read-back getter the way
+    /// `ban_lines` does, so a driven test could parse the config and call
+    /// `load_terrain` but could not ask the frame what it holds, and adding a
+    /// getter and a `Request` arm to read one boolean back would be more of
+    /// the frame than this row needs. The three legs of the path are witnessed
+    /// separately and none of the three sees the others: what the key resolves
+    /// to is `the_script_creators_key_matches_the_recorded_module` in
+    /// `crates/ferroan-region/src/config.rs`, against the pin's recording;
+    /// what the frame holds is this line; and what the gate answers under it
+    /// is `the_region_creators_setting_refuses_the_new_script_the_recording_admits`
+    /// in `crates/ferroan-scene/src/frame/tests/rez_script_replay.rs`, which
+    /// sets the stored scene's flag itself and so stays green if this line is
+    /// deleted. Deleting or re-spelling the argument reddens this test alone.
+    #[test]
+    fn load_terrain_installs_the_script_creators_key() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains("frame.set_script_creators_admins_only(config.script_creators_admins_only)"),
+            "the terrain load must install the resolved allowed_script_creators key, \
+             argument whole, or the region narrows nothing however the key is written"
+        );
+        assert_eq!(
+            body.matches("set_script_creators_admins_only(").count(),
+            1,
+            "load_terrain installs the creators key once"
+        );
+    }
+
     /// The startup path opens the experience connector before the terrain
     /// (Q641's review): a grid region whose remote connector cannot name its
     /// service does not start, and the error is the config error, not the
