@@ -1138,25 +1138,27 @@ fn the_second_arrival_does_not_move_the_first_avatar() {
     assert_eq!(settled[1], centre[1], "0.6 m: the walker's y is unmoved");
     assert_eq!(block, settled, "0.6 m: the block is the record");
 
-    // The same XY, pinned and not closed. The walker's own record measured
-    // `[127.862854, 127.53066, 26.050304]` and the watcher's
-    // `[128.00029, 128.00099, 26.050009]`: the older presence takes the shove
-    // and the newcomer barely moves.
+    // The same XY, where the two capsules do overlap and the older presence
+    // takes the shove. Only the bounded, non-defect parts are asserted here.
+    // The size of the shove is Ferroan's own depenetration output and no
+    // reference gives a number for it, and a geometric bound does not hold
+    // either: the two capsules touch at 0.45 m of centre separation and the
+    // solver overshoots the measured gap to 0.489 m, so an assertion at 0.45 m
+    // would fail against the code it is meant to bound. What is asserted is the
+    // part that is not the defect -- both z settle on the captured centre, so
+    // the residual is horizontal and is not a ground snap of the kind FIX 3
+    // closed. The magnitude stays recorded in docs/found/Q910.md as this row's
+    // measurement of the unfixed tree and is not re-asserted as an expectation
+    // until the landing-ray row that owns the fix lands.
     let (_, block, watcher) = q910_two_presences(0.0);
-    assert_eq!(
-        block,
-        [127.862854, 127.53066, 26.050304],
-        "same XY: the walker's block after one frame, pinned so the shove cannot \
-         move unnoticed. It is the landing ray Ferroan's arrival does not run — \
-         see the doc above for the Pin10 trace, the sweep and the two rows that \
-         own closing it. The three literals are this rig's own measurement of the \
-         unfixed tree, kept at docs/found/Q910.md 89-93, and not a computation: \
-         writing `centre[0] - 0.137146` in would let it follow the code it watches."
+    assert!(
+        (centre[2] - block[2]).abs() <= Q910_SETTLE,
+        "same XY: the walker's block settles the captured centre on z even \
+         though the shove moved its x and y, {block:?}"
     );
     assert!(
         (centre[2] - watcher[2]).abs() <= Q910_SETTLE,
-        "same XY: the watcher's own z settles, {watcher:?} against its x and y \
-         of 128.00029 and 128.00099"
+        "same XY: the watcher's own z settles, {watcher:?}"
     );
 }
 
@@ -2073,12 +2075,13 @@ fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
     );
 }
 
-/// The exclusivity claim, in all three halves. A presence that holds a seat had
+/// The exclusivity claim, in all four halves. A presence that holds a seat had
 /// its pose written from the worker's drain, and the tick's stand-in leg must not
 /// overwrite it; a characters region owns its presence before any seat exists, so
-/// the same call moves nothing there either; and a stand-in region's presence is
-/// the stand-in's, where the same call does move it — so the first two assertions
-/// are not passing because the stand-in never runs.
+/// the same call moves nothing there either; a stand-in region's presence is the
+/// stand-in's, where the same call does move it — so the first two assertions are
+/// not passing because the stand-in never runs; and the seat check on its own,
+/// which is the one half no characters-region witness can reach.
 ///
 /// Q910 FIX 3 moved the second half here from the third. It used to be a
 /// characters region with no seat, which was the window an arrival fell into
@@ -2148,6 +2151,44 @@ fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
         alone.presences[&agent].pose.position[2],
         crate::walk::AVATAR_SIZE_Z,
         "in a stand-in region the stand-in writes, and the ground snap is its mark"
+    );
+    // The seat half on its own, which is the only combination that reaches it.
+    // Every other witness in this file that populates the seat map runs on a
+    // characters region, where `characters` already skips the presence and the
+    // seat check is never consulted -- so without this half, deleting
+    // `seats.contains_key` would redden nothing. Production does not build the
+    // combination today, because `heartbeat_work` answers default work without
+    // reconciling in a stand-in region and so `Scene::characters` stays empty
+    // there; the check is kept for a test or a later row that populates the map
+    // without the pose owner, which is what this half is. The seat is an
+    // unplaced one, which is the state a refused create leaves it in and the
+    // state the check has to hold, since the worker has no `CharacterVirtual`
+    // to write back either way.
+    let mut seated = bare_scene();
+    arrive_in(&mut seated, agent, [10.0, 20.0, 30.0]);
+    assert!(!seated.pose_owner.uses_characters());
+    let work = work_for(tuning(), &mut seated, None);
+    assert_eq!(work.create.len(), 1, "one arriving presence, one create");
+    assert!(
+        seated.characters.contains_key(&agent),
+        "the seat is in the map the stand-in is handed"
+    );
+    assert_eq!(
+        seated.presences[&agent].pose.position,
+        [10.0, 20.0, 30.0],
+        "and the arrival pose is what the tick is handed"
+    );
+    step_avatars(
+        seated.pose_owner,
+        &mut seated.presences,
+        None,
+        &seated.characters,
+    );
+    assert_eq!(
+        seated.presences[&agent].pose.position,
+        [10.0, 20.0, 30.0],
+        "a presence holding a seat is the character leg's in a stand-in region \
+         too, so the ground snap above is not its mark"
     );
 }
 

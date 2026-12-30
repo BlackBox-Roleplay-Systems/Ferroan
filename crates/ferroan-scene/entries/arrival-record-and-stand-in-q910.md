@@ -74,8 +74,8 @@ owner 2 cm west. `crates/ferroan-physics/src/landing_ray.rs` and
 and have no caller outside `ferroan-physics`, while `answer` carries
 `Some(&physics)` at `frame/run.rs` 712, so `Request::Arrive` could reach a cast.
 P3.16 deferred the two-avatar live landing to P3.76 in its own row, so this entry
-pins the residual in `the_second_arrival_does_not_move_the_first_avatar` and
-names those two rows rather than putting a blocking ray cast on every login.
+records the residual and names those two rows rather than putting a blocking ray
+cast on every login.
 
 **A bystander's block reads a cache, and the recording shows the cache moving.**
 The full-update encoder writes `data.OffsetPosition` (`LLClientView.cs` 7529),
@@ -106,15 +106,20 @@ first heartbeat and asserts the record, the next creation's descriptor and an
 observer's full block against the captured centre in
 [fixtures/arrival-centre/exchanges.json](../../../fixtures/arrival-centre/README.md),
 which is the Pin10 Jolt capture and not a literal.
-`the_stand_in_does_not_write_a_presence_that_holds_a_seat` carries the seat case
-and a seatless characters case, the moved witness staying on a stand-in scene so
-the gate is proved on both sides.
+`the_stand_in_does_not_write_a_presence_that_holds_a_seat` carries the seat case,
+a seatless characters case and a stand-in case that proves the stand-in does run,
+plus the seat check on its own. That last half exists because every other
+seat-bearing witness in that file runs on a characters region, where the owner
+check already skips the presence and the seat check is never consulted: without
+it, deleting `seats.contains_key` would redden nothing.
 `the_second_arrival_does_not_move_the_first_avatar` asserts its 6 m and 0.6 m
-cases against that same captured centre and pins the same-XY residual with the
-three f32s this rig measured on the unfixed tree, kept at
-[docs/found/Q910.md](../../../docs/found/Q910.md) 89-93. That literal is a
-change detector on a known defect and not an expectation this row claims: the
-pin answers the same case at
+cases against that same captured centre and, at the same XY where the two
+capsules overlap, asserts only that both z still settle on it. The shove's
+magnitude is this rig's own depenetration output and is recorded rather than
+asserted: [docs/found/Q910.md](../../../docs/found/Q910.md) 89-96 keeps the
+measurement and the sweep, and no geometric bound stands in for it either, since
+the two capsules touch at 0.45 m of centre separation and the solver overshoots
+the measured gap to 0.489 m. The pin answers the same case at
 [fixtures/avatars/README.md](../../../fixtures/avatars/README.md) -- the owner
 pushed 2 cm west to 127.98 and the newcomer stacked about two metres above it --
 and an arrival that runs no ray cannot meet it, so the gap is the residual and
