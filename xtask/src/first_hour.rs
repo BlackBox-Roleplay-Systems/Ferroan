@@ -198,6 +198,12 @@ fn record_at(path: &Path) -> Result<Recording, String> {
 
 /// One side of the comparison: read its recording, check the side it claims,
 /// and report what the walk got.
+///
+/// Gated with its only caller. The single run's own report is produced by the
+/// arm in `grid.rs` that sits inside the Linux live runner, so on every other
+/// target nothing calls it and the dead-code lint is right to say so; the gate
+/// is the fix and an `allow` would only hide that the report is Linux-only.
+#[cfg(target_os = "linux")]
 pub(crate) fn side(home_log: &Path, ferroan: bool) -> Result<String, String> {
     let record = record_at(&recording_of(home_log))?;
     let wanted = if ferroan { "ferroan" } else { "csharp" };
@@ -268,7 +274,8 @@ fn check_sides(record: &Recording, home_log: &Path, wanted: &str) -> Result<(), 
 }
 
 /// One side's own line, so a single run reports what it walked without having a
-/// second side to compare against.
+/// second side to compare against. Gated with the only function that calls it.
+#[cfg(target_os = "linux")]
 fn summary(observed: &[Observed]) -> String {
     let count =
         |verdict: first_hour::Verdict| observed.iter().filter(|row| row.verdict == verdict).count();
@@ -283,9 +290,9 @@ fn summary(observed: &[Observed]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        RECORDING, SCAN_ENTRIES, collect, compare_with, gaps, record_at, recording_of, summary,
-    };
+    #[cfg(target_os = "linux")]
+    use super::summary;
+    use super::{RECORDING, SCAN_ENTRIES, collect, compare_with, gaps, record_at, recording_of};
     use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
 
     /// A scratch directory this test owns and removes, named for the test so two
@@ -466,6 +473,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_side_that_claims_the_other_side_is_refused() {
         let dir = std::env::temp_dir().join(format!("q922-side-{}", std::process::id()));
@@ -481,6 +489,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_summary_counts_the_three_verdicts() {
         let line = summary(&observed(&[
