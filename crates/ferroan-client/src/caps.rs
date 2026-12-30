@@ -461,23 +461,48 @@ impl CapsRegistry {
         self.seed_flags(agent_id).map(|flags| flags.seeds_sent)
     }
 
-    /// The generation-specific seed flags for the region circuit.
+    /// The generation-specific seed flags for the region circuit: the **first**
+    /// registration holding the agent.
+    ///
+    /// First is the right answer for a caller that asks about an agent and not
+    /// about a request — the light-share push and the viewer-caps word both do —
+    /// and the wrong one for a cap answering a request on a path, because a
+    /// child reuse registers a second seed for the same agent
+    /// (`crates/ferroan-region/src/simulation.rs` 1469) and the two registrations
+    /// carry separate [`CapsState`] flags. A request reads the registration its
+    /// own path belongs to, through [`seed_flags_for_path`](Self::seed_flags_for_path).
     pub fn seed_flags(&self, agent_id: Uuid) -> Option<SeedFlags> {
         self.active
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .iter()
             .find(|registered| registered.state.agent_id == agent_id)
-            .map(|registered| SeedFlags {
-                seeds_sent: Arc::clone(&registered.state.seeds_sent),
-                object_animations: Arc::clone(&registered.state.object_animations),
-                supports_pbr: Arc::clone(&registered.state.supports_pbr),
-                supports_terrain_pbr: Arc::clone(&registered.state.supports_terrain_pbr),
-                wl_env: Arc::clone(&registered.state.wl_env),
-                adv_env: Arc::clone(&registered.state.adv_env),
-                script_engine_choice: Arc::clone(&registered.state.script_engine_choice),
-                sent_tpbr: Arc::clone(&registered.state.sent_tpbr),
-            })
+            .map(flags_of)
+    }
+
+    /// The seed flags of the one live registration that owns `path` — its seed
+    /// path, its event-queue path, or one of the cap paths it granted.
+    ///
+    /// `SimulatorFeaturesModule.cs` 232–238 captures the registering `Caps`
+    /// object in the handler's closure and 330 reads *that* object's
+    /// `CapsFlags.TPBR`, so the flags a cap request reads belong to the
+    /// registration the request came to and not to whichever registration the
+    /// agent holds first. `register_agent` mints a distinct granted path per
+    /// registration (`Uuid::new_v4()`, 405), so the path names the registration
+    /// exactly. Both sides go through [`trim_end_slash`], the pin's own
+    /// normalisation at `BaseHttpServer.cs` 704 over `Util.cs` 2818–2825: a
+    /// seed path is published with its trailing slash
+    /// (`CapsUtil.GetCapsSeedPath`, 44–46) and a viewer may ask for a granted
+    /// path with one of its own. `None` when no live registration holds the
+    /// path, which is the pin's null `caps` and reads as no flag set.
+    pub fn seed_flags_for_path(&self, path: &str) -> Option<SeedFlags> {
+        let path = trim_end_slash(path);
+        self.active
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .find(|registered| owns_path(registered, path))
+            .map(flags_of)
     }
 
     /// Close one agent's seed, event queue and granted paths.
@@ -748,23 +773,72 @@ fn path_owned(registered: &RegisteredCaps, path: &str) -> bool {
             .any(|cap| cap.path.as_deref() == Some(path))
 }
 
+/// The flags of one registration, as clones of its own `Arc`s: a snapshot of
+/// the bits that registration's seed has set, and nothing shared with any
+/// other registration's.
+fn flags_of(registered: &RegisteredCaps) -> SeedFlags {
+    SeedFlags {
+        seeds_sent: Arc::clone(&registered.state.seeds_sent),
+        object_animations: Arc::clone(&registered.state.object_animations),
+        supports_pbr: Arc::clone(&registered.state.supports_pbr),
+        supports_terrain_pbr: Arc::clone(&registered.state.supports_terrain_pbr),
+        wl_env: Arc::clone(&registered.state.wl_env),
+        adv_env: Arc::clone(&registered.state.adv_env),
+        script_engine_choice: Arc::clone(&registered.state.script_engine_choice),
+        sent_tpbr: Arc::clone(&registered.state.sent_tpbr),
+    }
+}
+
+/// The three routes a request reaches a registration by, with `path` already
+/// through [`trim_end_slash`] on both sides. [`path_owned`] above answers the
+/// same question for a path that did not come from a request and is therefore
+/// compared exactly.
+fn owns_path(registered: &RegisteredCaps, path: &str) -> bool {
+    trim_end_slash(&registered.seed_path) == path
+        || trim_end_slash(&registered.events_path) == path
+        || registered.state.granted.iter().any(|cap| {
+            cap.path
+                .as_deref()
+                .is_some_and(|held| trim_end_slash(held) == path)
+        })
+}
+
+/// `Util.TrimEndSlash` (`OpenSim.Framework/Util.cs` 2818–2825): one trailing
+/// slash, and only when what is left is not empty, so `"/"` stays `"/"` and
+/// `"//"` becomes `"/"`.
+///
+/// The pin applies it at `BaseHttpServer.cs` 704 before it looks a handler up,
+/// and that is what lets a viewer reach a cap at either spelling of its path:
+/// the seed URL Robust publishes ends in a slash (`CapsUtil.GetCapsSeedPath`,
+/// 44–46) while `BunchOfCaps.cs` 177 registers the seed handler at the same
+/// path without one, and every granted cap path is minted without one
+/// (`GetNewCapPath`, 166–169). Ferroan stores the seed path with its slash, as
+/// Robust's CreateAgent asks for, so both sides go through this and the two
+/// spellings meet in the middle.
+fn trim_end_slash(path: &str) -> &str {
+    if path.len() > 1 && path.ends_with('/') {
+        &path[..path.len() - 1]
+    } else {
+        path
+    }
+}
+
 async fn registered_caps(State(registry): State<CapsRegistry>, request: Request) -> Response {
-    let path = request.uri().path().to_owned();
+    // 639 compares the **untrimmed** path for `/`, ahead of 704's trim, so a
+    // request for `//` is not the root and reaches the lookup below as `/`.
+    let is_root = request.uri().path() == "/";
+    // 704: `string path = Util.TrimEndSlash(request.UriPath);`, before any
+    // handler is looked up.
+    let path = trim_end_slash(request.uri().path()).to_owned();
     let (active, service, alone) = {
         let registrations = registry
             .active
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let alone = registrations.len() == 1;
-        let matched = registrations.iter().find(|registered| {
-            registered.events_path == path
-                || registered.seed_path == path
-                || registered
-                    .state
-                    .granted
-                    .iter()
-                    .any(|cap| cap.path.as_deref() == Some(path.as_str()))
-        });
+        let matched = registrations
+            .iter()
+            .find(|registered| owns_path(registered, path.as_str()));
         // An upload completes on a UUID path. A path granted to one agent is
         // theirs. A path nobody registered is the remaining agent's only when
         // exactly one agent is registered. With two, guessing would hand one
@@ -774,19 +848,30 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
             .or_else(|| (alone && is_uuid_path(&path)).then(|| registrations[0].clone()));
         (matched, registry.service.clone(), alone)
     };
-    // C# checks poll routes before the global OPTIONS handler.
+    // C# checks poll routes before the global OPTIONS handler: 573 in
+    // `OnRequest` runs ahead of the `HandleRequest` call, and the OPTIONS
+    // branch is inside `HandleRequest` at 621. Every other OPTIONS -- the
+    // seed, a granted cap, `/`, a path nobody registered -- is the preflight
+    // answer, which 621–635 sends and returns before 704's lookup ever runs,
+    // so it is answered here ahead of the dispatch below and not by the
+    // handler a granted path would reach.
+    if let Some(registered) = &active
+        && trim_end_slash(&registered.events_path) == path
+    {
+        return poll(State(registered.state.clone()), request).await;
+    }
+    if request.method() == Method::OPTIONS {
+        return options();
+    }
     if let Some(active) = active {
-        if path == active.events_path {
-            return poll(State(active.state), request).await;
-        }
-        if path == active.seed_path {
+        if trim_end_slash(&active.seed_path) == path {
             return seed(State(active.state.clone()), request).await;
         }
-        let granted = active
-            .state
-            .granted
-            .iter()
-            .find(|cap| cap.path.as_deref() == Some(path.as_str()));
+        let granted = active.state.granted.iter().find(|cap| {
+            cap.path
+                .as_deref()
+                .is_some_and(|held| trim_end_slash(held) == path)
+        });
         let named = granted.map(|cap| cap.name.clone());
         // A path nobody granted reads the ordinary cap bound, which is also the
         // bound of the one agent's bare UUID path below.
@@ -804,9 +889,9 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
             .await;
         }
     }
-    if request.method() == Method::OPTIONS {
-        options()
-    } else if path == "/" {
+    // An OPTIONS never reaches here: the branch above returns for every one,
+    // poll route or not.
+    if is_root {
         root(request).await
     } else {
         no_handler(request.headers().get(header::CONTENT_TYPE))
@@ -959,6 +1044,10 @@ fn is_seed_content_type(headers: &axum::http::HeaderMap) -> bool {
 }
 
 async fn seed(State(state): State<CapsState>, request: Request) -> Response {
+    // Unreachable from `registered_caps`, which answers every OPTIONS ahead of
+    // the dispatch: the pin's 621–635 branch runs before 704's handler lookup,
+    // so a preflight never reaches a seed handler either. The guard stays
+    // because the unit tests below call this function directly.
     if request.method() == Method::OPTIONS {
         return options();
     }
