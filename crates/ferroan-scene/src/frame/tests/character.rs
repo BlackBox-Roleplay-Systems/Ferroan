@@ -687,8 +687,8 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
 // `26.059999465942383`, which is `ArrivalCentreZ` (`JoltScene.cs` 1214-1221 at
 // Pin10) over the terrain `CreateAvatar` reads at 1187-1188. Nothing below reads
 // a number off the code it is testing. The one literal that is not a capture is
-// [`crate::AVATAR_SIZE_Z`], and it appears only in the residual assertion, whose
-// message says what it is and where it comes from.
+// the residual's `27.1`: not a constant read off the code under test but the value
+// the rig was observed to produce, and the assertion below names what produces it.
 // ---------------------------------------------------------------------------
 
 /// The cell every Q910 rig is built over, and the same 25.0 the tests above read:
@@ -916,7 +916,11 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     );
     q910_finish(&physics, &mut scene, &mut map);
     tick(&mut scene, Some(&mut map), 1);
-    let snapped = [centre[0], centre[1], Q910_TERRAIN + crate::AVATAR_SIZE_Z];
+    // `27.1` is the measured z, not `Q910_TERRAIN + crate::AVATAR_SIZE_Z`: writing
+    // the production constant into the expectation would let the assertion follow
+    // the code it is watching. 25.0 + 2.1 is `27.1` in f32 bit for bit, both
+    // `0x41d8cccd`, so the literal is exact rather than a rounding of the sum.
+    let snapped = [centre[0], centre[1], 27.1];
     assert_eq!(
         scene.presences[&agent].pose.position, snapped,
         "Q910's named residual, pinned so it cannot move unnoticed. The tick \
