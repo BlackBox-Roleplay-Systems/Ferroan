@@ -592,7 +592,7 @@ pub fn render_table(
          # UNTRIED the walk does not do the step yet, on both servers alike\n\
          # closes: the item that closes a MISSING step (fixtures/first-hour/gaps.txt)\n\
          #         or teaches an UNTRIED one (fixtures/first-hour/untried.txt)\n\
-         # step                C#      Ferroan  closes\n",
+         # step                 C#    Ferroan  closes\n",
     );
     for step in STEPS {
         let closed = gaps.iter().find(|gap| gap.step == step.id).map_or_else(
@@ -604,8 +604,14 @@ pub fn render_table(
             },
             |gap| gap.closes.as_str(),
         );
+        // Twenty-one and not twenty for the step column: two of the thirty-nine
+        // ids are twenty characters long -- `script-out-of-object` and
+        // `open-object-contents` -- so a twenty-wide column lets the id and the
+        // verdict run together into one token, `script-out-of-objectUNTRIED`, in
+        // the two rows a reader is least likely to guess the shape of. The header
+        // line above carries the same one extra space.
         text.push_str(&format!(
-            "{:<20}{:<8}{:<9}{}\n",
+            "{:<21}{:<8}{:<9}{}\n",
             step.id,
             word_of(csharp, step.id),
             word_of(ferroan, step.id),
@@ -1349,6 +1355,35 @@ mod tests {
         let rows: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
         assert_eq!(rows.len(), STEPS.len());
         assert!(rows.iter().all(|row| row.contains("MISSING")));
+    }
+
+    /// No row lets its step id run into its verdict, and the check is on every row
+    /// and not on the two that printed that way. A twenty-wide step column took
+    /// `script-out-of-object` and `open-object-contents` to the brim and gave
+    /// `script-out-of-objectUNTRIED` in two rows a reader is least likely to guess
+    /// the shape of; the width is a constant, and the next id the walk grows is
+    /// longer than either, so pinning the two would only pin today's names.
+    #[test]
+    fn no_table_row_runs_the_step_id_into_its_verdict() {
+        let run = walk(&[("walk", Verdict::Pass, Verdict::Pass)], &[]);
+        let text = run.table();
+        let rows: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(rows.len(), STEPS.len());
+        for row in &rows {
+            let id = STEPS
+                .iter()
+                .map(|step| step.id)
+                .find(|id| row.starts_with(*id))
+                .unwrap_or_else(|| panic!("no known step id begins the row: {row}"));
+            let after = row
+                .chars()
+                .nth(id.chars().count())
+                .unwrap_or_else(|| panic!("the row ends at its step id: {row}"));
+            assert!(
+                after == ' ',
+                "{id} runs into {after} with no column between them: {row}"
+            );
+        }
     }
 
     /// Both lists read one line per step, and each names the item for its own
