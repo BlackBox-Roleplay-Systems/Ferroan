@@ -13,15 +13,15 @@ puts one number on the record before either writer can move it, and closes the
 window the second writer had.
 
 **The record carries the centre before the announcement.** `Request::Arrive`'s
-arm lifts the asked pose through `character::arrival_centre_lifted` and writes it
-onto the record (`frame.rs` 13595-13596) before it takes the pose it will reply
-with (13597), before `scene.announce(agent)` (13614) and before
-`reply.send(pose)` (13618). The order is the finding and not a detail: the
+arm lifts the asked pose through `character::arrival_seated` and writes it onto
+the record (`frame.rs` 13629-13635) before it takes the pose it will reply with
+(13636), before `scene.announce(agent)` (13653) and before `reply.send(pose)`
+(13657). The order is the finding and not a detail: the
 neighbours' block is built out of the record and the reply out of the local the
 record was just written to, so neither can carry the seat while the other carries
-the centre. `full_of` (`frame.rs` 20880) is the bystander's read, and where the
+the centre. `full_of` (`frame.rs` 20919) is the bystander's read, and where the
 presence holds no seat it answers the record's own position and no velocity
-(20903) -- the number an observer's full block is compared against. This is also
+(20940-20942) -- the number an observer's full block is compared against. This is also
 what reverses the Q829 clause [arrival-centre-q829.md](arrival-centre-q829.md) 7
 still carries, "The record keeps its own pose for that frame and, on the path
 that owns a character, the next drain writes the actor onto it": the drain still
@@ -33,14 +33,14 @@ the distance between the seat and the centre.
 it.** A seat is a record of what the worker was told and not of who owns the
 avatar: `character::work_for` creates one for each stepping presence that holds
 none on the next heartbeat, and a refused post drops the unplaced ones again so
-the reconcile asks (`frame.rs` 17366), so gating on the seat alone left the
+the reconcile asks (`frame.rs` 17405), so gating on the seat alone left the
 window between an arrival and its first heartbeat to the stand-in. On the
 standing branch `walk::integrate` then sets `position[2]` to the cell plus
 `AVATAR_SIZE_Z` (`walk.rs` 82 and 94) -- 27.1 over a 25.0 m cell against the
 26.06 the arrival had answered -- with nothing lowering it back, and the create
 loop re-derives its descriptor from the moved record
-(`frame/character.rs` 666), so the character was spawned a metre above the
-centre the region had announced. `step_avatars` (`frame.rs` 42968) now takes the
+(`frame/character.rs` 795-798), so the character was spawned a metre above the
+centre the region had announced. `step_avatars` (`frame.rs` 43007) now takes the
 pose owner as well as the seats and skips every presence it owns, seat or no
 seat; the seat check still does the work in a region the stand-in owns, where
 `heartbeat_work` answers default work without reconciling and `scene.characters`
@@ -60,40 +60,120 @@ exists. Section 8 of [AGENTS.md](../../../AGENTS.md) keeps this entry from
 editing another item's file, so the correction is named here and in the found
 document rather than written under Q153c's or Q829's name.
 
-**The residual is a second arrival, and the policy is ported with no caller.**
-Ferroan's arrival runs no ray, so two arriving capsules start interpenetrating
-and the first step depenetrates them, the older presence taking the shove.
-`DEFAULT_AVATAR_SIZE` is `[0.45, 0.6, 2.1]` and `capsule_from_size` gives it a
-radius of 0.225 m, so two capsules touch at 0.45 m of centre separation and
-nothing under that separates them. Pin10 lifts the newcomer onto the ray hit
-instead (`ScenePresence.cs` 1552-1613, written back over `m_pos` at 1615), and
+**A second arrival is raised onto the first, by a ray the arrival now casts.**
+Ferroan's arrival ran no ray, so two arriving capsules started interpenetrating
+and the first step depenetrated them, the older presence taking the shove: a
+watcher arrived at the same XY as a settled walker moved it 0.489 m, to
+`[127.862854, 127.53066, 26.050304]`. `DEFAULT_AVATAR_SIZE` is `[0.45, 0.6, 2.1]`
+and `capsule_from_size` gives it a radius of 0.225 m
+(`crates/ferroan-physics/src/character.rs` 82-89 against `MIN_RADIUS` 0.2), so two
+capsules touch at 0.45 m of centre separation and nothing under that separates
+them. Pin10 lifts the newcomer onto the ray hit instead: `MakeRootAgent` gates on
+`!carried && !positionChanged && SupportsRayCastFiltered() && pos.Z <
+physTestHeight` and on a teleport word carrying `ViaLogin | ViaRegionID` or
+`ViaLocation` or `ViaHGLogin` (`ScenePresence.cs` 1552-1558), casts down from
+`physTestHeight` with `BackFaceCull | PrimsNonPhantomAgents` (1560-1575), walks
+the hits past the skip gap (1576-1606) and raises the newcomer to
+`dest + localAVHalfHeight` (1608-1610), written back over `m_pos` at 1615.
 [fixtures/avatars/README.md](../../../fixtures/avatars/README.md) records exactly
 that: the second bot arriving about two metres above the owner and pushing the
-owner 2 cm west. `crates/ferroan-physics/src/landing_ray.rs` and
-`Physics::arrival_ray` (`crates/ferroan-physics/src/thread.rs` 1172) are the port
-and have no caller outside `ferroan-physics`, while `answer` carries
-`Some(&physics)` at `frame/run.rs` 712, so `Request::Arrive` could reach a cast.
-P3.16 deferred the two-avatar live landing to P3.76 in its own row, so this entry
-records the residual and names those two rows rather than putting a blocking ray
-cast on every login.
+owner 2 cm west.
 
-**A bystander's block reads a cache, and the recording shows the cache moving.**
-The full-update encoder writes `data.OffsetPosition` (`LLClientView.cs` 7529),
-the property returns the cached `m_pos` and nothing else
-(`ScenePresence.cs` 855-857), and on the arrival path the last read that writes
-that cache is 2451 inside `CompleteMovement`, with nothing between it and the
-send at 2492 reading the getter again. So the number a bystander is sent is the
-actor's position as of 2451 and not a live read, and the step thread moves the
+`frame::character::arrival_seated` (`frame/character.rs` 570-623) is that block
+followed by `arrival_centre_lifted`, in the pin's order, and
+`Request::Arrive` calls it (`frame.rs` 13629-13635). The policy had been ported
+for some time -- `crates/ferroan-physics/src/landing_ray.rs` and
+`Physics::arrival_ray` (`crates/ferroan-physics/src/thread.rs` 1172), compared hit
+for hit against the Pin9 recording at
+[fixtures/jolt-record/landing-ray.txt](../../../fixtures/jolt-record/landing-ray.txt)
+-- with no caller outside `ferroan-physics`; what was missing was the call, and
+`answer` has carried `Some(&physics)` at `frame/run.rs` 712 the whole time. Its
+doc names every pin input Ferroan substitutes and why: `carried` and
+`position_changed` are not ported (`IsCarriedHere` and
+`CheckAndAdjustLandingPoint` have no analogue) and so read the pin's own `false`
+over ground the pin did not adjust; `supports_filtered` derives from
+`PoseOwner::uses_characters()`; the ground is `terrain_height_at`, the blend
+`CreateAvatar` uses and not `GetGroundHeight`; and the avatar height is the
+capsule's own `2.0 * stand_half_for(DEFAULT_AVATAR_SIZE)` = 2.1 m and not the
+wearer's 1.9 m, because nothing else sizes a Ferroan character and 0.95 m of
+half-height would leave the newcomer 10 cm inside the one below it. The teleport
+word is read off the arriving agent's own viewer link, which the circuit attaches
+before it raises the arrival
+(`crates/ferroan-region/src/circuit_dispatch.rs` 990), so the gate reads a real
+login and an agent with no viewer -- a created NPC -- reads 0 and casts nothing.
+An arrival the cast does not move is answered bit for bit as the terrain lift
+answered it: the landing height replaces the position only when a hit was
+selected, so no fixture this row reads moves by a digit.
+
+With the cast in, the same-XY rig tells the watcher `[128.0, 128.0, 28.142712]`,
+2.093 m over the walker's settled `[128.0, 128.0, 26.050009]` -- the captured
+"about two metres above the owner" -- and the watcher itself settles at
+`[128.0, 128.0, 28.190008]`, 4.73 cm above what it was told and stable through
+frame 11. The 0.6 m and 6.0 m cases still tell the centre, because the cast starts
+outside the walker's 0.225 m radius and misses it; that is the pin's own answer
+for a newcomer beside rather than over a settled one. **What stays deferred is the
+live comparison, not the policy**: P3.16 deferred the two-avatar *live* landing to
+P3.76 in its own row -- "A two-avatar live landing needs P3.15, real query markers
+and a second circuit, and it is evidence on P3.76 rather than a dependency of this
+query" -- and the ten-login live comparison is still pending on that.
+
+**A bystander's block reads a cache, and the cache's last writer is the parcel
+lookup, not the arrival reply.** The full-update encoder writes
+`data.OffsetPosition` (`LLClientView.cs` 7529, inside `CreateAvatarUpdateBlock`
+at 7507), the property returns the cached `m_pos` and nothing else
+(`ScenePresence.cs` 856-858), and the cache is written by a read of
+`AbsolutePosition` alone (784-790), which takes `m_pos = PhysicsActor.Position`
+at 790 once `AddToPhysicalScene` has published the actor (5548-5560). On the
+arrival path the getter is read far more often than this entry used to say, and
+the last of those reads is not the one it named. Inside `CompleteMovement`
+(2325-2500) it is read at 2331's log arguments, at 2372's
+`AbsolutePosition.X == 128f && ... .Y == 128f && ... .Z == 22.5f` test -- three
+reads on the standard spawn, and 2373 then *writes* the default landing point --
+at 2375's `MakeRootAgent(AbsolutePosition, ...)` argument, at 2427's
+`GetLandObject(AbsolutePosition.X, AbsolutePosition.Y)`, at 2444's carried-arrival
+log, and at 2451's `MoveAgentIntoRegion(m_scene.RegionInfo, AbsolutePosition,
+look)`. Then `CompleteMovement` calls the land channel at 2485 --
+`landch?.sendClientInitialLandInfo(client, !m_gotCrossUpdate)` inside
+`if (!IsNPC)`, `landch` taken at 2424 -- which delegates at `LandChannel.cs` 213
+to `LandManagementModule.cs` 492-508, resolves the arriving avatar at 494, gates
+on `!avatar.IsChildAgent` at 497 and reads `avatar.AbsolutePosition` **twice** at
+499, once for the X and once for the Y of `GetLandObject`. **Those two are the
+last reads before the broadcast.** `SendInitialAvatarDataToAllAgents` follows at
+2492 and the send at 4493 encodes what they left, so the number a bystander is
+sent is the actor's position **as of the parcel lookup** and not as of the reply,
+and a step landing between the two moves it. The lookup also writes
+`avatar.currentParcelUUID` at 503, which 4494 reads against each recipient's own.
+The window is real rather than theoretical, because the step thread moves the
 actor without the cache (`JoltScene.cs` 3214 into `JoltCharacter.cs` 186) while
 the arrival hold preserves the carry velocity and takes no lock across the sends
-(`JoltPhysicsBackend.cs` 3991-3996). `the_csharp_bystander_block_is_a_cache_that_moves`
+(`JoltPhysicsBackend.cs` 3991-3996). `SendInitialData` does read the getter again
+(4362, 4397, 4411), but that path sends the *other* presences' blocks to the
+newcomer and not the newcomer's to a bystander.
+
+Ferroan steps nothing inside that window -- the arrival answer and the broadcast
+are one frame thread -- so the rig's observer number is the centre either way,
+and what the correction changes is the account and not the behaviour.
+`the_csharp_bystander_block_is_a_cache_that_moves`
 in [`xtask/src/avatars_capture.rs`](../../../xtask/src/avatars_capture.rs)
 decodes the five avatar blocks [fixtures/avatars/avatars.cap](../../../fixtures/avatars/README.md)
 holds and requires the movement the account predicts -- 0.056366 m and
 0.171823 m under an avatar whose velocity block reads zero in all five. The
 fixture is Pin8 `c401bceecd` on ubODE and records no circuit, so it witnesses the
-field and not a number this row's rig can assert; a Pin10 bystander capture needs
-the live grid and is pending.
+field and not a number this row's rig can assert. **A Pin10 bystander block is
+not obtainable from anything committed, and the reason is the capture format
+rather than the grid**: `tools/capture/tranquillity-capture.patch` 21 says of
+`DatagramCapture` that "The socket address is not written", and
+`ferroan-capture`'s `Record` (`crates/ferroan-capture/src/format.rs` 53-57) is
+`kind`, `time_ms` and `bytes` with no endpoint field, so no capture in the tree
+can say which circuit a datagram went to. The repository's own Pin10 two-viewer
+capture says the same of itself -- [fixtures/parcel-hide/README.md](../../../fixtures/parcel-hide/README.md):
+"The capture does not record which circuit a datagram went to. The counts are the
+proof." -- and its `parcel-hide.cap` ran `--physics basicphysics` over a
+two-parcel 256 m region with its avatars at (64,128,30) and (192,128,30), so its
+Z is not assertable on a Jolt 25.0 m cell rig either. Taking the observer
+expectation from a Pin10 C# full block **from the bystander's circuit** therefore
+needs a capture-format change and a new bot scenario, and is raised as a question
+in the lane report rather than guessed at here.
 
 **The witnesses and where each expectation comes from.** Every test is in
 `crates/ferroan-scene/src/frame/tests/character.rs`. `the_arrival_puts_one_number_on_the_wire`
@@ -105,7 +185,11 @@ delivers, so a record write moved after the announcement reddens it with
 first heartbeat and asserts the record, the next creation's descriptor and an
 observer's full block against the captured centre in
 [fixtures/arrival-centre/exchanges.json](../../../fixtures/arrival-centre/README.md),
-which is the Pin10 Jolt capture and not a literal.
+which is the Pin10 Jolt capture and not a literal. **That observer number is the
+one expectation in the file the review of 2026-12-30 asked to move, and it cannot
+be moved from anything committed**: the captured centre is the *arriving viewer's*
+`arrival_position` and not a bystander's block, and the cache paragraph above
+carries at file and line why no capture in the tree can name one.
 `the_stand_in_does_not_write_a_presence_that_holds_a_seat` carries the seat case,
 a seatless characters case and a stand-in case that proves the stand-in does run,
 plus the seat check on its own. That last half exists because every other
@@ -113,18 +197,47 @@ seat-bearing witness in that file runs on a characters region, where the owner
 check already skips the presence and the seat check is never consulted: without
 it, deleting `seats.contains_key` would redden nothing.
 `the_second_arrival_does_not_move_the_first_avatar` asserts its 6 m and 0.6 m
-cases against that same captured centre and, at the same XY where the two
-capsules overlap, asserts only that both z still settle on it. The shove's
-magnitude is this rig's own depenetration output and is recorded rather than
-asserted: [docs/found/Q910.md](../../../docs/found/Q910.md) 89-96 keeps the
-measurement and the sweep, and no geometric bound stands in for it either, since
-the two capsules touch at 0.45 m of centre separation and the solver overshoots
-the measured gap to 0.489 m. The pin answers the same case at
+cases against that same captured centre on all three axes and the number the
+watcher is told against it too, and at the same XY -- where the two capsules
+overlap -- asserts the walker's first block against its own settled record on all
+three axes within `Q910_STACK_PUSH`, the block against the record it is read
+from, the watcher told about two metres over the owner within the capsule's own
+height, and the watcher not having fallen through the one below it.
+`Q910_STACK_PUSH` is 2 cm, which is
+[fixtures/avatars/README.md](../../../fixtures/avatars/README.md) 5's own "pushed
+2 cm west" and the review's tolerance at once, and the unfixed defect is 24 times
+it. Every expected value in that test comes from the captured centre or from the
+pin's recorded 2 cm and 2 m, and none from decoding a Ferroan answer. The
+unfixed tree's magnitude stays recorded rather than asserted --
+[docs/found/Q910.md](../../../docs/found/Q910.md) keeps the measurement and the
+sweep -- because it is this rig's own depenetration output and no geometric bound
+stands in for it: the two capsules touch at 0.45 m of centre separation and the
+solver overshoots the measured gap to 0.489 m. The pin answers the same case at
 [fixtures/avatars/README.md](../../../fixtures/avatars/README.md) -- the owner
 pushed 2 cm west to 127.98 and the newcomer stacked about two metres above it --
-and an arrival that runs no ray cannot meet it, so the gap is the residual and
-P3.16's, deferred to P3.76. The measurements, the reproductions of each
+which is what the fixed tree now meets. The live two-avatar landing comparison
+stays P3.16's, deferred to P3.76. The measurements, the reproductions of each
 unfixed tree and the numbers this entry names are in
 [docs/found/Q910.md](../../../docs/found/Q910.md), and the arrival centre
 arithmetic itself is [arrival-centre-q829.md](arrival-centre-q829.md) and
 [arrival-terrain-blend-q833.md](arrival-terrain-blend-q833.md).
+
+**What revision the line numbers in this entry are read at.** Every `frame.rs`,
+`frame/character.rs`, `walk.rs` and `frame/run.rs` number here is read at the tip
+of `fix/q910-arrival-with-physics` after the two commits the review of
+2026-12-30-0306 landed -- `3b65a1c4087fd22935e30c6ca06342b73374eb54`, which put
+the cast on the arrival, and `850f8f891c491c1ed730c9235d5bd44e38066e88`, which
+corrected the cache trace -- and they are re-read off the tree rather than
+carried. The two commits before them moved every one: the cast added sixty-odd
+lines of doc above `arrival_centre_lifted` in `frame/character.rs`, which shifts
+`work_for`'s descriptor from 666 to 795-798 and everything below it, and the
+arrival arm's own comment from `frame.rs` 13595 to 13629, which shifts `full_of`
+to 20919, the reconcile ask to 17405 and `step_avatars` to 43007. `frame/run.rs`
+did not move, and its `Some(&physics)` reads 712 at `41b7bdc399` as it does here
+-- the 704 [docs/found/Q910.md](../../../docs/found/Q910.md) used to give was
+wrong at the revision that document's own note names. Every `ScenePresence.cs`, `LandChannel.cs`,
+`LandManagementModule.cs` and `LLClientView.cs` number here is read at Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a` in the clean read-only checkout
+[`docs/REFERENCES.md`](../../../docs/REFERENCES.md) names, under its `Source/` -- the
+reference tree's own layout being `Source/OpenSim.Region.Framework/Scenes/` and
+not `OpenSim/`.
