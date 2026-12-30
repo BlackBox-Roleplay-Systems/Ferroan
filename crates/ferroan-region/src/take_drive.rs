@@ -54,6 +54,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ferroan_scene::inventory_transfer::folder_type_defined;
 use ferroan_scene::{
     ASSET_TYPE_OBJECT, BackupBatch, CreateUpdateItem, DerezAction, FolderSpec, QueuedBackup,
     TakeBundle, TakeInbox, TakeJob, TerrainFrame, to_coalesced_xml, to_original_xml,
@@ -472,8 +473,9 @@ async fn folder_lookup(
 
 /// `Scene.AddInventoryItem` (614–670): the item goes to its folder when the
 /// service accepts it; a zero folder or a refusal falls back to the type
-/// folder (`Enum.IsDefined(typeof(FolderType), item.AssetType)` holds for the
-/// object type 6 this module creates), then the root folder. The answer is
+/// folder — asked for only when 628's `Enum.IsDefined(typeof(FolderType),
+/// (sbyte)item.AssetType)` holds, which it does for the object type 6 this
+/// module creates and not for a link's 24 — then the root folder. The answer is
 /// the method's `bool`: the take's copy ignores it, as C# does (605–615), and
 /// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The
 /// `ChangePlacement` packets (672–685) have no Ferroan path yet, so an item
@@ -483,14 +485,22 @@ pub(crate) async fn add_inventory_item(inventory: &InventoryClient, item: &mut I
     if !original.is_nil() && inventory.add_item(item).await.unwrap_or(false) {
         return true;
     }
-    // The type folder first (`Enum.IsDefined(typeof(FolderType), item.AssetType)`
-    // holds for the object type this module creates); the root folder when the
-    // service has no folder of that type.
-    let typed = inventory
-        .folder_for_type(item.owner, item.asset_type)
-        .await
-        .ok()
-        .flatten();
+    // 628: `if (Enum.IsDefined(typeof(FolderType), (sbyte)item.AssetType))` and
+    // only then `GetFolderForType`. A link is asset type 24 and 24 is not a
+    // folder type, so the pin asks for no type folder at all and falls straight
+    // to the root; the cast is the pin's own unchecked `(sbyte)` truncation,
+    // which is why this is `as i8` and not a conversion that can fail. The
+    // object type 6 this module's own items carry is defined, so a take and a
+    // buy ask exactly as they asked before.
+    let typed = if folder_type_defined(item.asset_type as i8) {
+        inventory
+            .folder_for_type(item.owner, item.asset_type)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let folder = match typed {
         Some(folder) => folder,
         None => match inventory.root_folder(item.owner).await {
