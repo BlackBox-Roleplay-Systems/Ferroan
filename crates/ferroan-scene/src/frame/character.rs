@@ -38,14 +38,22 @@
 //!   the frame's character work, on the frame thread;
 //! * [`apply`] writes the worker's drain back onto the presences, on the frame
 //!   thread, from the one heartbeat reply;
-//! * [`super::step_avatars`] skips every presence that holds a seat, so the
-//!   stand-in writes only what the character leg does not.
+//! * [`super::step_avatars`] skips every presence a characters region owns, so
+//!   the stand-in writes only what the character leg does not.
 //!
 //! One owner per avatar, decided once at open and never per frame, is what
-//! makes the two writers unable to both write one presence: a presence either
-//! holds a seat and the stand-in skips it, or it holds none and the character
-//! leg never learns of it. There is no per-frame election and no flag either
-//! writer consults.
+//! makes the two writers unable to both write one presence: in a characters
+//! region the stand-in skips every presence that steps, and in a stand-in region
+//! [`heartbeat_work`] answers default work without reconciling, so
+//! `Scene::characters` stays empty and the character leg never learns of a
+//! presence there. A seat is therefore a record of what the worker was told and
+//! not of who owns the avatar — [`work_for`] creates one for each stepping
+//! presence on the next heartbeat, and a refused post drops the unplaced ones
+//! again ([`forget_unplaced`]) — so ownership cannot hang off it alone. Q910's
+//! third FIX is the window that cost: an arrival whose first heartbeat was
+//! refused held no seat, took the stand-in step, and was born a metre above the
+//! centre the region had announced. There is no per-frame election and no flag
+//! either writer consults; the pose owner is the whole of it.
 //!
 //! ## Why the work rides the heartbeat
 //!

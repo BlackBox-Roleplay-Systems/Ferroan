@@ -13484,22 +13484,25 @@ fn answer(
             // lowers, as `ArrivalCentreZ` does not (`JoltScene.cs` 1210,
             // 1218-1220) — so the create loop's re-derivation from the record
             // (`frame/character.rs` 658) is the identity over a record no tick
-            // has moved, and the spawn is the centre on the order the loop runs.
-            // The window below is the exception to that, pinned and not closed.
+            // has moved, and the spawn is the centre on every order the loop can
+            // reach.
             //
-            // One window is left and Q910 does not close it: a tick that runs
-            // before the first heartbeat still moves the spawn, because
-            // `step_avatars` (`frame/run.rs` 865) steps a presence that holds no
+            // The window this used to name is closed, by Q910's third FIX and not
+            // by this arm. A tick that ran before the first heartbeat used to move
+            // the spawn, because `step_avatars` stepped a presence that held no
             // seat with the stand-in and `walk::integrate` sets
             // `position[2] = terrain + AVATAR_SIZE_Z` unconditionally (`walk.rs`
-            // 94) — 27.1 over a 25.0 cell — and nothing lowers it back. The loop
-            // cannot reach that order on its own: the heartbeat runs at
-            // `frame/run.rs` 623 before the tick at 637 in the `wait.is_zero()`
-            // branch, and the other branch never ticks, so a tick precedes the
-            // first heartbeat only after a **refused** heartbeat (630). Closing
-            // it needs the stand-in's snap or `step_avatars`, the stand-in must
-            // not change and this file is fenced to this arm, so the residual is
-            // pinned by a test and named in docs/found/Q910.md.
+            // 94) — 27.1 over a 25.0 cell — and nothing lowered it back, so the
+            // create loop re-derived the spawn from the moved record and the
+            // character was born a metre above the centre. `step_avatars` now
+            // takes the pose owner and skips every presence a characters region
+            // owns, seat or no seat, so the record the arrival lifted survives the
+            // refused post and the tick, and the descriptor carries the centre.
+            // The order the loop cannot reach on its own — the heartbeat at
+            // `frame/run.rs` 623 runs before the tick at 637 in the
+            // `wait.is_zero()` branch, and the other branch never ticks — is
+            // reached only after a **refused** heartbeat (630), and it is now the
+            // same order as the one the loop runs.
             //
             // The gate is the pose owner and not the heightmap, and it is the
             // same one the region's own ask goes through: `ArrivalCentreZ` has
@@ -42767,17 +42770,39 @@ fn note_parcel_crossings(scene: &mut Scene) {
 }
 
 /// The stand-in's leg of the tick: one [`Body::step_physics`] for every
-/// presence that holds no character seat.
+/// presence the character leg does not own.
 ///
-/// `seats` is the pose owner's other half (Q153c). A presence that holds one had
-/// its position, its velocity and its ground contact written from the worker's
-/// drain in the heartbeat this frame's post answered, so the stand-in must not
-/// write it again; a presence that holds none is the character leg's to ignore.
-/// That is the whole of the exclusivity: the two writers never meet on one
-/// presence, because the seat is what says which one owns it. A seat the worker
-/// refused is still a seat, and its avatar holds its last pose, as the pin's
+/// The pose owner is the first half of the exclusivity and `seats` the second
+/// (Q153c). In a region the character leg owns it owns **every** presence that
+/// steps, whether or not a seat exists yet, and that is what Q910's third FIX
+/// settles. A seat is a record of what the worker was told, not of who owns the
+/// avatar: [`character::work_for`] creates one for each stepping presence that
+/// holds none on the next heartbeat (`frame/character.rs` 638-678), and a
+/// refused post drops the unplaced ones again so the reconcile asks
+/// (`frame.rs` 17293, [`character::forget_unplaced`]). Gating on the seat alone
+/// therefore left the window between an arrival and its first heartbeat to the
+/// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
+/// unconditionally (`walk.rs` 94) — 27.1 over a 25.0 m cell against the 26.06
+/// the arrival answered — with nothing lowering it back, so the create loop's
+/// re-derivation from the moved record (`frame/character.rs` 658) spawned a
+/// character a metre above the centre the region had announced.
+///
+/// The seat half still stands, and it is the one that does the work in a region
+/// the pose owner leaves to the stand-in: a presence that holds a seat had its
+/// position, its velocity and its ground contact written from the worker's drain
+/// in the heartbeat this frame's post answered, so the stand-in must not write it
+/// again. `scene.characters` stays empty in such a region, because
+/// [`character::heartbeat_work`] answers default work without reconciling, so
+/// the check costs a hash lookup per avatar and buys the case where a test or a
+/// later row populates the map without the pose owner. A seat the worker refused
+/// is still a seat, and its avatar holds its last pose, as the pin's
 /// `PhysicsActor.Null` avatar does (`JoltScene.cs` 1166-1168).
+///
+/// Physics off leaves a characters region holding its last pose, which is what
+/// `frame/run.rs` 619-621 already says it does: no state arrives, and falling
+/// back to the stand-in there would be two writers on one presence.
 fn step_avatars(
+    pose_owner: character::PoseOwner,
     presences: &mut HashMap<Uuid, Avatar>,
     map: Option<&Heightmap>,
     seats: &HashMap<Uuid, character::CharacterSeat>,
@@ -42785,8 +42810,9 @@ fn step_avatars(
     // The same monotonic clock the circuit stamps each AgentUpdate with.
     let now = clock_ms(Instant::now());
     let (extent_x, extent_y) = character::region_extent(map);
+    let characters = pose_owner.uses_characters();
     for (agent, avatar) in presences.iter_mut() {
-        if seats.contains_key(agent) {
+        if characters || seats.contains_key(agent) {
             continue;
         }
         let terrain = walk::terrain_height(map, avatar.pose.position, extent_x, extent_y);
@@ -78770,7 +78796,12 @@ mod tests {
         );
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None, &scene.characters);
+            step_avatars(
+                scene.pose_owner,
+                &mut scene.presences,
+                None,
+                &scene.characters,
+            );
         }
         let avatar = scene.presences.get(&child).unwrap();
         assert_eq!(avatar.pose.position, start);
@@ -78905,7 +78936,12 @@ mod tests {
         let (_child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None, &scene.characters);
+            step_avatars(
+                scene.pose_owner,
+                &mut scene.presences,
+                None,
+                &scene.characters,
+            );
         }
         assert!(
             packet_kinds(&staying_feed)

@@ -859,10 +859,17 @@ pub(super) fn pump_http_response(scene: &mut Scene) {
 /// the frame, and send the minimap dots on every 50th. Returns the count.
 pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) -> u64 {
     scene.schedule_rez_follow_ups(false);
-    // Q153c: the stand-in steps every presence that holds no character seat. A
-    // seat is the pose owner's other half, so the two writers cannot meet on one
-    // presence however the owner was resolved.
-    step_avatars(&mut scene.presences, map.as_deref(), &scene.characters);
+    // Q153c: the stand-in steps every presence the character leg does not own.
+    // The pose owner is the first half of that and a seat the second, so the two
+    // writers cannot meet on one presence however the owner was resolved — and a
+    // characters region owns its avatars from the arrival, before any seat
+    // exists (Q910 FIX 3).
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        map.as_deref(),
+        &scene.characters,
+    );
     consider_children(scene, scene_now_ms());
     // The delayed stop's `AddNewMovement` can change the movement state.
     scene.send_animation_packs();

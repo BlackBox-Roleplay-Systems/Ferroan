@@ -871,8 +871,15 @@ fn the_arrival_puts_one_number_on_the_wire() {
 /// 623 before the tick at 637 in the `wait.is_zero()` branch, and the
 /// `wait != 0` branch never ticks at all, so a production arrival cannot fall on
 /// the second order; it needs a heartbeat the worker **refused** (630). Q910
-/// measures that order rather than reaching it, because the residual it exposes
-/// is not the pose sent and is not closable from this file.
+/// measures that order rather than reaching it.
+///
+/// The second rig used to pin a residual where the assertions below now pin the
+/// centre. A refused post drops the unplaced seat (`frame.rs` 17293), the frame
+/// still ticks (`run.rs` 637), the avatar with no seat took the stand-in step and
+/// `walk::integrate` snapped it to 27.1, and the create loop then re-derived the
+/// spawn from the moved record — a character born a metre above the centre the
+/// region had announced. Q910 FIX 3 closes it: `step_avatars` takes the pose
+/// owner and skips every presence a characters region owns, seat or no seat.
 #[test]
 fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     let centre = captured_arrival_centre();
@@ -903,9 +910,14 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
 
     // The order the loop cannot reach on its own. The pose sent and the record at
     // the arrival are the same as above — that is the assertion this second rig
-    // exists for — and then the tick moves the record before the first heartbeat
-    // reaches it.
+    // exists for — and then the tick runs before the first heartbeat reaches the
+    // avatar. Q910 FIX 3: the tick must not move the record, and the creation the
+    // next heartbeat asks for must carry the centre.
     let (physics, mut scene, agent, mut map) = q910_rig(0x910_0006);
+    // Load-bearing and never read: `full_of` returns `None` without a viewer
+    // (`frame.rs` 20827), so the block the observer reads at the end is built
+    // only if the arriving agent has a viewer of its own.
+    let _arriving_viewer = super::open_stored_viewer(&mut scene, agent);
     assert_eq!(
         q910_arrive(&mut scene, agent, &map, seat),
         centre,
@@ -916,32 +928,54 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
         "tick-first: the record at the arrival, the same as the first rig's"
     );
     q910_finish(&physics, &mut scene, &map);
+    // An observer subscribed before the tick, so the block asserted at the end is
+    // one the region delivered and not one this test built.
+    let observer = Uuid::from_u128(0x910_0007);
+    let observer_feed = super::open_stored_viewer(&mut scene, observer);
+    let _ = observer_feed.take_avatar_packets(usize::MAX);
     tick(&mut scene, Some(&mut map), 1);
-    // `27.1` is the measured z, not `Q910_TERRAIN + crate::AVATAR_SIZE_Z`: writing
-    // the production constant into the expectation would let the assertion follow
-    // the code it is watching. 25.0 + 2.1 is `27.1` in f32 bit for bit, both
-    // `0x41d8cccd`, so the literal is exact rather than a rounding of the sum.
-    let snapped = [centre[0], centre[1], 27.1];
     assert_eq!(
-        scene.presences[&agent].pose.position, snapped,
-        "Q910's named residual, pinned so it cannot move unnoticed. The tick \
-         steps a presence that holds no character seat with the stand-in \
-         (`step_avatars`, `frame/run.rs` 865), and `walk::integrate` sets \
-         `position[2] = terrain + AVATAR_SIZE_Z` unconditionally (`walk.rs` 94): \
-         25.0 + 2.1 over this cell. `ArrivalCentreZ` never lowers a position that \
-         is at or above its seat (`JoltScene.cs` 1210, 1218-1220), so the create \
-         loop's re-derivation from the record answers it back and the character is \
-         born a metre above the centre. Whoever closes it updates this assertion \
-         and docs/found/Q910.md."
+        scene.presences[&agent].pose.position, centre,
+        "tick-first: the record is the centre after the tick. A refused post \
+         drops the unplaced seat (`frame.rs` 17293) and the frame still ticks \
+         (`run.rs` 637), so this was the stand-in's window: `step_avatars` \
+         stepped a presence that held no seat and `walk::integrate` set \
+         `position[2] = terrain + AVATAR_SIZE_Z` unconditionally (`walk.rs` 94), \
+         27.1 over this cell against the 26.06 the arrival answered, and the \
+         create loop re-derived the spawn from the moved record. `step_avatars` \
+         now takes the pose owner and skips every presence a characters region \
+         owns, seat or no seat."
     );
     assert_eq!(
         heartbeat_work(&physics, &mut scene, Some(&map))
             .create
             .first()
             .map(|create| create.desc.position),
-        Some(snapped),
-        "the residual reaches the spawn: the descriptor posts 27.1 and not the \
-         26.06 the arrival was answered with"
+        Some(centre),
+        "the next creation carries the captured centre and not the 27.1 the \
+         stand-in used to snap the record to: the descriptor re-derives it from \
+         the record at `frame/character.rs` 658"
+    );
+    scene.announce(agent);
+    let observed: Vec<[f32; 3]> = observer_feed
+        .take_avatar_packets(usize::MAX)
+        .iter()
+        .filter_map(|packet| match packet {
+            crate::AvatarPacket::Full(full) if full.agent == agent => Some(full.position),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !observed.is_empty(),
+        "the observer got no full block for the arrival"
+    );
+    assert_eq!(
+        observed,
+        vec![centre; observed.len()],
+        "and the observer's block is the centre on all three axes, the number a \
+         bystander reads on the pin out of the cached `m_pos` \
+         (`LLClientView.cs` 7529, `ScenePresence.cs` 856-858, refreshed by the \
+         getter read at 2451 and not re-read at the send at 4493)"
     );
 }
 
@@ -1858,11 +1892,19 @@ fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
     );
 }
 
-/// The exclusivity claim, in both halves. A presence that holds a seat had its
-/// pose written from the worker's drain, and the tick's stand-in leg must not
-/// overwrite it; a presence that holds no seat is the stand-in's, and the same
-/// call does move it, so the first assertion is not passing because the
-/// stand-in never runs.
+/// The exclusivity claim, in all three halves. A presence that holds a seat had
+/// its pose written from the worker's drain, and the tick's stand-in leg must not
+/// overwrite it; a characters region owns its presence before any seat exists, so
+/// the same call moves nothing there either; and a stand-in region's presence is
+/// the stand-in's, where the same call does move it — so the first two assertions
+/// are not passing because the stand-in never runs.
+///
+/// Q910 FIX 3 moved the second half here from the third. It used to be a
+/// characters region with no seat, which was the window an arrival fell into
+/// between its arrival and its first heartbeat: the refused post dropped the
+/// unplaced seat, the tick ran, and `walk::integrate` snapped the avatar to
+/// `terrain + AVATAR_SIZE_Z`. The witness for "the stand-in runs" has to be a
+/// region the stand-in owns, because in a characters region it does not.
 #[test]
 fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
     let agent = Uuid::from_u128(17);
@@ -1881,22 +1923,50 @@ fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
     let written = scene.presences[&agent].pose.position;
     assert_eq!(written, [10.0, 20.0, 7.5], "the character wrote the pose");
     // The tick runs on the same frame the heartbeat answered.
-    step_avatars(&mut scene.presences, None, &scene.characters);
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        None,
+        &scene.characters,
+    );
     assert_eq!(
         scene.presences[&agent].pose.position, written,
         "the stand-in overwrote the character's pose: both writers ran on one \
          presence, which is what this row exists to prevent"
     );
-    // The other half. With no seat the same call snaps Z to the stand-in's
-    // ground, `terrain + AVATAR_SIZE_Z` with no map, so the assertion above is
-    // not passing because the stand-in never runs at all.
-    let mut alone = character_scene(agent, [10.0, 20.0, 30.0]);
+    // A characters region owns its presence from the arrival, seat or no seat.
+    let mut seatless = character_scene(agent, [10.0, 20.0, 30.0]);
+    assert!(seatless.characters.is_empty());
+    assert!(seatless.pose_owner.uses_characters());
+    step_avatars(
+        seatless.pose_owner,
+        &mut seatless.presences,
+        None,
+        &seatless.characters,
+    );
+    assert_eq!(
+        seatless.presences[&agent].pose.position,
+        [10.0, 20.0, 30.0],
+        "a seatless presence in a characters region is the character leg's, and \
+         the stand-in's ground snap is not its mark"
+    );
+    // The other half. In a stand-in region the same call snaps Z to the
+    // stand-in's ground, `terrain + AVATAR_SIZE_Z` with no map, so the two
+    // assertions above are not passing because the stand-in never runs at all.
+    let mut alone = bare_scene();
+    arrive_in(&mut alone, agent, [10.0, 20.0, 30.0]);
     assert!(alone.characters.is_empty());
-    step_avatars(&mut alone.presences, None, &alone.characters);
+    assert!(!alone.pose_owner.uses_characters());
+    step_avatars(
+        alone.pose_owner,
+        &mut alone.presences,
+        None,
+        &alone.characters,
+    );
     assert_eq!(
         alone.presences[&agent].pose.position[2],
         crate::walk::AVATAR_SIZE_Z,
-        "with no seat the stand-in writes, and the ground snap is its mark"
+        "in a stand-in region the stand-in writes, and the ground snap is its mark"
     );
 }
 
@@ -1967,7 +2037,12 @@ fn a_refused_create_leaves_the_avatar_on_its_last_pose() {
         "a presence that already holds a seat is not asked again"
     );
     assert!(asked.movement.is_empty(), "an unplaced seat has no handle");
-    step_avatars(&mut scene.presences, None, &scene.characters);
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        None,
+        &scene.characters,
+    );
     assert_eq!(
         scene.presences[&agent].pose.position,
         [10.0, 20.0, 30.0],
@@ -2238,7 +2313,12 @@ fn a_frame_walks_its_avatar_on_jolt_terrain_and_onto_a_prim() {
     // it skips every presence that holds a seat, so running it again over the
     // finished scene moves nothing.
     let before = scene.presences[&agent].pose.position;
-    step_avatars(&mut scene.presences, map.as_ref(), &scene.characters);
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        map.as_ref(),
+        &scene.characters,
+    );
     assert_eq!(
         scene.presences[&agent].pose.position, before,
         "the stand-in wrote over the character"
