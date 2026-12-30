@@ -248,6 +248,23 @@ const DTO_FLAG_COPY: i32 = 4;
 /// carries it.
 const DTO_DEREF_MAKE_TEMP: i32 = 1;
 
+/// The three-argument form's two refusal lines, verbatim from the pin's two
+/// `ShoutError` sites — 10638 for a region with no inventory access module and
+/// 10647 for an object that could not be put in the agent's inventory
+/// (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+///
+/// They are the only thing that keeps the frame's two `DerezRefusal` arms apart
+/// on the wire: both doors answer `DTO_ANSWER_NO_PERMS`, so a swap between them
+/// leaves every answer-code test green and posts the wrong line, and these two
+/// are what make the swap fail. The pin's own prefix is not repeated here —
+/// [`crate::notecard::script_error_shout`] is the one construction that adds it,
+/// and the comparison below is against that function applied to the literal.
+const DTO_SHOUT_NO_MODULE: &str =
+    "llTransferOwnership: this region cannot deliver an object to an inventory";
+const DTO_SHOUT_REFUSED: &str =
+    "llTransferOwnership: the object could not be put in the agent's inventory";
+
 /// The set's seventeen sources, named by their fixture files, read beside the
 /// recording.
 const DTO_SRC_OWN_VOID: &str =
@@ -293,6 +310,20 @@ const DTO_SRC_ABSENT_3ARG: &str =
     include_str!("../../../../../fixtures/script-oracle/derez-transfer-ownership-absent-3arg.lsl");
 const DTO_SRC_ABSENT_1ARG: &str =
     include_str!("../../../../../fixtures/script-oracle/derez-transfer-ownership-absent-1arg.lsl");
+
+/// A script whose handler says nothing, and deliberately **not** one of the
+/// seventeen above: it is no block's recording, it names no fixture file, and
+/// [`dto_rigs`] does not grow with it. A session is here for the script thread
+/// to hold and carry a shout to, not for its output, which is why the handler is
+/// empty: the session then contributes nothing to the log, so the one
+/// debug-channel line [`dto_shout`] reads is the refusal's and not the script's
+/// own.
+///
+/// The same text as the local `QUIET` of
+/// `a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused`,
+/// hoisted here so the two do not drift: that test holds the session to retire
+/// it, these two to hear a refusal through it.
+const DTO_SRC_SILENT: &str = "default {\n    state_entry()\n    {\n    }\n}\n";
 
 // ── The rig table ────────────────────────────────────────────────────────────
 
@@ -1056,6 +1087,87 @@ fn dto_start(
         .blocking_wait()
         .expect("the region start answered");
     (outcome, dto_thread(frame))
+}
+
+/// Arm a session for `DTO_ITEM` on a side frame, so the frame's own shouts have
+/// somewhere to land. The log the caller hands in is what the sink fills.
+///
+/// A refusal's chat half is observable only through a started script. The frame
+/// posts the line to the script thread (`Scene::shout_transfer_refusal`), the
+/// thread's `Command::PostShout` arm delivers it to the held session's sink on
+/// `DEBUG_CHANNEL`, and an item the thread holds no session for loses the line
+/// with its event — which is the pin's own behaviour for a script the region let
+/// go, and the reason a side test that raises the transfer straight on the frame
+/// hears nothing. Arming one here is what lets the two copy-leg tests below read
+/// the line their door is supposed to post.
+///
+/// The source is [`DTO_SRC_SILENT`], so the session says nothing of its own and
+/// the log holds the shout alone.
+fn dto_arm_session(frame: &TerrainFrame, log: &DtoSays, what: &str) {
+    let sink = dto_sink_on(log, what);
+    let outcome = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(DTO_ITEM),
+                part_id: Uuid::from_u128(DTO_HOST_PART),
+                asset_id: Uuid::nil(),
+            },
+            DTO_SRC_SILENT.as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+        )
+        .expect("the region start was accepted")
+        .blocking_wait()
+        .expect("the region start answered");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "{what}: the silent script did not start, so no session holds the shout the refusal posts: {outcome:?}"
+    );
+    let thread = dto_thread(frame);
+    assert!(
+        thread
+            .session_state(Uuid::from_u128(DTO_ITEM))
+            .expect("the thread answered")
+            .is_some(),
+        "{what}: the start held no session for the item the refusal shouts on, so the line has nowhere to land"
+    );
+}
+
+/// The one debug-channel shout the log holds, waited for as the frame's own
+/// answers are waited for.
+///
+/// The post queues on the script thread's command loop while the frame answers
+/// the refusal on its own, so the line lands after the answer and a test that
+/// read the log the instant `rx` delivered would sometimes read it empty. The
+/// poll is [`DTO_POLL`] long as the other waits here are; a second shout is a
+/// failure by name rather than a first-one-wins, because the pin's door posts
+/// one line and one only.
+fn dto_shout(log: &DtoSays, what: &str) -> Vec<u8> {
+    let deadline = Instant::now() + DTO_POLL;
+    loop {
+        let shouts: Vec<Vec<u8>> = dto_takes(log, 0)
+            .iter()
+            .filter(|(channel, _)| *channel == DEBUG_CHANNEL)
+            .map(|(_, message)| message.clone())
+            .collect();
+        if let Some(first) = shouts.first() {
+            assert_eq!(
+                shouts.len(),
+                1,
+                "{what}: the refusal posted {} debug-channel shouts and the pin's door posts one; the first was {:?}",
+                shouts.len(),
+                String::from_utf8_lossy(first)
+            );
+            return first.clone();
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "{what}: the frame posted no debug-channel shout for the refusal in ten seconds"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The target uuid the fixtures' texts name.
@@ -2029,6 +2141,11 @@ fn the_take_leg_removes_the_object_only_once_the_copy_verdict_arrives() {
 /// A copy that failed (10645-10649): the object stays under its own owner and
 /// the call is refused with the pin's -6 and its own shout line, which is the
 /// one the missing module does not carry.
+///
+/// The line is read off a started session's sink, not only answered for: both
+/// refusal doors return `DTO_ANSWER_NO_PERMS`, so the code alone cannot tell
+/// 10647's line from 10638's, and the shout below is what makes a swap between
+/// the two fail rather than pass.
 #[test]
 fn a_failed_copy_keeps_the_object_and_answers_the_pins_no_perms() {
     let frame = dto_side_frame(Some(DTO_MASKS_ALL), &[]);
@@ -2039,6 +2156,8 @@ fn a_failed_copy_keeps_the_object_and_answers_the_pins_no_perms() {
         .expect("the scripted prim entered the scene");
     let _feed = dto_rooted(&frame, dto_target(), DTO_AT_TARGET);
     let mut copier = DtoCopier::install(&frame);
+    let log: DtoSays = Arc::new(Mutex::new(Vec::new()));
+    dto_arm_session(&frame, &log, "a failed copy");
 
     let rx = dto_transfer(&frame, DTO_TARGET_TEXT, 2);
     let job = copier.job("a failed copy");
@@ -2070,6 +2189,17 @@ fn a_failed_copy_keeps_the_object_and_answers_the_pins_no_perms() {
         Uuid::from_u128(DTO_OWNER),
         "a failed copy moved the object's owner"
     );
+    // The chat half, which is the only thing that separates this door from the
+    // missing module's: 10647's line and not 10638's. The expectation is the
+    // production construction applied to the pin's literal, so the prefix is
+    // witnessed where it is built and the body is the literal's alone.
+    let shout = dto_shout(&log, "a failed copy");
+    assert_eq!(
+        shout,
+        crate::notecard::script_error_shout(DTO_SHOUT_REFUSED).as_bytes(),
+        "a failed copy posts 10647's line and not the missing module's 10638: {:?}",
+        String::from_utf8_lossy(&shout)
+    );
 }
 
 /// A region with no copy worker at all (10636-10640): the inventory or the
@@ -2077,6 +2207,10 @@ fn a_failed_copy_keeps_the_object_and_answers_the_pins_no_perms() {
 /// the call is refused inside itself with -6 and 10638's own line. Ferroan's
 /// counterpart is a closed take channel, which is also what dropping the
 /// frame's inbox does — the receiver the region's worker would hold.
+///
+/// As in the failed-copy test beside it, the line is read off a started
+/// session's sink and not only answered for: -6 is both doors' answer, so the
+/// shout below is what separates 10638's from 10647's.
 #[test]
 fn a_region_with_no_copy_worker_keeps_the_object_and_answers_the_pins_refusal() {
     let frame = dto_side_frame(Some(DTO_MASKS_ALL), &[]);
@@ -2086,6 +2220,11 @@ fn a_region_with_no_copy_worker_keeps_the_object_and_answers_the_pins_refusal() 
         .local_id_of_uuid(host)
         .expect("the scripted prim entered the scene");
     let _feed = dto_rooted(&frame, dto_target(), DTO_AT_TARGET);
+    // The session the refusal shouts through, armed before the worker's receiver
+    // goes: the two are unrelated, and arming it first keeps the drop the last
+    // thing standing between the call and the pin's null module.
+    let log: DtoSays = Arc::new(Mutex::new(Vec::new()));
+    dto_arm_session(&frame, &log, "a region with no copy worker");
     // The worker's receiver, dropped: the pin's null module.
     drop(frame.take_inbox());
 
@@ -2102,6 +2241,16 @@ fn a_region_with_no_copy_worker_keeps_the_object_and_answers_the_pins_refusal() 
     assert!(
         frame.objects.describe(host_local).is_some(),
         "a refused copy leg left the object undescribed"
+    );
+    // The chat half: 10638's line and not 10647's. This is the door the
+    // failed-copy test's assertion is the other half of, and between the two a
+    // swap of the two `DerezRefusal` arms' texts fails twice over.
+    let shout = dto_shout(&log, "a region with no copy worker");
+    assert_eq!(
+        shout,
+        crate::notecard::script_error_shout(DTO_SHOUT_NO_MODULE).as_bytes(),
+        "a region with no copy worker posts 10638's line and not the failed copy's 10647: {:?}",
+        String::from_utf8_lossy(&shout)
     );
 }
 
@@ -2838,16 +2987,13 @@ fn a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused() {
     /// The root its delete took. The retry reads the register alone, so no
     /// stored group has to answer for it.
     const ROOT: u32 = 8;
-    /// A script whose handler says nothing: the session is here for the thread
-    /// to hold and retire, not for its output.
-    const QUIET: &str = "default {\n    state_entry()\n    {\n    }\n}\n";
 
     let script = Arc::new(ScriptThread::start().expect("the script thread started"));
     let start = script
         .region_start(
             item,
             Uuid::nil(),
-            QUIET.as_bytes(),
+            DTO_SRC_SILENT.as_bytes(),
             REGION_START_ARRIVAL.change,
             true,
             Box::new(|_: RegionNote| {}) as RegionSink,
