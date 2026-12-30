@@ -13467,6 +13467,36 @@ fn answer(
             // Q910: the lift lands on the record and not on a copy of it, because
             // on the pin's side the record, the spawn and the packet are already
             // one number and there is no window in which they part.
+            //
+            // The field the bystander's block reads is a cache, and Q910's fourth
+            // FIX corrects an account this comment used to give. The encoder writes
+            // `data.OffsetPosition` (`LLClientView.cs` 7529, inside
+            // `CreateAvatarUpdateBlock` at 7507), the property returns the cached
+            // `m_pos` and nothing else (`ScenePresence.cs` 855-857), and
+            // `SendEntityFullUpdateImmediate` (`LLClientView.cs` 4766-4789) reads
+            // no position of its own. The cache is written by a read of
+            // `AbsolutePosition` alone (784-790), which takes
+            // `m_pos = PhysicsActor.Position` once `AddToPhysicalScene` has
+            // published the actor (5548-5560). On this path the last such read is
+            // 2451, inside `CompleteMovement`: nothing between it and the call at
+            // 2492 reads the getter, `SendInitialAvatarDataToAllAgents`
+            // (4475-4493) reads no position at all, and the send at 4493 encodes
+            // what the cache holds. So the number a bystander is sent is the
+            // actor's position as of 2451 — the spawn the actor was created at
+            // (`JoltScene.cs` 1164-1204, published at 1196) unless the step thread
+            // had already moved it, because that thread writes the actor's
+            // `_position` and not the cache (`JoltScene.cs` 3214 into
+            // `JoltCharacter.cs` 186) and the arrival hold preserves the carry
+            // velocity and takes no lock across the sends
+            // (`JoltPhysicsBackend.cs` 3991-3996). `SendInitialData` does read the
+            // getter again (4362, 4397, 4411), but that path sends the *other*
+            // presences' blocks to the newcomer and not the newcomer's to a
+            // bystander. The recording that shows the cache moving is
+            // `fixtures/avatars/avatars.cap`, witnessed by
+            // `the_csharp_bystander_block_is_a_cache_that_moves` in
+            // `xtask/src/avatars_capture.rs`: one avatar's blocks 0.056 m and
+            // 0.172 m apart, every one of them with a zero velocity.
+            //
             // `MakeRootAgent` writes the lifted position back over `m_pos` (1615),
             // `AddToPhysicalScene` reads it back (5548) and `CreateAvatar` spawns
             // the actor from it (`JoltScene.cs` 1189-1190) — all on the login
@@ -13483,7 +13513,7 @@ fn answer(
             // The lift is idempotent over its own answer — `arrival_centre` never
             // lowers, as `ArrivalCentreZ` does not (`JoltScene.cs` 1210,
             // 1218-1220) — so the create loop's re-derivation from the record
-            // (`frame/character.rs` 658) is the identity over a record no tick
+            // (`frame/character.rs` 666) is the identity over a record no tick
             // has moved, and the spawn is the centre on every order the loop can
             // reach.
             //
@@ -42777,14 +42807,14 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// steps, whether or not a seat exists yet, and that is what Q910's third FIX
 /// settles. A seat is a record of what the worker was told, not of who owns the
 /// avatar: [`character::work_for`] creates one for each stepping presence that
-/// holds none on the next heartbeat (`frame/character.rs` 638-678), and a
+/// holds none on the next heartbeat (`frame/character.rs` 646-686), and a
 /// refused post drops the unplaced ones again so the reconcile asks
-/// (`frame.rs` 17293, [`character::forget_unplaced`]). Gating on the seat alone
+/// (`frame.rs` 17326, [`character::forget_unplaced`]). Gating on the seat alone
 /// therefore left the window between an arrival and its first heartbeat to the
 /// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
 /// unconditionally (`walk.rs` 94) — 27.1 over a 25.0 m cell against the 26.06
 /// the arrival answered — with nothing lowering it back, so the create loop's
-/// re-derivation from the moved record (`frame/character.rs` 658) spawned a
+/// re-derivation from the moved record (`frame/character.rs` 666) spawned a
 /// character a metre above the centre the region had announced.
 ///
 /// The seat half still stands, and it is the one that does the work in a region
@@ -42799,7 +42829,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// `PhysicsActor.Null` avatar does (`JoltScene.cs` 1166-1168).
 ///
 /// Physics off leaves a characters region holding its last pose, which is what
-/// `frame/run.rs` 619-621 already says it does: no state arrives, and falling
+/// `frame/run.rs` 616-621 already says it does: no state arrives, and falling
 /// back to the stand-in there would be two writers on one presence.
 fn step_avatars(
     pose_owner: character::PoseOwner,
