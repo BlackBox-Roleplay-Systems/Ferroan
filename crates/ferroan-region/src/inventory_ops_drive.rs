@@ -254,11 +254,18 @@
 //! Three things the pin does here and this worker does not copy, each recorded
 //! in [docs/found/Q911.md](../../../docs/found/Q911.md):
 //!
-//! * The agent-transaction branch (185-197) is skipped. It needs
-//!   `m_Scene.AgentTransactionsModule`, which Ferroan registers no module
-//!   behind, so the pin's own answer there is the null at 190 and the create
-//!   falls through to 199; the packet's transaction id rides the job and is
-//!   read by nothing.
+//! * The agent-transaction branch (185-197) is not ported, because Ferroan has
+//!   no counterpart for `IAgentAssetTransactions` and no `AssetUploadRequest`
+//!   for one to act on; Q931 owns creation from a nonzero upload transaction.
+//!   The pin's module is not null there by nature: `AssetTransactionModule`
+//!   registers the interface in `AddRegion` (`AssetTransactionModule.cs` 67)
+//!   and `Scene.cs` 1706 retrieves it, so where a deployment loads the module
+//!   190's test passes and 192's `HandleItemCreationFromTransaction` runs, its
+//!   true ending the create at 193-194. What the shipped startup path does is
+//!   leave it unloaded - `LoadRegionsPlugin.cs` 110-111 is commented out - so
+//!   the null the pin meets by default is a configuration answer and not a
+//!   property of the pin. The packet's transaction id rides the job here and
+//!   is read by nothing.
 //! * The presence gate's error line (298-300) names the agent's UUID and the
 //!   folder-create and add-failure warnings (1782-1784,
 //!   `Scene.PacketHandlers.cs` 645-647 and 674-676) name `remoteClient.Name`,
@@ -1074,8 +1081,14 @@ async fn create_job(
         drop(job.slot);
         return;
     }
-    // 185-197: the agent-transaction branch is skipped, `m_Scene.AgentTransactionsModule`
-    // being the pin's null here and 190's test sending the create to 199.
+    // 185-197: the agent-transaction branch is not ported. Ferroan has no
+    // counterpart for `IAgentAssetTransactions` and no `AssetUploadRequest`, and
+    // Q931 owns creation from a nonzero upload transaction. The pin's own test
+    // at 190 passes wherever the module is loaded - it registers the interface at
+    // `AssetTransactionModule.cs` 67 and `Scene.cs` 1706 retrieves it - and 192's
+    // call ends the create on a true; the shipped startup path leaves it unloaded
+    // (`LoadRegionsPlugin.cs` 110-111 commented out), so the null this create
+    // falls past is the pin's by configuration and not by nature.
     if !folder_admits(inventory, actor, job.item.folder_id, job.item.inv_type).await {
         drop(job.slot);
         return;
