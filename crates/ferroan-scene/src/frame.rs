@@ -4170,7 +4170,7 @@ pub(crate) enum Request {
     /// [`TerrainFrame::request`] writes to a channel that never refuses while
     /// the receiver lives (12918-12920) and a request with no reply has nothing
     /// else that could give a place back. Every exit drops it: the channel's own
-    /// `Err` consumes the request, and `frame/run.rs` 756 drops the requests
+    /// `Err` consumes the request, and `frame/run.rs` 764 drops the requests
     /// still queued when the loop stops.
     InstantMessageSend {
         to: Uuid,

@@ -1259,7 +1259,7 @@ pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
 /// Instant-message deliveries one region holds on the frame's channel (Q754).
 /// `SendMessageToGroup`'s local delivery (418) hands every online member of the
 /// group a copy of the sender's own packet, and `TerrainFrame::request`
-/// (`crates/ferroan-scene/src/frame.rs` 12918-12920) writes to a channel that
+/// (`crates/ferroan-scene/src/frame.rs` 12977-12979) writes to a channel that
 /// never refuses while the receiver lives, so nothing bounds those sends and the
 /// request carries no reply a delivery could wait on: 1024 members
 /// (`region.group-chat-fanout`) under eight packets in flight
