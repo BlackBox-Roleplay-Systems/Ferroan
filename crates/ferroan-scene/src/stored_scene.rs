@@ -12299,6 +12299,117 @@ impl StoredScene {
         Some(changed)
     }
 
+    /// `SceneObjectGroup.RemoveScriptsPermissions(sp, permissions)`
+    /// (SceneObjectGroup.Inventory.cs 118-123) over every part's
+    /// `SceneObjectPartInventory.RemoveScriptsPermissions(sp, permissions)`
+    /// (926-968): the mask clear of [`Self::remove_scripts_permissions`] over
+    /// the script items **this presence granted** and only — 943-944 continues
+    /// on `grant != item.PermsGranter`, so an item another avatar granted keeps
+    /// both its mask and its granter — together with the ids of the items that
+    /// carried the take-control bit *before* the clear (946-947), collected in
+    /// the pin's enumeration order.
+    ///
+    /// The answer is those ids. The pin spends each on
+    /// `UnRegisterControlEventsToScript(m_part.LocalId, item)` (958-965), behind
+    /// `!sp.IsDeleted`; that leg sends two `ScriptControlChange` packets and
+    /// raises the released event only when it finds a registration to drop, so
+    /// the caller runs it and the already-empty case is silent.
+    /// `TriggerScriptPermissionsRemoved` (967, 974-983) is the event whose one
+    /// subscriber in the pin is `PhloxEngine.cs` 485, which the control rows do
+    /// not wire yet (docs/found/Q475.md).
+    ///
+    /// An empty answer is a hidden, unknown or scriptless group, as the pin's
+    /// `m_scripts.Count == 0` return (929-933) is. (Q930)
+    pub(crate) fn remove_scripts_permissions_for(
+        &self,
+        root: u32,
+        granter: Uuid,
+        permissions: i32,
+    ) -> Vec<Uuid> {
+        let Some(ids) = self.group_local_ids(root) else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        for id in &ids {
+            if let Some(items) = self.clear_script_perms_for(*id, granter, permissions) {
+                taken.extend(items);
+            }
+        }
+        taken
+    }
+
+    /// One part's share of [`Self::remove_scripts_permissions_for`], in
+    /// [`Self::clear_script_perms`]'s shape: this granter's own items only, the
+    /// take-control bit read before the clear, and the same write-back,
+    /// zero-mask granter clear and persist stamp. `None` is a hidden or unknown
+    /// part, which the pin's `m_scripts.Count == 0` early return skips without
+    /// writing.
+    fn clear_script_perms_for(
+        &self,
+        local_id: u32,
+        granter: Uuid,
+        permissions: i32,
+    ) -> Option<Vec<Uuid>> {
+        // `(permissions & 4) != 0` (935): `PERMISSION_TAKE_CONTROLS`, the one
+        // bit the pin's own comment names ("takecontrol").
+        const TAKE_CONTROLS: i32 = 4;
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let mut taken = Vec::new();
+        let mut changed = 0;
+        for item in owned.items.iter_mut() {
+            if item.inv_type != crate::region_start::INV_TYPE_LSL {
+                continue;
+            }
+            // 943-944: an item this presence did not grant is skipped whole.
+            if item.perms_granter != granter {
+                continue;
+            }
+            let old = item.perms_mask;
+            // 946-947: the bit is read before the clear, so an item whose mask
+            // the clear takes to zero still reports itself here.
+            if permissions & TAKE_CONTROLS != 0 && old & TAKE_CONTROLS != 0 {
+                taken.push(item.item_id);
+            }
+            let mask = old & !permissions;
+            if mask == old {
+                continue;
+            }
+            item.perms_mask = mask;
+            if mask == 0 {
+                item.perms_granter = Uuid::nil();
+            }
+            changed += 1;
+        }
+        if changed == 0 {
+            return Some(taken);
+        }
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant (`Self::clear_script_perms` scopes its guard the
+        // same way).
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(taken)
+    }
+
     /// Rebuild every part of `root`'s group cached update block with the live
     /// attachment fact, the way [`Self::rewrite_attach_state`] does after the
     /// backup's state rewrite: a runtime part is revised in place, an admitted

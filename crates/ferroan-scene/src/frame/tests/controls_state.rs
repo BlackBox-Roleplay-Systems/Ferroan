@@ -33,6 +33,12 @@
 //! remains the follow-on. The end-to-end control case here observes the
 //! same delivery on the frame's own region-start path, the entry the
 //! production region start runs.
+//!
+//! Q930's last three cases are the viewer's "Release Keys" button, which this
+//! row left out and `docs/found/Q475.md` names as the row waiting for it:
+//! `ScenePresence.HandleForceReleaseControls` (6542-6576) driven through the
+//! frame's own door, over a stored part carrying a granted script item and a
+//! second item granted to an avatar the case is not about.
 
 use super::*;
 use crate::motion::{CONTROL_AT_NEG, CONTROL_AT_POS, clock_ms};
@@ -2420,4 +2426,550 @@ fn the_remote_load_exclusive_removal_retires_the_record_too() {
         None,
         "the record ended with the replaced item on this door too (`SceneObjectPartInventory.cs` 1053 over 1482)"
     );
+}
+
+// --- the viewer's "Release Keys" (Q930) -------------------------------------
+//
+// `ScenePresence.HandleForceReleaseControls` (6542-6576 at Pin10
+// `7dbaf74dd6`) over `SceneObjectPartInventory.RemoveScriptsPermissions(sp,
+// permissions)` (926-968) and `SceneObjectGroup.Inventory.cs` 118-123, reached
+// through the frame's own door and not through a script call: Q475 left the
+// inbound out and `docs/found/Q475.md` names it as the row it waited for.
+//
+// `int.MaxValue`, the controls word 6562 sends. The packet's `controls` field is
+// unsigned and the two words are the same 31 bits.
+const FORCE_RELEASE_ALL: u32 = i32::MAX as u32;
+
+/// The avatar a second item is granted to, so the granter filter has somebody
+/// to spare.
+const FORCE_STRANGER: u128 = 0x4750_0031;
+
+/// A second script item on the same part, granted to [`FORCE_STRANGER`] with
+/// the take bit on. `SceneObjectPartInventory.cs` 943-944 continues on
+/// `grant != item.PermsGranter`, so this is the row a granter-blind clear
+/// would take and the forced release must not.
+fn stranger_item() -> InventoryItem {
+    let mut item = crate::xml::blank_item(2);
+    item.item_id = Uuid::from_u128(FORCE_STRANGER_ITEM);
+    item.inv_type = crate::region_start::INV_TYPE_LSL;
+    item.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    item.running = true;
+    item.perms_granter = Uuid::from_u128(FORCE_STRANGER);
+    item.perms_mask = PERM_TAKE;
+    item
+}
+
+const FORCE_STRANGER_ITEM: u128 = 0x4750_0041;
+
+/// The frame this section's cases drive: the recorded part carrying both the
+/// test's own item and the stranger's.
+fn force_frame() -> TerrainFrame {
+    let mut part = ctrl_part(agent_uuid(), PERM_TAKE);
+    part.items.push(stranger_item());
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// Drive the door and wait for the frame thread to run it, the way `rooted`
+/// waits for an arrival: the post rides the inbound queue and the read rides
+/// the request channel, so the frame counter is the only ordering both share.
+fn force_release(frame: &TerrainFrame, agent: Uuid) {
+    frame
+        .force_script_control_release(agent)
+        .expect("the frame is running");
+    wait_frames(frame, 2);
+}
+
+/// A granted take, then the drain that leaves the forced release's packets the
+/// only ones a case reads (ScenePresence.cs 6461-6510).
+fn take_forward(frame: &TerrainFrame) {
+    ctrl_answer(
+        frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+}
+
+/// The stranger item's grant, read back after a write.
+fn stranger_grant(frame: &TerrainFrame) -> (Uuid, i32) {
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    frame
+        .objects
+        .part_item_grant(local, Uuid::from_u128(FORCE_STRANGER_ITEM))
+        .expect("the stranger's item carries a grant row")
+}
+
+/// The button empties the dictionary, zeroes the ignored word, clears this
+/// presence's own take-controls grant and sends exactly one packet — the
+/// `int.MaxValue` send at 6562, and not the two the unregister leg at
+/// `SceneObjectPartInventory.cs` 958-965 would add, because
+/// `TakeAllScriptControls` (6623-6634) has already emptied the dictionary.
+#[test]
+fn a_forced_release_empties_the_dictionary_and_sends_the_one_maxvalue_packet() {
+    let frame = force_frame();
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+    take_forward(&frame);
+    feed.take_avatar_packets(usize::MAX);
+
+    force_release(&frame, agent);
+
+    let state = ctrl_state(&frame, agent).expect("the agent is logged in");
+    assert!(
+        state.registrations.is_empty(),
+        "the release drops every registration (6560)"
+    );
+    assert_eq!(state.ignored_controls, 0, "the ignored word goes to zero");
+
+    let (granter, mask) = ctrl_grant(&frame);
+    assert_eq!(
+        mask & PERM_TAKE,
+        0,
+        "the take-controls bit leaves the item this presence granted (6566-6567)"
+    );
+    assert_eq!(granter, Uuid::nil(), "the granter goes zero with the mask");
+
+    let packets = ctrl_packets(&feed);
+    assert_eq!(
+        packets,
+        vec![(false, FORCE_RELEASE_ALL, false)],
+        "one `SendTakeControls(int.MaxValue, false, false)` (6562), and the \
+         unregister leg's two packets are not there because the dictionary is \
+         already empty"
+    );
+}
+
+/// The clear is this presence's and no other's: an item another avatar granted
+/// keeps both its mask and its granter, which is the whole difference between
+/// the filtered overload (926-968) and the unfiltered one (879-924) the ground
+/// detach runs.
+#[test]
+fn a_forced_release_leaves_a_script_item_another_avatar_granted_alone() {
+    let frame = force_frame();
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+    take_forward(&frame);
+    feed.take_avatar_packets(usize::MAX);
+
+    force_release(&frame, agent);
+    ctrl_state(&frame, agent).expect("the agent is logged in");
+
+    let (granter, mask) = stranger_grant(&frame);
+    assert_eq!(
+        granter,
+        Uuid::from_u128(FORCE_STRANGER),
+        "943-944 skips an item this presence did not grant"
+    );
+    assert_eq!(
+        mask, PERM_TAKE,
+        "the stranger's take-controls bit survives the release"
+    );
+
+    let (own_granter, own_mask) = ctrl_grant(&frame);
+    assert_eq!(own_mask & PERM_TAKE, 0, "the asker's own bit does not");
+    assert_eq!(own_granter, Uuid::nil(), "and its granter goes with it");
+}
+
+/// With nothing taken the path still speaks: 6562 sits outside every guard, so
+/// an avatar who never called `llTakeControls` is told the same word, and with
+/// no registration there is no holder and no grant is touched (6546-6558 finds
+/// an empty dictionary).
+#[test]
+fn a_forced_release_with_nothing_taken_still_tells_the_viewer() {
+    let frame = force_frame();
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    force_release(&frame, agent);
+    ctrl_state(&frame, agent).expect("the agent is logged in");
+
+    let packets = ctrl_packets(&feed);
+    assert_eq!(
+        packets,
+        vec![(false, FORCE_RELEASE_ALL, false)],
+        "the send at 6562 is unconditional"
+    );
+
+    let (granter, mask) = ctrl_grant(&frame);
+    assert_eq!(
+        (granter, mask),
+        (agent, PERM_TAKE),
+        "no holder means no permission clear, and the stranger's goes too"
+    );
+    assert_eq!(
+        stranger_grant(&frame),
+        (Uuid::from_u128(FORCE_STRANGER), PERM_TAKE)
+    );
+}
+
+// --- the pin's own recording of the release (Q930) ---------------------------
+//
+// `fixtures/permissions/force-release.json`, recorded by
+// `tools/permissions-oracle` from the pinned assemblies at Pin10
+// `7dbaf74dd6` and verified by `cargo xtask permissions verify`. It holds
+// nineteen rows: twelve `forceRelease` and seven `revokePermissions`, the
+// latter the next row of P5.112 and not built here.
+//
+// Six of the twelve are driven below. The other six place their registration
+// through the pin's public `RegisterControlEventsToScript` (6455-6514) and not
+// through `llTakeControls`, and Ferroan's one door to a registration is that
+// script call, which refuses an item whose grant lacks `PERMISSION_TAKE_CONTROLS`
+// or whose granter is not the asker (`LSLSystemAPI.cs` 3420-3443). So
+// `release-grant-to-another-agent`, `release-grant-without-the-take-control-bit`
+// and `release-holder-without-scripts` cannot be set up the way the pin set them
+// up, and `release-pass-on-only-registers-nothing` is the `pass_on == 1 &&
+// accept == 0` pair `ControlState::register` drops on purpose, so a Ferroan round
+// trip of it would compare a deviation this file already names.
+// `release-deleted-holder` and `release-unlinked-holder` need the group gone or
+// unlinked while its registration stands, and what the recording claims of them
+// is the skipped object's mask and granter — which a group the region no longer
+// holds has nothing left to answer with.
+//
+// Two recorded expectations have no Ferroan counterpart and are named rather
+// than compared: `scriptControlsReleased` (6569-6570) and
+// `scriptPermissionsRemoved` (`SceneObjectPartInventory.cs` 967 over 974-983)
+// are the pin's `EventManager` triggers, whose home Q475 has not built. What
+// the release leaves behind is the observable both describe, and the `items`
+// rows below compare it.
+
+/// The recorded rows this file drives, and the six it does not. Both lists are
+/// checked against the fixture, so a recording that gains or loses a row reddens
+/// here rather than being silently skipped.
+const FORCE_RELEASE_DRIVEN: [&str; 6] = [
+    "release-no-registrations",
+    "release-one-grant-take-control",
+    "release-grant-keeps-its-other-bits",
+    "release-two-objects",
+    "release-two-registrations-one-object",
+    "release-registration-with-pass-on",
+];
+
+const FORCE_RELEASE_UNDRIVEN: [&str; 6] = [
+    "release-grant-to-another-agent",
+    "release-grant-without-the-take-control-bit",
+    "release-holder-without-scripts",
+    "release-pass-on-only-registers-nothing",
+    "release-deleted-holder",
+    "release-unlinked-holder",
+];
+
+/// The presence the recording calls `agent`: the id `tools/permissions-oracle`
+/// logs in as, and the one its `scriptControlsReleased` rows name. This file
+/// logs its own presence in, so a recorded grant is read against this and not
+/// against the recording's literal.
+const FORCE_ORACLE_AGENT: &str = "00000000-0000-4000-8000-000000000001";
+
+/// The grant a recorded row's `after` expects. The pin zeroes the granter with
+/// the mask (`SceneObjectPartInventory.cs` 951-952), so the recorded granter is
+/// either nil, or the asker's — and the asker is this file's presence, not the
+/// recording's literal id.
+fn force_expected_grant(row: &serde_json::Value, agent: Uuid) -> (Uuid, i32) {
+    let mask = row["after"]["permsMask"].as_i64().expect("a mask") as i32;
+    let recorded: Uuid = row["after"]["permsGranter"]
+        .as_str()
+        .expect("a granter")
+        .parse()
+        .expect("a UUID");
+    let granter = if recorded == Uuid::nil() {
+        Uuid::nil()
+    } else {
+        assert_eq!(
+            row["before"]["permsGranter"].as_str().expect("a granter"),
+            FORCE_ORACLE_AGENT,
+            "a recorded granter this file has no presence for"
+        );
+        agent
+    };
+    (granter, mask)
+}
+
+/// The second recorded object's part. The fixture names its objects and gives no
+/// part id, so this file names the part each name stands for.
+const FORCE_SECONDARY_PART: u128 = 0x4750_0102;
+
+fn force_release_fixture() -> serde_json::Value {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/permissions/force-release.json"
+    ))
+    .expect("the force-release recording parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("a revision"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the recording stands at the pin"
+    );
+    let cases = fixture["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 19, "the recording holds nineteen rows");
+    let mut releases: Vec<&str> = cases
+        .iter()
+        .filter(|case| case["input"]["action"].as_str().expect("an action") == "forceRelease")
+        .map(|case| case["input"]["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(releases.len(), 12, "twelve of them are the forced release");
+    releases.sort_unstable();
+    let mut expected: Vec<&str> = FORCE_RELEASE_DRIVEN.to_vec();
+    expected.extend_from_slice(&FORCE_RELEASE_UNDRIVEN);
+    expected.sort_unstable();
+    assert_eq!(releases, expected, "every recorded row is named here");
+    fixture
+}
+
+/// One recorded item as a stored script row: the recording's own id, its mask
+/// and, for the six rows driven below, its grant to the asker — the name
+/// `agent` the recording gives the acting presence.
+fn force_recorded_item(row: &serde_json::Value, agent: Uuid, serial: u32) -> InventoryItem {
+    let mut item = crate::xml::blank_item(serial);
+    item.item_id = row["item"]
+        .as_str()
+        .expect("an item id")
+        .parse()
+        .expect("a UUID");
+    item.inv_type = crate::region_start::INV_TYPE_LSL;
+    item.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    item.running = true;
+    item.perms_mask = row["permsMask"].as_i64().expect("a mask") as i32;
+    let granter = row["granter"].as_str().expect("a granter");
+    assert_eq!(
+        granter, "agent",
+        "only the asker's own grant reaches a door this file can open"
+    );
+    item.perms_granter = agent;
+    item
+}
+
+/// One recorded array, empty when the row does not carry it.
+fn force_rows<'a>(case: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {
+    case["input"][key]
+        .as_array()
+        .map_or(&[], |rows| rows.as_slice())
+}
+
+/// One recorded part: the part the object name stands for, holding the rows the
+/// recording places on it and nothing else.
+fn force_recorded_part(object: &str, case: &serde_json::Value, agent: Uuid) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = match object {
+        "primary" => part_uuid(),
+        "secondary" => Uuid::from_u128(FORCE_SECONDARY_PART),
+        other => panic!("the recording names an object this file has no part for: {other}"),
+    };
+    part.owner_id = Uuid::from_u128(CTRL_OWNER);
+    let rows = force_rows(case, "items");
+    for (serial, row) in rows
+        .iter()
+        .filter(|row| row["objectName"].as_str().expect("an object name") == object)
+        .enumerate()
+    {
+        part.items
+            .push(force_recorded_item(row, agent, (serial + 1) as u32));
+    }
+    part
+}
+
+/// The recorded world: one group per object the case names.
+fn force_recorded_frame(case: &serde_json::Value, agent: Uuid) -> TerrainFrame {
+    let mut groups = Vec::new();
+    for object in ["primary", "secondary"] {
+        let named = force_rows(case, "items")
+            .iter()
+            .any(|row| row["objectName"].as_str().expect("an object name") == object);
+        let has_registration = force_rows(case, "registrations")
+            .iter()
+            .any(|row| row["objectName"].as_str().expect("an object name") == object);
+        if !named && !has_registration {
+            continue;
+        }
+        groups.push(ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![force_recorded_part(object, case, agent)],
+        });
+    }
+    TerrainFrame::with_objects(None, Arc::new(groups), None).expect("the frame starts")
+}
+
+/// One recorded registration through Ferroan's real door, `llTakeControls`
+/// (`LSLSystemAPI.cs` 3420-3443), on the part and item the recording names.
+fn force_recorded_take(frame: &TerrainFrame, part: Uuid, row: &serde_json::Value) -> SceneAnswer {
+    let item = row["item"]
+        .as_str()
+        .expect("an item id")
+        .parse()
+        .expect("a UUID");
+    ctrl_answer(
+        frame,
+        SceneCall {
+            func: SCENE_TAKE_CONTROLS,
+            session: SessionId::Item(item),
+            owner: SceneOwner::Part(part),
+            item: Some(item),
+            args: SceneArgs {
+                ints: vec![
+                    row["controls"].as_i64().expect("controls") as i32,
+                    row["accept"].as_bool().expect("accept") as i32,
+                    row["passOn"].as_bool().expect("passOn") as i32,
+                ],
+                ..SceneArgs::default()
+            },
+        },
+    )
+}
+
+/// The grant a recorded item carries after the release, read off the store.
+fn force_recorded_grant(frame: &TerrainFrame, part: Uuid, item: Uuid) -> (Uuid, i32) {
+    let local = frame
+        .local_id_of_uuid(part)
+        .expect("the stored part resolved");
+    frame
+        .objects
+        .part_item_grant(local, item)
+        .expect("the recorded item carries a grant row")
+}
+
+/// The pin's own recording of the forced release, matched by Ferroan over the
+/// whole way: the recorded world built from the fixture, the recorded
+/// registrations placed through the script's own call, the button driven through
+/// the frame's door, and the recording's three observables compared — the
+/// packets the viewer is told, the dictionary and ignored word left behind, and
+/// the grant each recorded item keeps.
+#[test]
+fn the_recorded_force_release_rows_match_ferroan() {
+    let fixture = force_release_fixture();
+    let cases = fixture["cases"].as_array().expect("cases");
+    let mut driven = 0;
+    for case in cases {
+        let name = case["input"]["name"].as_str().expect("a name");
+        if case["input"]["action"].as_str().expect("an action") != "forceRelease" {
+            continue;
+        }
+        if !FORCE_RELEASE_DRIVEN.contains(&name) {
+            continue;
+        }
+        driven += 1;
+        let agent = agent_uuid();
+        let frame = force_recorded_frame(case, agent);
+        let feed = rooted(&frame, agent);
+
+        // The setup: every recorded registration placed through the door a real
+        // script reaches, and the dictionary read back before the button. This
+        // is what makes the run non-vacuous — a row whose registration did not
+        // land would pass the "after" half by having nothing to release.
+        let mut before: Vec<Uuid> = Vec::new();
+        for row in force_rows(case, "registrations") {
+            let object = row["objectName"].as_str().expect("an object name");
+            let part = match object {
+                "primary" => part_uuid(),
+                "secondary" => Uuid::from_u128(FORCE_SECONDARY_PART),
+                other => panic!("the recording names an object this file has no part for: {other}"),
+            };
+            force_recorded_take(&frame, part, row);
+            before.push(
+                row["item"]
+                    .as_str()
+                    .expect("an item id")
+                    .parse()
+                    .expect("a UUID"),
+            );
+        }
+        let state = ctrl_state(&frame, agent).expect("the agent is logged in");
+        let placed: Vec<Uuid> = state
+            .registrations
+            .iter()
+            .map(|(item, _, _)| *item)
+            .collect();
+        assert_eq!(
+            placed, before,
+            "{name}: the recorded registrations landed in the recording's order"
+        );
+        feed.take_avatar_packets(usize::MAX);
+
+        force_release(&frame, agent);
+
+        // 6562: the one packet, with the recording's own three arguments.
+        let recorded_calls: Vec<(bool, u32, bool)> = case["expected"]["clientCalls"]
+            .as_array()
+            .expect("clientCalls")
+            .iter()
+            .map(|call| {
+                assert_eq!(
+                    call["method"].as_str().expect("a method"),
+                    "SendTakeControls",
+                    "{name}: the recording holds no other call"
+                );
+                (
+                    call["takeControls"].as_bool().expect("takeControls"),
+                    call["controls"].as_i64().expect("controls") as u32,
+                    call["passToAgent"].as_bool().expect("passToAgent"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ctrl_packets(&feed),
+            recorded_calls,
+            "{name}: the viewer is told exactly what the pin told it"
+        );
+
+        // 6559-6560: the ignored word and the dictionary the release left.
+        let state = ctrl_state(&frame, agent).expect("the agent is logged in");
+        let keys: Vec<Uuid> = state
+            .registrations
+            .iter()
+            .map(|(item, _, _)| *item)
+            .collect();
+        let recorded_keys: Vec<Uuid> = case["expected"]["controlsAfter"]["keys"]
+            .as_array()
+            .expect("keys")
+            .iter()
+            .map(|key| key.as_str().expect("a key").parse().expect("a UUID"))
+            .collect();
+        assert_eq!(
+            keys, recorded_keys,
+            "{name}: the dictionary after the release"
+        );
+        assert_eq!(
+            state.ignored_controls,
+            case["expected"]["controlsAfter"]["ignoredControls"]
+                .as_u64()
+                .expect("ignoredControls") as u32,
+            "{name}: the ignored word after the release"
+        );
+
+        // 943-952: the grant each recorded item keeps, mask and granter both.
+        let expected_items: &[serde_json::Value] = case["expected"]["items"]
+            .as_array()
+            .map_or(&[], |rows| rows.as_slice());
+        for row in expected_items {
+            let object = row["objectName"].as_str().expect("an object name");
+            let part = match object {
+                "primary" => part_uuid(),
+                "secondary" => Uuid::from_u128(FORCE_SECONDARY_PART),
+                other => panic!("the recording names an object this file has no part for: {other}"),
+            };
+            let item = row["item"]
+                .as_str()
+                .expect("an item id")
+                .parse()
+                .expect("a UUID");
+            assert_eq!(
+                force_recorded_grant(&frame, part, item),
+                force_expected_grant(row, agent),
+                "{name}: the grant {object} keeps"
+            );
+        }
+    }
+    assert_eq!(driven, FORCE_RELEASE_DRIVEN.len(), "every named row ran");
 }
