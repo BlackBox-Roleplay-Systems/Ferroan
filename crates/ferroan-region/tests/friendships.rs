@@ -53,7 +53,7 @@ use ferroan_protocol::msgs::{
 };
 use ferroan_protocol::{Msg, parse_packet};
 use ferroan_region::friends::{
-    NAME_UNKNOWN, FriendsCache, FriendsClient, Friendships, Outcome, friendship_accept,
+    FriendsCache, FriendsClient, Friendships, NAME_UNKNOWN, Outcome, friendship_accept,
     friendship_decline, friendship_offer,
 };
 use ferroan_scene::terse::ViewerFeed;
@@ -349,10 +349,9 @@ impl Accounts {
         let connection = format!("Data Source={};Version=3;", path.display());
         let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
         let store = AccountStore::new(pool, "UserAccounts").unwrap();
-        let service =
-            AccountService::open(store, Arc::new(SystemClock), AccountPlugins::none())
-                .await
-                .unwrap();
+        let service = AccountService::open(store, Arc::new(SystemClock), AccountPlugins::none())
+            .await
+            .unwrap();
         // Seeded through the service and not through SQL, so the row is the one
         // `store_user` writes and the one the pin's own `SQLiteUserAccountData`
         // would have written. The two cells are the halves of the one literal
@@ -412,7 +411,9 @@ impl Accounts {
 /// `Util.FieldToString` / `Utils.BytesToString` (9132-9133) drop the padding,
 /// so a trailing NUL is not part of the comparison.
 fn field_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).trim_end_matches('\0').to_owned()
+    String::from_utf8_lossy(bytes)
+        .trim_end_matches('\0')
+        .to_owned()
 }
 
 /// A friends connector over `service` and an account reach over `accounts_uri`,
