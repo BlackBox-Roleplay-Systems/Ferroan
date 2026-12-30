@@ -657,11 +657,12 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
             .expect("the arrival was answered")
             .position,
         centre,
-        "the answer carries the centre the character is created at, over the \
-         seat the record keeps, so the packet and the `GridUser` row are one \
-         number. The posted pose is 30.0 and the assertion above measured its \
-         lift as the identity, so a frame that lifted the pose the region posted \
-         would answer 30.0 here and redden"
+        "the answer carries the centre the character is created at, lifted over \
+         the seat the record held when the arm read it, so the packet and the \
+         `GridUser` row are one number and the record ends where the next \
+         assertion puts it. The posted pose is 30.0 and the assertion above \
+         measured its lift as the identity, so a frame that lifted the pose the \
+         region posted would answer 30.0 here and redden"
     );
     assert_eq!(
         scene.presences[&agent].pose.position, centre,
