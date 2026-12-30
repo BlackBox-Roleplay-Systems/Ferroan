@@ -2383,17 +2383,30 @@ mod tests {
         })
     }
 
-    /// Wait for the hop's task to record, the shape `circuit_tests.rs` 4179-4184
-    /// uses: `begin_hop_for` spawns, so the recording lands after this call
-    /// returns and a poll is the only way to see it.
+    /// Wait for the hop's task to record: `begin_hop_for` spawns, so the
+    /// recording lands after this call returns and a poll is the only way to see
+    /// it. The bound is elapsed time and not a yield count, the shape `await_id`
+    /// above uses. A count bound measures one profile's interleaving and not the
+    /// behaviour: a released test task spends two hundred yields in less wall
+    /// clock than the spawned hop needs to be polled at all, which is how this
+    /// case came to fail under `--release` while debug and overflow-checked debug
+    /// both passed it. The shape `circuit_tests.rs` 4179-4184 uses is the same
+    /// count bound and is left as it is, because its own hop records inside the
+    /// budget in every profile; this one does not.
     async fn await_hop(seen: &Arc<Mutex<Option<HopSeen>>>) -> HopSeen {
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
             if let Some(hop) = seen.lock().unwrap().as_ref() {
                 return hop.clone();
             }
-            tokio::task::yield_now().await;
+            if Instant::now() >= deadline {
+                panic!(
+                    "no hop request was recorded in 10 s, \
+                     so the destination never left the circuit"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("no hop request was recorded, so the destination never left the circuit")
     }
 
     /// A (65) naming a landmark in a **second region on the same grid** leaves the
