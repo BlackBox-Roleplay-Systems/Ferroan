@@ -13561,8 +13561,8 @@ fn answer(
             // by this arm. A tick that ran before the first heartbeat used to move
             // the spawn, because `step_avatars` stepped a presence that held no
             // seat with the stand-in and `walk::integrate` sets
-            // `position[2] = terrain + AVATAR_SIZE_Z` unconditionally (`walk.rs`
-            // 94) — 27.1 over a 25.0 cell — and nothing lowered it back, so the
+            // `position[2] = terrain + AVATAR_SIZE_Z` on its standing branch
+            // (`walk.rs` 82, 94) — 27.1 over a 25.0 cell — and nothing lowered it back, so the
             // create loop re-derived the spawn from the moved record and the
             // character was born a metre above the centre. `step_avatars` now
             // takes the pose owner and skips every presence a characters region
@@ -42946,7 +42946,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// (`frame.rs` 17366, [`character::forget_unplaced`]). Gating on the seat alone
 /// therefore left the window between an arrival and its first heartbeat to the
 /// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
-/// unconditionally (`walk.rs` 94) — 27.1 over a 25.0 m cell against the 26.06
+/// on its standing branch (`walk.rs` 82, 94) — 27.1 over a 25.0 m cell against the 26.06
 /// the arrival answered — with nothing lowering it back, so the create loop's
 /// re-derivation from the moved record (`frame/character.rs` 666) spawned a
 /// character a metre above the centre the region had announced.

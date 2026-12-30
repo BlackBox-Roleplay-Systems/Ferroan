@@ -953,7 +953,7 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
          drops the unplaced seat (`frame.rs` 17366) and the frame still ticks \
          (`run.rs` 637), so this was the stand-in's window: `step_avatars` \
          stepped a presence that held no seat and `walk::integrate` set \
-         `position[2] = terrain + AVATAR_SIZE_Z` unconditionally (`walk.rs` 94), \
+         `position[2] = terrain + AVATAR_SIZE_Z` on its standing branch (`walk.rs` 82, 94), \
          27.1 over this cell against the 26.06 the arrival answered, and the \
          create loop re-derived the spawn from the moved record. `step_avatars` \
          now takes the pose owner and skips every presence a characters region \
