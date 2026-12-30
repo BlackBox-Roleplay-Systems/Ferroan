@@ -2583,6 +2583,51 @@ mod tests {
         );
     }
 
+    /// Q912 FIX 7: the account level the attach fetched is the controller's own
+    /// `m_userLevel` (`GodController.cs` 53, assigned at 66), it is a separate
+    /// number from the rights level beside it, and the one production site that
+    /// fills it is [`StaffGate::god_controller`]'s builder. This is the only
+    /// test that reads the field back: every other caller in this module reads
+    /// `viewer_ui_god` or moves the four levels the toggle moves, and the create
+    /// gate's own test seats a controller it builds by hand. So without this the
+    /// builder could go and the suite stay green while production refused every
+    /// grid god, the field being the one `PermissionsModule.IsGridAdministrator`
+    /// reads off a present agent at `PermissionsModule.cs` 650-652 and the one
+    /// the frame carries on the viewer's link from there.
+    #[test]
+    fn the_attach_builds_a_controller_carrying_the_fetched_account_level() {
+        let stranger = Uuid::from_u128(4);
+        let owner = Uuid::from_u128(1);
+        // Neither estate key on, so the stranger's rights level is 0 and the
+        // account level is the only number the controller carries.
+        let plain = sample(false, false, false, false);
+        assert_eq!(
+            plain
+                .god_controller(stranger, Some(GOD_USER_LEVEL))
+                .user_level(),
+            GOD_USER_LEVEL
+        );
+        assert_eq!(plain.god_controller(stranger, Some(199)).user_level(), 199);
+        // The field default, which is what an agent whose account the region has
+        // not fetched carries, and an account fetched as 0 is the same number.
+        assert_eq!(plain.god_controller(stranger, None).user_level(), 0);
+        assert_eq!(plain.god_controller(stranger, Some(0)).user_level(), 0);
+        // The estate owner's rights level is the implicit constant whatever its
+        // account says, and the two fields stay apart: the account in front of
+        // the gate is the number the controller carries, and a rights level of
+        // 220 neither fills it nor empties it.
+        let owner_gate = sample(false, true, false, false);
+        assert_eq!(
+            owner_gate.rights_god_level(owner, None),
+            IMPLICIT_REGION_OWNER
+        );
+        assert_eq!(
+            owner_gate.god_controller(owner, Some(199)).user_level(),
+            199
+        );
+        assert_eq!(owner_gate.god_controller(owner, None).user_level(), 0);
+    }
+
     /// `ScenePresence.IsGod` at the `GodController`'s construction
     /// (`GodController.cs` 128): the rights level at 200 or above with
     /// `implicit_gods` or `automatic_gods` on, and false with both off — the

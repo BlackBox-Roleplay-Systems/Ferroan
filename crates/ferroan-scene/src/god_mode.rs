@@ -173,10 +173,10 @@ impl GodController {
     /// `GodController.cs` 135-152) rather than the scene and the presence the
     /// pin's constructor reads the account from, so at the point it is called
     /// the caller has the level in hand and passes it on afterwards. One
-    /// production site does that (`StaffGate::god_controller`, `staff.rs`
-    /// 1151-1157, whose `level` argument is the fetched account); every other
-    /// caller is a test rig that builds a controller for the four levels the
-    /// toggle moves and leaves the account at the field default 0 (53).
+    /// production site does that (`StaffGate::god_controller` in
+    /// `ferroan-region`, whose `level` argument is the fetched account); every
+    /// other caller is a test rig that builds a controller for the four levels
+    /// the toggle moves and leaves the account at the field default 0 (53).
     ///
     /// It is a builder on a value under construction and not a setter on a
     /// live one, so it does not open the door the pin's 261 leaves shut:
