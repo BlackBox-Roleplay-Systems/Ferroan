@@ -369,13 +369,21 @@ pub struct Row {
 
 /// The failures a run leaves. Empty means the run passed.
 ///
-/// Three rules, and only these:
+/// Four rules, and only these:
 ///
 /// - a step that failed on either server, whatever the list says;
 /// - a step the gaps list names that began to work on the Ferroan side, so the
 ///   list can only shrink;
 /// - a step the gaps list does not name that is `Missing` on either side, so a
-///   new gap cannot arrive unnoticed.
+///   new gap cannot arrive unnoticed;
+/// - a step the gaps list does not name that one recording carries and the other
+///   does not, or that neither carries, so a half-recorded step cannot pass as
+///   the two servers agreeing.
+///
+/// A gaps line naming a step that is not in `STEPS` is a failure of its own, and
+/// so is a row naming one. Neither can reach here from a recording this crate
+/// wrote -- both parsers refuse it first -- so the two are the backstop under
+/// `judge` being public, and not the only guard.
 ///
 /// A step the list names is `Missing` on the Ferroan side by construction, and
 /// on the C# side too when the runner has no builder for its door yet. Both are
@@ -388,8 +396,8 @@ pub fn judge(csharp: &[Observed], ferroan: &[Observed], gaps: &[Gap]) -> Vec<Str
         for row in observed {
             let Some(step) = Step::find(&row.step) else {
                 failures.push(format!(
-                    "{side}: {step} is not a step of the first hour",
-                    step = row.step
+                    "{side}: {} is not a step of the first hour",
+                    row.step
                 ));
                 continue;
             };
@@ -493,14 +501,10 @@ fn word_of(observed: &[Observed], id: &str) -> &'static str {
         .iter()
         .find(|row| row.step == id)
         .map_or("MISSING", |row| {
-            // The word is a `&'static str` of the enum, so a row that never
-            // arrived and a row that arrived missing print the same word and
-            // the note column of the recording tells them apart.
-            match row.verdict {
-                Verdict::Pass => "PASS",
-                Verdict::Fail => "FAIL",
-                Verdict::Missing => "MISSING",
-            }
+            // The enum's own word, so a row that never arrived and a row that
+            // arrived missing print the same word and the note column of the
+            // recording tells them apart.
+            row.verdict.word()
         })
 }
 
@@ -898,6 +902,25 @@ mod tests {
             failures
                 .iter()
                 .any(|line| line.contains("not a step of the first hour")),
+            "{failures:?}"
+        );
+    }
+
+    /// A row naming a step that is not in the list is refused by the judge and
+    /// not only by the parser that feeds it: `judge` is public, so a caller
+    /// outside this crate can hand it rows nothing parsed.
+    #[test]
+    fn a_row_naming_a_step_the_list_does_not_know_fails_the_run() {
+        let unknown = Observed {
+            step: "fly-to-the-moon".to_owned(),
+            verdict: Verdict::Pass,
+            note: "a note".to_owned(),
+        };
+        let failures = judge(&[unknown], &[], &[]);
+        assert!(
+            failures
+                .iter()
+                .any(|line| line == "csharp: fly-to-the-moon is not a step of the first hour"),
             "{failures:?}"
         );
     }
