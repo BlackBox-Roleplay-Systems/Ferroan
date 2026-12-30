@@ -33,11 +33,11 @@ The seven `ISimulatorFeaturesModule` methods (248–306) and the private `DeepCo
 
 ## The seven default rows
 
-`Initialise` over each shape of `[SimulatorFeatures]` the reader takes: the section absent, the section present without the key, `ExportSupported` true and false, `ScriptSyntax` false, and a value `GetBoolean` refuses. The first four and the last-but-one are the same 17 keys, 6 extras and 1301 bytes; `export-supported-true` adds one extra and 46 bytes.
+`Initialise` over each shape of `[SimulatorFeatures]` the reader takes: the section absent, the section present without the key, `ExportSupported` true and false, `ScriptSyntax` false, and a value `GetBoolean` refuses. The first four and the last-but-one are the same 17 top-level entries, 6 extras and 1301 bytes; `export-supported-true` adds one extra and 46 bytes.
 
 `export-supported-not-a-boolean` carries no document at all — only `initialised` false, the exception type `System.ArgumentException`, and the config text — because Nini's `GetBoolean` throws and the throw leaves `Initialise` before `AddDefaultFeatures` runs, so no defaults are filled and nothing is served.
 
-`script-syntax-file-present` runs last and records `caps` `["LSLSyntax", "SimulatorFeatures"]`, the 18th top-level key `LSLSyntaxId`, the cached UUID and the cached byte count after the read. The file it writes is 60 bytes and carries a literal UUID; the one the region server's AppData ships is 352 KB and 9901 lines with the same first line, so the row records the shape of the leg and not that file. The row is last because `ReadScriptSyntax` (450–493) caches into `static` fields and every module built afterwards in the process would see the same cache.
+`script-syntax-file-present` runs last and records `caps` `["LSLSyntax", "SimulatorFeatures"]`, `LSLSyntaxId` as the eighteenth top-level entry — the other rows' seventeen plus this one — the cached UUID and the cached byte count after the read. The file it writes is 60 bytes and carries a literal UUID; the one the region server's AppData ships is 352 KB and 9901 lines with the same first line, so the row records the shape of the leg and not that file. The row is last because `ReadScriptSyntax` (450–493) caches into `static` fields and every module built afterwards in the process would see the same cache.
 
 ## What is not here
 
