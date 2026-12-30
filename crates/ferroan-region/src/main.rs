@@ -25953,17 +25953,28 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     // connection.
 
     /// The object the button is pressed over: one prim with an active sit
-    /// target a metre up and one running script item granted the presser. The
-    /// two rows `ScenePresence.HandleForceReleaseControls` (6542-6576 at Pin10
-    /// `7dbaf74dd6`) reaches — the seat at 6574-6575 and the grant at
-    /// 6566-6567 and, from the stand, 3352-3354.
+    /// target a metre up and one running script row on it.
+    ///
+    /// The row's granter is the nil UUID, and that is a limit of what these two
+    /// cases can witness rather than an oversight. The frame is built before the
+    /// harness admits anyone, so there is no agent id to grant to; and a grant is
+    /// not wire-observable in any case — neither the strip at 6566-6567 nor the
+    /// stand's at 3352-3354 sends a packet, and the `EndPermissions` the engine
+    /// leg runs writes the item's two words without offering them to a viewer. So
+    /// what a circuit can carry is the two legs that do leave the region: 6562's
+    /// `ScriptControlChange` on the sender's own connection and 3426's corrected
+    /// avatar block on a second one. The strips are witnessed where they are
+    /// readable — `controls_state.rs` for 6566-6567 and the engine leg behind
+    /// 6569-6570, and `force_release_stand_up.rs` for 3352-3354.
     const Q930_OBJECT: u128 = 0x930B_0001;
     const Q930_SCRIPT: u128 = 0x930B_0002;
 
     /// `SlConst.PERMISSION_TAKE_CONTROLS | PERMISSION_CONTROL_CAMERA |
-    /// PERMISSION_TRIGGER_ANIMATION` (`SlConst.cs` 218, 213 and 221): the grant
+    /// PERMISSION_TRIGGER_ANIMATION` (`SlConst.cs` 218, 213 and 221): the word
     /// `PermissionLifecycleTests.cs` 37-38's `SEAT_PERMS` arms, and the one a
-    /// seated press leaves at `PERMISSION_TRIGGER_ANIMATION` alone.
+    /// seated press leaves at `PERMISSION_TRIGGER_ANIMATION` alone. It is the mask
+    /// the scene-side cases start from, not a grant these two circuits produce —
+    /// `Q930_OBJECT` above carries the reason.
     const Q930_PERMS: i32 = 4 | 2048 | 16;
 
     /// `AssetType.LSLText`, which `GetInventorySelf` (`LSLSystemAPI.cs`
