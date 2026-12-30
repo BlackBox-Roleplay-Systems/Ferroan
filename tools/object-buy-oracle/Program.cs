@@ -96,6 +96,10 @@
 // which is what says whether the row left the prim. The fixture's groups
 // module answers no membership for anybody, so the gate's last two arms
 // (2302-2306) are never reached and the two stranger cases stop at 2300.
+// The attachment arm (2289-2290) is reached by no case either, and one added
+// for it would show nothing: it answers false, and so does every path past it
+// unless a membership answers at 2300, so a stranger at a worn, owner-deeded
+// part records the silence move-task-stranger-refused-ungrouped records.
 //
 // The money module is driven the way the money oracle drives it: Initialise
 // reads the resolved section — EconomyModule None turns m_enabled off exactly
@@ -677,8 +681,9 @@ public static class Program
         // A stranger at a deeded part: 2292 passes this time, the row is found
         // (2295) and 2300's membership read answers nothing, because the
         // fixture's groups module hands back no membership data for anybody.
-        // So 2302-2306 are never reached and 2308 turns it away — the gate's
-        // last two arms are the one part of 2273-2309 this fixture cannot see.
+        // So 2302-2306 are never reached and 2308 turns it away — with the
+        // attachment arm at 2289-2290, which no case reaches, those are the
+        // parts of 2273-2309 this fixture cannot see.
         cases.Add(Case(W(G("a", P("d-root", 120, owner: "deed",
                                items: new[] { T("card-a", MoveTransferCopy) }))),
             Op("move-task-stranger-refused-deeded-no-membership", "move-task",
