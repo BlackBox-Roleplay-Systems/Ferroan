@@ -567,9 +567,32 @@ mod tests {
                     .ok()
                     .and_then(|text| text.parse::<usize>().ok())
                     .unwrap_or_else(|| panic!("a role's index is two digits: {text:?}"));
-                (index, (role[2] - b'0') as i32)
+                // The count is refused rather than subtracted, so a regenerated
+                // battery that carries a byte outside `0`..=`9` panics under
+                // every profile and not only under the two that check. Debug and
+                // `-C overflow-checks=on` trap the subtraction below; a plain
+                // release wraps it, and a byte above `9` never traps at all, so
+                // the same file could read as a pass on one profile and a
+                // different order on another. `a_non_digit_member_count_is_refused`
+                // pins the guard.
+                let count = role[2];
+                assert!(
+                    count.is_ascii_digit(),
+                    "a role's member count is one digit: {text:?}"
+                );
+                (index, (count - b'0') as i32)
             })
             .collect()
+    }
+
+    /// The guard above is what keeps the battery's own bytes from deciding
+    /// which profile the replay is read under. `/` is the byte just below `0`,
+    /// so it is the one that underflows the subtraction by the least and is
+    /// closest to passing as a digit; it is refused here rather than trapped.
+    #[test]
+    #[should_panic(expected = "a role's member count is one digit")]
+    fn a_non_digit_member_count_is_refused() {
+        let _ = recorded_roles("01/");
     }
 
     /// Every order the installed runtime recorded, replayed through this port
