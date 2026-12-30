@@ -277,7 +277,7 @@ impl Scene {
                 let Some(slot) = MoveSlot::take(&self.inventory_op_waiting) else {
                     return;
                 };
-                crate::inventory_ops::dispatch(
+                super::send_inventory_op(
                     OpJob::MoveTaskItem(MoveTaskItemJob {
                         actor: agent,
                         local_id,

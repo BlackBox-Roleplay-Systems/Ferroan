@@ -556,6 +556,34 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
 ///
 /// The region is a Jolt one (Q829), as the test above is: on a scene the
 /// stand-in owns the answer here is the seat the record keeps and not the centre.
+///
+/// Q910 read this test's second assertion as the row's step-3 instruction — "an
+/// arrival that meets an existing presence takes the incoming pose when the pin
+/// does" — and left the `entry` alone, because the pin does not take the incoming
+/// pose here. `CompleteMovement` takes no position parameter (`ScenePresence.cs`
+/// 2325 at Pin10), hands `MakeRootAgent` the presence's own `AbsolutePosition`
+/// (2375), and `MakeRootAgent` returns false for an agent that is already root
+/// (1441-1442), at which point `CompleteMovement` logs "Aborting CompleteMovement
+/// call ... as they are already root" and returns without seating, announcing or
+/// answering (2376-2381).
+///
+/// The suite already witnesses the same answer on this side.
+/// `an_arrival_is_announced_and_the_newcomer_hears_of_the_others` (`frame.rs`
+/// 67970) seats `second` at `[120, 128, 25]`, then arrives it with a pose of
+/// `[1, 1, 1]` and asserts the block `announce` sends to a viewer already there
+/// carries `[120.0, 128.0, 25.0]`. The incoming pose is discarded there and the
+/// record's is sent; taking the incoming pose would put `[1, 1, 1]` on that wire
+/// and redden the test. The discard this test measures is the port, not a gap in
+/// it, and docs/found/Q910.md records the measurement.
+///
+/// What Q910 changed here is the **record**: the lift now lands on it and not on
+/// a copy, so the last assertion reads the centre and not the seat. The pin
+/// writes the lifted position back over `m_pos` (1615) before `AddToPhysicalScene`
+/// reads it (5548) and `CreateAvatar` spawns from it (`JoltScene.cs` 1189-1190),
+/// all on the login thread, so there is no window in which the record and the
+/// packet part — and lifting a copy left every other reader of the record,
+/// `announce`'s `full_of` among them, on the seat for the whole frame between the
+/// arrival and the first drain.
 #[test]
 fn an_arrival_over_a_seated_record_answers_the_centre() {
     use crate::frame::Request;
@@ -629,17 +657,923 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
             .expect("the arrival was answered")
             .position,
         centre,
-        "the record keeps its seat and the answer carries the centre the \
-         character is created at, so the packet and the `GridUser` row are one \
-         number. The posted pose is 30.0 and the assertion above measured its \
-         lift as the identity, so a frame that lifted the pose the region posted \
-         would answer 30.0 here and redden"
+        "the answer carries the centre the character is created at, lifted over \
+         the seat the record held when the arm read it, so the packet and the \
+         `GridUser` row are one number and the record ends where the next \
+         assertion puts it. The posted pose is 30.0 and the assertion above \
+         measured its lift as the identity, so a frame that lifted the pose the \
+         region posted would answer 30.0 here and redden"
     );
     assert_eq!(
-        scene.presences[&agent].pose.position, seat,
-        "the record keeps the seat it was seated at and the next drain writes \
-         the actor's position onto it, as the pin's getter writes the actor \
-         onto `m_pos` at the re-read that puts the centre on the wire"
+        scene.presences[&agent].pose.position, centre,
+        "Q910: the record carries the centre the answer carries. The pin writes \
+         the lift back over `m_pos` at `ScenePresence.cs` 1615 before \
+         `AddToPhysicalScene` reads it at 5548 and `CreateAvatar` spawns from it \
+         (`JoltScene.cs` 1189-1190), all on the login thread, so there is no \
+         window in which the record and the packet part; lifting a copy left \
+         every other reader of the record — `announce`'s `full_of`, \
+         `send_initial_data`, the `GridUser` row and the create loop's own \
+         re-derivation — on the seat for the whole frame between the arrival and \
+         the first drain, which on a 25.0 m cell is 26.06 m and not a centimetre"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Q910: the arrival the row measures, on a real worker. Four cases, the row's
+// own list: the arrival with no presence the frame holds and with one, a login
+// right after a logout, and the same arrival on each side of a frame boundary.
+//
+// Every expected centre here is [`captured_arrival_centre`], the committed C#
+// capture at `fixtures/arrival-centre/exchanges.json` — `online.arrival_position`
+// `26.059999465942383`, which is `ArrivalCentreZ` (`JoltScene.cs` 1214-1221 at
+// Pin10) over the terrain `CreateAvatar` reads at 1187-1188. Nothing below reads
+// a number off the code it is testing. The one literal that is not a capture is
+// the residual's `27.1`: not a constant read off the code under test but the value
+// the rig was observed to produce, and the assertion below names what produces it.
+// ---------------------------------------------------------------------------
+
+/// The cell every Q910 rig is built over, and the same 25.0 the tests above read:
+/// the height of the generated pinhead-island's cell (128, 128). Flat over all
+/// 256 × 256 cells, so the blend [`crate::frame::character::arrival_centre_for`]
+/// takes is 25.0 anywhere in the region and the captured centre is the centre at
+/// every x and y, which is what lets a test post an arrival away from 128 and
+/// still expect that capture's z.
+const Q910_TERRAIN: f32 = 25.0;
+
+/// The settle one 90.9 ms step takes out of the centre. `ArrivalCentreZ` puts the
+/// body 1 cm above its seat so the character settles from just above rather than
+/// starting in penetration, which would resolve as a shove on its first step
+/// (`JoltScene.cs` 1209-1210), and the first drained step takes that centimetre
+/// back: the rig below reads `26.050009` against the capture's `26.06`, 9.991 mm.
+/// The bound is the lift and a step's own travel and nothing more. A character
+/// that fell instead of settling read 1.99 m under its centre, which is the
+/// distance this bound is drawn to exclude.
+const Q910_SETTLE: f32 = 0.02;
+
+/// How far a stacked arrival may push the avatar under it on x and y. The bound
+/// is the captured reference's own residual and not this rig's:
+/// [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md) 5
+/// records the C# owner "pushed 2 cm west (127.98) by the newcomer stacked on
+/// it", so at the pin the avatar below a stacked landing does move, and a
+/// tighter bound would be a number no reference gives. The review drew the same
+/// 2 cm. What the bound excludes is the depenetration shove the unfixed tree
+/// produced — `[127.862854, 127.53066, 26.050304]` against a login at
+/// `[128, 128]`, 0.137 m in x and 0.469 m in y — which is 24 times it. Q910's
+/// FIX 1.
+const Q910_STACK_PUSH: f32 = 0.02;
+
+/// The `teleportFlags` word a plain login carries, and the one every Q910 rig
+/// attaches its viewers with. `MakeRootAgent`'s landing gate reads
+/// `ViaLogin | ViaRegionID` as a pair (`ScenePresence.cs` 1556-1558 at Pin10),
+/// and the login service's default branch joins the two onto `ViaLogin`
+/// (`LLLoginService.cs` 737, 747, 768, 777-778) — a region's own test rig
+/// default of `ViaLogin` alone is not a word a login ever sends, and it fails
+/// that gate, so the arrival would cast nothing and this row would witness
+/// nothing. Q910's FIX 1.
+const Q910_LOGIN_FLAGS: u32 =
+    ferroan_physics::TELEPORT_VIA_LOGIN | ferroan_physics::TELEPORT_VIA_REGION_ID;
+
+/// A flat Jolt region on a real worker with no presence in it — the body
+/// [`plane_rig_over`] runs, less the arrival, because Q910's cases each post
+/// their own and the arrival is what is under test.
+fn q910_rig(agent: u128) -> (Physics, Scene, Uuid, Heightmap) {
+    let config = Config::parse(
+        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+    )
+    .expect("ini");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    physics
+        .set_scene_terrain(&vec![
+            Q910_TERRAIN;
+            (REGION_SIZE[0] * REGION_SIZE[1]) as usize
+        ])
+        .expect("the terrain");
+    let mut scene = object_scene(Vec::new(), plane_cull());
+    scene.pose_owner = PoseOwner::Characters;
+    let map = flat_map(REGION_SIZE[0] as i32, Q910_TERRAIN);
+    let agent = Uuid::from_u128(agent);
+    (physics, scene, agent, map)
+}
+
+/// The tail [`plane_rig_over`] runs once its presence is in: the extent, the
+/// prims and the hand-off, in that order.
+fn q910_finish(physics: &Physics, scene: &mut Scene, map: &Heightmap) {
+    scene.character_extent = region_extent(Some(map));
+    sync_prim_bodies(physics, scene, true);
+    hand_to_physics(physics, scene);
+}
+
+/// One arrival, answered the way `frame/run.rs` answers a request, and the pose
+/// the region was told. The handle is the real worker the rig started and not
+/// `None`, because the arrival's landing block casts on it
+/// (`frame/run.rs` 712 passes `Some(&physics)`); a rig that passed `None` would
+/// cast nothing and would not be the door the region answers through.
+fn q910_arrive(
+    physics: &Physics,
+    scene: &mut Scene,
+    agent: Uuid,
+    map: &Heightmap,
+    position: [f32; 3],
+) -> [f32; 3] {
+    use crate::frame::Request;
+    let (reply, mut answered) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Arrive {
+            agent,
+            pose: pose_at(position),
+            look_at: EAST,
+            reply,
+        },
+        scene,
+        Some(map),
+        &[],
+        0,
+        no_physics(),
+        Some(physics),
+    ));
+    answered
+        .try_recv()
+        .expect("the arrival was answered")
+        .position
+}
+
+/// One frame of the loop's own order and nothing else: the heartbeat at
+/// `frame/run.rs` 627 and then the tick at 641. No walk input, which is the
+/// posture the live course's avatar holds — `walk_course` is the only sender of
+/// `CONTROL_AT_POS` in `tools/bot/src/scenario/physics_course.rs` and it runs
+/// after `wait_arrival` — so what moves between these two calls is the region's
+/// own physics and not the bot.
+fn q910_frame(physics: &Physics, scene: &mut Scene, map: &mut Heightmap, frame: u32) {
+    use std::sync::atomic::Ordering;
+    let pose = take_physics_heartbeat(physics, scene, Some(map))
+        .expect("the frame's post reaches the worker");
+    scene
+        .time_dilation
+        .store(pose.time_dilation_bits, Ordering::Release);
+    tick(scene, Some(map), u64::from(frame) + 1);
+}
+
+/// Q910's repair, witnessed at the door a second viewer reads. The arrival
+/// answers the centre and leaves the centre on the record, so the two are one
+/// number: `announce` (`frame.rs` 24843) sends `full_of` (`frame.rs` 21102) to
+/// every other open viewer, and a standing presence's position in that block is
+/// the record's (`frame.rs` 21125).
+///
+/// Lifting a copy of the pose left that reader on the seat through the whole
+/// frame between the arrival and the first drain. Measured on a 25.0 m cell, the
+/// arriving viewer's packet said `26.06` and every other viewer's first block
+/// said `0.0`: two numbers on one wire, 26.06 m apart, and the newcomer inside
+/// the terrain for whoever looked first.
+#[test]
+fn the_arrival_puts_one_number_on_the_wire() {
+    let (physics, mut scene, agent, mut map) = q910_rig(0x910_0001);
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    // Load-bearing and never read: `full_of` returns `None` without a viewer
+    // (`frame.rs` 21122), so the arriving agent needs one of its own before the
+    // block below can be built. The second viewer is a different agent, because
+    // `announce` filters this one out.
+    let _arriving_viewer =
+        super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
+
+    // Q910 FIX 2: the neighbour subscribes **before** the request, so the block
+    // asserted below is the one the production `announce` inside
+    // `Request::Arrive` (`frame.rs` 13832) delivers and not one this test drives
+    // by hand. Subscribing after the arrival made the assertion pass whatever the
+    // record held — the arrival had already announced, and the hand-driven second
+    // `announce` reported the record as it stood at the call. A neighbour
+    // subscribed before the request read `[128, 128, 0]` against the captured
+    // `[128, 128, 26.06]` while this test stayed green.
+    let neighbour = Uuid::from_u128(0x910_0002);
+    let neighbour_feed =
+        super::open_stored_viewer_with_flags(&mut scene, neighbour, Q910_LOGIN_FLAGS);
+    let subscribed = neighbour_feed.take_avatar_packets(usize::MAX);
+    assert!(
+        subscribed.is_empty(),
+        "the neighbour subscribed to an empty region and holds nothing yet, so \
+         the block below can only have come from the arrival: {subscribed:?}"
+    );
+
+    let reported = q910_arrive(&physics, &mut scene, agent, &map, seat);
+    assert_eq!(reported, centre, "the arriving viewer's packet");
+    assert_eq!(
+        scene.presences[&agent].pose.position, centre,
+        "and the record, which is every other reader's number: the block \
+         `announce` sends, the block `send_initial_data` (`frame.rs` 24953) sends \
+         a newcomer, the `GridUser` row, and the descriptor the create loop \
+         re-derives at `frame/character.rs` 944-947"
+    );
+
+    // The production door, in the window the repair closes: between the arrival
+    // and the first drain, which is the whole gap lifting a copy of the pose left
+    // open. `announce` filters the arriving agent out of its own list
+    // (`frame.rs` 24859), so the neighbour has to be another one or the block
+    // never goes out.
+    let announced = neighbour_feed.take_avatar_packets(usize::MAX);
+    let Some(crate::AvatarPacket::Full(full)) = announced
+        .iter()
+        .find(|packet| matches!(packet, crate::AvatarPacket::Full(_)))
+    else {
+        panic!(
+            "the neighbour got no full block for the arrival: its feed held {} \
+             other packet(s)",
+            announced.len()
+        );
+    };
+    assert_eq!(full.agent, agent, "the block is the arrival's");
+    assert_eq!(
+        full.position, centre,
+        "and it carries the centre the arriving viewer was told, which is the \
+         record and nothing else: `announce` reads `full_of`, whose standing \
+         position is `avatar.pose.position`. Lifting a copy left this block at \
+         the seat, `0.0` over a 25.0 m cell, while the arriving viewer's own \
+         packet said `26.06` — two numbers on one wire"
+    );
+
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let standing = scene.presences[&agent].pose.position;
+    assert_eq!(
+        scene.full_of(agent).map(|full| full.position),
+        Some(standing),
+        "the block a second viewer is sent is the record and nothing else"
+    );
+    assert_eq!(standing[0], centre[0], "x is the arrival's own");
+    assert_eq!(standing[1], centre[1], "y is the arrival's own");
+    assert!(
+        (centre[2] - standing[2]).abs() <= Q910_SETTLE,
+        "z settles the centimetre the centre sits above its seat and no \
+         further: {standing:?} against {centre:?}"
+    );
+}
+
+/// Q910 step 3, the half the repair delivers: **the pose sent does not depend on
+/// which side of a frame boundary the arrival falls on.** Both rigs below get the
+/// same arrival over the same cell, and in each the region is told the captured
+/// centre and the record holds the captured centre before anything steps.
+///
+/// The loop's own order is the first one. `frame/run.rs` takes the heartbeat at
+/// 627 before the tick at 641 in the `wait.is_zero()` branch, and the
+/// `wait != 0` branch never ticks at all, so a production arrival cannot fall on
+/// the second order; it needs a heartbeat the worker **refused** (634). Q910
+/// measures that order rather than reaching it.
+///
+/// The second rig used to pin a residual where the assertions below now pin the
+/// centre. A refused post drops the unplaced seat (`frame.rs` 17588), the frame
+/// still ticks (`run.rs` 637), the avatar with no seat took the stand-in step and
+/// `walk::integrate` snapped it to 27.1, and the create loop then re-derived the
+/// spawn from the moved record — a character born a metre above the centre the
+/// region had announced. Q910 FIX 3 closes it: `step_avatars` takes the pose
+/// owner and skips every presence a characters region owns, seat or no seat.
+#[test]
+fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+
+    // The order the loop runs.
+    let (physics, mut scene, agent, mut map) = q910_rig(0x910_0005);
+    assert_eq!(
+        q910_arrive(&physics, &mut scene, agent, &map, seat),
+        centre,
+        "heartbeat-first: the pose sent"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.position, centre,
+        "heartbeat-first: the record at the arrival"
+    );
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let settled = scene.presences[&agent].pose.position;
+    assert_eq!(settled[0], centre[0], "heartbeat-first: x");
+    assert_eq!(settled[1], centre[1], "heartbeat-first: y");
+    assert!(
+        (centre[2] - settled[2]).abs() <= Q910_SETTLE,
+        "heartbeat-first: the frames settle on the centre, {settled:?}"
+    );
+
+    // The order the loop cannot reach on its own. The pose sent and the record at
+    // the arrival are the same as above — that is the assertion this second rig
+    // exists for — and then the tick runs before the first heartbeat reaches the
+    // avatar. Q910 FIX 3: the tick must not move the record, and the character
+    // the arrival posted must be the one at the centre. Q910's review FIX 1 moved
+    // that create off the heartbeat and onto the arrival, so the assertion below
+    // reads the seat the arrival left rather than the work the next heartbeat
+    // would have posted; what it witnesses is the same fact, the spawn being the
+    // centre and not a function of which leg ran last.
+    let (physics, mut scene, agent, mut map) = q910_rig(0x910_0006);
+    // Load-bearing and never read: `full_of` returns `None` without a viewer
+    // (`frame.rs` 21122), so the block the observer reads at the end is built
+    // only if the arriving agent has a viewer of its own.
+    let _arriving_viewer =
+        super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
+    assert_eq!(
+        q910_arrive(&physics, &mut scene, agent, &map, seat),
+        centre,
+        "tick-first: the pose sent is the centre the first rig was told"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.position, centre,
+        "tick-first: the record at the arrival, the same as the first rig's"
+    );
+    q910_finish(&physics, &mut scene, &map);
+    // An observer subscribed before the tick, so the block asserted at the end is
+    // one the region delivered and not one this test built.
+    let observer = Uuid::from_u128(0x910_0007);
+    let observer_feed =
+        super::open_stored_viewer_with_flags(&mut scene, observer, Q910_LOGIN_FLAGS);
+    let _ = observer_feed.take_avatar_packets(usize::MAX);
+    tick(&mut scene, Some(&mut map), 1);
+    assert_eq!(
+        scene.presences[&agent].pose.position, centre,
+        "tick-first: the record is the centre after the tick. A refused post \
+         drops the unplaced seat (`frame.rs` 17588) and the frame still ticks \
+         (`run.rs` 637), so this was the stand-in's window: `step_avatars` \
+         stepped a presence that held no seat and `walk::integrate` set \
+         `position[2] = terrain + AVATAR_SIZE_Z` on its standing branch (`walk.rs` 82, 94), \
+         27.1 over this cell against the 26.06 the arrival answered, and the \
+         create loop re-derived the spawn from the moved record. `step_avatars` \
+         now takes the pose owner and skips every presence a characters region \
+         owns, seat or no seat."
+    );
+    // Q910's review FIX 1 moved the create into the arrival, so there is no next
+    // creation left to read: the character this rig's first heartbeat used to
+    // post is posted, placed, and holding the centre the arrival answered. The
+    // seat's `held` is the frame's record of the position the worker's character
+    // holds and starts at what the descriptor carried, so this is the
+    // descriptor's own centre and not the 27.1 the stand-in used to snap the
+    // record to.
+    assert!(
+        scene.characters.contains_key(&agent),
+        "the arrival created the character itself, so the reconcile has none to \
+         post"
+    );
+    let created = scene.characters[&agent];
+    assert!(
+        created.placed(),
+        "the create was answered on the arrival and not left unplaced for the \
+         heartbeat"
+    );
+    assert_eq!(
+        created.held, centre,
+        "the character was born at the captured centre and not at the 27.1 the \
+         stand-in used to snap the record to: `create_at_arrival` re-derives it \
+         from the record through `arrival_centre_for`, as the create loop did"
+    );
+    assert!(
+        heartbeat_work(&physics, &mut scene, Some(&map))
+            .create
+            .is_empty(),
+        "and the next heartbeat posts no create for it, which is the half of the \
+         old assertion that the fix falsifies rather than moves"
+    );
+    scene.announce(agent);
+    let observed: Vec<[f32; 3]> = observer_feed
+        .take_avatar_packets(usize::MAX)
+        .iter()
+        .filter_map(|packet| match packet {
+            crate::AvatarPacket::Full(full) if full.agent == agent => Some(full.position),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !observed.is_empty(),
+        "the observer got no full block for the arrival"
+    );
+    assert_eq!(
+        observed,
+        vec![centre; observed.len()],
+        "and the observer's block is the centre on all three axes, the number a \
+         bystander reads on the pin out of the cached `m_pos` \
+         (`LLClientView.cs` 7529, `ScenePresence.cs` 856-858). What leaves it in \
+         the cache is not the reply's own read at 2451 but the parcel lookup the \
+         land channel makes at 2485, which reads `AbsolutePosition` twice at \
+         `LandManagementModule.cs` 499 and so refreshes it from the actor again at \
+         790 before `SendInitialAvatarDataToAllAgents` sends at 2492. Ferroan steps \
+         nothing in that window, so both numbers are the centre here; the pin's \
+         are the same only while no step lands between the two reads"
+    );
+}
+
+/// One two-presence case for [`the_second_arrival_does_not_move_the_first_avatar`]:
+/// a walker arrived on the flat cell and settled for four frames, a watcher
+/// arrived `gap` metres east of it, one frame ran, and the walker's block is read
+/// out of the watcher's feed the way a newcomer's `SendInitialData` reads it
+/// (`frame.rs` 24953, 24992). Returns the walker's settled position, the block the
+/// watcher was sent, the watcher's own record after the frame, and the pose the
+/// watcher's own arrival answered — which is the centre when nothing is under it
+/// and a landing height when something is.
+fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let (physics, mut scene, walker, mut map) = q910_rig(0x910_00f1);
+    let walker_viewer = super::open_stored_viewer_with_flags(&mut scene, walker, Q910_LOGIN_FLAGS);
+    let _ = walker_viewer.take_avatar_packets(usize::MAX);
+    assert_eq!(
+        q910_arrive(&physics, &mut scene, walker, &map, seat),
+        centre,
+        "the walker is told the centre"
+    );
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let settled = scene.presences[&walker].pose.position;
+
+    let watcher = Uuid::from_u128(0x910_00f2);
+    let watcher_feed = super::open_stored_viewer_with_flags(&mut scene, watcher, Q910_LOGIN_FLAGS);
+    let _ = watcher_feed.take_avatar_packets(usize::MAX);
+    let watcher_seat = [seat[0] + gap, seat[1], seat[2]];
+    let told = q910_arrive(&physics, &mut scene, watcher, &map, watcher_seat);
+    assert_eq!(told[0], watcher_seat[0], "the watcher is told its own x");
+    assert_eq!(told[1], watcher_seat[1], "the watcher is told its own y");
+    q910_frame(&physics, &mut scene, &mut map, 4);
+    scene.send_initial_data(watcher);
+    let blocks: Vec<[f32; 3]> = watcher_feed
+        .take_avatar_packets(usize::MAX)
+        .iter()
+        .filter_map(|packet| match packet {
+            crate::AvatarPacket::Full(full) if full.agent == walker => Some(full.position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocks.len(), 1, "the watcher got the walker's block once");
+    (
+        settled,
+        blocks[0],
+        scene.presences[&watcher].pose.position,
+        told,
+    )
+}
+
+/// Q910 FIX 1: **both presences are physical, and the first avatar's block is
+/// read at the door the second one's own initial data opens.** The review's
+/// measurement, reproduced on the unfixed tree: the walker settled for four
+/// frames on the flat cell, the watcher arrived at the same XY, one frame ran,
+/// and the walker's full block through the watcher's initial-data path carried
+/// `[127.862854, 127.53066, 26.050304]` — the arrival's own XY moved 0.137146 m
+/// in x and 0.46934 m in y, 0.489 m in all. Moving only the watcher 6 m east gave
+/// `[128, 128, 26.050009]`.
+///
+/// **The trace against Pin10, and the mechanism.** `MakeRootAgent` casts down
+/// from `physTestHeight` with `RayFilterFlags.BackFaceCull |
+/// RayFilterFlags.PrimsNonPhantomAgents` (`ScenePresence.cs` 1552-1613), which
+/// carries the agent layer, takes the first hit and lifts the newcomer to
+/// `hit.Z + localAVHalfHeight` (1608-1610) before it writes the position back
+/// over `m_pos` (1615). A newcomer arriving over a settled avatar is therefore
+/// placed **on top of it** and the two capsules never share a centre:
+/// [fixtures/avatars](../../../../../fixtures/avatars/README.md) records exactly that,
+/// the second bot arriving about two metres above the owner and pushing the owner
+/// 2 cm west to 127.98. **Ferroan's arrival ran no ray.** `Request::Arrive`
+/// lifted Z with `arrival_centre_lifted` and the create the next heartbeat built
+/// posted at the same XY, so the two `CharacterVirtual` capsules started
+/// interpenetrating and the first step depenetrated them, the older one taking
+/// the shove.
+///
+/// The measured sweep put the threshold where the geometry put it.
+/// `DEFAULT_AVATAR_SIZE` is `[0.45, 0.6, 2.1]` and `capsule_from_size` gives it a
+/// radius of 0.225 m (`crates/ferroan-physics/src/character.rs` 82-89 against
+/// `MIN_RADIUS` 0.2), so two capsules touch at 0.45 m of centre separation. Every
+/// row below is the **unfixed** tree:
+///
+/// | watcher's x offset | walker's block after one frame | horizontal shove |
+/// | --- | --- | --- |
+/// | 0.0 m | `[127.862854, 127.53066, 26.050304]` | 0.489 m |
+/// | 0.3 m | `[127.810005, 128.0, 26.050009]` | 0.190 m |
+/// | 0.6 m | `[128.0, 128.0, 26.050009]` | none |
+/// | 0.9, 1.2, 2.0, 6.0 m | `[128.0, 128.0, 26.050009]` | none |
+///
+/// **What closes it.** `Request::Arrive` now casts that ray. The landing policy
+/// was already ported — `crates/ferroan-physics/src/landing_ray.rs` and
+/// `Physics::arrival_ray` (`crates/ferroan-physics/src/thread.rs` 1172) — and
+/// `frame::character::arrival_seated` is the pin's gate, not a copy of it: it
+/// reads `teleport_flags` off the arriving agent's own link, which the circuit
+/// attaches before the arrival, so a plain login's `ViaLogin | ViaRegionID` pair
+/// opens the cast and this rig's default of `ViaLogin` alone would not have
+/// (`ScenePresence.cs` 1556-1558, `LLLoginService.cs` 737, 747, 768, 777-778).
+/// Of the six inputs the gate reads it substitutes five — `carried`,
+/// `position_changed`, `supports_filtered`, the terrain height and
+/// `Appearance.AvatarHeight` — and each substitution is named in that function's
+/// own doc comment.
+///
+/// The raise is the capsule's own 2.1 m and not the wearer's 1.9 m, because
+/// Ferroan's capsule is always `DEFAULT_AVATAR_SIZE` and nothing else sizes one;
+/// 0.95 m of `localAVHalfHeight` would leave the newcomer 10 cm inside the one
+/// below it, which is the interpenetration this row exists to remove. An arrival
+/// the cast does not move is left exactly as the terrain lift had it: the landing
+/// answer replaces the position only when a hit was selected, so a login over
+/// open ground takes one association of the same seat rather than a third, and no
+/// fixture this row reads moves by a digit.
+///
+/// With the cast in, the same-XY case tells the watcher
+/// `[128.0, 128.0, 28.142712]` — 2.093 m over the walker's settled
+/// `[128.0, 128.0, 26.050009]`, which is the captured "about two metres above the
+/// owner" — and the walker's first block is its own settled record on all three
+/// axes. The 0.6 m and 6.0 m cases still tell the centre, because at those
+/// separations the cast starts outside the walker's 0.225 m radius and misses it;
+/// that is the pin's own answer for a newcomer beside rather than over a settled
+/// avatar, and the difference between the two cases is what the sweep above was
+/// measuring.
+///
+/// **The C# comparison, and what stays pending.** The three recorded C# legs at
+/// [docs/found/Q153d.md](../../../../../docs/found/Q153d.md) 82 arrive at
+/// `127.9986 127.9986 26.0498`, identical to the printed fourth decimal, while
+/// the three Ferroan legs there are bimodal — f1 at `127.6368 127.6575 26.0430`
+/// against f2 and f3 at `128.1570 127.5370 26.0438`, 0.5202 m in x, 0.1205 m in y
+/// and 0.0008 m in z apart. So the spread across the historical live runs is
+/// recorded there and this rig reproduces its size in one frame. **The ten-login
+/// comparison is still pending**: it needs the live harness and a grid, and
+/// nothing in this file witnesses it.
+#[test]
+fn the_second_arrival_does_not_move_the_first_avatar() {
+    let centre = captured_arrival_centre();
+
+    // Far enough apart that the two capsules never meet. This is the case a
+    // regression in the arrival or in the exclusivity between the two writers
+    // would redden: the first avatar's block is the centre on all three axes and
+    // the second arrival moves nothing. The ray the arrival casts finds nothing
+    // under it 6 m from the walker, so the watcher is told its own centre.
+    let (settled, block, watcher, told) = q910_two_presences(6.0);
+    assert_eq!(settled[0], centre[0], "6 m: the walker's x");
+    assert_eq!(settled[1], centre[1], "6 m: the walker's y");
+    assert!(
+        (centre[2] - settled[2]).abs() <= Q910_SETTLE,
+        "6 m: the walker settles the centimetre the centre sits above its seat \
+         and no further, {settled:?}"
+    );
+    assert_eq!(
+        block, settled,
+        "6 m: the block the watcher was sent is the record"
+    );
+    assert_eq!(block[0], centre[0], "6 m: the watcher's first block, x");
+    assert_eq!(block[1], centre[1], "6 m: the watcher's first block, y");
+    assert!(
+        (centre[2] - block[2]).abs() <= Q910_SETTLE,
+        "6 m: the watcher's first block, z, {block:?}"
+    );
+    assert_eq!(watcher[0], 134.0, "6 m: the watcher settled on its own x");
+    assert_eq!(
+        watcher[1], centre[1],
+        "6 m: the watcher settled on its own y"
+    );
+    assert!(
+        (centre[2] - watcher[2]).abs() <= Q910_SETTLE,
+        "6 m: the watcher's own settle, {watcher:?}"
+    );
+    assert_eq!(
+        told[2], centre[2],
+        "6 m: the ray found nothing under the watcher, so it is told its own \
+         centre and not a landing height"
+    );
+
+    // 0.6 m: past the 0.45 m at which the two capsules touch, so no contact and
+    // no shove. This row is what puts the threshold where the geometry puts it.
+    // It is also the row that puts the *ray's* reach there: the walker's capsule
+    // is 0.225 m in radius, so a cast down the watcher's own x at 128.6 misses
+    // it and the watcher is told its centre as at 6 m.
+    let (settled, block, _, told) = q910_two_presences(0.6);
+    assert_eq!(settled[0], centre[0], "0.6 m: the walker's x is unmoved");
+    assert_eq!(settled[1], centre[1], "0.6 m: the walker's y is unmoved");
+    assert_eq!(block, settled, "0.6 m: the block is the record");
+    assert_eq!(
+        told[2], centre[2],
+        "0.6 m: the cast misses a capsule 0.225 m in radius, so the watcher is \
+         told its own centre"
+    );
+
+    // The same XY, where the two capsules meet, and the assertion the review
+    // asks for: the watcher's first block carries the walker on **all three
+    // axes**. Two centimetres on x and y is the bound the review drew and the
+    // one the captured reference witnesses --
+    // [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md) 5
+    // records the C# owner "pushed 2 cm west (127.98) by the newcomer stacked
+    // on it", so the pin itself does not leave the avatar below untouched, and
+    // a bound tighter than the reference's own residual would be a number no
+    // reference gives. The defect this excludes is 24 times it: the unfixed tree
+    // read `[127.862854, 127.53066, 26.050304]` here, 0.137146 m in x and
+    // 0.46934 m in y. This rig's own output is exact immobility, and the block
+    // is the record on the next line, so nothing here is fitted to it.
+    let (settled, block, watcher, told) = q910_two_presences(0.0);
+    assert!(
+        (centre[0] - block[0]).abs() <= Q910_STACK_PUSH,
+        "same XY: the walker's first block, x, {block:?}"
+    );
+    assert!(
+        (centre[1] - block[1]).abs() <= Q910_STACK_PUSH,
+        "same XY: the walker's first block, y, {block:?}"
+    );
+    assert!(
+        (centre[2] - block[2]).abs() <= Q910_SETTLE,
+        "same XY: the walker's first block, z, {block:?}"
+    );
+    assert_eq!(block, settled, "same XY: the block is the record");
+    // The raise itself, and the source of its bound. The same captured line
+    // records "the second bot arrives about two metres above the owner" and
+    // names the cause -- `MakeRootAgent`'s landing ray "hits the owner's capsule
+    // and stacks the newcomer on it". The arithmetic behind those words is
+    // `ScenePresence.cs` 1608-1610, `dest = hit.Z + localAVHalfHeight`, over a
+    // hit on the settled one's capsule, so the raise is the capsule's own 2.1 m
+    // and the bound is drawn at the captured words and not at this rig's output.
+    // The capture is Pin8 on ubODE and its compare masks Z, so it witnesses the
+    // size of the raise and not its last digit.
+    assert!(
+        (2.0..=2.2).contains(&(told[2] - settled[2])),
+        "same XY: the watcher is raised about two metres over the owner, the \
+         capsule's own height, {told:?} against the owner's {settled:?}"
+    );
+    // And the watcher is stacked, not fallen. The ray's hit leaves the newcomer a
+    // few millimetres inside the capsule below it and the contact resolves that
+    // on the first step, so the rig reads the watcher 4.73 cm **above** the
+    // height the arrival told it — `28.142712` becoming `28.190008` — and holds
+    // it there through the eight frames after. That pair is recorded here and
+    // not asserted, because both numbers are this rig's own output and no
+    // reference gives either; what is asserted is the direction, with the same
+    // settle slack the other two cases allow. A watcher that fell through the one
+    // below it would read the capsule's own 2.1 m under, which is the distance
+    // this is drawn to exclude.
+    assert!(
+        watcher[2] + Q910_SETTLE >= told[2],
+        "same XY: the watcher did not fall through the one below it, {watcher:?} \
+         against the {told:?} the arrival raised it to"
+    );
+}
+
+/// Q910's review FIX 1: **two arrivals with no heartbeat between them.** The
+/// case above settles the first avatar for four frames before admitting the
+/// second, so its landing ray is cast at a character the worker already holds
+/// and stacks the newcomer on it. The scene answers successive requests before
+/// its next heartbeat (`frame/run.rs` drains at 603 and 667 and heartbeats at
+/// 627, in the first branch only), and a ray cast at the first arrival's reply
+/// cannot see a character the heartbeat has not posted yet (`frame/character.rs`
+/// 621 against `frame.rs` 17557; the review read 613 and 17496 at its own
+/// revision): both replies read
+/// the same centre, the two capsules start interpenetrating, and the first step
+/// resolves that by shoving them apart.
+///
+/// **The pin has no such window.** `MakeRootAgent` writes the lifted position
+/// over `m_pos` (1615) and calls `AddToPhysicalScene` inside that same arrival
+/// (`ScenePresence.cs` 1628 on the `Default`-flags branch and 1633 on the
+/// other), which builds the avatar and inserts its query marker with it
+/// (`JoltPhysicsBackend.cs` 3052-3064: a kinematic marker on the inert
+/// `AvatarQuery` layer whose whole stated purpose is "so RayCast/Overlap/Shape
+/// Cast can find the avatar"). The second login's `RayCastFiltered` therefore
+/// meets the first avatar's marker and stacks the newcomer on it, before any
+/// step has run and on a login thread that took no frame boundary.
+///
+/// The reproduction the review measured on the unfixed tree: the same-position
+/// arrivals with the second request immediately after the first reply both
+/// answered `[128, 128, 26.06]`, and four frames later the newcomer stood at
+/// `[127.62278, 127.67335, 26.050009]`, about 0.50 m sideways.
+#[test]
+fn two_arrivals_with_no_heartbeat_between_them_stack_the_second() {
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let (physics, mut scene, walker, mut map) = q910_rig(0x910_00f3);
+    let walker_viewer = super::open_stored_viewer_with_flags(&mut scene, walker, Q910_LOGIN_FLAGS);
+    let _ = walker_viewer.take_avatar_packets(usize::MAX);
+
+    let first = q910_arrive(&physics, &mut scene, walker, &map, seat);
+    assert_eq!(first, centre, "the first arrival is told the centre");
+
+    // The second request, immediately after the first reply: no `q910_finish`,
+    // no frame and no heartbeat between the two, which is the window the review
+    // measured and the only difference from `q910_two_presences(0.0)` above.
+    let watcher = Uuid::from_u128(0x910_00f4);
+    let watcher_viewer =
+        super::open_stored_viewer_with_flags(&mut scene, watcher, Q910_LOGIN_FLAGS);
+    let _ = watcher_viewer.take_avatar_packets(usize::MAX);
+    let stacked = q910_arrive(&physics, &mut scene, watcher, &map, seat);
+
+    // The stack itself, and its bound: the same captured "about two metres above
+    // the owner" and the same arithmetic the case above draws it from
+    // (`ScenePresence.cs` 1608-1610, `dest = hit.Z + localAVHalfHeight`, over a
+    // hit on the settled one's 2.1 m capsule). X and y are the watcher's own.
+    assert_eq!(stacked[0], seat[0], "the watcher is told its own x");
+    assert_eq!(stacked[1], seat[1], "the watcher is told its own y");
+    assert!(
+        (2.0..=2.2).contains(&(stacked[2] - first[2])),
+        "the second arrival's landing ray saw the first avatar's character, so \
+         it is stacked about two metres over it, {stacked:?} against the {first:?} \
+         the first arrival was told. Both answers reading one centre is the \
+         unfixed tree's: the ray is cast at a worker the heartbeat has not yet \
+         told about the first character"
+    );
+    assert_eq!(
+        scene.presences[&watcher].pose.position, stacked,
+        "and the record carries the height the ray gave it, so the packet, the \
+         `GridUser` row and the spawn are one number"
+    );
+
+    // The shove the interpenetration used to buy. The bound is the captured
+    // reference's own residual and the one `Q910_STACK_PUSH` states: the pin's
+    // avatar below a stacked landing does move, 2 cm west in
+    // [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md) 5,
+    // and what is excluded is the depenetration, 24 times it.
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let walker_after = scene.presences[&walker].pose.position;
+    assert!(
+        (walker_after[0] - centre[0]).abs() <= Q910_STACK_PUSH,
+        "four frames on: the first avatar was not shoved sideways, {walker_after:?}"
+    );
+    assert!(
+        (walker_after[1] - centre[1]).abs() <= Q910_STACK_PUSH,
+        "four frames on: the first avatar was not shoved sideways, {walker_after:?}"
+    );
+    let watcher_after = scene.presences[&watcher].pose.position;
+    assert!(
+        watcher_after[2] + Q910_SETTLE >= stacked[2],
+        "and the newcomer did not fall through the one below it, {watcher_after:?} \
+         against the {stacked:?} the arrival raised it to"
+    );
+}
+
+/// Q910's review FIX 2: **an existing root re-arriving on its own capsule.**
+///
+/// The review measured it with one resident settled at `[128, 128, 26.050009]`
+/// and the scene arrival repeated for that same agent with the login flags
+/// still attached: the reply was `[128, 128, 28.142712]`, a rise of 2.09 m in an
+/// otherwise empty region. The arm reads the presence it already holds, but it
+/// ran the landing query unconditionally and wrote the self-hit height onto the
+/// record, the packet and the spawn.
+///
+/// **The pin never casts here.** `MakeRootAgent` opens with
+/// `if (!IsChildAgent) return false;` (`ScenePresence.cs` 1441-1442 at Pin10),
+/// which sits **above** the ground read at 1536, the first lift at 1548-1550,
+/// the landing ray at 1552-1613, the write-back at 1615 and `AddToPhysicalScene`
+/// at 1628-1633; `CompleteMovement` then logs "Aborting CompleteMovement call
+/// for {0} in {1} as they are already root" and returns (2376-2381). So an
+/// already-root agent has no landing block and no character created by this
+/// path, and the position it holds is the one it keeps.
+///
+/// The newcomer in the test above cannot meet this case, and neither could the
+/// old deferred create: a character is created **after** its own arrival's ray,
+/// so the only presence whose capsule that ray can find is one an earlier
+/// heartbeat published. An existing root is exactly that presence, which is why
+/// FIX 1 and FIX 2 are one round and not two — the create moved into the
+/// arrival, and the arrival now has to refuse to cast at a presence it already
+/// holds.
+///
+/// `a_rearrival_on_a_root_presence_keeps_the_camera_the_viewer_sent`
+/// (`frame/tests/viewer_effect.rs` 780) already exercises root re-arrival, on a
+/// stand-in region where the lift answers the pose it was given and so cannot
+/// show a rise. This is the characters-region half of the same 1441 line.
+#[test]
+fn an_existing_root_re_arrival_keeps_the_position_it_holds() {
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let (physics, mut scene, walker, mut map) = q910_rig(0x910_00f5);
+    let walker_viewer = super::open_stored_viewer_with_flags(&mut scene, walker, Q910_LOGIN_FLAGS);
+    let _ = walker_viewer.take_avatar_packets(usize::MAX);
+
+    assert_eq!(
+        q910_arrive(&physics, &mut scene, walker, &map, seat),
+        centre,
+        "the first arrival is told the centre"
+    );
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let settled = scene.presences[&walker].pose.position;
+    assert_eq!(settled[0], centre[0], "the walker kept its own x");
+    assert_eq!(settled[1], centre[1], "the walker kept its own y");
+    assert!(
+        (centre[2] - settled[2]).abs() <= Q910_SETTLE,
+        "the walker settled on the centre, {settled:?}"
+    );
+
+    // The same agent, the same link, the same flags: a second `Request::Arrive`
+    // for a presence the scene already holds as root. Nothing else is posted
+    // between the two, so this is the review's case and not a crossing.
+    let again = q910_arrive(&physics, &mut scene, walker, &map, seat);
+    assert_eq!(
+        again, settled,
+        "a re-arrival on an existing root raised it onto its own capsule, \
+         {again:?} against the {settled:?} it was settled at: 1441 sits above \
+         the landing ray at 1552-1613, so the pin casts nothing here. The review \
+         measured this rise at 2.09 m, [128, 128, 28.142712] over a resident at \
+         [128, 128, 26.050009]"
+    );
+    assert_eq!(
+        scene.presences[&walker].pose.position, settled,
+        "and the record is the position it held, which is what the packet, the \
+         `GridUser` row and the spawn carry"
+    );
+
+    // The frames still run, and the character the first arrival created is
+    // still the one the worker steps: a refused landing block is not a refused
+    // reconcile, and the presence never stopped stepping.
+    for frame in 4..8u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let after = scene.presences[&walker].pose.position;
+    assert!(
+        (after[0] - settled[0]).abs() <= Q910_STACK_PUSH
+            && (after[1] - settled[1]).abs() <= Q910_STACK_PUSH,
+        "four more frames: the re-arrival left the walker where it stood, {after:?}"
+    );
+    assert!(
+        (centre[2] - after[2]).abs() <= Q910_SETTLE,
+        "and it is still standing on the centre and not having fallen or risen, {after:?}"
+    );
+}
+
+/// Q910 step 1's fourth case: a login right after a logout of the same agent.
+/// The second session is posted 6 m away in x, so a record the frame kept from
+/// the first session would show as an x the answer did not carry.
+///
+/// Its z is the raw `StartPos` a client sends and not a stored row's height,
+/// because a stored row would leave the lift nothing to do. A row this rig has
+/// logged out of reads `26.050009` — the settle the frames above leave the
+/// record at — and `arrival_centre` compares an asked z against the seat
+/// `terrain + stand_half + feet_offset`, `26.05` here, the `ARRIVAL_LIFT` `0.01`
+/// going on to the answer and not into the seat (`frame/character.rs` 413-421).
+/// That compare is `try_compute_unbury` with `eps` `0.0` (416), which answers
+/// `Some` only below the seat and `None` at or above it
+/// (`crates/ferroan-physics/src/character.rs` 291-304), and `26.050009` is above
+/// `26.049999` by 8.8e-6 — 7 ULP, measured in f32 — so the row comes back
+/// unchanged and the second session would be told the number it was already
+/// given. The stand-in regime stores `27.1` instead and the same refusal answers
+/// it; Q833 measured both
+/// ([docs/found/Q833.md](../../../../../docs/found/Q833.md) 9).
+///
+/// The logout is followed by a frame, which is the production order: the remove
+/// reaches the reconcile on the heartbeat the loop runs before the next arrival,
+/// and `work_for` frees the handle before `CreateAvatar` takes another
+/// (`frame/character.rs` 883-886). A logout with no frame before the re-login is
+/// a different question and Q910 does not answer it; docs/found/Q910.md records
+/// what it measured.
+#[test]
+fn a_login_after_a_logout_answers_its_own_centre() {
+    use crate::frame::Request;
+
+    let (physics, mut scene, agent, mut map) = q910_rig(0x910_0003);
+    let _viewer = super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
+    let centre = captured_arrival_centre();
+
+    let first = q910_arrive(&physics, &mut scene, agent, &map, [128.0, 128.0, 0.0]);
+    assert_eq!(first, centre, "the first session's answer");
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..12u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+
+    let (remove_reply, mut removed) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Remove {
+            agent,
+            owner: None,
+            reply: remove_reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let _ = removed.try_recv();
+    assert!(
+        !scene.presences.contains_key(&agent),
+        "the logout left the presence"
+    );
+    // The frame the reconcile runs on, so the remove reaches the worker before
+    // the next arrival asks for a character.
+    let _ = take_physics_heartbeat(&physics, &mut scene, Some(&map));
+
+    let second = [134.0, 128.0, 0.0];
+    let reported = q910_arrive(&physics, &mut scene, agent, &map, second);
+    assert_eq!(
+        reported,
+        [second[0], second[1], centre[2]],
+        "the second session is told the centre over its own cell: x and y are the \
+         pose the region posted and z is the capture's, the same 25.0 m cell \
+         everywhere in this rig"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.position,
+        [second[0], second[1], centre[2]],
+        "and the record carries it, so the block a second viewer is sent is the \
+         same number the arriving viewer was told"
+    );
+
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..8u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let settled = scene.presences[&agent].pose.position;
+    assert_eq!(settled[0], second[0], "x survived the settle");
+    assert_eq!(settled[1], second[1], "y survived the settle");
+    assert!(
+        (centre[2] - settled[2]).abs() <= Q910_SETTLE,
+        "the second session settled on its own centre and not through the \
+         terrain: {settled:?}"
     );
 }
 
@@ -1463,11 +2397,20 @@ fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
     );
 }
 
-/// The exclusivity claim, in both halves. A presence that holds a seat had its
-/// pose written from the worker's drain, and the tick's stand-in leg must not
-/// overwrite it; a presence that holds no seat is the stand-in's, and the same
-/// call does move it, so the first assertion is not passing because the
-/// stand-in never runs.
+/// The exclusivity claim, in all four halves. A presence that holds a seat had
+/// its pose written from the worker's drain, and the tick's stand-in leg must not
+/// overwrite it; a characters region owns its presence before any seat exists, so
+/// the same call moves nothing there either; a stand-in region's presence is the
+/// stand-in's, where the same call does move it — so the first two assertions are
+/// not passing because the stand-in never runs; and the seat check on its own,
+/// which is the one half no characters-region witness can reach.
+///
+/// Q910 FIX 3 moved the second half here from the third. It used to be a
+/// characters region with no seat, which was the window an arrival fell into
+/// between its arrival and its first heartbeat: the refused post dropped the
+/// unplaced seat, the tick ran, and `walk::integrate` snapped the avatar to
+/// `terrain + AVATAR_SIZE_Z`. The witness for "the stand-in runs" has to be a
+/// region the stand-in owns, because in a characters region it does not.
 #[test]
 fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
     let agent = Uuid::from_u128(17);
@@ -1486,22 +2429,88 @@ fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
     let written = scene.presences[&agent].pose.position;
     assert_eq!(written, [10.0, 20.0, 7.5], "the character wrote the pose");
     // The tick runs on the same frame the heartbeat answered.
-    step_avatars(&mut scene.presences, None, &scene.characters);
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        None,
+        &scene.characters,
+    );
     assert_eq!(
         scene.presences[&agent].pose.position, written,
         "the stand-in overwrote the character's pose: both writers ran on one \
          presence, which is what this row exists to prevent"
     );
-    // The other half. With no seat the same call snaps Z to the stand-in's
-    // ground, `terrain + AVATAR_SIZE_Z` with no map, so the assertion above is
-    // not passing because the stand-in never runs at all.
-    let mut alone = character_scene(agent, [10.0, 20.0, 30.0]);
+    // A characters region owns its presence from the arrival, seat or no seat.
+    let mut seatless = character_scene(agent, [10.0, 20.0, 30.0]);
+    assert!(seatless.characters.is_empty());
+    assert!(seatless.pose_owner.uses_characters());
+    step_avatars(
+        seatless.pose_owner,
+        &mut seatless.presences,
+        None,
+        &seatless.characters,
+    );
+    assert_eq!(
+        seatless.presences[&agent].pose.position,
+        [10.0, 20.0, 30.0],
+        "a seatless presence in a characters region is the character leg's, and \
+         the stand-in's ground snap is not its mark"
+    );
+    // The other half. In a stand-in region the same call snaps Z to the
+    // stand-in's ground, `terrain + AVATAR_SIZE_Z` with no map, so the two
+    // assertions above are not passing because the stand-in never runs at all.
+    let mut alone = bare_scene();
+    arrive_in(&mut alone, agent, [10.0, 20.0, 30.0]);
     assert!(alone.characters.is_empty());
-    step_avatars(&mut alone.presences, None, &alone.characters);
+    assert!(!alone.pose_owner.uses_characters());
+    step_avatars(
+        alone.pose_owner,
+        &mut alone.presences,
+        None,
+        &alone.characters,
+    );
     assert_eq!(
         alone.presences[&agent].pose.position[2],
         crate::walk::AVATAR_SIZE_Z,
-        "with no seat the stand-in writes, and the ground snap is its mark"
+        "in a stand-in region the stand-in writes, and the ground snap is its mark"
+    );
+    // The seat half on its own, which is the only combination that reaches it.
+    // Every other witness in this file that populates the seat map runs on a
+    // characters region, where `characters` already skips the presence and the
+    // seat check is never consulted -- so without this half, deleting
+    // `seats.contains_key` would redden nothing. Production does not build the
+    // combination today, because `heartbeat_work` answers default work without
+    // reconciling in a stand-in region and so `Scene::characters` stays empty
+    // there; the check is kept for a test or a later row that populates the map
+    // without the pose owner, which is what this half is. The seat is an
+    // unplaced one, which is the state a refused create leaves it in and the
+    // state the check has to hold, since the worker has no `CharacterVirtual`
+    // to write back either way.
+    let mut seated = bare_scene();
+    arrive_in(&mut seated, agent, [10.0, 20.0, 30.0]);
+    assert!(!seated.pose_owner.uses_characters());
+    let work = work_for(tuning(), &mut seated, None);
+    assert_eq!(work.create.len(), 1, "one arriving presence, one create");
+    assert!(
+        seated.characters.contains_key(&agent),
+        "the seat is in the map the stand-in is handed"
+    );
+    assert_eq!(
+        seated.presences[&agent].pose.position,
+        [10.0, 20.0, 30.0],
+        "and the arrival pose is what the tick is handed"
+    );
+    step_avatars(
+        seated.pose_owner,
+        &mut seated.presences,
+        None,
+        &seated.characters,
+    );
+    assert_eq!(
+        seated.presences[&agent].pose.position,
+        [10.0, 20.0, 30.0],
+        "a presence holding a seat is the character leg's in a stand-in region \
+         too, so the ground snap above is not its mark"
     );
 }
 
@@ -1572,7 +2581,12 @@ fn a_refused_create_leaves_the_avatar_on_its_last_pose() {
         "a presence that already holds a seat is not asked again"
     );
     assert!(asked.movement.is_empty(), "an unplaced seat has no handle");
-    step_avatars(&mut scene.presences, None, &scene.characters);
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        None,
+        &scene.characters,
+    );
     assert_eq!(
         scene.presences[&agent].pose.position,
         [10.0, 20.0, 30.0],
@@ -1728,7 +2742,7 @@ fn region_extent_follows_the_map() {
 /// post, the frame's own drain and the frame's own `tick`.
 ///
 /// The rig is the order `run`'s loop runs every frame
-/// (`crates/ferroan-scene/src/frame/run.rs` 440-476: `drain_inbound`,
+/// (`crates/ferroan-scene/src/frame/run.rs` 602-641: `drain_inbound`,
 /// `hand_to_physics`, `take_physics_heartbeat` under `scene.physics_enabled`,
 /// then `tick`), with the last three driven by hand. The frame *thread* is not
 /// driven because its own loop needs an attached viewer and a bot's pose is not
@@ -1843,7 +2857,12 @@ fn a_frame_walks_its_avatar_on_jolt_terrain_and_onto_a_prim() {
     // it skips every presence that holds a seat, so running it again over the
     // finished scene moves nothing.
     let before = scene.presences[&agent].pose.position;
-    step_avatars(&mut scene.presences, map.as_ref(), &scene.characters);
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        map.as_ref(),
+        &scene.characters,
+    );
     assert_eq!(
         scene.presences[&agent].pose.position, before,
         "the stand-in wrote over the character"
@@ -3471,5 +4490,99 @@ async fn the_jolt_line_is_what_the_harness_reads() {
     assert!(
         !absent.contains(JOLT_SELECTION_LINE),
         "an ini with no physics key logged the witness: {absent}"
+    );
+}
+
+/// Q910's self-review: **a paused region creates nothing on arrival.**
+///
+/// `create_at_arrival` is the heartbeat's create moved earlier, and the
+/// heartbeat it moved out of sits behind a gate the move did not carry:
+/// `frame/run.rs` 626 reaches `take_physics_heartbeat` only under
+/// `if scene.physics_enabled`. The two paths that free a seat are the
+/// reconcile's own -- `forget_unplaced` (`frame/character.rs` 799) and
+/// `acknowledge` (818), called only at `frame.rs` 17572 and 17588 inside
+/// `heartbeat_work` -- so in a characters region with physics off every login
+/// would have held a seat and a worker character with nothing to release either,
+/// up to the worker's own 256 cap, which refuses from there on and takes the
+/// warn at `frame/character.rs` 766. It is bounded and it self-heals if physics
+/// comes back, and it is still a regression this row introduced, so the gate
+/// rides with the create.
+///
+/// The pin has no such asymmetry because it does not free on a reconcile:
+/// `AddToPhysicalScene` adds ungated (`ScenePresence.cs` 5547-5552) and
+/// `RemoveFromPhysicalScene` removes ungated (1821-1836), and `PhysicsEnabled`
+/// is read on neither -- the whole tree reads it at `Scene.cs` 962 and 1262 to
+/// set it, at `SceneCommandsModule.cs` 199 to toggle it and at
+/// `EstateManagementModule.cs` 747 for the water level, which is the one read
+/// Ferroan ports (`frame/region_info.rs` 1143). Ferroan's own departure path is
+/// where the pin frees and this row does not: `Request::Remove` (`frame.rs`
+/// 15494-15569) takes the viewer, the appearance, the group powers, the pending
+/// attachments, the sit claims and the permission questions and leaves
+/// `scene.characters` alone. Giving it a free path means a blocking post to the
+/// worker on a door that does no physics work today, which is a change of a
+/// different size and belongs to the row that owns the departure path; the gate
+/// is the smaller of the two the review offered and is taken here.
+///
+/// What the gate must not change is what the viewer is told. The landing cast at
+/// `frame.rs` 13744 is not gated, so a paused region still casts, still answers
+/// the captured centre and still writes it to the record -- `Scene.cs` 962's
+/// `DisablePhysics` is a pin state a viewer cannot see, and a region that
+/// answered a different centre with physics off would be one wire format with
+/// two answers. Both halves are asserted, and the mirror at the end is the
+/// witness that the gate and not the rig is what stopped the create.
+#[test]
+fn a_physics_off_characters_region_creates_no_character_on_arrival() {
+    let (physics, mut scene, agent, map) = q910_rig(0x910_00f6);
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let viewer = super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
+    let _ = viewer.take_avatar_packets(usize::MAX);
+
+    scene.physics_enabled = false;
+    let told = q910_arrive(&physics, &mut scene, agent, &map, seat);
+    assert_eq!(
+        told, centre,
+        "a paused region is still told the centre: the landing cast at 13744 is \
+         not gated and the gate is on the create alone"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.position, centre,
+        "and the record carries it, so the packet, the stored row and the spawn \
+         stay one number with physics off as with it on"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "but no seat and no worker character, because nothing in a paused region \
+         frees either: the reconcile is the only release path and 626 stops it"
+    );
+
+    // The second login, which is the accumulation the review named: one more
+    // seat, one more character, one more local id, and no way back down.
+    let second = Uuid::from_u128(0x910_00f7);
+    let second_viewer = super::open_stored_viewer_with_flags(&mut scene, second, Q910_LOGIN_FLAGS);
+    let _ = second_viewer.take_avatar_packets(usize::MAX);
+    let _ = q910_arrive(&physics, &mut scene, second, &map, seat);
+    assert!(
+        scene.characters.is_empty(),
+        "two logins in a paused region, no seats: the 256 cap is never reached \
+         and no arrival takes the refuse-and-warn arm"
+    );
+
+    // The mirror. Same scene, same worker, same seat, and the only change is the
+    // word the console command at `frame.rs` 16070 writes: the next arrival
+    // creates, so what stopped the first two was the gate and not the rig.
+    scene.physics_enabled = true;
+    let third = Uuid::from_u128(0x910_00f8);
+    let third_viewer = super::open_stored_viewer_with_flags(&mut scene, third, Q910_LOGIN_FLAGS);
+    let _ = third_viewer.take_avatar_packets(usize::MAX);
+    let _ = q910_arrive(&physics, &mut scene, third, &map, seat);
+    assert_eq!(
+        scene.characters.len(),
+        1,
+        "and the live region's arrival creates the seat the paused ones did not"
+    );
+    assert!(
+        scene.characters.contains_key(&third),
+        "the one seat is the third arrival's, not a leftover of the first two"
     );
 }

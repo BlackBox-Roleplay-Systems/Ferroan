@@ -136,7 +136,7 @@ use ferroan_region::region_restart;
 use scene_call::scene_call;
 use startup::start_region;
 #[cfg(test)]
-use startup::{serve, start_config};
+use startup::{serve, stage_listeners, start_config};
 
 #[derive(Debug, thiserror::Error)]
 enum RunError {
@@ -12378,15 +12378,19 @@ mod tests {
     /// without answers the identical `success` true reply and writes nothing
     /// (`a_region_without_a_frame_answers_the_reply_and_writes_nothing`), so the
     /// reply alone cannot tell the two apart. What no test could see is that
-    /// `serve` passes the frame and not `None`: both behavioural tests build
-    /// their own admin, so replacing `terrain.clone()` with `None` in the
-    /// `admin_region` closure leaves every one of them green while a reset
-    /// silently writes no parcel.
+    /// `serve` passes the frame and not `None`: every behavioural test builds its
+    /// own admin, and Q694d's FIX 4 mount builds one through `build_admin_region`
+    /// with `&None` as its frame, because the update body reads no parcel — so
+    /// replacing `terrain.clone()` with `None` in the builder leaves all three
+    /// green while a reset silently writes no parcel.
     /// The arrangement is `serve_installs_the_terrain_row_and_the_handshake_builder`'s,
     /// for the same reason: `serve`'s body is the subject, so the argument is
     /// asserted in it. A test that built an admin from `terrain` and drove a
     /// reset would pass with `serve`'s argument deleted, which is the mutation
-    /// this one exists to refuse.
+    /// this one exists to refuse. Q694d's FIX 4 moved the field out of
+    /// `stage_listeners`' closure into the builder that closure calls, so the
+    /// assertion reads the builder's own text and the hand-off to it off the
+    /// stage's, and both halves of the chain are pinned.
     #[test]
     fn serve_hands_the_loaded_frame_to_the_remote_admin() {
         let source = include_str!("startup.rs");
@@ -12476,12 +12480,33 @@ mod tests {
              link Q689 adds; skipping one writes no parcel, answers the throw,
              or restarts the region when the pin ends the process"
         );
-        // The region's frame is the loaded one: `frame: None` in the closure is
-        // the mutation this refuses, in the shape `serve` now carries it.
+        // The region's frame is the loaded one: `frame: None` in the builder is
+        // the mutation this refuses. Q694d's FIX 4 moved the three builders out
+        // of `stage_listeners` and into functions of their own so a test can run
+        // them, which leaves the stage with a one-line call; the field is read
+        // off the builder's own text and the hand-off to it off the stage's.
+        let open = below
+            .find("pub(crate) fn build_admin_region(")
+            .expect("the region builder");
+        let builder = &below[open..];
+        let close = builder.find("\n}\n").expect("the builder's close");
+        let squashed_builder: String = builder[..close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         assert_eq!(
-            squashed.matches("frame:terrain.clone()").count(),
+            squashed_builder.matches("frame:terrain.clone()").count(),
             1,
-            "the admin region closure hands the loaded frame to the region, not `None`"
+            "the region builder hands the loaded frame to the region, not `None`"
+        );
+        assert_eq!(
+            squashed
+                .matches("admin_region=||build_admin_region(config,terrain,stop_slot)")
+                .count(),
+            1,
+            "`stage_listeners` hands the frame it was given to the builder, once, \
+             for both binds; a fresh `None` there answers a reset with `success` \
+             true and writes no parcel"
         );
     }
 
@@ -12536,10 +12561,33 @@ mod tests {
             squashed_stage.contains("stop_slot:&Arc<ferroan_region::remote_admin::StopSlot>"),
             "`stage_listeners` takes the slot as a parameter"
         );
+        // The slot's destination moved with Q694d's FIX 4, which hoisted the
+        // region builder out of the stage so a test can run it: the field is read
+        // off the builder's own text and the hand-off to it off the stage's, so
+        // the two halves of the chain are still both pinned.
+        let region_at = below
+            .find("pub(crate) fn build_admin_region(")
+            .expect("the region builder");
+        let region_builder = &below[region_at..];
+        let region_close = region_builder.find("\n}\n").expect("the builder's close");
+        let squashed_region: String = region_builder[..region_close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         assert_eq!(
-            squashed_stage.matches("stop:Arc::clone(stop_slot)").count(),
+            squashed_region
+                .matches("stop:Arc::clone(stop_slot)")
+                .count(),
             1,
-            "the region closure hands the slot to `AdminRegion`, once, for both binds"
+            "the region builder hands the slot to `AdminRegion`, once, for both binds"
+        );
+        assert_eq!(
+            squashed_stage
+                .matches("admin_region=||build_admin_region(config,terrain,stop_slot)")
+                .count(),
+            1,
+            "`stage_listeners` hands the slot it was given to the builder; a fresh \
+             slot there installs the handle where no listener reads it"
         );
         // The install sits in the gap between the two stages that bracket it:
         // `stage_workers` yields the simulation the handle stops and
@@ -13504,6 +13552,676 @@ mod tests {
             loopback,
             "an empty policy address falls back to the region's own"
         );
+    }
+
+    /// The `fixtures/remote-admin/update-user.json` recording, read and checked
+    /// against the pin it was taken at, the way `tests/update_user.rs` reads it.
+    fn update_user_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/update-user.json"
+        );
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        let value: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {path}: {error}"));
+        assert_eq!(
+            value["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "{path} is recorded at Pin10"
+        );
+        value
+    }
+
+    /// The one recorded case whose label names `needle`.
+    fn recorded_case<'a>(cases: &'a [serde_json::Value], needle: &str) -> &'a serde_json::Value {
+        let found: Vec<&serde_json::Value> = cases
+            .iter()
+            .filter(|case| case["label"].as_str().unwrap_or_default().contains(needle))
+            .collect();
+        assert_eq!(found.len(), 1, "exactly one recorded case names {needle:?}");
+        found[0]
+    }
+
+    /// Every `service_calls` line of a recorded case that begins with `prefix`,
+    /// in the order the pin made them.
+    fn recorded_calls<'a>(case: &'a serde_json::Value, prefix: &str) -> Vec<&'a str> {
+        case["service_calls"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recorded case carries no service calls"))
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|line| line.starts_with(prefix))
+            .collect()
+    }
+
+    /// The one `service_calls` line of a recorded case that begins with `prefix`.
+    fn recorded_call(case: &serde_json::Value, prefix: &str) -> String {
+        let found = recorded_calls(case, prefix);
+        assert_eq!(
+            found.len(),
+            1,
+            "exactly one recorded {prefix:?} call, got {}: {:?}",
+            found.len(),
+            found
+        );
+        found[0].to_owned()
+    }
+
+    /// The marker the oracle appends to a recorded call its connector answered
+    /// from its own cache and posted no form for.
+    const CACHED: &str = " (cached)";
+
+    /// The one recorded name lookup of a case the pin put on the wire. Case 22
+    /// asks twice and the second is a cache hit, so it carries no posted form to
+    /// compare a form against; the two counts together are FIX 2's premise read
+    /// off the fixture rather than assumed.
+    fn posted_lookup(case: &serde_json::Value) -> String {
+        let calls = recorded_calls(case, "GetUserAccount ");
+        let posted: Vec<&str> = calls
+            .iter()
+            .copied()
+            .filter(|line| !line.ends_with(CACHED))
+            .collect();
+        let cached = calls.len() - posted.len();
+        assert_eq!(posted.len(), 1, "exactly one recorded lookup posted a form");
+        assert!(cached <= 1, "a case cached more than one lookup: {calls:?}");
+        posted[0].to_owned()
+    }
+
+    /// The text of one recorded call's cell between two markers.
+    fn cell(text: &str, from: &str, to: &str, label: &str) -> String {
+        let after = text
+            .split_once(from)
+            .unwrap_or_else(|| panic!("{label}: {text:?} has no {from:?}"))
+            .1;
+        after
+            .split_once(to)
+            .unwrap_or_else(|| panic!("{label}: {text:?} has no {to:?} after {from:?}"))
+            .0
+            .to_owned()
+    }
+
+    /// The forms a stub took that came to `path` carrying `METHOD=<method>`, in
+    /// arrival order.
+    fn posted_method(
+        traffic: &StubTraffic,
+        path: &str,
+        method: &str,
+    ) -> Vec<Vec<(String, String)>> {
+        traffic
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .filter(|(came_to, _)| came_to == path)
+            .map(|(_, fields)| fields.clone())
+            .filter(|fields| {
+                fields
+                    .iter()
+                    .any(|(key, value)| key == "METHOD" && value == method)
+            })
+            .collect()
+    }
+
+    /// One posted field's value, or the empty text when the body carried no such
+    /// field.
+    fn field_of<'a>(fields: &'a [(String, String)], name: &str) -> &'a str {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map_or("", |(_, value)| value.as_str())
+    }
+
+    /// `application/x-www-form-urlencoded`: `+` for a space and `%XX` per octet,
+    /// the encoding the pin's `SynchronousRestFormsRequester` posts.
+    fn decode_form(body: &str) -> Vec<(String, String)> {
+        body.split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (unquote_form(name), unquote_form(value))
+            })
+            .collect()
+    }
+
+    fn unquote_form(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'+' {
+                out.push(b' ');
+                index += 1;
+            } else if byte == b'%' && index + 2 < bytes.len() {
+                // Read as bytes and then as text, so an escape that is not one
+                // stands as written instead of slicing a character in half.
+                let decoded = std::str::from_utf8(&bytes[index + 1..index + 3])
+                    .ok()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+                match decoded {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    None => {
+                        out.extend_from_slice(&bytes[index..index + 3]);
+                        index += 3;
+                    }
+                }
+            } else {
+                out.push(byte);
+                index += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// The traffic a loopback service took: every request's path and its decoded
+    /// form fields, in arrival order.
+    type StubTraffic = Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>;
+
+    /// One service on its own loopback port: every request recorded, and every
+    /// one answered with `answer`. Axum's and not a hand-written listener, for
+    /// the reason `profile_stub` above gives — the body cap, the headers and the
+    /// connection handling are then a real service's, and `tests/update_user.rs`'s
+    /// raw socket stub is the replay's and not the mount's.
+    async fn service_stub(answer: String) -> (String, StubTraffic, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        let traffic: StubTraffic = Arc::new(Mutex::new(Vec::new()));
+        let serving_traffic = Arc::clone(&traffic);
+        let serving = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |path: axum::http::Uri, body: String| {
+                let traffic = Arc::clone(&serving_traffic);
+                let answer = answer.clone();
+                async move {
+                    traffic
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push((path.path().to_owned(), decode_form(&body)));
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.expect("the stub serves");
+        });
+        (base, traffic, serving)
+    }
+
+    /// One service that answers a `getaccount` with `answer` **once** and every
+    /// `getaccount` after it with HTTP 503 (Q694d's FIX 1).
+    ///
+    /// The refusal is what makes a second post observable. The pin's connector
+    /// catches a failed call and hands its caller a null account
+    /// (`UserAccountServicesConnector.cs` 364–400), and so does
+    /// [`crate::grid`]'s by-name read: a non-2xx status is an `Err`, which the
+    /// update body's `_` arm at 1406–1407 turns into `avatar … does not exist`
+    /// before the password step and before the home write. A connector that
+    /// keeps its name cache across requests therefore answers the second request
+    /// from the cache and never sees the 503, while one that builds a fresh cache
+    /// per request posts again, is refused, and replies with the throw instead of
+    /// the recording's bytes.
+    ///
+    /// Every request is still recorded, so the post count this returns is the
+    /// whole traffic the service took and not only the part it answered.
+    async fn service_stub_first_then_unavailable(
+        answer: String,
+    ) -> (String, StubTraffic, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        let traffic: StubTraffic = Arc::new(Mutex::new(Vec::new()));
+        let serving_traffic = Arc::clone(&traffic);
+        let served = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&served);
+        let serving = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |path: axum::http::Uri, body: String| {
+                let traffic = Arc::clone(&serving_traffic);
+                let served = Arc::clone(&counting);
+                let answer = answer.clone();
+                async move {
+                    let fields = decode_form(&body);
+                    traffic
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push((path.path().to_owned(), fields.clone()));
+                    let asked = fields
+                        .iter()
+                        .any(|(key, value)| key == "METHOD" && value == "getaccount");
+                    let first = served.fetch_add(1, Ordering::SeqCst) == 0;
+                    if asked && !first {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+                            "the account service is unavailable".to_owned(),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                            answer,
+                        )
+                    }
+                }
+            });
+            axum::serve(listener, app).await.expect("the stub serves");
+        });
+        (base, traffic, serving)
+    }
+
+    /// One posted `sethome` form and the recorded call it must carry: the
+    /// principal, the home, and the two fixed vectors the pin passes at 1435.
+    fn assert_sethome(fields: &[(String, String)], written: &str, want: &str) {
+        assert_eq!(
+            field_of(fields, "UserID"),
+            cell(written, "userID=", " home=", want)
+        );
+        assert_eq!(
+            field_of(fields, "RegionID"),
+            cell(written, "home=", " position=", want)
+        );
+        assert_eq!(
+            field_of(fields, "Position"),
+            format!("<{}>", cell(written, "position=(", ") lookAt=", want))
+        );
+        assert_eq!(
+            field_of(fields, "LookAt"),
+            format!("<{}>", cell(written, "lookAt=(", ") -> ", want))
+        );
+    }
+
+    /// One posted `getaccount` form and the recorded lookup it must carry: the
+    /// two name cells and the scope the pin asked under.
+    fn assert_lookup(fields: &[(String, String)], asked: &str, want: &str) {
+        let names = cell(asked, "name=", " scope=", want);
+        let (first, last) = names
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("{want}: the recorded name is not two words: {names:?}"));
+        assert_eq!(field_of(fields, "FirstName"), first);
+        assert_eq!(field_of(fields, "LastName"), last);
+        assert_eq!(
+            field_of(fields, "ScopeID"),
+            cell(asked, " scope=", " -> ", want)
+        );
+    }
+
+    /// A loopback TCP port nothing is listening on, found by binding one and
+    /// letting it go. The stage binds the ports its configuration names for real,
+    /// so a test naming a fixed one would collide with the next test in this
+    /// binary or with another lane on this machine; the window between the probe
+    /// and the bind is the only race and a lost one fails the bind loudly.
+    async fn free_port() -> u16 {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = probe.local_addr().expect("the probe's address").port();
+        drop(probe);
+        port
+    }
+
+    /// The UDP half of the same, for the region's circuit socket.
+    fn free_udp_port() -> u16 {
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback port");
+        let port = probe.local_addr().expect("the probe's address").port();
+        drop(probe);
+        port
+    }
+
+    /// The production startup path run end to end (Q694d's FIX 4 and FIX 2).
+    ///
+    /// `tests/update_user.rs` drives `RemoteAdmin::handle` over an
+    /// `AdminServices` it builds by hand and its own test socket, and
+    /// `startup.rs`'s wiring checks read source text; neither runs what the
+    /// process runs. This one does, and it enters the region's listeners through
+    /// `stage_listeners` — the stage `serve` calls — and not through an admin
+    /// assembled beside it. That is the review's second FIX and not a
+    /// strengthening of the same check: an earlier version of this test built its
+    /// own `RemoteAdmin`, attached the services itself and bound its own
+    /// listener, so removing the production `.with_services(admin_services())`
+    /// hand-over left it passing, both recorded replies and both home writes
+    /// included. The admin is the stage's now and so is the socket, which makes
+    /// that hand-over a mutation reddens.
+    ///
+    /// A region parsed out of an ini file, the stage run over it, and the
+    /// recording's own request posted to the listener the stage bound. The four
+    /// service URIs are the four the ini names, each standing over a loopback
+    /// service that records what it was asked for, so a builder that dropped a
+    /// URI, built a client from a literal or left a field unattached reddens here
+    /// and not only in a replay: the mutation the review ran — the grid-user
+    /// client built from `""` — passes every one of those and fails here.
+    ///
+    /// Two recorded cases are posted. Case 8 asks for the position the configured
+    /// region itself holds, FIX 1's local destination, so the grid service must
+    /// receive nothing at all and the home written must be the region the ini
+    /// names. Case 22 carries a password and asks for a position only the grid
+    /// holds, so FIX 2's second name lookup is answered from the connector's cache
+    /// and the account service receives one form and not two, and FIX 3's
+    /// `SetPassword` runs through the production client, which answers the pin's
+    /// bare false over no socket and so leaves the authentication service
+    /// undialed.
+    ///
+    /// Case 22's `SetHome` is the one the grid-user service refuses in the
+    /// recording and the stub here answers every `sethome` as a success. The
+    /// reply is the pin's bytes either way — the method answers success and only
+    /// logs the refusal — and the refusal itself is the replay's, not this
+    /// mount's.
+    ///
+    /// The stage is the whole of `serve`'s listener half and no more. The caps,
+    /// the workers, the estate stage, the HTTP server, the registration and the
+    /// shutdown stay outside it and the frame thread never starts, so no module
+    /// the update body could reach is live. What the stage does do is bind the
+    /// region's HTTP listener and its UDP socket, spawn the shutdown watch and
+    /// post the two startup notifications; the run aborts the watch and releases
+    /// the rest, the presence notification going to a port nothing listens on,
+    /// whose refusal is the nonfatal branch `notify_region_presence` already
+    /// answers. The stage installs the process-global diag identity,
+    /// configuration and snapshot on the way; no other test in this binary reads
+    /// any of the three, and the limit counter beside them is keyed on the limit
+    /// and the action alone. `docs/found/Q694d.md` records the boundary.
+    #[tokio::test]
+    async fn the_configured_region_mount_runs_the_recorded_update() {
+        let recorded = update_user_fixture();
+        let cases = recorded["cases"].as_array().expect("the recorded cases");
+        let local = recorded_case(cases, "the destination the region hosts itself");
+        let remote = recorded_case(cases, "the home the grid user service refuses");
+        let local_label = "the local destination case";
+        let remote_label = "the grid's destination case";
+
+        // The scene the recording ran, and the four configuration values the ini
+        // must carry for the mount to be the recording's region: its id, the
+        // location its handle packs from, its scope and the avatar the reply
+        // names. Nothing here is a literal the fixture does not also carry.
+        let scene_region = recorded["scene"]["region_id"]
+            .as_str()
+            .expect("the scene's region id")
+            .to_owned();
+        let handle = recorded["scene"]["region_handle"]
+            .as_str()
+            .expect("the scene's handle")
+            .parse::<u64>()
+            .expect("the handle as a number");
+        let location_x = (handle >> 32) / 256;
+        let location_y = (handle & 0xffff_ff00) / 256;
+        // The two cells the inversion rests on: the recording's handle is the
+        // location's two coordinates scaled by 256 and packed, which is what
+        // `IGridService.cs` 496-498 says and `RegionConfig::handle` does.
+        assert_eq!(
+            location_x * 256,
+            handle >> 32,
+            "the handle's x cell is a whole number of regions"
+        );
+        assert_eq!(
+            location_y * 256,
+            handle & 0xffff_ff00,
+            "the handle's y cell is a whole number of regions"
+        );
+        let scope = recorded["scope_id"]
+            .as_str()
+            .expect("the recording's scope")
+            .to_owned();
+        let avatar = recorded["avatar"]["principal"]
+            .as_str()
+            .expect("the recording's avatar")
+            .to_owned();
+        let avatar_first = recorded["avatar"]["first"]
+            .as_str()
+            .expect("the recording's avatar first name")
+            .to_owned();
+        let avatar_last = recorded["avatar"]["last"]
+            .as_str()
+            .expect("the recording's avatar last name")
+            .to_owned();
+
+        // The four services, each on its own port and each answering what the
+        // recording's own connector answers: the account row, the region the grid
+        // holds at the asked position, an accepted home, and nothing dialled.
+        //
+        // The account row is answered **once**. Both recorded cases ask about the
+        // same avatar, so the second request's lookup is the pin's cache hit at
+        // `RemoteUserAccountServiceConnector.cs` 149–151 and posts nothing; a
+        // connector that rebuilt its cache per request would post again and be
+        // handed the 503 below, which the body answers `avatar Alpha Avatar does
+        // not exist` and which stops the request before its home write.
+        //
+        // The row carries the three cells the pin's own loopback server answers a
+        // seeded case with (`UpdateUserAccountRow()`,
+        // `tools/remote-admin-oracle/Program.cs` 5380-5389) and not the principal
+        // alone, for the reason its own comment at 5369-5379 gives: the cache keys
+        // on `UserAccount.Name`, which is `FirstName + " " + LastName`
+        // (`IUserAccountService.cs` 102-105) lowercased into the key
+        // (`UserAccountCache.cs` 86, 91, read back at 116), so a row with no name
+        // cells stores under a single space and every lookup misses it. The two
+        // names here are the fixture's own avatar block, the values the oracle's
+        // constants hold.
+        let (accounts_base, accounts_posts, accounts_serving) =
+            service_stub_first_then_unavailable(format!(
+                "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID><FirstName>{avatar_first}</FirstName><LastName>{avatar_last}</LastName></result></ServerResponse>"
+            ))
+            .await;
+        let grid_region = cell(
+            &recorded_call(remote, "GetRegionByPosition "),
+            "region ",
+            " HomeRegion",
+            "the recorded region",
+        );
+        let (grid_base, grid_posts, grid_serving) = service_stub(format!(
+            "<ServerResponse><result type=\"List\"><uuid>{grid_region}</uuid></result></ServerResponse>"
+        ))
+        .await;
+        let (grid_user_base, grid_user_posts, grid_user_serving) =
+            service_stub("<ServerResponse><result>Success</result></ServerResponse>".to_owned())
+                .await;
+        let (auth_base, auth_posts, auth_serving) =
+            service_stub("<ServerResponse/>".to_owned()).await;
+
+        // The four ports the stage binds for real: the dedicated listener
+        // `[RemoteAdmin]` names, the region's own HTTP listener, its UDP socket
+        // and a port nothing listens on, for the presence notification the stage
+        // posts. Each is in the ini before the ini is parsed, because the stage
+        // reads them from the configuration and not from a probe.
+        let admin_port = free_port().await;
+        let http_port = free_port().await;
+        let udp_port = free_udp_port();
+        let presence_port = free_port().await;
+
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port={http_port}\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI={grid_base}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{presence_port}\n\
+             [GridUserService]\nGridUserServerURI={grid_user_base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI={accounts_base}\n\
+             [AuthenticationService]\nAuthenticationServerURI={auth_base}\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             enabled_methods=all\nbind_ip_address=127.0.0.1\nport={admin_port}\n"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[UpdateUserFixture]\nRegionUUID={scene_region}\n\
+             Location={location_x},{location_y}\nInternalAddress=127.0.0.1\n\
+             InternalPort={udp_port}\nExternalHostName=update.example.test\n\
+             ScopeID={scope}\n"
+        ))
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+
+        // The configuration is the recording's region, and the handle the update
+        // body's local branch compares against is the one the recording packed.
+        assert_eq!(
+            config.name, "UpdateUserFixture",
+            "the configured region's name"
+        );
+        assert_eq!(
+            config.id.to_string(),
+            scene_region,
+            "the configured region id"
+        );
+        assert_eq!(config.scope_id.to_string(), scope, "the configured scope");
+        assert_eq!(config.handle(), handle, "the configured location's handle");
+
+        // The startup path itself. `serve` enters the region's listeners through
+        // this stage and this is the call it makes, so the admin the listener
+        // serves is the one the stage's three builders and its `.with_services`
+        // hand-over produce and not one assembled beside them, and the socket is
+        // the one the stage's own bind policy chose and bound. No
+        // `[EstateDataStore]` is configured, so the create context the stage
+        // builds carries no pool and there is nothing to close.
+        let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
+        let (shutdown, _meters, _circuit, _http_listener, metrics_listener, shared, dedicated) =
+            stage_listeners(&config, &None, &None, &stop_slot)
+                .await
+                .expect("the configured region's listener stage");
+        assert!(
+            shared.is_none(),
+            "the configured [RemoteAdmin] must take the dedicated listener's policy, \
+             not the region's own HTTP server"
+        );
+        assert!(
+            metrics_listener.is_none(),
+            "[Monitoring] Metrics is off in this ini, so the stage binds no metrics listener"
+        );
+        let (listener, service) = dedicated.expect("the dedicated listener the policy chose");
+        let bound = listener.local_addr().expect("the bound address");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        for (case, want) in [(local, local_label), (remote, remote_label)] {
+            let posted = client
+                .post(format!("http://{bound}/"))
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(
+                    case["request"]
+                        .as_str()
+                        .expect("the recorded request")
+                        .to_owned(),
+                )
+                .send()
+                .await
+                .expect("the mount answers");
+            assert_eq!(
+                posted.status().as_u16(),
+                200,
+                "{want}: the mount carried the root to the dispatch"
+            );
+            let reply = posted.bytes().await.expect("the reply");
+            assert_eq!(
+                reply.as_ref(),
+                fixture_unhex(case["reply_hex"].as_str().expect("the recorded reply")).as_slice(),
+                "{want}: the reply is not the bytes the pin's serializer wrote"
+            );
+        }
+        serving.abort();
+        // The stage's shutdown watch, released: it selects on SIGINT and SIGTERM
+        // and would otherwise hold a signal handler for the rest of the process.
+        shutdown.abort();
+
+        // The stage ran its two startup notifications, and the grid-user one is
+        // the witness that it did: `notify_startup` posts `loggedoutregion`
+        // before the listener serves anything, so a run that had bypassed the
+        // stage and mounted an admin of its own would post none. The presence
+        // half goes to the port nothing listens on and is refused, which is the
+        // branch `notify_region_presence` answers with a log line and no error.
+        let logged_out = posted_method(&grid_user_posts, "/griduser", "loggedoutregion");
+        assert_eq!(
+            logged_out.len(),
+            1,
+            "the stage's startup notification reached the grid-user service once"
+        );
+
+        // The home write the review asks for: both cases' `sethome`, in the order
+        // they were posted, each carrying the recorded principal, home and the two
+        // vectors. Case 8's home is the region the ini names and case 22's is the
+        // one the grid holds, so a mount that homed every account on its own
+        // region — or on one a builder had left unattached — fails here. The
+        // `loggedoutregion` above is filtered out by the method name and is not
+        // one of the two.
+        let homes = posted_method(&grid_user_posts, "/griduser", "sethome");
+        assert_eq!(homes.len(), 2, "the grid-user service received both homes");
+        assert_sethome(&homes[0], &recorded_call(local, "SetHome "), local_label);
+        assert_sethome(&homes[1], &recorded_call(remote, "SetHome "), remote_label);
+
+        // FIX 1 through the production mount: the grid service is asked once, for
+        // case 22's position and nothing else. Before this round the body asked
+        // for every destination and warned past a failure.
+        let positions = posted_method(&grid_posts, "/grid", "get_region_by_position");
+        assert_eq!(
+            positions.len(),
+            1,
+            "only the destination the grid holds asks the grid service; the region \
+             hosts the other one itself"
+        );
+        let asked = recorded_call(remote, "GetRegionByPosition ");
+        assert_eq!(
+            field_of(&positions[0], "SCOPEID"),
+            cell(&asked, "scope=", " x=", "the grid lookup")
+        );
+        assert_eq!(
+            field_of(&positions[0], "X"),
+            cell(&asked, " x=", " y=", "the grid lookup")
+        );
+        assert_eq!(
+            field_of(&positions[0], "Y"),
+            cell(&asked, " y=", " -> ", "the grid lookup")
+        );
+
+        // FIX 1 through the production mount: **one** posted form for the two
+        // requests between them. Case 22 asks the same name twice and case 8
+        // asked it before, so both of case 22's lookups are the pin's cache reads
+        // at `RemoteUserAccountServiceConnector.cs` 149–151 — 2643's inside this
+        // request and 1404's across the two — and the wire carries neither. The
+        // stub answers the first `getaccount` and 503s every one after it, so a
+        // connector that kept no cache across requests is refused here and not
+        // merely counted: the second request then replies `avatar Alpha Avatar
+        // does not exist` and never reaches its home write.
+        let lookups = posted_method(&accounts_posts, "/accounts", "getaccount");
+        assert_eq!(
+            lookups.len(),
+            1,
+            "the two updates share the connector's cache and post one form between them"
+        );
+        assert_eq!(
+            recorded_calls(remote, "GetUserAccount ")
+                .iter()
+                .filter(|line| line.ends_with(CACHED))
+                .count(),
+            1,
+            "the recording's second name lookup is the cache hit FIX 2 answers"
+        );
+        assert_lookup(&lookups[0], &posted_lookup(local), local_label);
+
+        // FIX 3 through the production mount: case 22 carries a password, the
+        // configured authentication service is the one `build_admin_services`
+        // attaches, and nothing was dialled — the pin's connector's own bare
+        // false over no socket.
+        let dialled = auth_posts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            dialled.is_empty(),
+            "the authentication service was posted to: {dialled:?}"
+        );
+
+        accounts_serving.abort();
+        grid_serving.abort();
+        grid_user_serving.abort();
+        auth_serving.abort();
     }
 
     /// The binary's own wiring, driven the way `serve` drives it (Q689's
@@ -18599,9 +19317,17 @@ mod tests {
             .expect("the stub names an endpoint");
         // The worker `startup.rs` spawns, on the frame's own receiver and with a
         // client of the test's own, so the chain below is the production one and
-        // only the service's address differs.
+        // only the service's address differs. Q912's gates are the region's own
+        // defaults here: bypass on, so the link's create gate admits, no staff
+        // gate bound, and no library, so a copy takes its inventory road.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
         let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
 
         let mut harness = Harness::with_scene(
             false,
@@ -18685,6 +19411,592 @@ mod tests {
                 expect.agent_id, first_item, second_item
             ),
             "then the items in packet order, and the packet named no agent of its own"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// One posted body as the terms the service reads: split on `&`, split each
+    /// pair on its first `=`, and [`ferroan_http::url_decode`] both halves. That
+    /// is the exact inverse of `build_query_string`, which is what
+    /// `ServerUtils.BuildQueryString`
+    /// (`Source/OpenSim.Server.Base/ServerUtils.cs` 355-414) writes, so a name
+    /// with a space in it arrives as `A+Copy` and reads back as `A Copy`, and a
+    /// key written with no value — the encoder drops the `=` for an empty one,
+    /// 397-410 — reads as a field holding the empty string and not as a field
+    /// that is absent. `inventory_ops_drive.rs`'s `form_fields` is the same
+    /// reader inside that module's own tests; this one is here because the
+    /// bodies below are compared term for term and not as text.
+    fn posted_terms(body: &str) -> Vec<(String, String)> {
+        body.split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (
+                    ferroan_http::url_decode(name),
+                    ferroan_http::url_decode(value),
+                )
+            })
+            .collect()
+    }
+
+    /// One term's value, by key. A body with no such key fails here and not
+    /// further down as a comparison against `None`.
+    fn posted_term(terms: &[(String, String)], key: &str) -> String {
+        terms
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("the body carries no {key} term: {terms:?}"))
+            .1
+            .clone()
+    }
+
+    /// The keys of one body, in the order the encoder wrote them. The write and
+    /// the add carry the pin's twenty-three terms and in that order
+    /// (`XInventoryServicesConnector.cs` 452-476), so this is the shape check
+    /// and the values below are the ones the packet decided.
+    fn posted_keys(terms: &[(String, String)]) -> Vec<&'static str> {
+        terms
+            .iter()
+            .map(|(name, _)| match name.as_str() {
+                "METHOD" => "METHOD",
+                "AssetID" => "AssetID",
+                "AssetType" => "AssetType",
+                "Name" => "Name",
+                "Owner" => "Owner",
+                "ID" => "ID",
+                "InvType" => "InvType",
+                "Folder" => "Folder",
+                "CreatorId" => "CreatorId",
+                "CreatorData" => "CreatorData",
+                "Description" => "Description",
+                "NextPermissions" => "NextPermissions",
+                "CurrentPermissions" => "CurrentPermissions",
+                "BasePermissions" => "BasePermissions",
+                "EveryOnePermissions" => "EveryOnePermissions",
+                "GroupPermissions" => "GroupPermissions",
+                "GroupID" => "GroupID",
+                "GroupOwned" => "GroupOwned",
+                "SalePrice" => "SalePrice",
+                "SaleType" => "SaleType",
+                "Flags" => "Flags",
+                "CreationDate" => "CreationDate",
+                "ExperienceID" => "ExperienceID",
+                other => panic!("the body carries a term this port does not write: {other}"),
+            })
+            .collect()
+    }
+
+    /// The twenty-three terms `AddItem` and `UpdateItem` each write, in the
+    /// pin's order: `METHOD` and then the connector's twenty-two fields,
+    /// `XInventoryServicesConnector.cs` 452-476.
+    const POSTED_WRITE_KEYS: [&str; 23] = [
+        "METHOD",
+        "AssetID",
+        "AssetType",
+        "Name",
+        "Owner",
+        "ID",
+        "InvType",
+        "Folder",
+        "CreatorId",
+        "CreatorData",
+        "Description",
+        "NextPermissions",
+        "CurrentPermissions",
+        "BasePermissions",
+        "EveryOnePermissions",
+        "GroupPermissions",
+        "GroupID",
+        "GroupOwned",
+        "SalePrice",
+        "SaleType",
+        "Flags",
+        "CreationDate",
+        "ExperienceID",
+    ];
+
+    /// One packet of `M::ID` off the viewer's socket, decoded as `M` and bounded
+    /// at twenty seconds like the worker's own deadline below. `wait_packet`
+    /// discards what it finds, and a create-update's callback id and item id are
+    /// the answer this test has to read, so this one hands the packet back.
+    async fn wait_decoded<M: Msg>(socket: &tokio::net::UdpSocket) -> M {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == M::ID {
+                    break packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {} reached the viewer within 20 s", M::NAME))
+    }
+
+    /// Q912's closing check, on the chain Q855's holds and for the reason its own
+    /// review gave: every other check stops short of one leg, and a mutation in
+    /// `inventory_ops_drive`'s `run` left all of them green with this one alone
+    /// reddening. A 266, a 269 and a 426 over one real circuit, through the
+    /// dispatch `circuit_dispatch` installs and the frame's own admission, are
+    /// spent by a **running** inventory worker as the five service calls the
+    /// pin's three handlers raise, and the two creates come back to the viewer as
+    /// the `UpdateCreateInventoryItem` (267) `CreateNewInventoryItem` 1777 outs.
+    ///
+    /// What is compared here is the chain and not every term. The pin's own call
+    /// list for each packet, and the twenty-three terms of every write against
+    /// the row the recording holds, are compared in
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s
+    /// `every_recorded_update_replays`, `every_recorded_copy_replays` and
+    /// `every_recorded_link_replays`, which call `perform_update`, `perform_copy`
+    /// and `perform_link` directly against `fixtures/give/cases.json`. The legs
+    /// those cannot hold are the ones this walks: the circuit's own id gate, the
+    /// production `scene_call`, the frame's bound and its one receiver, the
+    /// worker `ferroan_region::startup` spawns from the config's inventory URI,
+    /// and the reply out of the region to the viewer's socket.
+    ///
+    /// The order is the packets'. `Scene.UpdateInventoryItem`
+    /// (`Scene.Inventory.cs` 1016-1166) reads at 1027 and writes at 1141;
+    /// `Scene.CopyInventoryItem` (1592-1645) reads at 1605 and reaches
+    /// `CreateNewInventoryItem`'s core (1745-1786), whose add is at 1775 and
+    /// whose reply is at 1777; `Scene.HandleLinkInventoryItem` (1804-1848) reaches
+    /// the same core at 1837-1842 and so makes the add and the reply with no read
+    /// at all. The viewer's three packets therefore buy five calls, in that
+    /// order, and two replies.
+    ///
+    /// Expectation source: the C# at Pin10 `7dbaf74dd6` —
+    /// `LLClientView.HandleUpdateInventoryItem` 10479-10509,
+    /// `HandleCopyInventoryItem` 10511-10523 and `HandleLinkInventoryItem`
+    /// 10429-10442; the three scene methods above; and
+    /// `XInventoryServicesConnector.UpdateItem` 448-485 for the write's terms.
+    #[tokio::test]
+    async fn the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the two shapes Q912's packets reach: the row for a `GETITEM`,
+        // which is what makes the update's read at 1027 and the copy's at 1605
+        // land, and the `RESULT True` the pin's own recording fake answers for
+        // every write, which is what 1775's add needs to reach 1777's reply. A
+        // body no branch knows falls into the same `True`, so an unexpected call
+        // is answered and recorded rather than left to fail as a parse.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let row: Arc<Mutex<Option<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let row = Arc::clone(&row);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let row = Arc::clone(&row);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let answer = if body.contains("METHOD=GETITEM") {
+                            row.lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone()
+                                .unwrap_or_else(|| {
+                                    "<ServerResponse><RESULT>False</RESULT></ServerResponse>"
+                                        .to_owned()
+                                })
+                        } else {
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned()
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs. The gates are the region's own
+        // defaults, as Q855's test takes them: bypass on, so the link's create
+        // gate at 1812 admits, no staff gate bound, and no library, so the copy
+        // takes its inventory road at 1605 and not the library's at 1601.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        // The link's second gate, 1815: `TryGetScenePresence`. A viewer the frame
+        // does not hold is refused at 1844-1847 and makes no call at all, so the
+        // seat has to be on the frame and not merely on the circuit.
+        scene_until(
+            &frame,
+            |f| f.presence(expect.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+
+        let item = Uuid::from_u128(0x912_0301);
+        let asset = Uuid::from_u128(0x912_03a5);
+        let folder = Uuid::from_u128(0x912_03f1);
+        // The one row the stub serves, under the keys `build_item` reads
+        // (`crates/ferroan-region/src/inventory.rs` 800-829) and in the shape
+        // `get_item`'s caller reads back (218-225). Its values are chosen so the
+        // merge at 1029-1141 is the identity and so that neither rule which can
+        // make the pin send a bulk update is reachable: an object and not a
+        // landmark, so 1036-1052's two stay out, an object and not a wearable,
+        // so 1135-1139's does too, a full base mask with a creator who is the
+        // owner, so 1071's export test denies nothing, and a sale and three masks
+        // the packet below writes back unchanged, so no overwrite bit is set.
+        *row.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(format!(
+            concat!(
+                r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">"#,
+                r#"<AssetID>{asset}</AssetID><AssetType>6</AssetType>"#,
+                r#"<BasePermissions>647168</BasePermissions><CreationDate>1600000000</CreationDate>"#,
+                r#"<CreatorId>{agent}</CreatorId><CreatorData></CreatorData>"#,
+                r#"<CurrentPermissions>647168</CurrentPermissions><Description>an item</Description>"#,
+                r#"<EveryOnePermissions>0</EveryOnePermissions>"#,
+                r#"<ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID><Flags>0</Flags>"#,
+                r#"<Folder>{folder}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID>"#,
+                r#"<GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{item}</ID>"#,
+                r#"<InvType>6</InvType><Name>Item</Name><NextPermissions>49152</NextPermissions>"#,
+                r#"<Owner>{agent}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType>"#,
+                r#"</item></ServerResponse>"#
+            ),
+            asset = asset,
+            agent = expect.agent_id,
+            folder = folder,
+            item = item,
+        ));
+
+        // 266: one block. Its next-owner mask is what opens 1062's door — a block
+        // with no such mask has its flags' low byte merged at 1035 and nothing
+        // else written, and no call made at all — and its transaction id is zero,
+        // so 1144's other arm is the one that could send and `sendUpdate` is
+        // false, which is why the update buys no reply.
+        let mut update = ferroan_protocol::msgs::UpdateInventoryItem::default();
+        update.agent_data.agent_id = expect.agent_id;
+        update.agent_data.session_id = expect.session_id;
+        update.inventory_data = vec![
+            ferroan_protocol::msgs::update_inventory_item::InventoryData {
+                item_id: item,
+                folder_id: folder,
+                transaction_id: Uuid::nil(),
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 49152,
+                group_owned: false,
+                inv_type: 6,
+                sale_price: 0,
+                sale_type: 0,
+                flags: 0,
+                name: b"Renamed\0".to_vec(),
+                description: b"an item\0".to_vec(),
+                creation_date: 1_600_000_000,
+                ..Default::default()
+            },
+        ];
+        send(&socket, &update, 3).await;
+
+        // 269: one block naming the same item and this circuit's own agent, so
+        // 1620's first clause is true and the copy takes the source's five masks
+        // (1628-1629) and not the reduced set 1641-1642 gives another agent's.
+        // The folder is not nil, so `AddInventoryItem` 625-650 makes no fallback
+        // lookup and the copy buys one add and no folder read.
+        let mut copy = ferroan_protocol::msgs::CopyInventoryItem::default();
+        copy.agent_data.agent_id = expect.agent_id;
+        copy.agent_data.session_id = expect.session_id;
+        copy.inventory_data = vec![ferroan_protocol::msgs::copy_inventory_item::InventoryData {
+            callback_id: 31,
+            old_agent_id: expect.agent_id,
+            old_item_id: item,
+            new_folder_id: folder,
+            new_name: b"A Copy\0".to_vec(),
+        }];
+        send(&socket, &copy, 4).await;
+
+        // 426: one block, the recording's own pair of types and a folder of its
+        // own. A link reads nothing: 1837-1842 hands the core the linked item's
+        // id as the new item's *asset* id, so the add is the only call.
+        let mut link = ferroan_protocol::msgs::LinkInventoryItem::default();
+        link.agent_data.agent_id = expect.agent_id;
+        link.agent_data.session_id = expect.session_id;
+        link.inventory_block = ferroan_protocol::msgs::link_inventory_item::InventoryBlock {
+            callback_id: 32,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            old_item_id: item,
+            type_: 24,
+            inv_type: 6,
+            name: b"Jacket\0".to_vec(),
+            description: b"an outfit piece\0".to_vec(),
+        };
+        send(&socket, &link, 5).await;
+
+        // A deadline and not a bare wait, so a worker that drops a job leaves an
+        // assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.len()
+                };
+                if seen >= 5 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent all five of the three packets' calls within 20 s");
+        // A settle, because the worker is done when the fifth body is on the wire
+        // and a sixth call would be a bug this test has to name rather than miss
+        // by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies.len(),
+            5,
+            "the update's read and write, the copy's read and add, and the link's \
+             add, and no sixth: {bodies:?}"
+        );
+        let methods: Vec<String> = bodies
+            .iter()
+            .map(|body| posted_term(&posted_terms(body), "METHOD"))
+            .collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM", "GETITEM", "ADDITEM", "ADDITEM"],
+            "the pin's order: 1027 then 1141, 1605 then 1775, and 1837's add with no read \
+             before it"
+        );
+        for index in [0usize, 2] {
+            let terms = posted_terms(&bodies[index]);
+            assert_eq!(
+                posted_term(&terms, "ID"),
+                item.to_string(),
+                "the read-back at {index} names the item the packet carried"
+            );
+            assert_eq!(
+                posted_term(&terms, "PRINCIPAL"),
+                expect.agent_id.to_string(),
+                "the read-back at {index} names the circuit's agent, which is what 1027 and \
+                 1605 pass and no id in a packet can be"
+            );
+        }
+
+        let write = posted_terms(&bodies[1]);
+        assert_eq!(
+            posted_keys(&write),
+            POSTED_WRITE_KEYS,
+            "the write carries the connector's twenty-three terms in its order: {write:?}"
+        );
+        assert_eq!(posted_term(&write, "ID"), item.to_string());
+        assert_eq!(
+            posted_term(&write, "Name"),
+            "Renamed",
+            "1054's write of the name the handler read, and not the row's `Item`"
+        );
+        assert_eq!(posted_term(&write, "Description"), "an item");
+        assert_eq!(
+            posted_term(&write, "Folder"),
+            folder.to_string(),
+            "the row's own folder: 1125-1126 has the move commented out, so the folder the \
+             block named went nowhere and the write carries what the row held"
+        );
+        assert_eq!(posted_term(&write, "NextPermissions"), "49152");
+        assert_eq!(
+            posted_term(&write, "Flags"),
+            "0",
+            "1035's low-byte merge and no overwrite bit, the row's flags being zero too"
+        );
+        assert_eq!(
+            posted_term(&write, "CreationDate"),
+            "1600000000",
+            "1120-1123's zero arm not taken, so the block's own date is the one written"
+        );
+
+        // The two adds. The copy's carries the source's own asset, type and five
+        // masks (1626-1629); the link's carries the linked item's id as its
+        // asset id, the packet's two types and the pin's five masks (1839-1841).
+        // Both are stamped with the circuit's agent as owner (1753) and both are
+        // given a fresh v4 id at 1756, which is the only one of the twenty-three
+        // no packet and no row decided and which the reply below reads back.
+        let copy_add = posted_terms(&bodies[3]);
+        assert_eq!(
+            posted_keys(&copy_add),
+            POSTED_WRITE_KEYS,
+            "the copy's add carries the same twenty-three terms: {copy_add:?}"
+        );
+        assert_eq!(posted_term(&copy_add, "Name"), "A Copy");
+        assert_eq!(
+            posted_term(&copy_add, "AssetID"),
+            asset.to_string(),
+            "1627 passes the source's own asset id"
+        );
+        assert_eq!(posted_term(&copy_add, "AssetType"), "6");
+        assert_eq!(posted_term(&copy_add, "InvType"), "6");
+        assert_eq!(
+            posted_term(&copy_add, "Folder"),
+            folder.to_string(),
+            "the packet's `NewFolderID`, which 625-650 left alone"
+        );
+        assert_eq!(
+            posted_term(&copy_add, "CreatorId"),
+            expect.agent_id.to_string(),
+            "1626 passes the source's own creator, which is this agent's"
+        );
+        assert_eq!(posted_term(&copy_add, "CurrentPermissions"), "647168");
+        assert_eq!(posted_term(&copy_add, "BasePermissions"), "647168");
+        assert_eq!(posted_term(&copy_add, "NextPermissions"), "49152");
+        assert_eq!(
+            posted_term(&copy_add, "Description"),
+            "an item",
+            "1627 passes the source's own description"
+        );
+
+        let link_add = posted_terms(&bodies[4]);
+        assert_eq!(
+            posted_keys(&link_add),
+            POSTED_WRITE_KEYS,
+            "the link's add carries the same twenty-three terms: {link_add:?}"
+        );
+        assert_eq!(posted_term(&link_add, "Name"), "Jacket");
+        assert_eq!(posted_term(&link_add, "Description"), "an outfit piece");
+        assert_eq!(
+            posted_term(&link_add, "AssetID"),
+            item.to_string(),
+            "1839 passes `olditemID` as the new item's asset id, which is what makes a link \
+             a link"
+        );
+        assert_eq!(posted_term(&link_add, "AssetType"), "24");
+        assert_eq!(posted_term(&link_add, "InvType"), "6");
+        assert_eq!(
+            posted_term(&link_add, "CreatorData"),
+            "",
+            "1838's `string.Empty`, which the encoder writes as a bare key and the reader \
+             must not read as an absent field"
+        );
+        assert_eq!(
+            posted_term(&link_add, "EveryOnePermissions"),
+            "581632",
+            "1840-1841's five masks: `All` here and `All | Export` the other four"
+        );
+        assert_eq!(posted_term(&link_add, "BasePermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "CurrentPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "NextPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "GroupPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "Flags"), "0", "1839's `0`");
+        assert_eq!(
+            posted_term(&link_add, "GroupOwned"),
+            "False",
+            "1751-1771's initializer names no group, so both new items carry the pin's \
+             `false`, `0` and `0` whatever their source had"
+        );
+        assert_eq!(posted_term(&link_add, "SalePrice"), "0");
+        assert_eq!(posted_term(&link_add, "SaleType"), "0");
+
+        for (owner, name, id) in [
+            (&copy_add, "A Copy", posted_term(&copy_add, "ID")),
+            (&link_add, "Jacket", posted_term(&link_add, "ID")),
+        ] {
+            assert_eq!(
+                posted_term(owner, "Owner"),
+                expect.agent_id.to_string(),
+                "the new item's owner is 1753's `remoteClient`, the circuit's agent"
+            );
+            assert!(
+                Uuid::parse_str(&id).is_ok_and(|id| !id.is_nil()),
+                "1756's `UUID.Random()` gave the {name} a fresh id, and this one is nil: {id}"
+            );
+        }
+        assert_ne!(
+            posted_term(&copy_add, "ID"),
+            posted_term(&link_add, "ID"),
+            "two adds, two ids: 1756 is a fresh v4 per item and not a derivation"
+        );
+
+        // The two replies, which are the part of the chain no worker test holds:
+        // 1777's `SendInventoryItemCreateUpdate(item, callbackID)` over the item
+        // as the add left it, out of the region and onto the viewer's socket.
+        let first =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            first.agent_data.agent_id, expect.agent_id,
+            "the reply goes to the circuit's agent"
+        );
+        assert_eq!(first.inventory_data.len(), 1, "one item per reply");
+        assert_eq!(
+            first.inventory_data[0].callback_id, 31,
+            "the copy's own callback id, which 1777 passes and the core never stores"
+        );
+        assert_eq!(
+            first.inventory_data[0].item_id,
+            Uuid::parse_str(&posted_term(&copy_add, "ID"))
+                .expect("the add's own ID term is a uuid"),
+            "the reply carries the item the add made, read back off the wire's own term"
+        );
+        assert_eq!(
+            field_str(&first.inventory_data[0].name),
+            "A Copy",
+            "1777 outs the item as the add left it, name included"
+        );
+        assert_eq!(
+            first.inventory_data[0].folder_id, folder,
+            "and the folder 625-650 left alone"
+        );
+
+        let second =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            second.inventory_data[0].callback_id, 32,
+            "the link's own callback id, and a different one from the copy's"
+        );
+        assert_eq!(
+            second.inventory_data[0].item_id,
+            Uuid::parse_str(&posted_term(&link_add, "ID"))
+                .expect("the add's own ID term is a uuid"),
+            "the link's reply carries the item its own add made"
+        );
+        assert_eq!(field_str(&second.inventory_data[0].name), "Jacket");
+        assert_eq!(
+            second.inventory_data[0].type_, 24,
+            "1839's asset type, which is the one the viewer matches an outfit piece by"
+        );
+        assert_eq!(
+            second.inventory_data[0].asset_id, item,
+            "and the linked item's id as the asset id"
         );
 
         worker.abort();
@@ -22302,6 +23614,8 @@ mod tests {
                     let refusals = Arc::clone(&refusals);
                     async move {
                         let add = body.contains("METHOD=ADDITEM");
+                        let lookup = body.contains("METHOD=GETFOLDERFORTYPE")
+                            || body.contains("METHOD=GETROOTFOLDER");
                         let refused = add && move_task_field(&body, "Name") == "locked card";
                         if add {
                             recorded
@@ -22312,17 +23626,30 @@ mod tests {
                         if refused {
                             *refusals.lock().unwrap_or_else(|poison| poison.into_inner()) += 1;
                         }
-                        let answer = if refused {
-                            "<RESULT>False</RESULT>"
+                        // The two fallback lookups answer the empty document,
+                        // the pin's own shape when the service answered no
+                        // folder (`XInventoryInConnector.cs` 280-294 and
+                        // 296-310 fill the dictionary only when one exists),
+                        // which `check_return` reads as false at 134: the
+                        // 643-652 leg that finds neither a folder of the type
+                        // nor a root, leaves the item where it was and returns
+                        // `false` to 713. A `RESULT True` naming no folder is
+                        // the different state the pin raises `KeyNotFound`
+                        // over at 198 and 187, and that is the `Err` which
+                        // ends the handler without a reply.
+                        let answer = if lookup {
+                            "<?xml version=\"1.0\"?><ServerResponse />".to_owned()
                         } else {
-                            "<RESULT>True</RESULT>"
-                        };
-                        (
-                            axum::http::StatusCode::OK,
+                            let result = if refused {
+                                "<RESULT>False</RESULT>"
+                            } else {
+                                "<RESULT>True</RESULT>"
+                            };
                             format!(
-                                "<?xml version=\"1.0\"?><ServerResponse>{answer}</ServerResponse>"
-                            ),
-                        )
+                                "<?xml version=\"1.0\"?><ServerResponse>{result}</ServerResponse>"
+                            )
+                        };
+                        (axum::http::StatusCode::OK, answer)
                     }
                 }
             }),
@@ -22337,8 +23664,19 @@ mod tests {
             .unwrap();
         let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
             .expect("the stub names an endpoint");
+        // Q912's gates ride the same worker and the task move reads none of
+        // them: the move's gate ran on the frame thread before the job was
+        // admitted. The fields hold the values this test writes the store's
+        // flags to and no staff gate or library, as the worker's own
+        // not-about-a-gate helper does.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
         let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
 
         let mut harness = Harness::with_scene(
             false,
@@ -26611,6 +27949,315 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             "the row carries the arrival centre and not the 25.81 seat: {text}"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// One production mount over the fixture's region with `requests` posted to
+    /// the listener the stage bound, in order, and the three stubs' recorded
+    /// traffic beside the replies the mount answered. The stage and every stub
+    /// are torn down before the return: a caller runs a second scenario over a
+    /// fresh mount and a fresh cache, and the traffic `Arc`s outlive the tasks
+    /// that filled them.
+    ///
+    /// The mount is the previous test's — the same `stage_listeners` stage, the
+    /// same ini over the same fixture values, the same four loopback services
+    /// and the same first-then-503 accounts stub, so a scenario's post count is
+    /// the whole traffic the account service took and not only the part it
+    /// answered. The configured region is the recording's, so a request carrying
+    /// case 8's position resolves the home from the region-info cache and posts
+    /// no grid form.
+    async fn mount_fixture_and_post(
+        accounts_row: String,
+        requests: &[String],
+    ) -> (StubTraffic, StubTraffic, StubTraffic, Vec<String>) {
+        let recorded = update_user_fixture();
+        let scene_region = recorded["scene"]["region_id"]
+            .as_str()
+            .expect("the scene's region id")
+            .to_owned();
+        let handle: u64 = recorded["scene"]["region_handle"]
+            .as_str()
+            .expect("the scene's handle")
+            .parse()
+            .expect("the handle as a number");
+        let location_x = (handle >> 32) / 256;
+        let location_y = (handle & 0xffff_ff00) / 256;
+        let scope = recorded["scope_id"]
+            .as_str()
+            .expect("the recording's scope")
+            .to_owned();
+
+        let (accounts_base, accounts_posts, accounts_serving) =
+            service_stub_first_then_unavailable(accounts_row).await;
+        let (grid_base, grid_posts, grid_serving) = service_stub(
+            "<ServerResponse><result type=\"List\"><uuid>00000000-0000-0000-0000-000000000000</uuid></result></ServerResponse>"
+                .to_owned(),
+        )
+        .await;
+        let (grid_user_base, grid_user_posts, grid_user_serving) =
+            service_stub("<ServerResponse><result>Success</result></ServerResponse>".to_owned())
+                .await;
+        let (auth_base, _auth_posts, auth_serving) =
+            service_stub("<ServerResponse/>".to_owned()).await;
+
+        let admin_port = free_port().await;
+        let http_port = free_port().await;
+        let udp_port = free_udp_port();
+        let presence_port = free_port().await;
+
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port={http_port}\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI={grid_base}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{presence_port}\n\
+             [GridUserService]\nGridUserServerURI={grid_user_base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI={accounts_base}\n\
+             [AuthenticationService]\nAuthenticationServerURI={auth_base}\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             enabled_methods=all\nbind_ip_address=127.0.0.1\nport={admin_port}\n"
+        ))
+        .expect("the server ini parses");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[UpdateUserFixture]\nRegionUUID={scene_region}\n\
+             Location={location_x},{location_y}\nInternalAddress=127.0.0.1\n\
+             InternalPort={udp_port}\nExternalHostName=update.example.test\n\
+             ScopeID={scope}\n"
+        ))
+        .expect("the regions ini parses");
+        let config = RegionConfig::from_configs(&server, &regions)
+            .expect("the region config builds from the two inis");
+        assert_eq!(
+            config.handle(),
+            handle,
+            "the configured region packs the recording's handle, which is the \
+             home's local branch"
+        );
+
+        let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
+        let (shutdown, _meters, _circuit, _http_listener, _metrics_listener, _shared, dedicated) =
+            stage_listeners(&config, &None, &None, &stop_slot)
+                .await
+                .expect("the configured region's listener stage");
+        let (listener, service) = dedicated.expect("the dedicated listener the policy chose");
+        let bound = listener.local_addr().expect("the bound address");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        let mut replies = Vec::new();
+        for request in requests {
+            let posted = client
+                .post(format!("http://{bound}/"))
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(request.clone())
+                .send()
+                .await
+                .expect("the mount answers");
+            assert_eq!(
+                posted.status().as_u16(),
+                200,
+                "the mount carried the root to the dispatch"
+            );
+            replies.push(
+                String::from_utf8_lossy(&posted.bytes().await.expect("the reply")).into_owned(),
+            );
+        }
+
+        serving.abort();
+        // The stage's shutdown watch, released the way the previous test releases
+        // it: it selects on SIGINT and SIGTERM and would otherwise hold a signal
+        // handler for the rest of the process.
+        shutdown.abort();
+        accounts_serving.abort();
+        grid_serving.abort();
+        grid_user_serving.abort();
+        auth_serving.abort();
+
+        (accounts_posts, grid_user_posts, grid_posts, replies)
+    }
+
+    /// The review's Greek pair and an exact repeat, both through the production
+    /// mount and the connector's cross-request name cache (Q694d's third FIX).
+    ///
+    /// `UserAccountCache` keys its name half on `ToLowerInvariant` (86, 91, read
+    /// back at 116), and that mapping is the per-character one
+    /// `crates/ferroan-config/src/grid_info.rs` measures over the whole code
+    /// point range: it carries no contextual rule, so a final-position `Σ`
+    /// answers `σ` (U+03C3) where Rust's `str::to_lowercase` answers the final
+    /// sigma `ς` (U+03C2). The recording's own sigma rows in
+    /// `fixtures/grid/host-uri.txt` carry the pin's answer for exactly that
+    /// position. Under Rust's mapping the pair below keys **one** entry and the
+    /// second request answers from the cache; under the pin's it keys **two** and
+    /// the second request posts again, meets the 503 and exits at the lookup's
+    /// throw before its home write.
+    ///
+    /// * The pair — `Νίκος Avatar` cached by the first update, `ΝΊΚΟΣ Avatar`
+    ///   asked by the second — posts two forms and writes one home.
+    /// * The exact repeat hits the entry the first request stored: one form and
+    ///   both homes.
+    ///
+    /// The requests are the recording's case 8 body — the position the configured
+    /// region hosts itself, so no grid form is posted and the home is the region
+    /// the ini names — with its `user_firstname` cell re-spelled, and the success
+    /// reply is the recording's own case 8 bytes. The refusal is case 17's
+    /// recorded throw with the name the second request asked in it.
+    #[tokio::test]
+    async fn the_cache_key_mapping_separates_the_greek_pair_and_an_exact_repeat_hits() {
+        let recorded = update_user_fixture();
+        let cases = recorded["cases"].as_array().expect("the recorded cases");
+        let local = recorded_case(cases, "the destination the region hosts itself");
+        let alpha = recorded["avatar"]["first"]
+            .as_str()
+            .expect("the recording's avatar first name");
+        let last = recorded["avatar"]["last"]
+            .as_str()
+            .expect("the recording's avatar last name");
+        let avatar = recorded["avatar"]["principal"]
+            .as_str()
+            .expect("the recording's avatar")
+            .to_owned();
+
+        // The pair as the review spelled it: the two first names differ in the
+        // iota's accent and in the sigma's case, and the last name is one and the
+        // same. The body is the recording's own with its first-name cell
+        // re-spelled, so the request shape, the plugin password and the position
+        // are all the fixture's and nothing here is invented.
+        let cached_first = "Νίκος";
+        let asked_first = "ΝΊΚΟΣ";
+        let body = local["request"]
+            .as_str()
+            .expect("the recorded request")
+            .to_owned();
+        let from_cell = format!("<name>user_firstname</name><value><string>{alpha}</string>");
+        let request = |first: &str| {
+            let to_cell = format!("<name>user_firstname</name><value><string>{first}</string>");
+            let request = body.replace(&from_cell, &to_cell);
+            assert_ne!(
+                request, body,
+                "the recorded body carries the {from_cell} cell to re-spell"
+            );
+            request
+        };
+
+        // The row the accounts stub answers the first form with carries the
+        // first request's own name, so the entry the pin stores is keyed under
+        // the `ς` spelling and the pair's second key is the `σ` one beside it.
+        let accounts_row = format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID>\
+             <FirstName>{cached_first}</FirstName><LastName>{last}</LastName></result></ServerResponse>"
+        );
+        let success = fixture_unhex(local["reply_hex"].as_str().expect("the recorded reply"));
+        let refusal = fixture_unhex(
+            recorded_case(cases, "the account the name lookup does not find")["reply_hex"]
+                .as_str()
+                .expect("the recorded reply"),
+        );
+        let refusal_text = String::from_utf8(refusal).expect("the recorded refusal is text");
+        let from_name = format!("avatar {alpha} {last}");
+        // `replace` answers its input where the pattern is absent, so the swap is
+        // proved to have happened the way the request's re-spelling above is.
+        assert!(
+            refusal_text.contains(&from_name),
+            "case 17's refusal names the avatar the request asked: {refusal_text}"
+        );
+        let asked_refusal: Vec<u8> = refusal_text
+            .replace(&from_name, &format!("avatar {asked_first} {last}"))
+            .into_bytes();
+
+        // The pair: two forms, one home, and the second request answering the
+        // pin's throw for the name it asked.
+        let (accounts, grid_user, grid, pair_replies) = mount_fixture_and_post(
+            accounts_row.clone(),
+            &[request(cached_first), request(asked_first)],
+        )
+        .await;
+        let lookups = posted_method(&accounts, "/accounts", "getaccount");
+        let homes = posted_method(&grid_user, "/griduser", "sethome");
+        assert_eq!(
+            lookups.len(),
+            2,
+            "the pin's invariant key separates the pair — the cached name's final \
+             sigma is U+03C2 and the asked name's capital sigma answers U+03C3 — so \
+             the second request misses and posts again: {lookups:?}"
+        );
+        assert_eq!(
+            homes.len(),
+            1,
+            "the refused second lookup exits before its home write: {homes:?}"
+        );
+        // The two posts carry the two spellings, so the pair the mapping separates
+        // is the pair the wire saw and not one name posted twice.
+        assert_eq!(field_of(&lookups[0], "FirstName"), cached_first);
+        assert_eq!(field_of(&lookups[1], "FirstName"), asked_first);
+        assert_eq!(field_of(&lookups[0], "LastName"), last);
+        assert_eq!(field_of(&lookups[1], "LastName"), last);
+        // The one home is the first request's, and it is the recording's own local
+        // call: the region the ini names, at the position case 8 asked.
+        assert_sethome(
+            &homes[0],
+            &recorded_call(local, "SetHome "),
+            "the pair's written home",
+        );
+        assert!(
+            posted_method(&grid, "/grid", "get_region_by_position").is_empty(),
+            "the pair's positions are the configured region's own and post no grid form"
+        );
+        assert_eq!(
+            pair_replies[0].as_bytes(),
+            success.as_slice(),
+            "the first request answers the recording's success bytes"
+        );
+        assert_eq!(
+            pair_replies[1].as_bytes(),
+            asked_refusal.as_slice(),
+            "the second request answers the pin's throw for the name it asked"
+        );
+
+        // The exact repeat: the second request reads the entry the first stored,
+        // so one form carries both home writes.
+        let (accounts, grid_user, grid, repeat_replies) = mount_fixture_and_post(
+            accounts_row,
+            &[request(cached_first), request(cached_first)],
+        )
+        .await;
+        let lookups = posted_method(&accounts, "/accounts", "getaccount");
+        let homes = posted_method(&grid_user, "/griduser", "sethome");
+        assert_eq!(
+            lookups.len(),
+            1,
+            "the exact repeat hits the entry the first request stored: {lookups:?}"
+        );
+        assert_eq!(
+            homes.len(),
+            2,
+            "both home writes are reached after the one post: {homes:?}"
+        );
+        assert_sethome(
+            &homes[0],
+            &recorded_call(local, "SetHome "),
+            "the repeat's first home",
+        );
+        assert_sethome(
+            &homes[1],
+            &recorded_call(local, "SetHome "),
+            "the repeat's second home",
+        );
+        assert!(
+            posted_method(&grid, "/grid", "get_region_by_position").is_empty(),
+            "the repeat's positions are the configured region's own too"
+        );
+        assert_eq!(
+            repeat_replies[0].as_bytes(),
+            success.as_slice(),
+            "the repeat's first request answers the recording's success bytes"
+        );
+        assert_eq!(
+            repeat_replies[1].as_bytes(),
+            success.as_slice(),
+            "the repeat's second request answers from the cache and writes its home"
+        );
     }
 
     /// Q865's `ViewerEffect` row on the wire: one admitted circuit sends the
