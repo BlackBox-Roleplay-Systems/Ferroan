@@ -655,6 +655,25 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q860's (261) generic messages take the same routing: the login-scene
+        // closure answers them from the profiles bridge, which is where the pin's
+        // `UserProfileModule` does it too, and the frame holds no profile record
+        // of its own. That closure returns before it falls through to this
+        // match, so on the production route the arm below is never reached and
+        // stands to keep the match exhaustive; reached directly, it answers with
+        // nothing, which is the pin's shape for a module that registered nothing
+        // — no `[UserProfiles] ProfileServiceURL`, or one that is empty: no
+        // packet, no error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 8985-8986).
+        SceneCall::GenericMessage { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q861's four profile writes belong to `UserProfileModule` as much as
+        // the (261) above does — the same connector, the same cache and the same
+        // one subscriber (429-450) — and the frame holds no profile record of
+        // its own for any of them, so the same answer stands for the same reason.
+        SceneCall::AvatarNotesUpdate(_)
+        | SceneCall::ClassifiedDelete(_)
+        | SceneCall::PickDelete(_)
+        | SceneCall::UpdateUserInfo(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q866's five group finance and vote requests take no routing: the
         // circuit posts them and the answer is this arm. The pin's five
         // handlers (`LLClientView.cs` 11815-11844) invoke events that no
@@ -671,17 +690,6 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupAccountTransactions { .. }
         | SceneCall::GroupActiveProposals { .. }
         | SceneCall::GroupVoteHistory { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
-        // Q860's (261) generic messages take the same routing: the login-scene
-        // closure answers them from the profiles bridge, which is where the pin's
-        // `UserProfileModule` does it too, and the frame holds no profile record
-        // of its own. That closure returns before it falls through to this
-        // match, so on the production route the arm below is never reached and
-        // stands to keep the match exhaustive; reached directly, it answers with
-        // nothing, which is the pin's shape for a module that registered nothing
-        // — no `[UserProfiles] ProfileServiceURL`, or one that is empty: no
-        // packet, no error, and the viewer's request simply goes unanswered
-        // (`LLClientView.cs` 8985-8986).
-        SceneCall::GenericMessage { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
         // call the frame does own: it stores the title on the presence and
         // broadcasts when it changed and the presence is not a child. The
