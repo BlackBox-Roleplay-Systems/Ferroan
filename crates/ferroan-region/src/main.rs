@@ -5187,6 +5187,540 @@ mod tests {
         scratch.assert_removed();
     }
 
+    /// One stored notice as the (59) carries it: the six columns
+    /// `ExtendedGroupNoticeData.ToGroupNoticeData()` copies and nothing else
+    /// (`GroupsExtendedData.cs` 87-98), so the three attachment columns the pin
+    /// leaves on the row have no field here either. `message` is the seventh the
+    /// list never reads and the (60) does: `GroupsService.GetGroupNotice` (897-905)
+    /// takes it out of the row's `Message` column and `CreateGroupNoticeIM` (1175)
+    /// joins it to the subject with a `|`.
+    #[derive(Clone)]
+    struct StoredNotice {
+        notice_id: Uuid,
+        timestamp: u32,
+        from_name: String,
+        subject: String,
+        message: String,
+        has_attachment: bool,
+        asset_type: u8,
+    }
+
+    /// Case 9's three rows, read out of the recording's own `out row<N>_<field>`
+    /// lines and not written beside the function. A list test that carried its
+    /// own literals would compare Ferroan with Ferroan, and case 9 is the list a
+    /// requester the store holds no membership for is still answered — the read
+    /// `GroupsModule.GroupNoticesListRequest` (1024-1039) makes whatever the
+    /// requester's relation to the group is.
+    fn recorded_notice_rows() -> Vec<StoredNotice> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut fields: std::collections::BTreeMap<(usize, &'static str), String> =
+            std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("9 ");
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some((key, value)) = line
+                .strip_prefix("out row")
+                .and_then(|rest| rest.split_once('='))
+            else {
+                continue;
+            };
+            let Some((index, field)) = key.split_once('_') else {
+                continue;
+            };
+            let Ok(index) = index.parse::<usize>() else {
+                continue;
+            };
+            // Case 10 shares the `row<N>_` prefix for its round-trip flags and
+            // belongs to a case this test does not read.
+            let field = match field {
+                "notice_id" | "timestamp" | "from_name" | "subject" | "has_attachment"
+                | "asset_type" => field,
+                _ => continue,
+            };
+            fields.insert((index, field), value.to_owned());
+        }
+        assert_eq!(fields.len(), 18, "case 9 records three rows of six fields");
+        let value = |index: usize, field: &'static str| -> String {
+            fields
+                .get(&(index, field))
+                .unwrap_or_else(|| panic!("case 9 records no {field} for row {index}"))
+                .clone()
+        };
+        (0..3)
+            .map(|index| StoredNotice {
+                notice_id: Uuid::parse_str(&value(index, "notice_id"))
+                    .unwrap_or_else(|error| panic!("case 9's row {index} notice id: {error}")),
+                timestamp: value(index, "timestamp")
+                    .parse()
+                    .unwrap_or_else(|error| panic!("case 9's row {index} stamp: {error}")),
+                from_name: value(index, "from_name"),
+                subject: value(index, "subject"),
+                // Case 9 records no message and the (59) reads none, so the rows
+                // the list test seeds carry the empty one.
+                message: String::new(),
+                has_attachment: match value(index, "has_attachment").as_str() {
+                    "1" => true,
+                    "0" => false,
+                    other => panic!("case 9's row {index} attachment flag is {other}"),
+                },
+                asset_type: value(index, "asset_type")
+                    .parse()
+                    .unwrap_or_else(|error| panic!("case 9's row {index} asset type: {error}")),
+            })
+            .collect()
+    }
+
+    /// The three attachment columns the recording's own rig carries on a row that
+    /// claims one, and the empties it writes on one that does not (`ListedNotice`,
+    /// the seeded row, `Program.cs` 2112-2123). Case 9 records that the (59)
+    /// drops these three and not their values, so the values are the rig's.
+    const RIG_ATTACHMENT_NAME: &str = "Notice Attachment One";
+    const RIG_ATTACHMENT_ITEM: Uuid = Uuid::from_u128(0x7670_0005_0000_4000_8000_0000_0000_0001);
+    const RIG_ATTACHMENT_OWNER: Uuid = Uuid::from_u128(0x7670_0001_0000_4000_8000_0000_0000_0001);
+
+    /// Store one notice, in all eleven columns of `os_groups_notices`. Every
+    /// integer column goes in as a SQL integer, because the service reads those
+    /// with `try_get::<i64>` and compares a stored flag to the text `"1"`; a
+    /// value stored as text would not read back as one.
+    ///
+    /// The four attachment columns go in because a row that claims an attachment
+    /// is *read* through them: `notice_record` (`GroupsService.cs` 1206-1212)
+    /// parses `AttachmentItemID` with the `UUID(string)` constructor, which
+    /// refuses an empty cell, and one refused row refuses the whole list. A
+    /// seeded row carrying case 9's flag without those columns would therefore
+    /// answer nothing at all, and the (58) below would wait out its ten seconds
+    /// for a reply the service never sent.
+    async fn insert_notice(pool: &sqlx::sqlite::SqlitePool, group: Uuid, notice: &StoredNotice) {
+        let (name, item, owner) = if notice.has_attachment {
+            (
+                RIG_ATTACHMENT_NAME.to_string(),
+                RIG_ATTACHMENT_ITEM.to_string(),
+                RIG_ATTACHMENT_OWNER.to_string(),
+            )
+        } else {
+            (String::new(), Uuid::nil().to_string(), String::new())
+        };
+        sqlx::query(
+            "INSERT INTO os_groups_notices \
+             (GroupID, NoticeID, TMStamp, FromName, Subject, Message, HasAttachment, \
+              AttachmentType, AttachmentName, AttachmentItemID, AttachmentOwnerID) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(group.to_string())
+        .bind(notice.notice_id.to_string())
+        .bind(i64::from(notice.timestamp))
+        .bind(&notice.from_name)
+        .bind(&notice.subject)
+        .bind(&notice.message)
+        .bind(i32::from(notice.has_attachment))
+        .bind(i32::from(notice.asset_type))
+        .bind(name)
+        .bind(item)
+        .bind(owner)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Case 9's three recorded rows under `outside`, one row of this test's own
+    /// under `east`, and the group `outside` names — case 9's requester is
+    /// outside a group that exists. The two groups hold different rows so the
+    /// two (58)s below cannot be answered with one another's.
+    async fn seed_notice_store(path: &std::path::Path, east: Uuid, outside: Uuid) {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO os_groups_groups(GroupID, Name) VALUES (?, 'Outside')")
+            .bind(outside.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let recorded = recorded_notice_rows();
+        for notice in &recorded {
+            insert_notice(&pool, outside, notice).await;
+        }
+        insert_notice(
+            &pool,
+            east,
+            &StoredNotice {
+                notice_id: Uuid::from_u128(0x0e),
+                timestamp: 1767225604,
+                from_name: recorded[0].from_name.clone(),
+                subject: "East Only".to_owned(),
+                message: String::new(),
+                has_attachment: false,
+                asset_type: 0,
+            },
+        )
+        .await;
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
+    use ferroan_protocol::msgs::{
+        GroupNoticeRequest, GroupNoticesListReply, GroupNoticesListRequest, ImprovedInstantMessage,
+    };
+
+    /// One (58) for `group` from `viewer`, and the (59) that answers it.
+    async fn notices_list(
+        socket: &tokio::net::UdpSocket,
+        viewer: &CircuitExpect,
+        group: Uuid,
+        sequence: u32,
+    ) -> GroupNoticesListReply {
+        let mut packet = GroupNoticesListRequest::default();
+        packet.agent_data.agent_id = viewer.agent_id;
+        packet.agent_data.session_id = viewer.session_id;
+        packet.data.group_id = group;
+        send(socket, &packet, sequence).await;
+        only_packet(socket, GroupNoticesListReply::ID).await
+    }
+
+    /// Q767 end to end over the region harness: a seated viewer's (58)
+    /// `GroupNoticesListRequest` rides UDP into the region's circuit, the
+    /// circuit's packet table posts one `SceneCall::GroupNoticesList`,
+    /// `dispatch_circuits`'s login-scene closure hands it to the groups
+    /// connector the local-service config opened, the connector reads the
+    /// stored rows, and the (59) they become leaves the region on that viewer's
+    /// own socket.
+    ///
+    /// Nothing else in the row crosses that chain. The client's test drives the
+    /// same decode and the same encode against a scene that answers with rows it
+    /// was handed and reads no store, and the region's bridge tests enter
+    /// `group_notices_list` with a client they built themselves, so an arm that
+    /// posted the call without the group the packet named — or a reply built
+    /// from rows no read answered — would leave both green.
+    ///
+    /// The seated viewer holds no membership in this store, which the read below
+    /// says rather than assumes, so both (58)s are the unguarded read case 9
+    /// records: `GroupsModule.GroupNoticesListRequest` asks `GetGroupNotices`
+    /// whatever the requester's relation to the group is, and the three recorded
+    /// rows come back to a requester outside it. A gate would be a change
+    /// against the pin and is recorded instead (`docs/found/Q767.md`).
+    #[tokio::test]
+    async fn a_58_notice_list_rides_the_circuit_to_the_connector_and_back_as_a_59() {
+        let east = Uuid::from_u128(0x0a);
+        let outside = Uuid::from_u128(0x0c);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q767-wire");
+        let (groups_db, user_db) = seeded_store(&scratch, false).await;
+        seed_notice_store(&groups_db, east, outside).await;
+        let mut harness =
+            Harness::with_group_chat(Some(Arc::clone(&frame)), &groups_db, &user_db, false).await;
+        assert!(
+            harness.groups.registered(),
+            "the local connector did not open, so the bridge would answer Missing"
+        );
+        let (viewer, socket) = seated_viewer(&harness).await;
+        assert!(
+            harness
+                .groups
+                .memberships(viewer.agent_id)
+                .await
+                .expect("the membership read answers")
+                .is_empty(),
+            "the seated viewer holds a membership, so the list below is not case 9's read"
+        );
+
+        // The group with one stored row of this test's own first, so the three
+        // rows below cannot come from a reply that ignores the packet's group id.
+        let own = notices_list(&socket, &viewer, east, 3).await;
+        assert_eq!(own.agent_data.group_id, east);
+        assert_eq!(own.data.len(), 1, "east holds the one stored row");
+        assert_eq!(own.data[0].subject, b"East Only\0");
+
+        // Then case 9's group: the three recorded rows, in the recorded order.
+        let recorded = recorded_notice_rows();
+        let reply = notices_list(&socket, &viewer, outside, 4).await;
+        assert_eq!(
+            reply.agent_data.agent_id, viewer.agent_id,
+            "case 10 records reply_agent_id_is_the_requester=1"
+        );
+        assert_eq!(
+            reply.agent_data.group_id, outside,
+            "case 10 records reply_group_id_is_the_echo=1"
+        );
+        assert_eq!(
+            reply.data.len(),
+            recorded.len(),
+            "case 9 records rows_returned=3 and rows_are_not_truncated=1"
+        );
+        for (row, want) in reply.data.iter().zip(&recorded) {
+            assert_eq!(row.notice_id, want.notice_id);
+            assert_eq!(row.timestamp, want.timestamp);
+            // The wire's own strings carry their terminator, which case 10
+            // records as `row0_from_name_matches_string_to_bytes_256=1` over the
+            // hex it recorded and the client's test reads.
+            assert_eq!(row.from_name, format!("{}\0", want.from_name).into_bytes());
+            assert_eq!(row.subject, format!("{}\0", want.subject).into_bytes());
+            assert_eq!(row.has_attachment, want.has_attachment);
+            assert_eq!(row.asset_type, want.asset_type);
+        }
+
+        harness.finish().await.unwrap();
+        drop(harness);
+        // Both pools are closed by `finish`, so the folder goes: an open handle
+        // makes the removal a sharing violation on Windows.
+        scratch.assert_removed();
+    }
+
+    /// Case 7a's own `in` lines, as the pairs they record. The keys are named in
+    /// the order the fixture declares them and each value runs to the next, which
+    /// is what a space inside a value forbids: the recording holds
+    /// `attachment_name=Notice Attachment One` and `message=Message|still message`,
+    /// so neither a split on whitespace nor a scan for an `=` can cut them.
+    fn case_7a_inputs() -> std::collections::BTreeMap<String, String> {
+        const KEYS: &[&str] = &[
+            "agent",
+            "notice_id",
+            "dialog",
+            "has_attachment",
+            "attachment_type",
+            "attachment_name",
+            "group",
+            "subject",
+            "message",
+            "timestamp",
+        ];
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("7a ");
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("in").map(str::trim_start) else {
+                continue;
+            };
+            let mut marks: Vec<(usize, &'static str, usize)> = Vec::new();
+            for key in KEYS {
+                let needle = format!("{key}=");
+                if let Some(at) = rest.find(&needle) {
+                    marks.push((at, key, needle.len()));
+                }
+            }
+            marks.sort();
+            for (index, &(at, key, width)) in marks.iter().enumerate() {
+                let end = marks.get(index + 1).map_or(rest.len(), |next| next.0);
+                // The next key's own position is where its name starts, so the
+                // span between two keys carries the space that separates them.
+                found.insert(key.to_string(), rest[at + width..end].trim_end().to_owned());
+            }
+        }
+        assert_eq!(
+            found.len(),
+            KEYS.len(),
+            "case 7a records the notice it answers with all ten of its inputs"
+        );
+        found
+    }
+
+    /// Case 7a's recorded answer, and the file's own `env` measurement of the
+    /// dialog the pinned assembly names for it. The `env` lines sit above the
+    /// first case, so the case scan passes them by and they are read here.
+    fn recorded_answers() -> std::collections::BTreeMap<String, String> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("7a ");
+                continue;
+            }
+            let recorded = if inside {
+                line.strip_prefix("out ")
+            } else {
+                line.strip_prefix("env ")
+            };
+            if let Some((key, value)) = recorded.and_then(|rest| rest.split_once('=')) {
+                found.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        found
+    }
+
+    /// Case 7a's row, stored under the group and the notice id the recording
+    /// names, so that every `with_*` value it answers applies to the wire as it
+    /// stands and no assertion below substitutes one id for another.
+    async fn seed_case_7a_notice(path: &std::path::Path) -> (Uuid, Uuid) {
+        let inputs = case_7a_inputs();
+        let answers = recorded_answers();
+        let group = Uuid::parse_str(&inputs["group"]).expect("case 7a's group parses");
+        let notice_id = Uuid::parse_str(&inputs["notice_id"]).expect("case 7a's notice id parses");
+        // The name `insert_notice` writes for a row that claims an attachment is
+        // the one this case records, so the bucket's name bytes are the
+        // recording's and not a value this test chose.
+        assert_eq!(inputs["attachment_name"], RIG_ATTACHMENT_NAME);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(false),
+            )
+            .await
+            .expect("the seeded groups store opens");
+        insert_notice(
+            &pool,
+            group,
+            &StoredNotice {
+                notice_id,
+                timestamp: inputs["timestamp"].parse().expect("case 7a's stamp parses"),
+                from_name: answers["with_from_agent_name"].clone(),
+                subject: inputs["subject"].clone(),
+                message: inputs["message"].clone(),
+                has_attachment: inputs["has_attachment"] == "1",
+                asset_type: inputs["attachment_type"]
+                    .parse()
+                    .expect("case 7a's asset type parses"),
+            },
+        )
+        .await;
+        ferroan_db::close_sqlx_pool(&pool).await;
+        (group, notice_id)
+    }
+
+    /// Q767's (60) end to end over the region harness: a seated viewer's
+    /// `GroupNoticeRequest` rides UDP into the region's circuit, the circuit's
+    /// packet table posts one `SceneCall::GroupNotice`, `dispatch_circuits`'s
+    /// login-scene closure hands it to the groups connector the local-service
+    /// config opened, the connector reads the stored row and the message beside
+    /// it, and the instant message `CreateGroupNoticeIM` (`GroupsModule.cs`
+    /// 1153-1207) builds leaves the region on that viewer's own circuit through
+    /// the frame's door.
+    ///
+    /// Nothing else in the row crosses that chain. The client's test drives the
+    /// same decode against a scene that only records the post and answers
+    /// `Applied`, and `group_notices.rs`'s own tests enter `notice_im` with a row
+    /// they built, so an arm that posted the packet's notice id without reading
+    /// it — or a read that answered the row and not the message beside it — would
+    /// leave both green. Every value below is the recording's: the row is stored
+    /// under the group and the notice id case 7a names, the answer is compared
+    /// with the `with_*` lines case 7a answers, and the dialog with the `env` line
+    /// that measures the assembly's own enum.
+    #[tokio::test]
+    async fn a_60_notice_request_reads_the_stored_row_and_leaves_the_message_on_the_viewers_circuit()
+     {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q767-notice-im");
+        let (groups_db, user_db) = seeded_store(&scratch, false).await;
+        let (group, notice) = seed_case_7a_notice(&groups_db).await;
+        let mut harness =
+            Harness::with_group_chat(Some(Arc::clone(&frame)), &groups_db, &user_db, false).await;
+        assert!(
+            harness.groups.registered(),
+            "the local connector did not open, so the bridge would answer Missing"
+        );
+        let (viewer, socket) = seated_viewer(&harness).await;
+
+        let inputs = case_7a_inputs();
+        let answers = recorded_answers();
+        let mut request = GroupNoticeRequest::default();
+        request.agent_data.agent_id = viewer.agent_id;
+        request.agent_data.session_id = viewer.session_id;
+        request.data.group_notice_id = notice;
+        send(&socket, &request, 3).await;
+        let message =
+            only_packet::<ImprovedInstantMessage>(&socket, ImprovedInstantMessage::ID).await;
+
+        // The agent block is the sender, and the sender is the group and not the
+        // viewer who asked (`GroupsModule.cs` 1172); its session is always zero
+        // (`LLClientView.cs` 1183).
+        assert_eq!(message.agent_data.agent_id, group, "with_from_agent_id");
+        assert_eq!(message.agent_data.session_id, Uuid::nil(), "1183");
+        assert_eq!(
+            message.message_block.to_agent_id, viewer.agent_id,
+            "with_to_agent_id is the requester, and the (60) fans out to nobody"
+        );
+        assert_eq!(
+            message.message_block.dialog,
+            answers["dialog_group_notice_requested"]
+                .parse::<u8>()
+                .expect("the env line measures the assembly's enum"),
+            "the (60) passes `GroupNoticeRequested` at 1148; case 7a's own \
+             `in dialog=32` is the create path's fan-out dialog, which this row \
+             does not build"
+        );
+        assert!(message.message_block.from_group, "with_from_group=1");
+        assert_eq!(message.message_block.offline, 1, "with_offline=1");
+        assert_eq!(
+            message.message_block.parent_estate_id,
+            answers["with_parent_estate_id"]
+                .parse::<u32>()
+                .expect("a recorded estate id")
+        );
+        assert_eq!(
+            message.message_block.region_id,
+            Uuid::parse_str(&answers["with_region_id"]).expect("a recorded region id"),
+            "with_region_id"
+        );
+        assert_eq!(
+            message.message_block.position.to_array(),
+            [0.0, 0.0, 0.0],
+            "with_position=0,0,0"
+        );
+        assert_eq!(
+            message.message_block.id, notice,
+            "with_im_session_id is the notice the packet named"
+        );
+        // 1173: the stored stamp, and not the second the message was built.
+        assert_eq!(
+            message.message_block.timestamp,
+            inputs["timestamp"]
+                .parse::<u32>()
+                .expect("case 7a's stamp parses"),
+            "with_timestamp is the row's own"
+        );
+        // 1175 joins the subject and the stored message with a `|` again, and the
+        // wire's text carries its terminator.
+        assert_eq!(
+            message.message_block.message,
+            format!("{}\0", answers["with_message"]).into_bytes(),
+            "with_message"
+        );
+        assert_eq!(
+            message.message_block.message,
+            format!("{}|{}\0", inputs["subject"], inputs["message"]).into_bytes(),
+            "the join at 1175, from the two halves the recording stores"
+        );
+        assert_eq!(
+            message.message_block.from_agent_name,
+            format!("{}\0", answers["with_from_agent_name"]).into_bytes(),
+            "with_from_agent_name"
+        );
+        assert_eq!(
+            message.message_block.binary_bucket,
+            recorded_hex(&answers["with_binary_bucket"]),
+            "with_binary_bucket, the whole array and not its length alone"
+        );
+        assert_eq!(
+            message.message_block.binary_bucket.len(),
+            answers["with_binary_bucket_length"]
+                .parse::<usize>()
+                .expect("a recorded length"),
+            "with_binary_bucket_length"
+        );
+
+        harness.finish().await.unwrap();
+        drop(harness);
+        scratch.assert_removed();
+    }
+
     /// Wait until every place in `posts` is free again, so the tasks the posts
     /// started have ended and the databases they read are idle. The timeout is
     /// the assertion's failure message, as [`queued_elements`]'s is.
