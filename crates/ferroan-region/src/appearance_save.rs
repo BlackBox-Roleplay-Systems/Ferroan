@@ -1991,7 +1991,8 @@ mod tests {
             .unwrap()
             .iter()
             .map(|row| ferroan_scene::now_wearing::Wearing {
-                item: uuid::Uuid::parse_str(row["item"].as_str().expect("an item id")).expect("a uuid"),
+                item: uuid::Uuid::parse_str(row["item"].as_str().expect("an item id"))
+                    .expect("a uuid"),
                 slot: row["type"].as_u64().expect("a slot") as u8,
             })
             .collect()
@@ -2018,7 +2019,10 @@ mod tests {
         let listed = listed_rows(&fixture);
         // The row the service holds at save time: the recorded fifteen-slot set
         // with the recorded slot-six item beside it. Both rows are the capture's.
-        let mut rows = changed["stored"].as_array().expect("the stored rows").clone();
+        let mut rows = changed["stored"]
+            .as_array()
+            .expect("the stored rows")
+            .clone();
         rows.extend(
             past_the_six["before"]
                 .as_array()
@@ -2034,12 +2038,18 @@ mod tests {
         // `AvatarAppearance.cs` 180-185), which the viewer's list folds into.
         let seed = AvatarAppearance::default().wearables;
         let (folded, moved) = ferroan_scene::now_wearing::merge_now_wearing(&seed, &listed);
-        assert!(moved, "the listed shirt is not the constructor's, so the fold moves");
+        assert!(
+            moved,
+            "the listed shirt is not the constructor's, so the fold moves"
+        );
 
         // What makes the rule observable: the fold's slot six is empty, because
         // the baseline had nothing there and the list did not name it, while the
         // row holds a recorded item. Writing the fold over the row takes it down.
-        assert!(folded[6].items().is_empty(), "the fold has nothing at slot six");
+        assert!(
+            folded[6].items().is_empty(),
+            "the fold has nothing at slot six"
+        );
         assert!(
             !held[6].items().is_empty(),
             "the recorded row has an item at slot six"
@@ -2077,7 +2087,10 @@ mod tests {
             changed["merged_len"].as_u64().expect("the width") as usize,
         );
         let (mine, _) = ferroan_scene::now_wearing::merge_now_wearing(&baseline, &listed);
-        assert_eq!(mine, recorded, "the fold reproduces the capture's own answer");
+        assert_eq!(
+            mine, recorded,
+            "the fold reproduces the capture's own answer"
+        );
         assert_eq!(
             protect_unlisted(&baseline, &recorded, &baseline),
             recorded,
@@ -2108,7 +2121,10 @@ mod tests {
         let changed = merge_case(&fixture, "a-changed-shirt");
         let past_the_six = resolution_case(&fixture, "an-empty-default-slot-is-not-guarded");
         let listed = listed_rows(&fixture);
-        let mut rows = changed["stored"].as_array().expect("the stored rows").clone();
+        let mut rows = changed["stored"]
+            .as_array()
+            .expect("the stored rows")
+            .clone();
         rows.extend(
             past_the_six["before"]
                 .as_array()
@@ -2162,7 +2178,10 @@ mod tests {
 
         let seed = AvatarAppearance::default().wearables;
         let (folded, moved) = ferroan_scene::now_wearing::merge_now_wearing(&seed, &listed);
-        assert!(moved, "the listed shirt is not the constructor's, so the fold moves");
+        assert!(
+            moved,
+            "the listed shirt is not the constructor's, so the fold moves"
+        );
         let job = |seed: Option<Vec<WearableLayers>>| AppearanceSave {
             agent,
             visual_params: vec![1, 2, 3],
@@ -2174,12 +2193,24 @@ mod tests {
             wearables: folded.clone(),
             seed,
         };
-        save(&uri, &job(Some(seed)), Some(&inventory_client), &no_outfit(), &mut Vec::new())
-            .await
-            .unwrap_or_else(|error| panic!("the save failed: {error}"));
-        save(&uri, &job(None), Some(&inventory_client), &no_outfit(), &mut Vec::new())
-            .await
-            .unwrap_or_else(|error| panic!("the control save failed: {error}"));
+        save(
+            &uri,
+            &job(Some(seed)),
+            Some(&inventory_client),
+            &no_outfit(),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the save failed: {error}"));
+        save(
+            &uri,
+            &job(None),
+            Some(&inventory_client),
+            &no_outfit(),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the control save failed: {error}"));
 
         let posts = stub
             .lock()
@@ -2187,7 +2218,9 @@ mod tests {
             .posts
             .clone();
         let (protected, control) = (
-            posts.first().expect("the save the job carried a baseline for"),
+            posts
+                .first()
+                .expect("the save the job carried a baseline for"),
             posts.get(1).expect("the control save"),
         );
         let worn = |post: &[(String, String)], slot: u8| -> Option<String> {

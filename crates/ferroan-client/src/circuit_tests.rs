@@ -21795,7 +21795,11 @@ async fn the_wearables_reply_names_the_shirt_the_viewer_changed_to() {
     // does and what a resolution the save worker stamps cannot be lost between
     // (Q917 FIX 4).
     let outfit = OutfitWindow::new();
-    outfit.seed(expect.agent_id, AvatarAppearance::default().wearables, false);
+    outfit.seed(
+        expect.agent_id,
+        AvatarAppearance::default().wearables,
+        false,
+    );
     state.outfit = outfit.clone();
     let fold = outfit.clone();
     state.login_scene = Some(Arc::new(move |agent: Uuid, call: SceneCall| {

@@ -336,28 +336,21 @@ mod tests {
         let agent = Uuid::from_u128(12);
         window.seed(agent, vec![layer(1)], false);
         let shirt = Uuid::from_u128(1);
-        assert_eq!(
+        assert!(
             window.resolve(agent, &[(shirt, Uuid::from_u128(0xa557))]),
-            true,
             "the held row lists the item"
         );
         assert_eq!(window.asset_of(agent, shirt), Uuid::from_u128(0xa557));
-        assert_eq!(
-            window.resolve(agent, &[(Uuid::from_u128(99), Uuid::from_u128(7))]),
-            false,
+        assert!(
+            !window.resolve(agent, &[(Uuid::from_u128(99), Uuid::from_u128(7))]),
             "an item the rows do not list is not added"
         );
         assert_eq!(window.asset_of(agent, Uuid::from_u128(99)), Uuid::nil());
-        assert_eq!(
-            window.resolve(Uuid::from_u128(13), &[(shirt, Uuid::from_u128(7))]),
-            false,
+        assert!(
+            !window.resolve(Uuid::from_u128(13), &[(shirt, Uuid::from_u128(7))]),
             "an agent with no entry stamps nothing"
         );
-        assert_eq!(
-            window.resolve(agent, &[]),
-            false,
-            "no pairs, no stamp"
-        );
+        assert!(!window.resolve(agent, &[]), "no pairs, no stamp");
     }
 
     /// Q917 FIX 4: the fold and the stamp are one lock each, so a fold that runs
@@ -378,7 +371,13 @@ mod tests {
         window.seed(agent, vec![both.clone()], false);
         window.resolve(agent, &[(shirt, Uuid::from_u128(0xa557))]);
         assert!(
-            window.fold(agent, &[Wearing { item: pants, slot: 5 }]),
+            window.fold(
+                agent,
+                &[Wearing {
+                    item: pants,
+                    slot: 5
+                }]
+            ),
             "the pants were not in slot 5"
         );
         let held = window.held(agent).expect("the entry is there");
