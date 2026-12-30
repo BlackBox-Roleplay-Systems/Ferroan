@@ -1562,6 +1562,11 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
             job,
             reply,
             crate::inventory_rez::RezAsset::Data(e2e_recorded_asset("took-single")),
+            // No groups service in this replay, and no push has landed for the
+            // host either, so the empty map answers what the absent copy
+            // answered before (Q876's second review finding): the rez reaches the
+            // parcel's own arms and not a group term.
+            std::collections::BTreeMap::new(),
             scripts,
         )
         .expect("the frame is running");
