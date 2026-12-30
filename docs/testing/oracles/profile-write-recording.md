@@ -80,8 +80,16 @@ ids. `module_state` records what the run had to establish by hand because
 `MainConsole.Instance` before 314 sets `Enabled` — the two fields it would have left,
 the scene, the subscriptions at 378-379 and the canonical form of the URI.
 
-Three tests read the file and none of them round-trips it through Ferroan's own
-encoder. `the_recording_s_rows_are_what_the_module_posts_and_leaves` in
+Every length the probe writes is bounded and the bound is recorded beside the value
+rather than applied to it: `body_len` with `body_cut`, `reply_len` with `reply_cut`,
+`header_names` with `header_names_cut`, and on the packets `message_len`,
+`message_units` and the two datagram lengths. All three cut flags are false on all
+twenty-seven rows, so nothing in the file is truncated and the largest is a 235-byte
+body and a 44-byte alert message; a future case whose text runs past a bound flips a
+flag instead of losing bytes, and the row says so.
+
+Two tests read the file and neither round-trips it through Ferroan's own encoder.
+`the_recording_s_rows_are_what_the_module_posts_and_leaves` in
 `crates/ferroan-region/src/profile_writes.rs` drives all twenty-seven rows through
 the handler each names, on the rig the module's other tests build and over the
 recording's **own** ids (`WritesCases.cs` 158's viewer, 161's subject, 162's NPC,

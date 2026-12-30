@@ -5194,10 +5194,11 @@ mod tests {
     ///
     /// The values are not compared. The route's viewer, target, classified, pick and
     /// note text are this test's own and the recording's rig has its own ids, so the
-    /// two can only meet on shape — and shape is what 1456, 843, 1361 and 1490-1493
-    /// fix: which method, which members, in which order, and to which of the two
-    /// endpoints 1918-1934 resolves. The exact bodies are compared in
-    /// `profile_writes.rs`, over the recording's own ids.
+    /// two can only meet on shape — and shape is what the four handlers fix: the
+    /// members and their order at 1452-1457, 843, 1360-1361 and 1489-1494, the
+    /// method each posts at 1464, 844, 1362 and 1501, and the endpoint 1918-1934
+    /// resolves. The exact bodies are compared in `profile_writes.rs`, over the
+    /// recording's own ids.
     fn leg_matches_the_recording(posted: &Value, row: &Value, label: &str) {
         let posts = row["posts"].as_array().expect("the posts");
         assert_eq!(posts.len(), 1, "{label}: one write is one post");
@@ -5225,7 +5226,8 @@ mod tests {
             posts[0]["endpoint"].as_str().expect("an endpoint"),
             "local",
             "{label}: 1928-1932's `ProfileServerUri` is the local answer for a sender \
-             the account service holds, which is what 1323-1328 reads as local"
+             the account service holds, which `IsLocalGridUser` (UserManagementModule.cs \
+             1312-1335) answers true for"
         );
     }
 
