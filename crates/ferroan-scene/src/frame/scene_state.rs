@@ -98,7 +98,13 @@ pub(super) struct Scene {
     /// presence beside it, so this holds one entry per attached agent that has
     /// not arrived and nothing else — the same shape [`Self::viewers`] and
     /// [`Self::presences`] hold, and no bound of its own.
-    pub(super) pending_attachments: HashMap<Uuid, Vec<crate::attachments::StoredAttachment>>,
+    ///
+    /// The `Option` is Q571g's: `None` is a login `getavatar` that failed, which
+    /// the region posts in place of a list it could not read, and the drain
+    /// marks the presence's `attachments_unread` instead of wearing an empty half
+    /// over the resident's stored rows.
+    pub(super) pending_attachments:
+        HashMap<Uuid, Option<Vec<crate::attachments::StoredAttachment>>>,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,
