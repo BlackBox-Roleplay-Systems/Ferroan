@@ -1,0 +1,72 @@
+{
+  "window": {
+    "lifetime_ms": 60000,
+    "sweep_ms": 16362,
+    "lower_ms": 60000,
+    "upper_ms": 76362,
+    "lifetime": "SceneObjectPart.cs:2153-2156 ResetExpire adds exactly 60 s to DateTime.UtcNow",
+    "sweep": "Scene.cs:391 and 1857 Frame % m_update_temp_cleaning == 0 with the shipped default 180; RegionServerDefaults.ini:204 FrameTime 0.0909 and :258 UpdateTempCleaningEveryNSeconds 180"
+  },
+  "objects": [
+    {
+      "key": "a",
+      "flag_set": "temporary-on",
+      "flag_cleared": null,
+      "answered_after_kill": null,
+      "killed": [
+        {
+          "viewer": "owner",
+          "packets": 2,
+          "time": "in-window"
+        },
+        {
+          "viewer": "chat",
+          "packets": 2,
+          "time": "in-window"
+        }
+      ],
+      "capture": {
+        "order": "flag-before-kill",
+        "time": "in-window",
+        "kill_datagrams": 4
+      }
+    },
+    {
+      "key": "b",
+      "flag_set": "temporary-on",
+      "flag_cleared": "temporary-off",
+      "answered_after_kill": "yes",
+      "killed": [
+        {
+          "viewer": "owner",
+          "packets": 0,
+          "time": "unjudged"
+        },
+        {
+          "viewer": "chat",
+          "packets": 0,
+          "time": "unjudged"
+        }
+      ],
+      "capture": {
+        "order": "unjudged",
+        "time": "unjudged",
+        "kill_datagrams": 0
+      }
+    }
+  ],
+  "verdict": {
+    "first_flagged_temporary": true,
+    "second_flagged_temporary": true,
+    "second_flag_cleared": true,
+    "first_died_on_every_viewer": true,
+    "second_survived_on_every_viewer": true,
+    "second_answered_after_the_first_kill": true,
+    "order": "flag-before-kill",
+    "time_agrees": true,
+    "unjudged": [
+      "b.owner.time",
+      "b.chat.time"
+    ]
+  }
+}

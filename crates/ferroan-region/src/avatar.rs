@@ -62,27 +62,40 @@ pub enum AvatarError {
 /// look the viewer packets carry has no attachment half, as at the pin where
 /// the appearance and the presence keep separate lists (`ScenePresence.cs`
 /// 300). Q571e posts the rows to the frame between the viewer's attach and its
-/// arrival, so the caller hands them on. A failed fetch keeps the constructor
-/// appearance and no rows, as C# keeps the appearance a null row leaves.
+/// arrival, so the caller hands them on.
+///
+/// The rows are `Option` and the `None` is not an empty list (Q571g). A failed
+/// fetch keeps the constructor appearance, as C# keeps the appearance a null row
+/// leaves, but it did not answer that the resident wears nothing: it failed. An
+/// empty vector is the different answer — the service replied and the reply
+/// carries no rows, which is what an empty URI and a null result both say — and
+/// the frame wears it and saves it. A `None` reaches the frame the same way and
+/// the presence remembers it never read the rows, so the next appearance save
+/// leaves the resident's stored rows alone instead of replacing them with a list
+/// nobody read (`AvatarService.SetAvatar` deletes every row the written
+/// appearance does not carry, `AvatarService.cs` 112 at Pin10 `7dbaf74dd6`).
 pub async fn load(
     uri: &str,
     agent_id: Uuid,
     first_name: &str,
     last_name: &str,
-) -> (AvatarWire, Vec<StoredAttachment>) {
+) -> (AvatarWire, Option<Vec<StoredAttachment>>) {
     let mut wire = AvatarWire::standing(agent_id, 0, first_name, last_name);
-    let mut attachments = Vec::new();
     if uri.is_empty() {
-        return (wire, attachments);
+        // No service is configured, so the constructor appearance is the whole
+        // answer and there are no rows to have missed.
+        return (wire, Some(Vec::new()));
     }
     match fetch(uri, agent_id).await {
         Ok(stored) => {
             wire.apply_stored(&stored);
-            attachments = stored.attachments;
+            (wire, Some(stored.attachments))
         }
-        Err(error) => tracing::error!("ferroan-region: avatar getavatar: {error}"),
+        Err(error) => {
+            tracing::error!("ferroan-region: avatar getavatar: {error}");
+            (wire, None)
+        }
     }
-    (wire, attachments)
 }
 
 async fn fetch(uri: &str, agent_id: Uuid) -> Result<StoredAppearance, AvatarError> {
@@ -258,6 +271,9 @@ fn parse_height(text: &str) -> Result<f32, AvatarError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The agent the login-read cases fetch for.
+    const AGENT: Uuid = Uuid::from_u128(0x5711_0000_0000_4000_8000_0000_0000_0001);
 
     #[test]
     fn a_comma_height_reads_as_a_decimal() {
@@ -481,5 +497,74 @@ mod tests {
         let xml = "<ServerResponse><result type=\"List\"><VisualParams>nope</VisualParams></result></ServerResponse>";
         let reply = ferroan_http::parse_xml_response(xml).unwrap();
         assert!(parse_appearance(&reply).is_err());
+    }
+
+    /// A stub `/avatar` endpoint answering every `getavatar` with `reply`, so a
+    /// case can drive the login read's failure and tell it apart from the two
+    /// answers that are not one.
+    async fn spawn_avatar_stub(reply: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let app = axum::Router::new().route(
+            "/avatar",
+            axum::routing::post(move || async move { reply.to_owned() }),
+        );
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (format!("http://127.0.0.1:{port}"), task)
+    }
+
+    /// A reply with no record in it: the shape `AvatarServerPostHandler`
+    /// answers when the service holds no row, and the shape a transport failure
+    /// leaves the connector with (`AvatarServicesConnector.cs` 99–137 answers a
+    /// failed call with `null` the same way).
+    const NO_RECORD: &str =
+        "<?xml version=\"1.0\"?><ServerResponse><note>1</note></ServerResponse>";
+
+    /// A record that reads and carries no `_ap_` key: the resident has worn
+    /// nothing, which is an answer and not a failure.
+    const NO_ROWS: &str = "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType></result></ServerResponse>";
+
+    /// A failed login read answers `None`, and `None` is not an empty list
+    /// (Q571g's third FIX). The look keeps the constructor appearance, as C#
+    /// keeps the appearance a null row leaves, but the rows are unknown: the
+    /// service did not say the resident wears nothing, it did not answer. The
+    /// presence the arrival builds from this marks itself unread, and the next
+    /// appearance save then leaves the resident's stored rows alone instead of
+    /// replacing them with a list nobody read
+    /// (`AvatarService.SetAvatar` deletes every row the written appearance does
+    /// not carry, `AvatarService.cs` 112 at Pin10 `7dbaf74dd6`).
+    #[tokio::test]
+    async fn a_failed_login_read_answers_no_rows_rather_than_empty_ones() {
+        let (uri, stub) = spawn_avatar_stub(NO_RECORD).await;
+
+        let (wire, rows) = load(&uri, AGENT, "Wearer", "One").await;
+        stub.abort();
+
+        assert!(rows.is_none(), "the read failed, so nothing was read");
+        assert_eq!(wire.agent_id, AGENT, "the login is not refused on it");
+    }
+
+    /// A record that reads and carries no `_ap_` key is the other answer: the
+    /// resident wears nothing, the presence wears nothing, and the save writes
+    /// the empty set the pin's write writes.
+    #[tokio::test]
+    async fn a_read_that_answers_no_rows_is_an_empty_list() {
+        let (uri, stub) = spawn_avatar_stub(NO_ROWS).await;
+
+        let (_wire, rows) = load(&uri, AGENT, "Wearer", "One").await;
+        stub.abort();
+
+        assert_eq!(rows.as_deref(), Some(&[][..]));
+    }
+
+    /// No service configured is a third answer and not a failure: the
+    /// constructor appearance is the whole of it, and there are no rows to have
+    /// missed. The save queue is closed on this region anyway, so nothing writes
+    /// over a stored row.
+    #[tokio::test]
+    async fn an_empty_uri_answers_the_constructor_appearance_and_no_rows() {
+        let (_wire, rows) = load("", AGENT, "Wearer", "One").await;
+
+        assert_eq!(rows.as_deref(), Some(&[][..]));
     }
 }

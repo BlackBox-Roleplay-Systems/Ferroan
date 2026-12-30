@@ -91,6 +91,8 @@ use crate::memory;
 
 #[path = "animations_capture.rs"]
 mod animations_capture;
+#[path = "attach_capture.rs"]
+mod attach_capture;
 #[path = "avatars_capture.rs"]
 mod avatars_capture;
 #[path = "bakes_capture.rs"]
@@ -147,6 +149,8 @@ mod rez_prim;
 mod rez_ray;
 #[path = "set_appearance_capture.rs"]
 mod set_appearance_capture;
+#[path = "temp_objects.rs"]
+mod temp_objects;
 #[cfg(target_os = "linux")]
 use parcel_capture::Seed as ParcelSeed;
 
@@ -2401,6 +2405,24 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else if compare == ferroan_bot::register::Compare::PrimCompressed {
         let fixture = prim_compressed::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::TempObjects {
+        // Q892. The C# run judges its own recording and writes the judgement;
+        // the Ferroan run judges its own and requires the two to agree. The
+        // comparator reads the capture for the order of the flag and the kill
+        // and for a second reading of the window, and the judgement is on disk
+        // before `finish_capture` runs — the C# arm writes it into the run
+        // directory and the Ferroan arm writes its own beside the diff on a
+        // mismatch — so a run that fails here still leaves both documents to
+        // compare, and the capture's check, redaction and replay are the last
+        // thing this arm reports rather than a reason the judgement was never
+        // written.
+        let fixture = temp_objects::extract(&root, &home_log, ferroan)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!("{}\n{fixture}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectProperties {
         let fixture = object_properties::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
@@ -2413,6 +2435,20 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else if compare == ferroan_bot::register::Compare::Bakes {
         let fixture = bakes_capture::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::Attach {
+        // Q571g. The C# run writes the fixture and the Ferroan run compares
+        // against it, so both sides take this arm and the capture still has to
+        // pass check, redact and replay as every other arm's does.
+        let fixture = attach_capture::extract(&root, ferroan)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!(
+            "{}\n{fixture}\n{capture}\n{proxy_report}",
+            report.lines
+        ))
     } else if compare == ferroan_bot::register::Compare::RezPrim {
         let fixture = rez_prim::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
