@@ -509,6 +509,13 @@ impl Scene {
     /// pin's `GrantChanged()` at 3484 — the item saved again for the record it
     /// lost — has none either, a runtime-only record leaving nothing persisted
     /// to lose.
+    ///
+    /// The holder it releases is **one**, because the pin's `ControlsHolder`
+    /// (3505-3521) resolves one: a reset, a stand-up, a drop and an owner change
+    /// end one script's controls for the avatar that took them. An object's
+    /// departure is the pin's other route and does not come through here —
+    /// [`Scene::scene_script_end`] walks every root presence with a registration
+    /// for the item, as `ReleaseCoreHoldsOnRemove` does.
     fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
         let grant = self.objects.part_item_grant(local_id, item);
         // 3486 and 3499 read `item?.PermsGranter ?? UUID.Zero` and
@@ -549,26 +556,28 @@ impl Scene {
                     .map(|(agent, _)| *agent)
             });
         if let Some(holder) = holder {
-            // 6651-6677 `UnRegisterControlEventsToScript`: the two packets carry
-            // the removed registration's event word, then the removal and the
-            // ignore-union recomputation ride.
-            let event_controls = self.presences.get(&holder).and_then(|avatar| {
-                avatar
-                    .controls
-                    .registrations()
-                    .iter()
-                    .find(|(item_id, _)| *item_id == item)
-                    .map(|(_, held)| held.event_controls)
-            });
-            if let Some(event_controls) = event_controls {
-                self.send_take_controls(&holder, event_controls, false, false);
-                self.send_take_controls(&holder, event_controls, true, false);
-            }
-            if let Some(avatar) = self.presences.get_mut(&holder) {
-                avatar.controls.unregister(item);
-            }
+            self.release_script_controls(holder, item);
         }
-        if grant.is_none() || revoke == 0 {
+        self.end_item_grant(local_id, item, revoke, granter, mask, grant.is_none());
+    }
+
+    /// `EndPermissions`' grant leg on its own (3497-3502 at Pin10
+    /// `7dbaf74dd6`): `item == null` returns before the write, `revoke == 0`
+    /// returns before it, `ALL_PERMISSIONS` zeroes the mask and the granter with
+    /// it and any other revoke clears those bits and keeps the granter while the
+    /// mask is non-zero. Split out so the departure route can run it after its
+    /// own controls walk without going through the single-holder resolution
+    /// above.
+    fn end_item_grant(
+        &mut self,
+        local_id: u32,
+        item: Uuid,
+        revoke: i32,
+        granter: Uuid,
+        mask: i32,
+        no_row: bool,
+    ) {
+        if no_row || revoke == 0 {
             return;
         }
         let new_mask = if revoke == ALL_PERMISSIONS {
@@ -580,6 +589,55 @@ impl Scene {
         if new_mask != mask || new_granter != granter {
             self.objects
                 .set_item_grant(local_id, item, new_granter, new_mask);
+        }
+    }
+
+    /// `ScenePresence.UnRegisterControlEventsToScript` for one holder
+    /// (6651-6677 at Pin10 `7dbaf74dd6`): the two packets carry the removed
+    /// registration's event word, then the removal and the ignore-union
+    /// recomputation ride with it.
+    fn release_script_controls(&mut self, holder: Uuid, item: Uuid) {
+        let event_controls = self.presences.get(&holder).and_then(|avatar| {
+            avatar
+                .controls
+                .registrations()
+                .iter()
+                .find(|(item_id, _)| *item_id == item)
+                .map(|(_, held)| held.event_controls)
+        });
+        if let Some(event_controls) = event_controls {
+            self.send_take_controls(&holder, event_controls, false, false);
+            self.send_take_controls(&holder, event_controls, true, false);
+        }
+        if let Some(avatar) = self.presences.get_mut(&holder) {
+            avatar.controls.unregister(item);
+        }
+    }
+
+    /// The controls leg of an object's departure, and the pin's is a walk and
+    /// not a resolution: `ReleaseCoreHoldsOnRemove` (`PhloxEngine.cs` 915-927 at
+    /// Pin10 `7dbaf74dd6`) runs `m_Scene.ForEachRootScenePresence(sp => { if
+    /// (!sp.HasScriptControls(itemID)) return; ... sp.UnRegisterControlEventsToScript(localID, itemID); })`,
+    /// so **every** root presence holding a registration for the item loses it,
+    /// and a presence with none is skipped rather than chosen. Two avatars that
+    /// took the same script's controls therefore both lose them, and a
+    /// registration the item does not name survives on all of them — the
+    /// unregister is keyed by the item, as `scriptedcontrols.TryGetValue` is.
+    ///
+    /// A child agent is not visited, because the pin's walk is over root
+    /// presences; [`Self::end_permissions`] drops one the same way, for the
+    /// reason Q475 records: its controls went with the crossing.
+    fn release_script_controls_on_every_holder(&mut self, item: Uuid) {
+        let holders: Vec<Uuid> = self
+            .presences
+            .iter()
+            .filter(|(_, avatar)| {
+                !avatar.body.is_child() && avatar.controls.has_script_controls(item)
+            })
+            .map(|(agent, _)| *agent)
+            .collect();
+        for holder in holders {
+            self.release_script_controls(holder, item);
         }
     }
 
@@ -640,6 +698,45 @@ impl Scene {
         // forgetControls: true)`, the one shape every caller here uses and the
         // one [`Scene::end_permissions`] documents.
         self.end_permissions(local_id, item, ALL_PERMISSIONS);
+    }
+
+    /// The same two legs for an object's own departure (Q841), reached with
+    /// the part's local id rather than through an owner.
+    ///
+    /// [`Self::scene_perms_end`] resolves the part through
+    /// `SceneOwner::Part(uuid)` and `local_id_of_uuid`, and by the time the
+    /// frame drains a script end the group has already left the store:
+    /// `StoredScene::remove_group` hid its parts, so the UUID answers no local
+    /// id and the release would return before it wrote anything. The store
+    /// records the part with the item when it records the end, so this takes
+    /// the part directly and the two legs run against the row the pin's
+    /// `ReleaseCoreHoldsOnRemove` (`PhloxEngine.cs` 915-927 at Pin10
+    /// `7dbaf74dd6`) reaches — `sp.UnRegisterControlEventsToScript(localID,
+    /// itemID)` for every root presence that holds the script's controls, then
+    /// the grant the record keeps.
+    ///
+    /// The question goes first, as it does there: `CancelPermissionRequests`
+    /// (`LSLSystemAPI.cs` 837, 3186-3194) runs with no inventory at all, and
+    /// an answer arriving after the object left finds no entry and writes
+    /// nothing.
+    ///
+    /// The order against the script thread's own steps is the pin's: the pin
+    /// releases the core holds inside `DeleteSceneObject`, on the caller's
+    /// thread and before `PostUnloadRequest`, and the frame releases them in
+    /// the iteration the group left and before it posts the end
+    /// ([`Scene::scene_listen_release`] runs beside it, for the same reason).
+    /// [`Self::end_permissions`] documents that `RequestParcelCheck` (3493-3494)
+    /// has no counterpart, and that holds here.
+    pub(super) fn scene_script_end(&mut self, part: u32, item: Uuid) {
+        self.perms_questions.remove(&item);
+        // The pin's walk, not its `ControlsHolder` resolution: every root
+        // presence holding a registration for the item loses it
+        // (`PhloxEngine.cs` 915-927 at Pin10 `7dbaf74dd6`), where a reset ends
+        // one avatar's. See [`Self::release_script_controls_on_every_holder`].
+        self.release_script_controls_on_every_holder(item);
+        let grant = self.objects.part_item_grant(part, item);
+        let (granter, mask) = grant.unwrap_or((Uuid::nil(), 0));
+        self.end_item_grant(part, item, ALL_PERMISSIONS, granter, mask, grant.is_none());
     }
 
     /// One `ScriptQuestion` to one viewer (Q809):

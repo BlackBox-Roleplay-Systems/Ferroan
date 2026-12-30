@@ -978,6 +978,15 @@ mod scene_avatar_collision;
 // rows did.
 mod scene_url_response;
 
+// Q841 (P4.20c)'s own module, not a Q795 move: the end of an object's scripts
+// — the drain the frame loop runs over the script ends the store recorded, the
+// two holds the frame thread owns that it releases first, and the post to the
+// script thread — lives in this file's own module, and this file carries the
+// declaration and the loop's two call sites in `run.rs`. The one place a group
+// leaves the scene, `StoredScene::remove_group`, and the second place, a
+// script item leaving a prim's contents, record the ends in `stored_scene`.
+mod script_ends;
+
 #[cfg(test)]
 use inbound::AttachmentList;
 use inbound::Avatar;
@@ -28157,10 +28166,18 @@ impl Scene {
     /// `DeleteSceneObject(group, silent, removeScripts: true)` (`Scene.cs`
     /// 2934-2940) ends it through `RemoveScriptInstances` →
     /// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
-    /// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and
-    /// its state. It unregisters no presence on the way, so the stale
-    /// registration's deferral [`crate::controls`] states is the pin's own and
-    /// not a Ferroan one.
+    /// the engine's `OnRemoveScript`, which ends the instance. The removal does
+    /// not release every hold itself: the pin's Phlox engine releases the
+    /// holder's taken controls there, `ReleaseCoreHoldsOnRemove` naming them
+    /// first among "what the core keeps for a script by its item id and the
+    /// region's removal does not release itself" (`PhloxEngine.cs` 909-927). The
+    /// pin's YEngine body (`XMREngine.OnRemoveScript` 1550-1602) releases
+    /// nothing, and Phlox is the reading carried — Ferroan's own thread runs the
+    /// pinned SLua engine that Phlox drives (D151), and `docs/found/Q448.md`
+    /// records the same pair for another disagreement. So the registration does
+    /// not stand: `Scene::scene_script_end` walks every root presence holding
+    /// one, and the stale-registration deferral [`crate::controls`] states is
+    /// the YEngine body's and not this door's.
     ///
     /// Ferroan keeps the record per item on the scene instead, so the same end
     /// needs an end of its own here. Without it a region that deletes, takes or
@@ -28175,8 +28192,8 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1472-1514 at Pin10 `7dbaf74dd6`), which
     /// drops the item's own script instance at 1482 and raises
     /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
-    /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
-    /// the item and not with the group. Ferroan's five doors that take one item
+    /// `OnRemoveScript`, which ends the instance, so the record ends with the
+    /// item and not with the group. Ferroan's five doors that take one item
     /// out of a surviving prim each retire what they removed:
     /// `osRemoveLinkInventory` (`LSLSystemAPI.cs` 12184), `llRemoveInventory`
     /// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents
@@ -42919,6 +42936,9 @@ mod tests {
     mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_control;
+    mod script_end_post_replay;
+    mod script_end_releases;
+    mod script_end_store_arms;
     mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
