@@ -75,7 +75,7 @@
 //! [`Self::selected_part_costs`] accumulate per requested id without
 //! deduplicating, so a linkset whose two parts are both selected is counted
 //! twice, which is the pin's own answer and the Firestorm guess its comment at
-//! `BunchOfCaps.cs` 1873-1875 records.
+//! `BunchOfCaps.cs` 1874-1876 records.
 //!
 //! # Divergences
 //!
@@ -103,9 +103,9 @@ use crate::prim_flags::PHYSICS;
 const SHAPE_NONE: u8 = 1;
 
 /// Which of `ResourceCostSelected`'s two lists a request named
-/// (`BunchOfCaps.cs` 1869 and 1891): `selected_roots`, which the pin prices
+/// (`BunchOfCaps.cs` 1870 and 1894): `selected_roots`, which the pin prices
 /// per group through `GetGroupByPrim`, or `selected_prims`, which it prices per
-/// part and its own comment at 1893-1895 says neither viewer uses. The pin's
+/// part and its own comment at 1898-1900 says neither viewer uses. The pin's
 /// `else if` keeps them apart, so a request naming both is priced as the first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectedList {
@@ -116,20 +116,20 @@ pub enum SelectedList {
 }
 
 /// One part's five stored fields, the map `GetObjectPhysicsData` writes for
-/// it (`BunchOfCaps.cs` 1489-1495): `PhysicsShapeType`, `Density`, `Friction`,
+/// it (`BunchOfCaps.cs` 1496-1500): `PhysicsShapeType`, `Density`, `Friction`,
 /// `Restitution` and `GravityMultiplier`, the last of which the part calls
 /// `GravityModifier`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuildPartPhysics {
-    /// `PhysicsShapeType` (1490), a byte out of `PhysShapeType`.
+    /// `PhysicsShapeType` (1496), a byte out of `PhysShapeType`.
     pub shape: u8,
-    /// `Density` (1491).
+    /// `Density` (1497).
     pub density: f32,
-    /// `Friction` (1492).
+    /// `Friction` (1498).
     pub friction: f32,
-    /// `Restitution` (1493).
+    /// `Restitution` (1499).
     pub restitution: f32,
-    /// `GravityMultiplier` (1494), the part's `GravityModifier`.
+    /// `GravityMultiplier` (1500), the part's `GravityModifier`.
     pub gravity: f32,
 }
 
@@ -149,22 +149,29 @@ pub struct BuildPartPhysics {
 pub type BuildPartPhysicsRows = Vec<(Uuid, Option<BuildPartPhysics>)>;
 
 /// The four numbers `GetObjectCost` writes for one requested id
-/// (`BunchOfCaps.cs` 1535-1538): the group's resource and physics cost beside
+/// (`BunchOfCaps.cs` 1549-1552): the group's resource and physics cost beside
 /// the matched part's own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuildGroupCosts {
-    /// `linked_set_resource_cost` (1535).
+    /// `linked_set_resource_cost` (1549).
     pub linked_set_resource: f32,
-    /// `resource_cost` (1536), the matched part's.
+    /// `resource_cost` (1550), the matched part's.
     pub resource: f32,
-    /// `physics_cost` (1537), the matched part's.
+    /// `physics_cost` (1551), the matched part's.
     pub physics: f32,
-    /// `linked_set_physics_cost` (1538).
+    /// `linked_set_physics_cost` (1552).
     pub linked_set_physics: f32,
 }
 
-/// The three sums `ResourceCostSelected` answers (`BunchOfCaps.cs` 1913-1917).
-/// The default is the pin's `float phys=0; stream=0; simul=0;` at 1865-1867,
+/// One root's parts and the two sums they add to, walked once per request
+/// however many of its ids the request names.
+struct RootCosts {
+    parts: Vec<ObjectPart>,
+    sums: Option<(f32, f32)>,
+}
+
+/// The three sums `ResourceCostSelected` answers (`BunchOfCaps.cs` 1920-1922).
+/// The default is the pin's `float phys=0; stream=0; simul=0;` at 1866-1868,
 /// which is also what a request naming neither list answers.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BuildSelectedCosts {
@@ -282,29 +289,58 @@ fn part_costs(
     }
 }
 
-/// `SceneObjectGroup.GetResourcesCosts` (2699-2755) for the part `apart` names.
+/// The group's two accumulations (2726-2746), and `None` for the 2708-2718 test
+/// that finds no part needing the complex price: 2709-2717 reads no actor, so
+/// the engine is not touched when the group is simple.
 ///
-/// The first loop (2708-2718) asks whether any part needs the complex price;
-/// when none does, the whole linkset answers 1 for both of the part's numbers
-/// and the part count for both of the group's (2748-2754), the count converted
-/// from the array's length to a float, so three parts read 3. When one does,
-/// each part's resource cost is the largest of its three getters and its
-/// physics cost is `PhysicsCost` alone — note that `tmpcost` is reassigned at
-/// 2735 before the two accumulations at 2738-2739, so the group's physics sum
-/// carries `PhysicsCost` and not the simulation cost the comparison left there
-/// — and the part the caller named takes the two numbers of its own iteration
-/// (2741-2745). A part that is not in the group leaves the two at the 0 the
-/// initialisers at 2723-2726 stored.
-fn resources_costs(
+/// The two numbers depend on the group's parts and not on which of them the
+/// caller named, which is what lets [`Scene::build_costs`] walk a root once for
+/// every id of that root the request names. The pin calls the whole method per
+/// id (1545 inside the loop at 1533) and answers the same numbers.
+fn group_sums(
     parts: &[ObjectPart],
+    physics: Option<&Physics>,
+    cache: &mut HashMap<u32, Option<u32>>,
+) -> Option<(f32, f32)> {
+    if !parts.iter().any(uses_complex_cost) {
+        return None;
+    }
+
+    let mut linked_set_resource = 0.0;
+    let mut linked_set_physics = 0.0;
+    for part in parts {
+        let (cost, phys) = largest_of_three(&part_costs(part, part.local_id, physics, cache));
+        // 2738-2739, in that order and in the group's own order: the sums are
+        // `f32` and the pin adds them in the same sequence.
+        linked_set_physics += phys;
+        linked_set_resource += cost;
+    }
+    Some((linked_set_resource, linked_set_physics))
+}
+
+/// `SceneObjectGroup.GetResourcesCosts` (2699-2755) for the part `apart` names,
+/// given the group's two sums already walked.
+///
+/// When the group is not complex the whole linkset answers 1 for both of the
+/// part's numbers and the part count for both of the group's (2748-2754), the
+/// count converted from the array's length to a float, so three parts read 3.
+/// When one is, each part's resource cost is the largest of its three getters
+/// and its physics cost is `PhysicsCost` alone — note that `tmpcost` is
+/// reassigned at 2735 before the two accumulations at 2738-2739, so the group's
+/// physics sum carries `PhysicsCost` and not the simulation cost the comparison
+/// left there — and the part the caller named takes the two numbers of its own
+/// iteration (2741-2745). A part that is not in the group leaves the two at the
+/// 0 the initialisers at 2723-2724 stored.
+fn group_costs(
+    parts: &[ObjectPart],
+    sums: Option<(f32, f32)>,
     apart: Option<&Uuid>,
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
 ) -> BuildGroupCosts {
-    // 2708-2718: the first loop reads no actor, so it asks the two stored
-    // facts alone and the engine is not touched when the group is simple.
-    let complex = parts.iter().any(uses_complex_cost);
-    if !complex {
+    let Some((linked_set_resource, linked_set_physics)) = sums else {
+        // 2748-2754: the part count converted to a float, so three parts read 3,
+        // and the part's own two numbers the constant 1.
         let length = parts.len() as f32;
         return BuildGroupCosts {
             linked_set_resource: length,
@@ -312,38 +348,49 @@ fn resources_costs(
             physics: 1.0,
             linked_set_physics: length,
         };
-    }
+    };
 
-    let mut linked_set_resource = 0.0;
-    let mut linked_set_physics = 0.0;
-    let mut part_cost = 0.0;
-    let mut part_phys_cost = 0.0;
-    for part in parts {
-        let costs = part_costs(part, part.local_id, physics, cache);
-        let mut cost = costs.streaming;
-        let mut tmpcost = costs.simulation;
-        if tmpcost > cost {
-            cost = tmpcost;
-        }
-        tmpcost = costs.physics;
-        if tmpcost > cost {
-            cost = tmpcost;
-        }
-
-        linked_set_physics += tmpcost;
-        linked_set_resource += cost;
-
-        if apart.is_some_and(|apart| apart == &part.uuid) {
-            part_cost = cost;
-            part_phys_cost = tmpcost;
-        }
-    }
+    let (resource, physics) = named_part_costs(parts, apart, physics, cache);
     BuildGroupCosts {
         linked_set_resource,
-        resource: part_cost,
-        physics: part_phys_cost,
+        resource,
+        physics,
         linked_set_physics,
     }
+}
+
+/// The named part's two numbers out of the same chain (2741-2745), and the 0
+/// the initialisers at 2723-2724 stored for an id the group does not hold or a
+/// request that named no part.
+fn named_part_costs(
+    parts: &[ObjectPart],
+    apart: Option<&Uuid>,
+    physics: Option<&Physics>,
+    cache: &mut HashMap<u32, Option<u32>>,
+) -> (f32, f32) {
+    let Some(want) = apart else {
+        return (0.0, 0.0);
+    };
+    let Some(part) = parts.iter().find(|part| part.uuid == *want) else {
+        return (0.0, 0.0);
+    };
+    largest_of_three(&part_costs(part, part.local_id, physics, cache))
+}
+
+/// 2730-2736: the largest of the part's three getters, and `PhysicsCost` — the
+/// value `tmpcost` holds once 2734 has reassigned it, which is what 2738
+/// accumulates and not the simulation cost the comparison may have left there.
+fn largest_of_three(costs: &PartCosts) -> (f32, f32) {
+    let mut cost = costs.streaming;
+    let mut tmpcost = costs.simulation;
+    if tmpcost > cost {
+        cost = tmpcost;
+    }
+    tmpcost = costs.physics;
+    if tmpcost > cost {
+        cost = tmpcost;
+    }
+    (cost, tmpcost)
 }
 
 /// `SceneObjectGroup.GetSelectedCosts` (2757-2774): the three getters summed
@@ -364,7 +411,7 @@ fn selected_costs(
 }
 
 impl Scene {
-    /// `GetObjectPhysicsData`'s answer (`BunchOfCaps.cs` 1483-1505): one row per
+    /// `GetObjectPhysicsData`'s answer (`BunchOfCaps.cs` 1487-1505): one row per
     /// requested id, in the request's own order, `None` for an id the scene does
     /// not hold — the row the loop reaches without writing an entry, and the row
     /// the stray `AddEndMap` at 1504 still closes for.
@@ -385,11 +432,11 @@ impl Scene {
         out
     }
 
-    /// `GetObjectCost`'s answer (`BunchOfCaps.cs` 1529-1556): one entry per
+    /// `GetObjectCost`'s answer (`BunchOfCaps.cs` 1541-1556): one entry per
     /// requested id whose part has a group, each carrying that group's four
     /// numbers with the requested part's own two of them. An id whose part the
     /// scene does not hold, and an id whose part has no group, contribute
-    /// nothing — the pin's `grp != null` at 1533 — and a list where no id
+    /// nothing — the pin's `grp != null` at 1541 — and a list where no id
     /// contributed is what its `haveone` answers with the nil-uuid row at
     /// 1558-1567.
     pub(super) fn build_costs(
@@ -398,10 +445,13 @@ impl Scene {
         ids: &[Uuid],
     ) -> Vec<(Uuid, BuildGroupCosts)> {
         let mut cache = HashMap::new();
-        // The group's parts are walked once per root however many of its parts
-        // the request names, because the walk is the expensive half and the
-        // only thing that differs between two ids of one group is `apart`.
-        let mut groups: HashMap<u32, Vec<ObjectPart>> = HashMap::new();
+        // Each root's parts are walked once however many of them the request
+        // names, because the group's two sums depend on the parts alone and the
+        // only thing that differs between two ids of one group is which part is
+        // named: [`group_sums`] runs per root and [`named_part_costs`] per id,
+        // the second a cache hit on the first. The pin calls the whole method
+        // per id (1545 inside the loop at 1533) and answers the same numbers.
+        let mut groups: HashMap<u32, RootCosts> = HashMap::new();
         let mut out = Vec::new();
         for id in ids {
             let Some(local) = self.objects.local_of_uuid(*id) else {
@@ -413,24 +463,25 @@ impl Scene {
             let Some(root) = self.objects.root_of_uuid(*id) else {
                 continue;
             };
-            if !groups.contains_key(&root) {
+            groups.entry(root).or_insert_with(|| {
                 let parts = self.live_group_parts(root).unwrap_or_default();
-                groups.insert(root, parts);
-            }
-            let parts = &groups[&root];
+                let sums = group_sums(&parts, physics, &mut cache);
+                RootCosts { parts, sums }
+            });
+            let RootCosts { parts, sums } = &groups[&root];
             out.push((
                 *id,
-                resources_costs(parts, Some(&part.uuid), physics, &mut cache),
+                group_costs(parts, *sums, Some(&part.uuid), physics, &mut cache),
             ));
         }
         out
     }
 
     /// `ResourceCostSelected`'s `selected_roots` half (`BunchOfCaps.cs`
-    /// 1869-1889): `GetGroupByPrim` per requested id, the group's
+    /// 1870-1893): `GetGroupByPrim` per requested id, the group's
     /// `GetSelectedCosts` summed into the running three. A list naming two
     /// parts of one linkset names one group twice and sums it twice, as the
-    /// pin does and as the comment at 1873-1875 says the viewers' answers are
+    /// pin does and as the comment at 1874-1876 says the viewers' answers are
     /// wrong for.
     pub(super) fn selected_root_costs(
         &self,
@@ -455,9 +506,9 @@ impl Scene {
     }
 
     /// `ResourceCostSelected`'s `selected_prims` half (`BunchOfCaps.cs`
-    /// 1891-1910): the part's three getters summed per requested id, a part the
+    /// 1894-1913): the part's three getters summed per requested id, a part the
     /// scene does not holding contributing nothing. The pin's own comment at
-    /// 1893-1895 says neither viewer uses this list.
+    /// 1898-1900 says neither viewer uses this list.
     pub(super) fn selected_part_costs(
         &self,
         physics: Option<&Physics>,
@@ -493,6 +544,19 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `GetResourcesCosts` in one call, the two halves walked in sequence: what
+    /// `Scene::build_costs` does per root and per id taken apart, and what the
+    /// tests below price a single group against.
+    fn resources_costs(
+        parts: &[ObjectPart],
+        apart: Option<&Uuid>,
+        physics: Option<&Physics>,
+        cache: &mut HashMap<u32, Option<u32>>,
+    ) -> BuildGroupCosts {
+        let sums = group_sums(parts, physics, cache);
+        group_costs(parts, sums, apart, physics, cache)
+    }
 
     fn part(shape: u8, flags: u32, scale: [f32; 3]) -> ObjectPart {
         let mut part = crate::xml::blank_part();
@@ -553,7 +617,7 @@ mod tests {
         assert_eq!(second.physics, 0.0);
 
         // An id the group does not hold leaves the part's two at the 0 the
-        // initialisers stored (2723-2726) and the group's two at their sums.
+        // initialisers stored (2723-2724) and the group's two at their sums.
         let absent = resources_costs(&parts, None, None, &mut HashMap::new());
         assert_eq!(absent.resource, 0.0);
         assert_eq!(absent.physics, 0.0);
