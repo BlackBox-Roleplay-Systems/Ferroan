@@ -172,7 +172,7 @@ mod tests {
 
     fn record(kind: Kind, message: &impl Msg, time_ms: u64) -> Record {
         let mut bytes = Vec::new();
-        build_packet(message, 1, true, false, &[], &mut bytes);
+        build_packet(message, 1, true, false, &[], &mut bytes).unwrap();
         Record {
             kind,
             time_ms,

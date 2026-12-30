@@ -785,7 +785,8 @@ fn the_bytes_the_pin_recorded_are_the_bytes_ferroan_builds() {
                 false,
                 &[],
                 &mut built,
-            );
+            )
+            .unwrap();
             assert_eq!(acks, 0, "{where_}: no acks were appended");
             assert_eq!(built.len(), recorded.len(), "{where_}: the datagram length");
             assert_eq!(

@@ -1,0 +1,22 @@
+{
+  "objects": [
+    {
+      "id": "89500001-0000-4000-8000-000000000001",
+      "name": "trivial scripted object",
+      "position": [128.0, 132.0, 26.5],
+      "size": [1.0, 1.0, 1.0],
+      "owner": "estate",
+      "physics": false,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "trivial-start",
+          "source": "say-start.lsl",
+          "item": "89500001-0000-4000-8000-000000000101",
+          "asset": "89500001-0000-4000-8000-000000000201",
+          "witness": "ferroan scripted trivial started"
+        }
+      ]
+    }
+  ]
+}

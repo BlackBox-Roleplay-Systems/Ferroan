@@ -209,6 +209,22 @@ pub(crate) struct RunSpec {
     /// first (Q37a1a): `--hg` on a grid run. Grid mode only; the default
     /// run starts one grid and costs exactly what it cost before.
     pub hg: bool,
+    /// The scripted-object set `--scripted <set>` names (Q895, row P4.20d3c).
+    /// Grid runs only, and it does not choose the dispatch: a `.seed(...)`
+    /// would send `collision-live` to the `parcel_overlays` arm, so the set
+    /// gets its own field and combines with a scenario's own selection
+    /// instead. [`enforce_flags`] refuses the flag off grid mode, on the two
+    /// runners that produce no bot session to wait in, and on the handoff
+    /// runner's two scenarios; the handed-off region store is refused in
+    /// `start_region_with` rather than here, because that store belongs to the
+    /// run that produced it. The list names each refusal rather than counting
+    /// them, since a count is what staled here: the one scenario whose
+    /// comparison counts logins used to be refused and is not any more, its
+    /// witness now logging in as the chat account alone and ahead of every leg's
+    /// scenario, which the comment inside the `scripted` branch below records
+    /// together with the run that showed the conflict was the witness's and not
+    /// the scenario's.
+    pub scripted: Option<String>,
 }
 
 impl RunSpec {
@@ -230,6 +246,7 @@ impl RunSpec {
             db: Database::Sqlite,
             physics: Physics::Shipped,
             hg: false,
+            scripted: None,
         }
     }
 
@@ -793,6 +810,7 @@ fn compare_alias(service: &str, rest: &[&str]) -> Result<Command, ParseFail> {
         || flags.backend.is_some()
         || flags.physics != Physics::Shipped
         || flags.hg
+        || flags.scripted.is_some()
     {
         return Err(if flags.backend.is_some() {
             ParseFail::Message("--backend is used with live assets".to_string())
@@ -825,6 +843,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.backend.is_some()
                 || flags.physics != Physics::Shipped
                 || flags.hg
+                || flags.scripted.is_some()
             {
                 return Err(ParseFail::Usage);
             }
@@ -848,6 +867,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.backend.is_some()
                 || flags.physics != Physics::Shipped
                 || flags.hg
+                || flags.scripted.is_some()
             {
                 return Err(ParseFail::Usage);
             }
@@ -876,6 +896,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.backend.is_some()
                 || flags.physics != Physics::Shipped
                 || flags.hg
+                || flags.scripted.is_some()
             {
                 return Err(ParseFail::Usage);
             }
@@ -912,6 +933,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.physics != Physics::Shipped
                 || flags.hg
+                || flags.scripted.is_some()
             {
                 return Err(ParseFail::Usage);
             }
@@ -937,6 +959,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.physics != Physics::Shipped
                 || flags.hg
+                || flags.scripted.is_some()
             {
                 return Err(ParseFail::Usage);
             }
@@ -955,6 +978,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.backend.is_some()
                 || flags.physics != Physics::Shipped
                 || flags.hg
+                || flags.scripted.is_some()
             {
                 return Err(if flags.backend.is_some() {
                     ParseFail::Message("--backend is used with live assets".to_string())
@@ -982,6 +1006,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.backend.is_some()
                 || flags.physics != Physics::Shipped
                 || flags.hg
+                || flags.scripted.is_some()
             {
                 return Err(if flags.backend.is_some() {
                     ParseFail::Message("--backend is used with live assets".to_string())
@@ -1059,6 +1084,7 @@ fn parse_run(args: &[&str]) -> Result<Command, ParseFail> {
         db: flags.db,
         physics: flags.physics,
         hg: flags.hg,
+        scripted: flags.scripted,
     }))
 }
 
@@ -1072,6 +1098,7 @@ struct Flags {
     backend: Option<AssetBackend>,
     physics: Physics,
     hg: bool,
+    scripted: Option<String>,
 }
 
 fn enforce_flags(
@@ -1088,6 +1115,7 @@ fn enforce_flags(
             || flags.rust_services.is_some()
             || flags.physics != Physics::Shipped
             || flags.hg
+            || flags.scripted.is_some()
         {
             return Err(ParseFail::Usage);
         }
@@ -1121,6 +1149,49 @@ fn enforce_flags(
     }
     if matches!(policy, Policy::Pin8OrFerroan) && flags.region_ferroan && !grid {
         return Err(ParseFail::Usage);
+    }
+    // Q895: a scripted-object set is installed into the home region's store,
+    // and a grid run is what gives every region a disposable cwd under
+    // `grid_root()`. A standalone run has no grid root to install into, so the
+    // flag is refused here rather than dropped in silence. This check sits ahead
+    // of the policy arms below for the same reason the `--physics`/`--hg` one
+    // does: four of them return `Ok` once their own shape holds, and a gate
+    // placed after them would not see `object-cross --scripted trivial` at all.
+    if !grid && flags.scripted.is_some() {
+        return Err(ParseFail::Message(
+            "--scripted is used without grid mode: a scripted-object set is installed into the home region's store, and a standalone run has no grid root to install it into".to_string(),
+        ));
+    }
+    // Q895: the witness is what makes an installed object evidence - a script
+    // that never said its line is a failure of the set-up and never a result of
+    // the test. Two runners produce no bot session to wait in: Ferrobot is a
+    // separate process the harness hands a config to, and the limits probe
+    // reads the region's metrics listener with no harness at all. A set asked
+    // for there would install objects nobody saw start, so the run refuses it
+    // by name rather than reporting a pass it did not witness.
+    if let Some(name) = &flags.scripted {
+        let row = ferroan_bot::register::get(scenario);
+        let who = match row.map(|row| row.runner) {
+            Some(ferroan_bot::register::Runner::Ferrobot) => Some("the Ferrobot process"),
+            Some(ferroan_bot::register::Runner::Limits) => Some("the limits probe"),
+            _ => None,
+        };
+        if let Some(who) = who {
+            return Err(ParseFail::Message(format!(
+                "--scripted {name} needs a scenario whose bot session can wait for the set's scripts; {scenario} runs {who} and witnesses no script start"
+            )));
+        }
+        // The login comparison carries a set too (Q895). It used to be refused:
+        // the witness logged both harness accounts in before a leg's scenario ran
+        // and `run_bot` runs once per leg, so the estate owner posted a
+        // `setposition` the scenario never posted and
+        // `login_capture::verify_login_set_position` (`grid_capture.rs` 246-276,
+        // refusal at 266) read two qualifying records for the same principal and
+        // region. The witness now logs in as the chat account alone and ahead of
+        // the scenario in every leg, which leaves that check, the owner circuit
+        // count `avatars_capture::prove_owner_appearance` makes and the
+        // `root-arrival-online.json` each leg's snapshots cut all reading the
+        // scenario's own logins; `docs/found/Q895.md` records both runs.
     }
     // The Pin8 capture needs basicphysics. The Ferroan compare uses the same
     // scenario on the Ferroan home region and does not select that engine.
@@ -1171,6 +1242,43 @@ fn enforce_flags(
             "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
         )));
     }
+    // Q895: the handoff runner refuses a set, and for a reason of its own rather
+    // than the witness's. Its whole witness is that a second region process opens
+    // the store the first one wrote, and a set installed into that store adds a
+    // part to it, so the handoff scene's own stored-part count
+    // (`store_handoff.rs` 96-97) fails before `start_region_with`'s handed-off
+    // branch can refuse the combination by name (`grid.rs` 4396-4402). The review
+    // of 28 December 2026 watched `live run store-handoff grid --physics
+    // basicphysics --scripted trivial` install the object first and then answer
+    // "handoff scene is missing its linked box or stored parts", which names
+    // neither the flag nor the store. The runner is a field of the registration
+    // table, so this says it before a grid starts.
+    //
+    // The check sits here rather than with the witness's above on purpose. The
+    // sweep below holds that adding `--scripted` never turns a refusal into a
+    // different refusal, and `store-handoff` and `prim-load` - the two rows that
+    // carry `Runner::Handoff` - are both `Policy::Pin8`, so the arm above refuses
+    // `store-handoff grid --scripted trivial` with the Pin8 message before this is
+    // reached. Answering that with the scripted refusal instead would leave the
+    // user told to add `--physics basicphysics` and then refused for having done
+    // so. Each message names one thing, and the registration table's own
+    // documented invocation (`register.rs` 465) is the form this check answers.
+    //
+    // Placing it at the foot is also what keeps it reachable: `Policy::Pin8` does
+    // not return early the way the four arms above do, so a row carrying the
+    // handoff runner is seen here. Should one ever gain an early-returning policy
+    // the sweep's handoff arm stops answering and says so.
+    if let Some(name) = flags.scripted.as_deref()
+        && ferroan_bot::register::get(scenario)
+            .is_some_and(|row| row.runner == ferroan_bot::register::Runner::Handoff)
+    {
+        return Err(ParseFail::Message(format!(
+            "--scripted {name} cannot be installed for {scenario}: the handoff's witness is a \
+             second region process opening the store the first one wrote, and a set would add \
+             a part to it, tripping the handoff scene's stored-part count before \
+             start_region_with's handed-off branch could refuse the combination by name"
+        )));
+    }
     Ok(())
 }
 
@@ -1185,6 +1293,7 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
         backend: None,
         physics: Physics::Shipped,
         hg: false,
+        scripted: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -1235,11 +1344,39 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
             }
             // The harness's second grid (Q37a1a): a switch, not a value.
             "--hg" => parsed.hg = true,
+            // The scripted-object set a grid run installs before the servers
+            // start (Q895, row P4.20d3c). A value and not a switch: the set is
+            // named, and the flag does not choose the dispatch.
+            "--scripted" => {
+                let value = args.get(index + 1).ok_or(ParseFail::Usage)?;
+                parsed.scripted = Some(scripted_set(value)?);
+                index += 1;
+            }
             _ => return Err(ParseFail::Usage),
         }
         index += 1;
     }
     Ok(parsed)
+}
+
+/// `--scripted <set>` names one folder under `fixtures/scripted-objects/`.
+///
+/// The name is joined to that folder and the loader reads `set.json` from the
+/// result, so it has to be a single path component: a `/` or a `..` would send
+/// the run somewhere else entirely, and a leading `-` would read as another
+/// flag the way `--bind` and `--rust` already refuse.
+fn scripted_set(value: &str) -> Result<String, ParseFail> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ParseFail::Message(format!(
+            "--scripted {value} is not a set name: a set is one folder under fixtures/scripted-objects/, named with letters, digits, '-' or '_' and nothing else"
+        )));
+    }
+    Ok((*value).to_string())
 }
 
 fn services(value: &str) -> Result<Vec<String>, ParseFail> {
@@ -1773,6 +1910,247 @@ mod tests {
             parse(&["run", "assets", "--running"]),
             Ok(Command::RunningAssets { .. })
         ));
+    }
+
+    /// Q895: `--scripted <set>` is a field of the run and not a dispatch.
+    ///
+    /// Both halves of that claim are swept against the registration table
+    /// rather than a hand-kept list, because the claim is about *every*
+    /// scenario: the set is installed into the home region's store and the
+    /// bot's witness waits for its scripts before the scenario runs, whichever
+    /// scenario that is. On a grid run the flag changes nothing but
+    /// `RunSpec::scripted`, and a run the parser already refuses stays refused
+    /// with the refusal it had. Off a grid run it is refused by name, ahead of
+    /// every policy arm, because a standalone run has no grid root to install
+    /// a set into.
+    ///
+    /// Four refusals are swept rather than assumed, and none of them is read
+    /// from a hand-kept list of scenario names: the flag off grid mode, the two
+    /// runners with no bot session to wait in, and the handoff runner, whose
+    /// store a set would add a part to before the run could refuse it. The last
+    /// is swept in the invocation `register.rs` 465 documents and not in the bare
+    /// form the other three are swept in, because both handoff rows are
+    /// `Policy::Pin8` and the bare form is refused by the Pin8 arm before the
+    /// handoff is reached - a sweep of the bare form would pass without ever
+    /// testing the refusal it names.
+    ///
+    /// The comparison that counts logins used to be the third (Q895) and is now
+    /// swept as an ordinary row: its witness logs in as the chat account alone
+    /// and ahead of the scenario's own legs, so the row takes a set like any
+    /// other. The sweep still asserts the table holds such a row, because that
+    /// row is the one whose acceptance is worth the most and a table that lost
+    /// it would otherwise let this sweep pass without ever testing it.
+    #[test]
+    fn a_scripted_set_combines_with_a_grid_scenario_unless_its_row_refuses_it() {
+        const NEEDS_GRID: &str = "--scripted is used without grid mode: a scripted-object set is installed into the home region's store, and a standalone run has no grid root to install it into";
+        let scenarios: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .map(|row| row.name)
+            .collect();
+        assert!(
+            !scenarios.is_empty(),
+            "the registration table rendered no rows, so this sweep would witness nothing"
+        );
+        assert!(
+            scenarios
+                .iter()
+                .any(|scenario| ferroan_bot::register::get(scenario)
+                    .is_some_and(|row| row.compare == ferroan_bot::register::Compare::Login)),
+            "no registered scenario compares logins, so the one row whose witness \
+             has to stay out of a login comparison would never be swept and the \
+             sweep would pass without testing it"
+        );
+        for scenario in &scenarios {
+            let row = ferroan_bot::register::get(scenario);
+            // The two runners that produce no bot session cannot wait for a
+            // script to say its line, so a set is refused there by name
+            // instead of installing objects nobody witnesses.
+            let who = match row.map(|row| row.runner) {
+                Some(ferroan_bot::register::Runner::Ferrobot) => Some("the Ferrobot process"),
+                Some(ferroan_bot::register::Runner::Limits) => Some("the limits probe"),
+                _ => None,
+            };
+            // The handoff runner is refused for a reason of its own and with a
+            // message of its own: a set would add a part to the store the
+            // handoff witnesses, and the handoff scene's stored-part count fails
+            // before `start_region_with`'s handed-off branch can refuse it. The
+            // review of 28 December 2026 watched that count answer instead, and
+            // sweeping the message here is what keeps it answering.
+            let handoff =
+                row.is_some_and(|row| row.runner == ferroan_bot::register::Runner::Handoff);
+            for region in [false, true] {
+                let mut args = vec!["run", scenario, "grid"];
+                if handoff {
+                    args.extend_from_slice(&["--physics", "basicphysics"]);
+                }
+                if region {
+                    args.extend_from_slice(&["--region", "ferroan"]);
+                }
+                let label = args.join(" ");
+                let plain = parse(&args);
+                args.extend_from_slice(&["--scripted", "trivial"]);
+                let set = parse(&args);
+                match plain {
+                    Err(fail) => {
+                        let expected = format!("{fail:?}");
+                        match set {
+                            Err(same) => assert_eq!(format!("{same:?}"), expected, "{label}"),
+                            other => panic!("{label} should keep its refusal, got {other:?}"),
+                        }
+                    }
+                    Ok(Command::Run(_)) if handoff => match set {
+                        Err(ParseFail::Message(text)) => assert_eq!(
+                            text,
+                            format!(
+                                "--scripted trivial cannot be installed for {scenario}: the \
+                                 handoff's witness is a second region process opening the store \
+                                 the first one wrote, and a set would add a part to it, tripping \
+                                 the handoff scene's stored-part count before \
+                                 start_region_with's handed-off branch could refuse the \
+                                 combination by name"
+                            ),
+                            "{label}"
+                        ),
+                        other => panic!(
+                            "{label} should refuse a set the handoff's store cannot carry, got {other:?}"
+                        ),
+                    },
+                    Ok(Command::Run(_)) if who.is_some() => match set {
+                        Err(ParseFail::Message(text)) => assert_eq!(
+                            text,
+                            format!(
+                                "--scripted trivial needs a scenario whose bot session can wait \
+                                 for the set's scripts; {scenario} runs {} and witnesses no \
+                                 script start",
+                                who.unwrap_or_default()
+                            ),
+                            "{label}"
+                        ),
+                        other => panic!(
+                            "{label} should refuse a set its runner cannot witness, got {other:?}"
+                        ),
+                    },
+                    Ok(Command::Run(spec)) => match set {
+                        Ok(Command::Run(installed)) => {
+                            assert_eq!(
+                                installed.scripted.as_deref(),
+                                Some("trivial"),
+                                "{label} lost the set"
+                            );
+                            // The dispatch is the same run with one field
+                            // filled in, which is what "combines with any
+                            // scenario and does not choose the dispatch" means
+                            // for the fields a dispatch reads.
+                            assert_eq!(installed.scenario, spec.scenario, "{label}");
+                            assert_eq!(installed.grid, spec.grid, "{label}");
+                            assert_eq!(
+                                installed.ferroan_region, spec.ferroan_region,
+                                "{label} changed which region is home"
+                            );
+                            assert_eq!(
+                                installed.rust_services, spec.rust_services,
+                                "{label} changed the Rust services"
+                            );
+                            assert_eq!(installed.db, spec.db, "{label}");
+                            assert_eq!(installed.physics, spec.physics, "{label}");
+                            assert_eq!(installed.hg, spec.hg, "{label}");
+                        }
+                        other => panic!("{label} should keep the run, got {other:?}"),
+                    },
+                    other => panic!("{label} should be a run, got {other:?}"),
+                }
+            }
+            // The same flag off grid mode is refused by name for every
+            // scenario, so no policy arm can reach a run that has no store to
+            // install into.
+            match parse(&["run", scenario, "--scripted", "trivial"]) {
+                Err(ParseFail::Message(text)) => assert_eq!(text, NEEDS_GRID, "{scenario}"),
+                other => {
+                    panic!("run {scenario} --scripted trivial should be refused, got {other:?}")
+                }
+            }
+        }
+    }
+
+    /// Q895: the set name is joined to `fixtures/scripted-objects/` and read
+    /// from there, so it has to be one path component and cannot read as
+    /// another flag.
+    #[test]
+    fn the_set_name_is_one_folder_and_nothing_else() {
+        for good in ["trivial", "collision-plate", "plate_2", "A1"] {
+            match scripted_set(good) {
+                Ok(name) => assert_eq!(name, good),
+                other => panic!("{good:?} should be accepted, got {other:?}"),
+            }
+        }
+        for bad in [
+            "",
+            "../outside",
+            "a/b",
+            "-x",
+            "--scripted",
+            "trivial ",
+            "a.b",
+            "a b",
+        ] {
+            match scripted_set(bad) {
+                Err(ParseFail::Message(text)) => assert!(
+                    text.contains("is not a set name"),
+                    "{bad:?} should name the rule, got {text}"
+                ),
+                other => panic!("{bad:?} should be refused, got {other:?}"),
+            }
+        }
+        // The flag arm and the run carry the same name the loader would be
+        // handed, so a set that parses here is the set `load` reads. Both
+        // scenarios are checked and not just the first: `login` is the one row
+        // whose comparison counts logins and so the one a witness has to stay out
+        // of the way in (Q895), and it used to be the row this combination was
+        // refused for. It now takes a set like any other row, and asserting that
+        // here is what keeps this test and the sweep above from disagreeing about
+        // the one combination the two of them between them cover.
+        for scenario in ["chat", "login"] {
+            assert_eq!(
+                run(&["run", scenario, "grid", "--scripted", "collision-plate"])
+                    .scripted
+                    .as_deref(),
+                Some("collision-plate"),
+                "run {scenario} grid lost the set"
+            );
+        }
+    }
+
+    /// Q895: `--scripted` belongs to a grid run alone. Every other command
+    /// that parses flags refuses it as usage, the way `--hg` and `--physics`
+    /// are refused, so a set can never be asked for where no region store
+    /// exists to install it into - and neither can a run that stops the grid
+    /// between regions or serves assets from a store of its own.
+    #[test]
+    fn a_scripted_set_is_refused_by_every_command_that_starts_no_run() {
+        for args in [
+            vec!["up", "grid", "--region", "ferroan", "--scripted", "trivial"],
+            vec!["persistent-grid-check", "--scripted", "trivial"],
+            vec!["experience", "--scripted", "trivial"],
+            vec!["compare", "region", "--scripted", "trivial"],
+            vec!["assets", "--scripted", "trivial"],
+            vec!["auth", "--scripted", "trivial"],
+            vec!["accounts", "--scripted", "trivial"],
+            vec!["grid", "--scripted", "trivial"],
+            vec!["griduser", "--scripted", "trivial"],
+            vec!["presence", "--scripted", "trivial"],
+            vec!["agentprefs", "--scripted", "trivial"],
+            vec!["avatar", "--scripted", "trivial"],
+            // The running assets form keeps its one shape.
+            vec!["run", "assets", "--running", "--scripted", "trivial"],
+            // The value is not optional.
+            vec!["run", "login", "grid", "--scripted"],
+        ] {
+            let parsed = parse(&args);
+            assert!(
+                matches!(parsed, Err(ParseFail::Usage)),
+                "{args:?} should be usage, got {parsed:?}"
+            );
+        }
     }
 
     /// Q153a: the second grid's region carries no physics selection - its

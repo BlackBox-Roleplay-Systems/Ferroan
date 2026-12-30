@@ -319,7 +319,12 @@ pub(super) async fn dispatch_circuits(
         }
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
-                return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+                return agent_data_update(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    agent,
+                );
             }
             // Q753: a group chat session's four dialogs — `SessionAdd` (13),
             // `SessionGroupStart` (15), `SessionSend` (17) and `SessionDrop`

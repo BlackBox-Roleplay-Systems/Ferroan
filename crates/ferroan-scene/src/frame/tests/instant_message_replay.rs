@@ -72,7 +72,7 @@ const IM_TIMESTAMP: u32 = 1_772_964_000;
 
 /// The ini every section runs on: the shipped stance, as the other scene
 /// replays use it. No section of this row reads a configuration line.
-const IM_INI: &str = "[Startup]\nphysics = Jolt\n";
+const IM_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The recording's sections, in the order the oracle runs them.
 const IM_SECTIONS: [&str; 8] = [
