@@ -247,6 +247,30 @@ pub(super) async fn dispatch_circuits(
             groups: groups.clone(),
             marks: Arc::new(AtomicUsize::new(0)),
         };
+        // Q861: the four profile writes read two things the connector cannot answer
+        // — the sender's locality, from the account service, and a note target's
+        // root NPC-ness, from the frame — so they take the same copied-out services
+        // the god marks do, and `profiles` rides inside them.
+        //
+        // The third is the sender's own `ProfileServerURI`, which 1922 resolves for a
+        // foreign one and 1464, 1362 and 1501 post to. The region's copy is the
+        // circuit that arrived with the agent: `dispatch_circuits` holds the
+        // simulation state beside this and `SimulationState::circuit_service_url`
+        // reads the service URL the arrival's `serviceurls` carried, so the closure
+        // holds a handle on that state and not on a second book of its own.
+        let arrivals: profile_writes::Arrivals = {
+            let simulation = simulation.clone();
+            Arc::new(move |agent: Uuid| {
+                simulation.circuit_service_url(agent, profile_writes::PROFILE_SERVER_URI)
+            })
+        };
+        let profile_services = profile_writes::Services::new(
+            profiles.clone(),
+            config.user_account_server_uri.clone(),
+            config.scope_id,
+            Arc::clone(&frame),
+            arrivals,
+        );
         // The two wear posts' cap (Q571e1), per region as the god marks' is: the
         // posts are tasks of their own, the frame's request channel refuses for
         // no room, and this count is the only bound a flood of 395s or 396s
@@ -383,6 +407,35 @@ pub(super) async fn dispatch_circuits(
             // one such method here and not in Ferroan at all.
             if let SceneCall::GenericMessage { method, args } = call {
                 return generic_message(profiles.clone(), agent, &method, &args);
+            }
+            // Q861: the four profile writes whose whole handler is one JSON-RPC
+            // call, in packet-name order. They share the (261)'s connector, its
+            // cache and the circuit's one worker, because in the pin all eight
+            // write events are registered `doAsync: true` on the one
+            // `m_asyncPacketProcess` engine (`LLClientView.cs` 8544, 8570, 8713,
+            // 8714, 8723, 8725, 8727 and 8728) and `UserProfileModule` is the
+            // only subscriber any of them has (429-450). Three of the four
+            // answer no packet when the service takes the call, so a
+            // [`SceneReply::Missing`] here is the success and not a failure.
+            if let SceneCall::AvatarNotesUpdate(notes) = call {
+                return profile_writes::avatar_notes_update(
+                    profile_services.clone(),
+                    agent,
+                    notes,
+                );
+            }
+            if let SceneCall::ClassifiedDelete(classified) = call {
+                return profile_writes::classified_delete(
+                    profile_services.clone(),
+                    agent,
+                    classified,
+                );
+            }
+            if let SceneCall::PickDelete(pick) = call {
+                return profile_writes::pick_delete(profile_services.clone(), agent, pick);
+            }
+            if let SceneCall::UpdateUserInfo(info) = call {
+                return profile_writes::update_user_info(profile_services.clone(), agent, info);
             }
             // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
             // answers below. The call reaches the fall-through only while the
@@ -1045,7 +1098,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 feed: Arc::clone(&feed),
                 seeds_sent: Arc::clone(&agent.seeds_sent),
                 circuit_open: Arc::clone(&circuit_open),
-                teleport_flags: agent.teleport_flags,
+                teleport_flags: Arc::clone(&agent.teleport_flags_cell),
                 look: Arc::new(ferroan_scene::AvatarLook {
                     first_name: avatar.first_name.clone(),
                     last_name: avatar.last_name.clone(),

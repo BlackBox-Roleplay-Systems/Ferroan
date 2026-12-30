@@ -84,6 +84,8 @@ use ferroan_region::source_hop::HopEnv;
 #[cfg(test)]
 use ferroan_region::source_hop::HopPresence;
 #[cfg(test)]
+use std::sync::atomic::AtomicU32;
+#[cfg(test)]
 use tokio::sync::watch;
 
 // Q795d: the areas that moved out of this file, one child module per area.
@@ -114,6 +116,15 @@ mod startup;
 // order, so a later method of the row lands there and a merge that changes one
 // of them lands there too rather than in this file.
 mod profile_bridge;
+
+// Q861 (row P5.108): the four profile writes whose whole handler is one
+// JSON-RPC call to the endpoint `profile_bridge` already holds — `AvatarNotesUpdate`
+// (177), `ClassifiedDelete` (46), `PickDelete` (186) and `UpdateUserInfo` (401).
+// A separate file and not four more entries in `profile_bridge::HANDLERS`,
+// because that table is keyed by the (261) method name and these four are
+// packets with their own ids and their own decoded shapes; the two share the
+// connector, the cache and the one circuit worker instead.
+mod profile_writes;
 
 #[cfg(test)]
 use circuit_dispatch::dispatch;
@@ -2839,6 +2850,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptTeleportRequest(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptTeleportRequest(packet));
                 }
+                // `SendViewerEffect` (Q865, `LLClientView.cs` 3367-3378): the
+                // packet the frame built once for every served viewer, so both
+                // sides hold the same `Arc` and this is a move. The pin's two
+                // `AgentData` assignments are commented out, so there is no
+                // session for the circuit to stamp either.
+                ferroan_scene::AvatarPacket::ViewerEffect(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ViewerEffect(packet));
+                }
             }
         }
         out
@@ -4471,12 +4490,522 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    use ferroan_protocol::msgs::{AvatarNotesUpdate, ClassifiedDelete, PickDelete, UpdateUserInfo};
+
+    /// A serving task that stops with the test that started it.
+    ///
+    /// Dropping a `JoinHandle` detaches its task rather than cancelling it, so a
+    /// helper that spawns a listener and hands the handle back leaves it bound and
+    /// serving for the rest of the test process whenever the test ends anywhere but
+    /// at its own explicit stop. Holding the handle in a guard whose `Drop` aborts
+    /// the task makes the test's own scope the bound on the work it started, a
+    /// failing assertion included. `currency.rs` states the rule at length and
+    /// `profile_writes.rs`, `profiles.rs`, `profile_bridge.rs` and `estate.rs`
+    /// carry the guard under the same name; the copies are not shared, because a
+    /// private item of one module's `#[cfg(test)]` block is not in another's.
+    struct Server(tokio::task::JoinHandle<()>);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// The profile service for Q861's four writes: one route answering all four
+    /// method names and recording **the whole request body** rather than the method
+    /// name, with every answer in the shape `fixtures/profiles/service.json`
+    /// captured from the pin's own connector. A classified whose id is `doomed`
+    /// gets that capture's `classified_delete` error instead, which is the failure
+    /// leg's service, and every other method is refused as [`profile_stub`]'s
+    /// fallback refuses them.
+    ///
+    /// The method name alone would leave a handler that sent an empty `params`
+    /// green, and a canned answer would leave one that never read the reply green.
+    /// The body is what the four decode arms and the four handlers between them
+    /// produce, so it is what is asserted; the packet each answer leaves is the
+    /// other half of the chain.
+    async fn profile_write_stub(
+        doomed: Uuid,
+    ) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>, Server) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let answer = profile_write_answer(&body, &recorded, doomed);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, Server(serve))
+    }
+
+    /// One answer, built out of the request the service was sent. The two model
+    /// writes answer `OSD.SerializeMembers` of the model the connector read
+    /// (`UserProfilesHandlers.cs` 334 and 476), which is the request's own members
+    /// and none the serializer dropped — so a `Visible` the region left false is
+    /// absent here exactly as `IMViaEmail` is absent from the capture's
+    /// "user_preferences_update email" row. The two raw-OSD writes answer
+    /// `return true` with no result member (148 and 281), the capture's
+    /// "picks_delete" step.
+    fn profile_write_answer(body: &str, calls: &Mutex<Vec<String>>, doomed: Uuid) -> String {
+        calls.lock().expect("the calls").push(body.to_owned());
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default();
+        let params = &request["params"];
+        let ident = |member: &str| {
+            params[member]
+                .as_str()
+                .and_then(|text| text.parse::<Uuid>().ok())
+        };
+        match method {
+            "avatar_notes_update" | "user_preferences_update" => {
+                let mut result = serde_json::Map::new();
+                for member in [
+                    "UserId",
+                    "TargetId",
+                    "Notes",
+                    "IMViaEmail",
+                    "Visible",
+                    "EMail",
+                ] {
+                    if let Some(value) = params.get(member) {
+                        result.insert(member.to_owned(), value.clone());
+                    }
+                }
+                json!({"id": "1", "jsonrpc": "2.0", "result": Value::Object(result)}).to_string()
+            }
+            "classified_delete" => {
+                if ident("classifiedId") == Some(doomed) {
+                    // The capture's "classified_delete" step, verbatim. On SQLite
+                    // the store answers false for every id (TB312), so the
+                    // connector sets an error and the module raises its alert.
+                    json!({
+                        "id": "1",
+                        "jsonrpc": "2.0",
+                        "error": {"code": -32604, "message": "data error removing record"},
+                    })
+                    .to_string()
+                } else {
+                    json!({"id": "1", "jsonrpc": "2.0"}).to_string()
+                }
+            }
+            "picks_delete" => json!({"id": "1", "jsonrpc": "2.0"}).to_string(),
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// The account service a **stranger's** locality read is answered by: one
+    /// route, one reply, and every request body recorded so a test witnesses that
+    /// 1920's `IsLocalGridUser` ran and how many times it ran.
+    /// `profile_writes.rs`'s `account_stub` is the same shape inside that module's
+    /// own tests and is not reachable from here, being private to its `mod tests`.
+    ///
+    /// The reply is the account service's null for an id no account holds, which
+    /// `fixtures/owner-lookups/README.md` records and `grid.rs` 820-823 reads as
+    /// `Ok(None)`: 1327-1328's `u != null && IsResidentAwaitingAccount(u)` with `u`
+    /// null, so 1920 is false and 1922 resolves the sender's own URI. The harness's
+    /// own mock answers `getaccount` with a `UserLevel` row and would make every
+    /// sender local, which is the leg
+    /// `four_profile_write_packets_travel_the_production_route_to_the_service_and_back`
+    /// below walks; this is the other one's.
+    async fn account_null_stub() -> (String, Arc<Mutex<Vec<String>>>, Server) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().expect("the calls").push(body);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                        "<ServerResponse><result>null</result></ServerResponse>".to_string(),
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), calls, Server(serve))
+    }
+
+    /// One (177), one (46), one (186) and one (401), each with the viewer's own id
+    /// and session the circuit's packet check matches and the payload a viewer
+    /// writes behind it, every text NUL-terminated the way `Utils.StringToBytes`
+    /// leaves it.
+    ///
+    /// The packet's `AgentData.AgentID` is the viewer's own id in all four and
+    /// cannot be another avatar's here, because `valid_packet_ids` drops a packet
+    /// whose id is not the circuit's. That the module writes under the **circuit's**
+    /// agent and not this field is `LLClientView.cs` 12411, 12327, 12375 and 9567
+    /// each passing `remoteClient.AgentId`, and it is asserted where the two can
+    /// differ — `profile_writes.rs`'s `each_write_reaches_the_service_with_the_members_the_module_builds`.
+    fn notes_update(owner: &CircuitExpect, target: Uuid, notes: &str) -> AvatarNotesUpdate {
+        let mut message = AvatarNotesUpdate::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.data.target_id = target;
+        message.data.notes = terminated(notes);
+        message
+    }
+
+    fn classified_delete(owner: &CircuitExpect, classified: Uuid) -> ClassifiedDelete {
+        let mut message = ClassifiedDelete::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.data.classified_id = classified;
+        message
+    }
+
+    fn pick_delete(owner: &CircuitExpect, pick: Uuid) -> PickDelete {
+        let mut message = PickDelete::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.data.pick_id = pick;
+        message
+    }
+
+    fn update_user_info(owner: &CircuitExpect, email: bool, visibility: &str) -> UpdateUserInfo {
+        let mut message = UpdateUserInfo::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.user_data.im_via_e_mail = email;
+        message.user_data.directory_visibility = terminated(visibility);
+        message
+    }
+
+    fn terminated(text: &str) -> Vec<u8> {
+        let mut field = text.as_bytes().to_vec();
+        field.push(0);
+        field
+    }
+
+    /// Q861's four writes on the production route, end to end: a packet on a seated
+    /// viewer's circuit, the login-scene closure `dispatch_circuits` installs, the
+    /// `circuit_dispatch` arm for that packet id, `profile_writes`' handler, the
+    /// service `[UserProfiles] ProfileServiceURL` names, and what the answer leaves
+    /// — which for three of the four is **no packet at all**.
+    ///
+    /// [`a_261_profile_packet_travels_the_production_route_to_the_service_and_back`]
+    /// covers the chain for the four (261) reads and cannot cover these: a (261)
+    /// leg answers a packet built from the reply, so a read that sent the wrong
+    /// arguments still produces a recognisable (42), (176), (178) or (184). Three of
+    /// these four writes answer nothing on success, so the packet-shaped witness
+    /// for them is the absence of **any** packet of the profile family — the (42),
+    /// (44), (135), (171), (172), (176), (178) and (184) — and not of the one
+    /// packet they can raise, which is what an alert-only count witnesses and no
+    /// more. The request bodies the service recorded are what says the packet's
+    /// payload travelled into the call. The (186) leg carries both halves: a (178)
+    /// with the sender's own id as its target, and the `pickId` behind it.
+    ///
+    /// The four legs run in the order the table lists them and the four silent ones
+    /// share one quiet window, so a leg that raised anything of the family reddens
+    /// the window and the body assertion beside it says which.
+    #[tokio::test]
+    async fn four_profile_write_packets_travel_the_production_route_to_the_service_and_back() {
+        let doomed = Uuid::from_u128(0x99);
+        let (addr, bodies, _serve) = profile_write_stub(doomed).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        let target = Uuid::from_u128(0xb2);
+        let classified = Uuid::from_u128(0xa1);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The (177), the (46) and the two (401)s: 1470, 860 and 1507 are the ends
+        // of three methods that send nothing, so the witness for all four is the
+        // quiet window and the bodies below. The window counts the whole profile
+        // family and not only the (135), so a leg that answered a (178), a (176)
+        // or a (42) where the pin answers nothing reddens here too.
+        send(&socket, &notes_update(&owner, target, "a note"), 3).await;
+        send(&socket, &classified_delete(&owner, classified), 4).await;
+        send(&socket, &update_user_info(&owner, false, "hidden"), 5).await;
+        send(&socket, &update_user_info(&owner, true, "visible"), 6).await;
+        let replies = profile_reply_datagrams(&socket).await;
+        assert!(
+            replies.is_empty(),
+            "1470, 860 and 1507 leave the viewer with no packet, and packet id(s) \
+             {replies:?} arrived"
+        );
+
+        // The (186), the one of the four that always answers: a (178) carrying the
+        // sender's own id as both its sender and its target (1382), and no rows,
+        // because this viewer has no cached pick list — 1379's null `uce` and 1383's
+        // empty dictionary. `profile_writes.rs` covers the leg where the list is
+        // there and the deleted id has to leave it.
+        send(&socket, &pick_delete(&owner, pick), 7).await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id, "1382's sender");
+        assert_eq!(reply.agent_data.target_id, owner.agent_id, "1382's target");
+        assert!(reply.data.is_empty(), "the seated viewer cached no picks");
+
+        // The (46) the service refused: 844-848's alert, and the one packet any of
+        // the four raises on the way out.
+        send(&socket, &classified_delete(&owner, doomed), 8).await;
+        let alerts = alert_datagrams(&socket, 1).await;
+        assert_eq!(alerts.len(), 1, "844-848 raises one alert");
+        assert_eq!(alerts[0].agent_data.agent_id, owner.agent_id, "3233-3243");
+        assert!(!alerts[0].alert_data.modal, "847 passes false");
+        assert_eq!(
+            field_str(&alerts[0].alert_data.message),
+            "/Error deleting classified",
+            "847's text under 3237-3238's slash on a non-modal message"
+        );
+
+        // What the service saw, one call per packet and in the order they went.
+        let seen: Vec<Value> = bodies
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect();
+        let methods: Vec<&str> = seen
+            .iter()
+            .map(|body| body["method"].as_str().expect("a method"))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "avatar_notes_update",
+                "classified_delete",
+                "user_preferences_update",
+                "user_preferences_update",
+                "picks_delete",
+                "classified_delete",
+            ],
+            "the six packets reached the service as six calls, in order"
+        );
+        assert_eq!(
+            seen[0]["params"],
+            json!({"UserId": owner.agent_id.to_string(), "TargetId": target.to_string(), "Notes": "a note"}),
+            "1452-1457: the circuit's agent, the packet's target and its text"
+        );
+        assert_eq!(
+            seen[1]["params"],
+            json!({"classifiedId": classified.to_string()}),
+            "843: one member, the id the packet carried"
+        );
+        assert_eq!(
+            seen[2]["params"],
+            json!({"UserId": owner.agent_id.to_string()}),
+            "9564 turned \"hidden\" into false and 1489-1494 left the email unset, \
+             so both members the serializer drops are absent and not false"
+        );
+        assert_eq!(
+            seen[3]["params"],
+            json!({
+                "UserId": owner.agent_id.to_string(),
+                "IMViaEmail": true,
+                "Visible": true,
+            }),
+            "the same packet with \"visible\" and the email flag on"
+        );
+        assert_eq!(
+            seen[4]["params"],
+            json!({"pickId": pick.to_string()}),
+            "1360-1362: one member, the id the packet carried"
+        );
+        assert_eq!(
+            seen[5]["params"],
+            json!({"classifiedId": doomed.to_string()}),
+            "843 again, for the id the stub refuses"
+        );
+
+        // No stop here: the guard ends the stub when this test ends, on whichever
+        // path that was.
+        harness.finish().await.unwrap();
+    }
+
+    /// Q861's foreign leg on the same production route, and the one wire this row
+    /// adds end to end: the arrival's `serviceurls`, the book `remember_identity`
+    /// retains, `circuit_dispatch`'s `arrivals` closure, `Services::endpoint`'s
+    /// `Foreign`, and what the four writes then leave — three posted to the **home
+    /// grid**, one modal, and nothing at the region's own service.
+    ///
+    /// The test above walks this route for a sender the account service holds and
+    /// cannot reach this leg. The admission fixture's `serviceurls` carries three
+    /// keys and no `ProfileServerURI`, and with `GodAccount::plain()` no
+    /// `[UserAccountService]` section exists at all, so `Services::endpoint`
+    /// answers `Local` at its empty-URI test and `circuit_dispatch`'s closure is
+    /// never called. That is the gap this test exists to close: the closure had no
+    /// witness at all, and the new wire — agent → retained identity →
+    /// `ProfileServerURI` → `HostUri` → foreign post — was witnessed only by a stub
+    /// of each end. Here both ends are real and the middle is the production one.
+    ///
+    /// The modal is the second thing this witnesses. Every alert assertion in this
+    /// file so far reads `modal == false`, which is `entity_feed.rs` 643's `!modal`
+    /// branch prepending the slash; 834-838's modal is the one alert of the four
+    /// that takes the other branch, so its text carries no slash and its
+    /// `alert_data.modal` is the first `true` read here.
+    #[tokio::test]
+    async fn a_visitor_whose_arrival_carried_a_profile_server_uri_writes_to_its_home_grid() {
+        // The home grid's service and the region's own, both recording. Nothing may
+        // reach the second: 1464, 1362 and 1501 post to what 1922 resolved.
+        let (home_addr, home_bodies, _home) = profile_write_stub(Uuid::nil()).await;
+        let (region_addr, region_bodies, _region) = profile_write_stub(Uuid::nil()).await;
+        // A stranger: the account service answers null, so 1327-1328 is false and
+        // 1922 resolves the sender's own URI rather than the region's.
+        let (account, account_calls, _account) = account_null_stub().await;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserProfiles]\nProfileServiceURL=http://{region_addr}/\n\
+                 [UserAccountService]\nUserAccountServerURI={account}\n"
+            ),
+        )
+        .await;
+
+        // The trailing `/` is what `LLLoginService.cs` 1109-1110 appends to every
+        // value it copies onto the circuit. `HostUri` erases it — 915-917's
+        // `otmp.URI` carries no path — so the witness is the home stub's address
+        // answering, not the string compared.
+        let (owner, socket) = seated_visitor_with(&harness, &format!("http://{home_addr}/")).await;
+
+        // The arrival reads the account service once for itself before any write
+        // does, and that read is not 1920's: `set_home_drive.rs` 165 answers
+        // `ClientOnSetHome`'s locality read at `LandManagementModule.cs` 2664 for
+        // the viewer the arrival seated. The writes' own reads are therefore
+        // counted as a delta from here and not as a total, so a change to what
+        // the arrival reads moves the baseline and never this claim.
+        let seated_reads = account_calls.lock().expect("the calls").len();
+
+        let target = Uuid::from_u128(0xb2);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The three that post. 1470 and 1507 end methods that send nothing, so the
+        // (178) below is the only packet of the family any of these four leaves.
+        send(&socket, &notes_update(&owner, target, "a note"), 3).await;
+        send(&socket, &update_user_info(&owner, false, "hidden"), 4).await;
+        send(&socket, &pick_delete(&owner, pick), 5).await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id, "1382's sender");
+        assert_eq!(reply.agent_data.target_id, owner.agent_id, "1382's target");
+        assert!(reply.data.is_empty(), "the seated viewer cached no picks");
+
+        // 834-838's modal: the viewer is told to change its classifieds on its home
+        // grid, and the region asks nobody.
+        send(
+            &socket,
+            &classified_delete(&owner, Uuid::from_u128(0xa1)),
+            6,
+        )
+        .await;
+        let alerts = alert_datagrams(&socket, 1).await;
+        assert_eq!(alerts.len(), 1, "834-838 raises one alert");
+        assert_eq!(alerts[0].agent_data.agent_id, owner.agent_id, "3233-3243");
+        assert!(alerts[0].alert_data.modal, "836 sends the modal true");
+        assert_eq!(
+            field_str(&alerts[0].alert_data.message),
+            "Please change classifieds on your home grid",
+            "836's text, and no leading slash: `entity_feed.rs` 643 prepends one \
+             only under `!modal`"
+        );
+
+        // What the home grid saw: three calls, in the order the packets went.
+        let home: Vec<Value> = home_bodies
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect();
+        let methods: Vec<&str> = home
+            .iter()
+            .map(|body| body["method"].as_str().expect("a method"))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "avatar_notes_update",
+                "user_preferences_update",
+                "picks_delete"
+            ],
+            "1464, 1501 and 1362 posted to the home grid and not to the region's \
+             own `[UserProfiles] ProfileServiceURL`"
+        );
+        assert_eq!(
+            home[0]["params"],
+            json!({"UserId": owner.agent_id.to_string(), "TargetId": target.to_string(), "Notes": "a note"}),
+            "1452-1457: the payload travelled to the foreign host unchanged, the \
+             locality read deciding *whether* and never *what*"
+        );
+        let region_saw = region_bodies.lock().expect("the calls").clone();
+        assert!(
+            region_saw.is_empty(),
+            "the region's own profile service saw {} call(s): {region_saw:?}",
+            region_saw.len()
+        );
+
+        // 1920's locality read ran once per write and against the account service,
+        // and not against the home grid: four writes, four reads. A read was
+        // observed to land after its own `send` had returned, so the count is
+        // taken here rather than beside each packet — by now the (178), the alert
+        // and the three home posts above have all been witnessed, and each of
+        // those is owed after the read that precedes it.
+        let reads = account_calls.lock().expect("the calls").len();
+        assert_eq!(
+            reads,
+            seated_reads + 4,
+            "the account service saw {reads} getaccount posts, {seated_reads} of \
+             them before any write was sent: 1920 ran once for each of the four"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
     /// Seat a viewer in `harness` and hand back its circuit identity and the
     /// socket the region serves it on, arrived: the login this repository's own
     /// admission fixture writes, the circuit code opened over UDP, and the
     /// movement that completes the arrival.
     async fn seated_viewer(harness: &Harness) -> (CircuitExpect, tokio::net::UdpSocket) {
         let expect = harness.admit(false, false).await;
+        let socket = open(harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        (expect, socket)
+    }
+
+    /// [`seated_viewer`] for a **visitor**: the same arrival with
+    /// `ProfileServerURI` added to the circuit's `serviceurls`, the one key of the
+    /// four the writes read and the one `LLLoginService.cs` 1107-1133 copies off
+    /// `account.ServiceURLs` for an arriving hypergrid agent. Everything after the
+    /// login is identical, so the difference between the two seats is the circuit's
+    /// own map and nothing else.
+    async fn seated_visitor_with(
+        harness: &Harness,
+        profile_server_uri: &str,
+    ) -> (CircuitExpect, tokio::net::UdpSocket) {
+        let expect = harness.admit_with_profile_server(profile_server_uri).await;
         let socket = open(harness, expect).await;
         movement(&socket, expect, 2).await;
         wait_arrival(&socket).await;
@@ -9613,7 +10142,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -9734,7 +10263,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -10094,7 +10623,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -14733,7 +15262,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -14828,7 +15357,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -15002,7 +15531,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -17000,6 +17529,66 @@ mod tests {
             }
         }
 
+        /// The fixture's login with `ProfileServerURI` added to the circuit's
+        /// `serviceurls` map — what `LLLoginService.cs` 1107-1133 copies off
+        /// `account.ServiceURLs` onto an arriving hypergrid agent's circuit, `/`
+        /// appended as 1109-1110 does. The fixture's own map carries `HomeURI`,
+        /// `InventoryServerURI` and `AssetServerURI` and no `ProfileServerURI`,
+        /// which is why every other test here seats a sender the four profile
+        /// writes answer as a local one with no home.
+        ///
+        /// Only the map moves and not the legacy `service_urls` list the fixture
+        /// carries beside it: `AgentFields::parse`'s `circuit_service_urls`
+        /// (`simulation.rs` 3138-3156) prefers the map and falls back to the list
+        /// only when the map is absent, so a second copy here would be a value no
+        /// reader reaches. The shape follows [`Harness::admit_hypergrid`], which is
+        /// the same fixture with one word of the teleport flags changed.
+        async fn admit_with_profile_server(&self, profile_server_uri: &str) -> CircuitExpect {
+            let mut body: Value = serde_json::from_str(include_str!(
+                "../../../fixtures/region-login/create-agent.request.json"
+            ))
+            .unwrap();
+            body["serviceurls"]["ProfileServerURI"] = json!(profile_server_uri);
+            let session_id = body["session_id"].as_str().unwrap().to_owned();
+            let agent_id = body["agent_id"].as_str().unwrap().to_owned();
+            self.sessions.lock().unwrap().insert(session_id.clone());
+            self.users.lock().unwrap().insert(session_id, agent_id);
+            self.online
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let started = self.started.count.load(Ordering::Acquire);
+            let response = reqwest::Client::builder()
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap()
+                .post(format!(
+                    "{}/agent/{}/",
+                    self.base,
+                    body["agent_id"].as_str().unwrap()
+                ))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success(), "{}", response.status());
+            let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(value["success"], true, "{value}");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while self.started.count.load(Ordering::Acquire) == started {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            CircuitExpect {
+                agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
+                session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
+                circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
+                region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+            }
+        }
+
         fn count(&self, method: &str) -> usize {
             self.requests
                 .lock()
@@ -17250,6 +17839,59 @@ mod tests {
             }
         }
         count
+    }
+
+    /// Every **profile-family** datagram on `socket` in three seconds, by id, and
+    /// nothing else (Q861).
+    ///
+    /// This is `alert_datagrams_quiet`'s window widened from the (135) alone to
+    /// the whole family, because counting only alerts is not a witness that a
+    /// silent leg was silent: a handler answering a packet its pin's method never
+    /// raises passes an alert-only count. A successful note update that sent an
+    /// empty (178) instead of nothing is the mutation this exists for, and it
+    /// reddens here. Ordinary circuit traffic is read and dropped exactly as it is
+    /// there — an arrival leaves datagrams on the wire and the circuit resends
+    /// reliable packets this socket never acks — so the buffer is the (261)
+    /// reader's 65536 and not 4096: a truncated (42) or (178) would fail to parse
+    /// and pass by unread, which is the one way this window could lie.
+    async fn profile_reply_datagrams(socket: &tokio::net::UdpSocket) -> Vec<MsgId> {
+        use ferroan_protocol::msgs::{
+            AgentAlertMessage, AvatarInterestsReply, AvatarPropertiesReply, ClassifiedInfoReply,
+        };
+        /// The eight replies `message_template.msg` gives the profile handlers:
+        /// the (42) and (44) classified replies, the (135) blue box, the (171) and
+        /// (172) properties and interests replies, the (176) and (178) notes and
+        /// picks replies and the (184) pick-info reply. The four writes raise only
+        /// the (135) and the (178), so any id here during a silent leg is a packet
+        /// the pin would not have sent.
+        const FAMILY: &[MsgId] = &[
+            AvatarClassifiedReply::ID,
+            ClassifiedInfoReply::ID,
+            AgentAlertMessage::ID,
+            AvatarPropertiesReply::ID,
+            AvatarInterestsReply::ID,
+            AvatarNotesReply::ID,
+            AvatarPicksReply::ID,
+            PickInfoReply::ID,
+        ];
+        let mut found = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 65536];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let Ok(packet) = parse_packet(&bytes[..len]) else {
+                        continue;
+                    };
+                    if FAMILY.contains(&packet.id) {
+                        found.push(packet.id);
+                    }
+                }
+                Ok(Err(error)) => panic!("the seated viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        found
     }
 
     #[tokio::test]
@@ -19969,6 +20611,184 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The returning `UpdateAgent` a hop completion carries, standing at
+    /// `position` and facing east, as `CopyFrom` stores it (`ScenePresence.cs`
+    /// 5307) and before `MakeRootAgent` runs — the shape the request handler's
+    /// own tests build (`simulation.rs` 6742).
+    fn standing_hop(position: [f32; 3]) -> ferroan_scene::HopReturn {
+        ferroan_scene::HopReturn {
+            position,
+            look_at: [1.0, 0.0, 0.0],
+            data: ferroan_scene::ReturnData {
+                velocity: [0.0, 0.0, 0.0],
+                far: 255.0,
+                body_rotation: [0.0, 0.0, 0.0, 1.0],
+                head_rotation: [0.0, 0.0, 0.0, 1.0],
+                control_flags: 0,
+                always_run: false,
+                animations: ferroan_scene::AnimationTransfer::default(),
+            },
+            attachments: Vec::new(),
+        }
+    }
+
+    /// The pose a direct `arrive` carries, as the request handler's tests build
+    /// it (`simulation.rs` 6160).
+    fn pose_at(position: [f32; 3]) -> ferroan_scene::Presence {
+        ferroan_scene::Presence {
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        }
+    }
+
+    /// A second admission on a session the region already holds: the fixture's
+    /// own body made a child on the flags and start handed to it, sent to the
+    /// region's HTTP door and its `Authorized` answer read. No circuit opens
+    /// behind it — the same-session branch answers inline — so unlike
+    /// `Harness::admit` nothing is waited for beyond the reply.
+    async fn post_same_session_admission(harness: &Harness, agent: Uuid, flags: &str, start: &str) {
+        let mut body: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        body["child"] = json!(true);
+        body["teleport_flags"] = json!(flags);
+        body["start_pos"] = json!(start);
+        let response = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap()
+            .post(format!("{}/agent/{}/", harness.base, agent))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(value["success"], true, "{value}");
+    }
+
+    /// Q865's carry over a live circuit and not a hand-built link. The
+    /// harness's `admit` opens the region's real HTTP door and `serve_agent`
+    /// builds the `ViewerLink` around the session's cell
+    /// (`crates/ferroan-region/src/circuit_dispatch.rs` 954-974), the wiring
+    /// the request handler's own test builds by hand (`simulation.rs` 6679);
+    /// the two same-session re-admissions below then write the cell where
+    /// `Scene.cs` 4547-4549 records the flags on the presence the region
+    /// already holds, and the landing camera reads it back through the
+    /// promotion gate (`crates/ferroan-scene/src/frame.rs` 13349-13394).
+    ///
+    /// The opening circuit carries `ViaLogin` (4224, `Constants.cs` 128), so a
+    /// link that held a fresh cell seeded from the admission instead of the
+    /// session's would read that seed at both landings, and the second round —
+    /// a `TeleportFlags.Default` (0, 112) re-admission — is what tells the two
+    /// apart: the real cell says nil and 1621's branch keeps the camera on the
+    /// first landing, the seed says `ViaLogin` and 1636 moves it to the
+    /// second. The first round is the carry's positive half over the same
+    /// door: `ViaLocation` (16, 122) resets the camera at the landing.
+    #[tokio::test]
+    async fn a_second_admission_on_the_live_circuit_carries_its_flags_to_the_landing_camera() {
+        // The two landings a metre apart, inside the 256 m region; the opening
+        // is the fixture's own `start_pos`, where the circuit seats the body.
+        const LAND1: [f32; 3] = [131.0, 128.0, 30.0];
+        const LAND2: [f32; 3] = [132.0, 128.0, 30.0];
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let agent = expect.agent_id;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        // The seat puts the camera where it seated the body
+        // (`ScenePresence.cs` 1226-1227), and the opening arrival's gate, if
+        // it fired on the fresh body, wrote that same pose. Either way the
+        // camera reads the seat's pose here, and the two rounds below move it
+        // only through the admissions' flags.
+        let opening = seat.camera;
+        assert_eq!(opening, seat.pose.position);
+
+        // Round one: the flags-16 admission on that same session. The
+        // same-session branch writes the cell under the lifecycle lock and
+        // keeps the circuit, so `started` does not move and no second
+        // `serve_agent` runs. The hop completes to the first landing — no
+        // camera write — and the arrival that promotes reads the cell through
+        // the link, so 1636's reset puts the camera on the landing point.
+        post_same_session_admission(&harness, agent, "16", "<131, 128, 30>").await;
+        assert_eq!(
+            harness.started.count.load(Ordering::Acquire),
+            1,
+            "the same-session admission opened a circuit of its own"
+        );
+        let pose = frame
+            .complete_hop(agent, standing_hop(LAND1))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(pose.position, LAND1);
+        let held = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(
+            held.camera, opening,
+            "a hop completion wrote a camera, so the arrival is not the only door that can"
+        );
+        frame
+            .arrive(agent, pose_at(LAND1), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, LAND1, "the hop's landing point");
+        assert_eq!(
+            seat.camera, LAND1,
+            "the flags-16 admission over the circuit did not carry onto the \
+             camera the arrival measured, so the link does not hold the cell \
+             the admission wrote"
+        );
+
+        // Round two: the nil admission on the same session again. The cell now
+        // reads `Default` and 1621's branch keeps the camera the first landing
+        // put — the round a link handed a fresh cell seeded from the opening
+        // login fails, because its seed is neither nil nor this admission's.
+        post_same_session_admission(&harness, agent, "0", "<132, 128, 30>").await;
+        let pose = frame
+            .complete_hop(agent, standing_hop(LAND2))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(pose.position, LAND2);
+        frame
+            .arrive(agent, pose_at(LAND2), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, LAND2, "the second hop's landing point");
+        assert_eq!(
+            seat.camera, LAND1,
+            "the nil admission's camera moved, so the gate reads a cell that \
+             is not the one the admission wrote — the opening login's seed, \
+             or nothing the second admission touched"
+        );
+        harness.finish().await.unwrap();
+    }
+
     #[tokio::test]
     async fn shutdown_finishes_arrival_writes_before_logout() {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -20917,7 +21737,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -21048,7 +21868,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -21131,7 +21951,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 0,
+                    teleport_flags: Arc::new(AtomicU32::new(0)),
                     rights: Default::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -21263,7 +22083,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 0,
+                    teleport_flags: Arc::new(AtomicU32::new(0)),
                     rights: Default::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -21409,7 +22229,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -21493,7 +22313,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -21655,7 +22475,7 @@ mod tests {
                             height: 1.8,
                             hover: 0.0,
                         }),
-                        teleport_flags: 1 << 7,
+                        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                         rights: ferroan_scene::DeleteRights::default(),
                         god: ferroan_scene::GodController::default(),
                     },
@@ -21857,7 +22677,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -22022,7 +22842,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 0,
+                    teleport_flags: Arc::new(AtomicU32::new(0)),
                     rights: Default::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -22221,7 +23041,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 0,
+                    teleport_flags: Arc::new(AtomicU32::new(0)),
                     rights: Default::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -22397,7 +23217,7 @@ mod tests {
                 seeds_sent: Arc::new(true.into()),
                 circuit_open: Arc::new(true.into()),
                 look: Arc::clone(&look),
-                teleport_flags: 1 << 7,
+                teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                 rights: Default::default(),
                 god: ferroan_scene::GodController::new(rights, false, false),
             };
@@ -22775,7 +23595,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::clone(&look),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -22785,7 +23605,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::clone(&look),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -23038,7 +23858,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -23879,7 +24699,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -24772,7 +25592,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 height: 1.8,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: Default::default(),
             god,
         };
@@ -25908,7 +26728,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                             height: 1.9,
                             hover: 0.0,
                         }),
-                        teleport_flags: 1 << 7,
+                        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                         rights: ferroan_scene::DeleteRights::default(),
                         god: ferroan_scene::GodController::default(),
                     },
@@ -26057,7 +26877,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                         height: 1.9,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -26146,7 +26966,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                         height: 1.9,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -26268,7 +27088,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                         height: 1.9,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: ferroan_scene::DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -26412,6 +27232,93 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             values, captured,
             "the row carries the arrival centre and not the 25.81 seat: {text}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q865's `ViewerEffect` row on the wire: one admitted circuit sends the
+    /// pin library's own recorded block, the other admitted circuit is served
+    /// it, and the sender is not.
+    ///
+    /// The block is `fixtures/oracle/packet/ViewerEffect.bin`'s, read off the
+    /// datagram libopenmetaverse wrote at the revision [REFERENCES.md] lists,
+    /// with only its `AgentData` replaced by the admitted circuit's — the
+    /// circuit's general id check reads that field, and the packet's own fill
+    /// ids are not this test's agent. The block's six fields travel as
+    /// recorded, so what this witnesses is the recorded bytes through decode,
+    /// dispatch, the frame's walk, the reply and the encoder, and not a round
+    /// trip of Ferroan's own writer.
+    ///
+    /// [REFERENCES.md]: ../../../docs/REFERENCES.md
+    #[tokio::test]
+    async fn a_viewer_effect_reaches_the_other_circuit_and_never_its_sender() {
+        use ferroan_protocol::msgs::ViewerEffect;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame.clone()),
+            GodAccount::plain(),
+        )
+        .await;
+        let sender = harness.admit(false, false).await;
+        let other = harness.admit_other().await;
+        let sender_socket = open(&harness, sender).await;
+        let other_socket = open(&harness, other).await;
+        for (socket, expect) in [(&sender_socket, sender), (&other_socket, other)] {
+            movement(socket, expect, 2).await;
+            wait_arrival(socket).await;
+        }
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/packet/ViewerEffect.bin");
+        let bytes = std::fs::read(path).expect("the packet oracle fixture");
+        let recorded = parse_packet(&bytes).expect("the recorded ViewerEffect datagram");
+        let mut message = recorded
+            .decode::<ViewerEffect>()
+            .expect("the recorded ViewerEffect datagram decodes");
+        message.agent_data.agent_id = sender.agent_id;
+        message.agent_data.session_id = sender.session_id;
+        let blocks = message.effect.clone();
+        assert_eq!(blocks.len(), 1, "the recording carries one block");
+
+        send(&sender_socket, &message, 3).await;
+
+        let served = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut buffer = [0; 4096];
+            loop {
+                let len = other_socket.recv(&mut buffer).await.unwrap();
+                let packet = parse_packet(&buffer[..len]).unwrap();
+                if packet.id == ViewerEffect::ID {
+                    break packet.decode::<ViewerEffect>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the other circuit was never served the effect");
+        assert_eq!(
+            served.effect, blocks,
+            "the block the other circuit received is not the recorded one"
+        );
+
+        // 517: the sender is skipped, so no packet with this id comes back to
+        // it. The other circuit's arrival settles the walk, so a short quiet
+        // window on this socket is enough to tell.
+        let served_self = tokio::time::timeout(Duration::from_millis(500), async {
+            let mut buffer = [0; 4096];
+            loop {
+                let len = sender_socket.recv(&mut buffer).await.unwrap();
+                if parse_packet(&buffer[..len]).unwrap().id == ViewerEffect::ID {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(served_self.is_err(), "the sender was served its own effect");
+
         harness.finish().await.unwrap();
     }
 }
