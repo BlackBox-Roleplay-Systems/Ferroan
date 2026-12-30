@@ -3633,9 +3633,7 @@ impl StoredScene {
             // A part whose actor was already nonphysical, or one that keeps one,
             // runs no `Stop()` and keeps its cache — which is what lets a
             // restored `AccelerationX/Y/Z` value stand until something moves it.
-            if matches!(actor, Actor::Physical { .. })
-                && !matches!(next, Actor::Physical { .. })
-            {
+            if matches!(actor, Actor::Physical { .. }) && !matches!(next, Actor::Physical { .. }) {
                 stopped.push(id);
             }
         }
@@ -3727,9 +3725,7 @@ impl StoredScene {
             runtime
                 .posed
                 .get(&local_id)
-                .map_or(entry.snapshot.acceleration, |posed| {
-                    posed.part.acceleration
-                }),
+                .map_or(entry.snapshot.acceleration, |posed| posed.part.acceleration),
         )
     }
 

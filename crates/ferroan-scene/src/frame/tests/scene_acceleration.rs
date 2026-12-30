@@ -646,13 +646,13 @@ fn a_refused_physics_change_leaves_the_read_on_the_cache() {
     // (`SceneObjectGroup.cs` 3601-3605), which is the `ScriptStatusFlags` edit
     // and not the viewer's flag packet.
     rig.scene.objects.set_physical_prims(false);
-    rig.scene.objects.apply_flag_edit(
-        &crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
+    rig.scene
+        .objects
+        .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
             local_id: host,
             use_physics: true,
             phantom: false,
-        },
-    );
+        });
     // The placement the region's own next frame runs, and one heartbeat: the
     // review's figures were taken after both.
     sync_prim_bodies(&rig.physics, &mut rig.scene, true);
@@ -723,13 +723,13 @@ fn switching_physics_off_answers_the_zero_stop_leaves_behind() {
     );
     // `llSetStatus(STATUS_PHYSICS, FALSE)`, the same door the review's second
     // half turns physics off through.
-    rig.scene.objects.apply_flag_edit(
-        &crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
+    rig.scene
+        .objects
+        .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
             local_id: host,
             use_physics: false,
             phantom: false,
-        },
-    );
+        });
     let stopped = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
     assert_eq!(
         stopped, [0.0; 3],
