@@ -1165,6 +1165,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryResponse(_)
             | SceneCall::InventoryMove(_)
             | SceneCall::InventoryRemove(_)
+            | SceneCall::InventoryUpdate(_)
+            | SceneCall::InventoryCopy(_)
+            | SceneCall::InventoryLink(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::InTransit(_)
             | SceneCall::AgentAnimation(_)
@@ -20135,6 +20138,521 @@ async fn a_removal_packet_with_no_blocks_still_posts() {
         "both of 10584's and 10589's events, with neither list to raise them \
          from: `remove-no-ids` in `fixtures/give/cases.json` records the pin \
          spending both over two empty lists"
+    );
+}
+
+/// Q912: the viewer's own item edit posts [`SceneCall::InventoryUpdate`] with the
+/// circuit's agent and every block the packet carried, in packet order, each with
+/// the fourteen fields `LLClientView.HandleUpdateInventoryItem`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 10479-10509 at
+/// Pin10 `7dbaf74dd6`) assigns onto its `InventoryItemBase` and the transaction id
+/// and item id it raises `OnUpdateInventoryItem` with (10505-10506). `Scene`
+/// subscribed that event once per block (`Scene.cs` 3679) and
+/// `Scene.UpdateInventoryItem` (`Scene.Inventory.cs` 1016-1166) runs per
+/// invocation, so a packet of two blocks is two writes in one job.
+///
+/// The seven fields the block carries that the handler reads nowhere are not
+/// carried, and both blocks below fill every one of them with a value no read
+/// field holds: `CallbackID`, `CreatorID`, `OwnerID`, `BaseMask`, `OwnerMask`,
+/// `Type` and `CRC`. The four uuid assertions at the end are what witnesses that.
+/// A decoder that put one of them anywhere would have to put it in one of the
+/// post's eight uuid fields, and none of them holds it.
+///
+/// Both strings go through `ferroan_protocol::field_to_string`, the port of
+/// `Util.FieldToString` (`Util.cs` 1680-1740), the way 10490-10491 read them, and
+/// the second block's two strings carry no terminator: the pin drops the last byte
+/// whatever terminated the field, so these read `"Seco"` and `"second blo"`.
+/// The second block's `InvType` is `-1` and its `SalePrice` negative, which is
+/// what tells the two signed reads apart from the unsigned ones beside them.
+#[tokio::test]
+async fn an_update_packet_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::UpdateItems)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryUpdate(items) = call {
+                posts.push((agent, items));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let first = Uuid::from_u128(0x912_0001);
+    let second = Uuid::from_u128(0x912_0002);
+    let foreign_creator = Uuid::from_u128(0x912_dead01);
+    let foreign_owner = Uuid::from_u128(0x912_dead02);
+    let foreign_creator_again = Uuid::from_u128(0x912_dead03);
+    let foreign_owner_again = Uuid::from_u128(0x912_dead04);
+
+    let mut packet = ferroan_protocol::msgs::UpdateInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::update_inventory_item::InventoryData {
+            item_id: first,
+            folder_id: Uuid::from_u128(0x912_00f1),
+            group_id: Uuid::from_u128(0x912_0010),
+            transaction_id: Uuid::from_u128(0x912_0020),
+            group_mask: 33,
+            everyone_mask: 65,
+            next_owner_mask: 129,
+            group_owned: true,
+            inv_type: 18,
+            sale_price: 250,
+            sale_type: 1,
+            flags: 4096,
+            name: b"Renamed\0".to_vec(),
+            description: b"a description\0".to_vec(),
+            creation_date: 1_600_000_000,
+            callback_id: 11,
+            creator_id: foreign_creator,
+            owner_id: foreign_owner,
+            base_mask: 0x1111,
+            owner_mask: 0x2222,
+            type_: 7,
+            crc: 0xabcd,
+        },
+        ferroan_protocol::msgs::update_inventory_item::InventoryData {
+            item_id: second,
+            folder_id: Uuid::from_u128(0x912_00f2),
+            group_id: Uuid::from_u128(0x912_0011),
+            transaction_id: Uuid::from_u128(0x912_0021),
+            group_mask: 34,
+            everyone_mask: 66,
+            next_owner_mask: 130,
+            group_owned: false,
+            inv_type: -1,
+            sale_price: -500,
+            sale_type: 2,
+            flags: 8192,
+            name: b"Secon".to_vec(),
+            description: b"second bloc".to_vec(),
+            creation_date: 0,
+            callback_id: 12,
+            creator_id: foreign_creator_again,
+            owner_id: foreign_owner_again,
+            base_mask: 0x3333,
+            owner_mask: 0x4444,
+            type_: -12,
+            crc: 0x1234,
+        },
+    ];
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 1, "one packet posts one update job");
+    let (agent, posted) = &posts[0];
+    assert_eq!(
+        *agent, expect.agent_id,
+        "the edit is addressed to the circuit's agent, and the packet names none"
+    );
+    assert_eq!(
+        posted.items.len(),
+        2,
+        "both blocks survive, in packet order"
+    );
+
+    let one = &posted.items[0];
+    assert_eq!(one.id, first, "the block's own item id");
+    assert_eq!(
+        one.transaction_id,
+        Uuid::from_u128(0x912_0020),
+        "the event's first argument, which the update's reply hangs on"
+    );
+    assert_eq!(
+        one.folder,
+        Uuid::from_u128(0x912_00f1),
+        "FolderID, assigned at 10498 and dropped by the move 1125-1126 has commented out"
+    );
+    assert_eq!(one.name, "Renamed", "FieldToString's read");
+    assert_eq!(one.description, "a description", "and the description's");
+    assert_eq!(one.group_id, Uuid::from_u128(0x912_0010));
+    assert!(one.group_owned, "GroupOwned is a bool on both sides");
+    assert_eq!(one.group_permissions, 33, "GroupMask onto GroupPermissions");
+    assert_eq!(
+        one.next_permissions, 129,
+        "NextOwnerMask, the field 1062 tests"
+    );
+    assert_eq!(one.everyone_permissions, 65, "EveryoneMask");
+    assert_eq!(one.creation_date, 1_600_000_000);
+    assert_eq!(one.inv_type, 18, "InvType, a signed byte");
+    assert_eq!(one.sale_price, 250);
+    assert_eq!(one.sale_type, 1);
+    assert_eq!(one.flags, 4096, "the low byte 1035 merges unconditionally");
+
+    let two = &posted.items[1];
+    assert_eq!(two.id, second);
+    assert_eq!(two.transaction_id, Uuid::from_u128(0x912_0021));
+    assert_eq!(two.folder, Uuid::from_u128(0x912_00f2));
+    assert_eq!(
+        two.name, "Seco",
+        "an unterminated name loses its last byte: five bytes read four"
+    );
+    assert_eq!(
+        two.description, "second blo",
+        "and so does an unterminated description"
+    );
+    assert_eq!(two.group_id, Uuid::from_u128(0x912_0011));
+    assert!(!two.group_owned);
+    assert_eq!(two.group_permissions, 34);
+    assert_eq!(two.next_permissions, 130);
+    assert_eq!(two.everyone_permissions, 66);
+    assert_eq!(two.creation_date, 0, "the zero 1120-1123 stamps over");
+    assert_eq!(two.inv_type, -1, "0xFF on the wire reads as -1, not 255");
+    assert_eq!(two.sale_price, -500, "SalePrice is signed (S32)");
+    assert_eq!(two.sale_type, 2);
+    assert_eq!(two.flags, 8192);
+
+    let uuids = [
+        one.id,
+        one.transaction_id,
+        one.folder,
+        one.group_id,
+        two.id,
+        two.transaction_id,
+        two.folder,
+        two.group_id,
+    ];
+    for foreign in [
+        foreign_creator,
+        foreign_owner,
+        foreign_creator_again,
+        foreign_owner_again,
+    ] {
+        assert!(
+            !uuids.contains(&foreign),
+            "{foreign}: the handler reads no CreatorID or OwnerID, so neither reaches the post"
+        );
+    }
+}
+
+/// Q912: the viewer's copy posts [`SceneCall::InventoryCopy`] with the circuit's
+/// agent and every block the packet carried, in packet order, each with the five
+/// arguments `LLClientView.HandleCopyInventoryItem`
+/// (`LLClientView.cs` 10511-10523 at Pin10) raises `OnCopyInventoryItem` with
+/// (10519-10521). `Scene.CopyInventoryItem` (`Scene.Inventory.cs` 1592-1645) is
+/// what `Scene.cs` 3680 subscribed, and it runs once per invocation.
+///
+/// The first block names another agent in `OldAgentID`, and the post carries it
+/// as the viewer wrote it while the job's actor stays the circuit's agent. Those
+/// are the two 1620-1623 compares, and the comparison is the worker's: 1605 reads
+/// the source item with `remoteClient.AgentId` whatever the block named, so a
+/// viewer that names another agent reads nothing it does not own and takes the
+/// stricter of the two arms. This test is what reddens if the decoder ever posts
+/// the block's id as the actor, which is the one way that comparison could be
+/// lost without anything downstream noticing.
+#[tokio::test]
+async fn a_copy_packet_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::CopyItems)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryCopy(items) = call {
+                posts.push((agent, items));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let foreign = Uuid::from_u128(0x912_0a01);
+    let mut packet = ferroan_protocol::msgs::CopyInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::copy_inventory_item::InventoryData {
+            callback_id: 21,
+            old_agent_id: foreign,
+            old_item_id: Uuid::from_u128(0x912_0101),
+            new_folder_id: Uuid::from_u128(0x912_01f1),
+            new_name: b"A Copy\0".to_vec(),
+        },
+        ferroan_protocol::msgs::copy_inventory_item::InventoryData {
+            callback_id: 22,
+            old_agent_id: expect.agent_id,
+            old_item_id: Uuid::from_u128(0x912_0102),
+            new_folder_id: Uuid::from_u128(0x912_01f2),
+            // No terminator, so `FieldToString` reads "Lea" and not "Leaf".
+            new_name: b"Leaf".to_vec(),
+        },
+    ];
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 1, "one packet posts one copy job");
+    let (agent, posted) = &posts[0];
+    assert_eq!(
+        *agent, expect.agent_id,
+        "the copier is the circuit's agent and not the id the first block named"
+    );
+    assert_eq!(
+        posted.items.len(),
+        2,
+        "both blocks survive, in packet order"
+    );
+    assert_eq!(
+        posted.items[0].old_agent_id, foreign,
+        "the block's own id, carried to be compared at 1620-1623"
+    );
+    assert_eq!(posted.items[1].old_agent_id, expect.agent_id);
+    for (index, item) in posted.items.iter().enumerate() {
+        assert_eq!(
+            item.callback_id,
+            21 + index as u32,
+            "the block's own callback id, which is what the reply carries"
+        );
+        assert_eq!(
+            item.old_item_id,
+            Uuid::from_u128(0x912_0101 + index as u128),
+            "the item to copy"
+        );
+        assert_eq!(
+            item.new_folder_id,
+            Uuid::from_u128(0x912_01f1 + index as u128),
+            "the folder the copy goes to"
+        );
+    }
+    assert_eq!(posted.items[0].new_name, "A Copy", "FieldToString's read");
+    assert_eq!(
+        posted.items[1].new_name, "Lea",
+        "an unterminated name loses its last byte"
+    );
+}
+
+/// Q912: the viewer's link posts [`SceneCall::InventoryLink`] with the circuit's
+/// agent and the packet's one block. `LinkInventoryItem`'s `InventoryBlock` is a
+/// `Single` and not a variable list
+/// (`crates/ferroan-protocol/message_template.msg` 9133), so
+/// `LLClientView.HandleLinkInventoryItem` (10429-10442 at Pin10) reads one block
+/// and raises `OnLinkInventoryItem` once (10432-10441), and
+/// `Scene.HandleLinkInventoryItem` (`Scene.Inventory.cs` 1804-1848, `private`) is
+/// what `Scene.cs` 3672 subscribed. Outfits are made of links, so clothing
+/// depends on this packet.
+///
+/// `Type` and `InvType` are the two adjacent signed bytes on the wire, in that
+/// order, and are not interchangeable: 10439-10440 raise them the other way round,
+/// `Scene.HandleLinkInventoryItem` passes `type` as the new item's *asset* type
+/// and `invType` as its inventory type (1839), and the latter is the argument
+/// `Permissions.CanCreateUserInventory` tests at 1812. The first packet below
+/// carries the recording's own pair (24, 6) and the second a negative one, which
+/// is what tells the signed read apart from
+/// an unsigned one and a swap of the two apart from each other.
+#[tokio::test]
+async fn a_link_packet_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::LinkItem)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryLink(link) = call {
+                posts.push((agent, link));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let linked = Uuid::from_u128(0x912_0201);
+    let mut packet = ferroan_protocol::msgs::LinkInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_block = ferroan_protocol::msgs::link_inventory_item::InventoryBlock {
+        callback_id: 24,
+        folder_id: Uuid::from_u128(0x912_02f1),
+        transaction_id: Uuid::from_u128(0x912_0210),
+        old_item_id: linked,
+        type_: 24,
+        inv_type: 6,
+        name: b"Jacket\0".to_vec(),
+        description: b"an outfit piece\0".to_vec(),
+    };
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 1, &[])).await;
+
+    packet.inventory_block.callback_id = 25;
+    packet.inventory_block.type_ = -12;
+    packet.inventory_block.inv_type = -1;
+    packet.inventory_block.name = b"Outfit".to_vec();
+    packet.inventory_block.description = b"an outfit".to_vec();
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 2, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 2, "one packet posts one link job");
+    for (index, (agent, link)) in posts.iter().enumerate() {
+        assert_eq!(
+            *agent, expect.agent_id,
+            "the linker is the circuit's agent, the principal of both gates"
+        );
+        assert_eq!(
+            link.callback_id,
+            24 + index as u32,
+            "each packet's own callback id, which is what the reply carries"
+        );
+    }
+
+    let first = &posts[0].1;
+    assert_eq!(first.folder_id, Uuid::from_u128(0x912_02f1));
+    assert_eq!(
+        first.transaction_id,
+        Uuid::from_u128(0x912_0210),
+        "carried and dropped: 10434 passes it and 1804-1848 reads none of it"
+    );
+    assert_eq!(
+        first.old_item_id, linked,
+        "the linked item's id, which becomes the new item's asset id at 1839"
+    );
+    assert_eq!(first.item_type, 24, "Type is the asset type");
+    assert_eq!(first.inv_type, 6, "InvType is the inventory type");
+    assert_ne!(
+        first.item_type, first.inv_type,
+        "the two adjacent signed bytes stay apart"
+    );
+    assert_eq!(first.name, "Jacket", "FieldToString's read");
+    assert_eq!(first.description, "an outfit piece");
+
+    let second = &posts[1].1;
+    assert_eq!(second.item_type, -12, "0xF4 on the wire reads as -12");
+    assert_eq!(second.inv_type, -1, "0xFF reads as -1 and not 255");
+    assert_eq!(
+        second.name, "Outfi",
+        "an unterminated name loses its last byte"
+    );
+    assert_eq!(
+        second.description, "an outfi",
+        "and so does an unterminated one"
+    );
+}
+
+/// All three edit packets carry `AgentData` with both ids, so `NeedValidateIDs`
+/// is the gate on each and a packet naming another agent never reaches the switch
+/// at all: the pin's `LLUDPServer.PacketReceived` (`LLUDPServer.cs` 1327-1331)
+/// returns without calling the handler when `ValidIDs(lclient.m_sessionId,
+/// lclient.m_agentId)` fails, and Ferroan's `valid_packet_ids` is that check.
+///
+/// This matters more here than for the removal family. An update, a copy and a
+/// link each name an item id, and a decoder that took its agent from the packet
+/// instead of the circuit would let one of them read or write another agent's
+/// inventory; 1605, 1027 and 1815 all read the circuit's. The mismatch is probed
+/// on the update and the link, one id at a time.
+#[tokio::test]
+async fn an_edit_packet_naming_another_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<SceneCall>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            posts.push(call);
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut update = ferroan_protocol::msgs::UpdateInventoryItem::default();
+    update.agent_data.agent_id = Uuid::from_u128(0xdead);
+    update.agent_data.session_id = expect.session_id;
+    update.inventory_data =
+        vec![ferroan_protocol::msgs::update_inventory_item::InventoryData::default()];
+    let bytes = wire(&update, 1, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign AgentID fails the template's own id check"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    update.agent_data.agent_id = expect.agent_id;
+    update.agent_data.session_id = Uuid::from_u128(97);
+    let bytes = wire(&update, 2, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign SessionID fails it too"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let mut link = ferroan_protocol::msgs::LinkInventoryItem::default();
+    link.agent_data.agent_id = Uuid::from_u128(0xdead);
+    link.agent_data.session_id = expect.session_id;
+    let bytes = wire(&link, 3, &[]);
+    assert!(!valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect));
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    link.agent_data.agent_id = expect.agent_id;
+    link.agent_data.session_id = Uuid::from_u128(97);
+    let bytes = wire(&link, 4, &[]);
+    assert!(!valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect));
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        posts.is_empty(),
+        "neither mismatch on either packet posted an edit: {posts:?}"
+    );
+}
+
+/// A 266 or a 269 with no blocks posts an empty job rather than nothing. The pin
+/// raises its event **once per block** (10485's loop and 10517's `foreach`), so an
+/// empty packet raises nothing and the scene method never runs; Ferroan's circuit
+/// posts the packet whatever it carried and the worker then spends no service
+/// call, which is the same observable and not the same route. `docs/found/Q912.md`
+/// records it as the edit family's half of the divergence Q854 recorded for the
+/// move, whose packet raises once for the whole list and so is never empty at the
+/// pin.
+///
+/// A 426 is not here. Its block is a `Single`, so there is no empty form: a
+/// packet with no body at all fails to decode and posts nothing, and one that
+/// decodes carries a zeroed block.
+#[tokio::test]
+async fn an_edit_packet_with_no_blocks_posts_an_empty_job() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<SceneCall>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            posts.push(call);
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut update = ferroan_protocol::msgs::UpdateInventoryItem::default();
+    update.agent_data.agent_id = expect.agent_id;
+    update.agent_data.session_id = expect.session_id;
+    handle_packet(&mut state, &io, &expect, &wire(&update, 1, &[])).await;
+
+    let mut copy = ferroan_protocol::msgs::CopyInventoryItem::default();
+    copy.agent_data.agent_id = expect.agent_id;
+    copy.agent_data.session_id = expect.session_id;
+    handle_packet(&mut state, &io, &expect, &wire(&copy, 2, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 2, "both empty packets still post");
+    assert!(
+        matches!(&posts[0], SceneCall::InventoryUpdate(items) if items.items.is_empty()),
+        "an empty 266 posts an empty update: {:?}",
+        posts[0]
+    );
+    assert!(
+        matches!(&posts[1], SceneCall::InventoryCopy(items) if items.items.is_empty()),
+        "an empty 269 posts an empty copy: {:?}",
+        posts[1]
     );
 }
 
