@@ -644,6 +644,40 @@ sets. What the four owe the wire is the same — nothing — and that is all the
 empty captures establish; the zero id is the one control stopped by the pin's own
 early return (1631-1636).
 
+```sh
+# The one packet the pinned sender writes for the asker's own (399) (Q921).
+dotnet .../ProfilesOracle.dll userinfo > fixtures/profiles/userinfo.json
+```
+
+`userinfo` takes no arguments and writes one object to stdout
+(`UserInfoCases.cs`). It is the second of the two modes that measures a *packet*
+and the cheaper of them, because `SendUserInfoReply` (`LLClientView.cs`
+4453-4468) is a public instance method that reads two things off the client and
+nothing else — `m_agentId` at 4457 and `m_udpServer`, which `OutPacket` (12895)
+reaches — so unlike `botprofile` it needs no scene, no presence graph, no module
+and no database: an `LLClientView` made without its constructor, with those two
+fields set and read back, is the whole harness. The capture overrides
+`SendPacket` (687-709) as before, so the two forms are again the probe's own
+serialisation of the collected packet and not one the final send reported.
+
+Eleven cases are the three arguments the two callers pass — `HandleUserInfoRequest`'s
+`else` (9552) gives `(false, true, "")` and `UserProfileModule.UserPreferencesRequest`
+(1532) gives the three the service answered — over an empty email, an ASCII one, one
+wider than one byte a code unit, three carrying a U+0000 (inside, leading,
+trailing), a 300-unit one and one of 70000 units, past the `Variable 2` width
+`message_template.msg` 8641 gives the field. Beside them fifteen rows measure
+`Utils.StringToBytes` on its own, so the rule the email rows show is the rule and
+not an artefact of the encoder. All eleven send, none throws, and none is
+zero-coded — `UserInfoReply` is `Unencoded` at 8632 — though the recorded `zero_len`
+is shorter than the plain `plain_len` on every one, which is why both are carried.
+
+No step carries a wall clock, so a fresh run is a whole-file compare;
+`fixtures/profiles/userinfo.json` was re-run byte-identical after
+`UserInfoCases.cs` joined the project. Two rows are cut rather than recorded whole:
+a text and an email past 4096 bytes carry their first and last thirty-two bytes and
+their length, because the one thing the 70000-unit row witnesses is that the pin
+allocates the whole array and writes a count that cannot hold it.
+
 ## What the capture decides
 
 The connector registers eighteen names and the handlers read the request map
