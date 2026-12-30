@@ -1983,13 +1983,15 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
-        // The inventory-operations worker (Q854). An admitted move the viewer
-        // itself queued waits here for the inventory service's `MoveItems` and
-        // its read-backs; the frame holds the admit and the worker is the queue's
-        // one receiver. A closed queue — no inventory-operations worker holds the
-        // receiver, a missing inventory URI, or an inbox already taken — is not
-        // the bound: the job drops with its own log line instead and nothing
-        // moves or is sent. Only a full queue reports `region.inventory-op-jobs`
+        // The inventory-operations worker (Q854, Q855 and Q911). An admitted
+        // operation the viewer itself queued waits here for the inventory
+        // service's answer — a move's `MoveItems` and its read-backs, a create's
+        // add, a folder operation's write — and the frame holds the admit and
+        // the worker is the queue's one receiver. A closed queue — no
+        // inventory-operations worker holds the receiver, a missing inventory
+        // URI, or an inbox already taken — is not the bound: the job drops with
+        // its own log line instead and nothing moves, nothing is stored or is
+        // sent. Only a full queue reports `region.inventory-op-jobs`
         // (docs/LIMITS.md).
         match frame.inventory_op_inbox() {
             Some(inbox) => {

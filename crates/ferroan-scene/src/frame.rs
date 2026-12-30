@@ -6369,27 +6369,33 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 pub const RESPONSE_JOBS: usize = 16;
 
 /// Viewer inventory operations the region has admitted and not yet answered
-/// (`region.inventory-op-jobs`, Q854). C# runs `Scene.MoveInventoryItem`
-/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
-/// thread — the `MoveItems` call and every `GetItem` read-back inside it — so
-/// this is a Ferroan bound like [`RESPONSE_JOBS`]: the frame thread does no I/O
-/// (D39) and the move needs a worker. One job is one packet, not one item: a
-/// packet carries up to 255 blocks (`Reader::block_count` reads the list count
-/// as one byte) and the worker makes the one `MoveItems` call and the
-/// read-backs for all of them, so the bound is on how much inventory work a
-/// region has taken on at once, not on how many items one viewer may move.
+/// (`region.inventory-op-jobs`, Q854, extended by Q855 and Q911). C# runs
+/// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to completion on
+/// the packet's own handler thread — the `MoveItems` call and every `GetItem`
+/// read-back inside it — so this is a Ferroan bound like [`RESPONSE_JOBS`]: the
+/// frame thread does no I/O (D39) and the move needs a worker. Four kinds share
+/// it: a move (Q854), the three removals (Q855), and a create and the four
+/// folder packets (Q911), all of them on the region's one inventory worker.
+/// One job is one packet, not one item: a packet carries up to 255 blocks
+/// (`Reader::block_count` reads the list count as one byte) and the worker
+/// makes the one `MoveItems` call and the read-backs for all of them, so the
+/// bound is on how much inventory work a region has taken on at once, not on
+/// how many items one viewer may move.
 ///
 /// The count is jobs admitted *and not yet answered*, and not only the ones
 /// still in the queue: a place is reserved before the job is built and freed
-/// when the frame applies the job's last delivery, so a job the worker has
-/// taken and a frame that has not seated its rows still hold one. A channel of
-/// the same capacity on its own gives its place back when the worker receives
-/// the job, and a slow frame would then accumulate completions without bound
+/// when the frame applies the job's last delivery, or by the worker where the
+/// job answers nothing and so has no delivery to wait for — a removal, a folder
+/// operation, or a create the service refused — so a job the worker has taken
+/// and a frame that has not seated its rows still hold one. A channel of the
+/// same capacity on its own gives its place back when the worker receives the
+/// job, and a slow frame would then accumulate completions without bound
 /// (Q854's independent review). A full bound refuses the packet before any
-/// service call: nothing moves, no element is sent and the mover hears nothing.
-/// The pin has no queue-full condition to answer that with, and a move the
-/// inventory service refuses is a different case: 1691-1692 logs the answer and
-/// the read-backs run regardless, which is the order the worker keeps.
+/// service call: nothing moves, nothing is stored, no element is sent and the
+/// viewer hears nothing. The pin has no queue-full condition to answer that
+/// with, and a move the inventory service refuses is a different case:
+/// 1691-1692 logs the answer and the read-backs run regardless, which is the
+/// order the worker keeps.
 pub const INVENTORY_OP_JOBS: usize = 16;
 
 /// Notecard fetch jobs the frame has accepted and the region's notecard
@@ -6601,20 +6607,22 @@ pub struct TerrainFrame {
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Inventory operations the viewer sent and the region's inventory worker
     /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
-    /// packet's worth of work: a move's blocks (Q854) or a removal's two id
-    /// lists (Q855). Handed out once by [`Self::inventory_op_inbox`], as
+    /// packet's worth of work: a move's blocks (Q854), a removal's two id lists
+    /// (Q855), a create's one item (Q911) or a folder operation's `FolderData`
+    /// blocks (Q911). Handed out once by [`Self::inventory_op_inbox`], as
     /// `response_rx` above is.
     inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
     inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>>>,
     /// Operations the frame has admitted and the region has not answered yet —
-    /// the `region.inventory-op-jobs` count (Q854, extended by Q855). A
-    /// [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved here before
-    /// the job is built and freed when the frame applies the job's last
+    /// the `region.inventory-op-jobs` count (Q854, extended by Q855 and Q911).
+    /// A [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved here
+    /// before the job is built and freed when the frame applies the job's last
     /// delivery, or by the worker itself where the job answers nothing and so
-    /// has no delivery to wait for — a removal, and a move whose read-backs
-    /// found no row. The count holds the jobs the worker has taken as well as
-    /// the ones still in `inventory_op_tx`, and a slow frame holds capacity
-    /// instead of the completions piling up behind it.
+    /// has no delivery to wait for — a removal, a folder operation, a create
+    /// the service refused, and a move whose read-backs found no row. The count
+    /// holds the jobs the worker has taken as well as the ones still in
+    /// `inventory_op_tx`, and a slow frame holds capacity instead of the
+    /// completions piling up behind it.
     inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's

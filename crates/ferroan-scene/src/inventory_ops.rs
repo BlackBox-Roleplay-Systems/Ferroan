@@ -489,8 +489,9 @@ pub enum OpJob {
 /// One admitted operation's place in the bound `region.inventory-op-jobs`
 /// (Q854's independent review, the finding "completed moves bypass the queue
 /// bound"). The name is Q854's and says "move" because a move was the only job
-/// then; Q855's removals hold the same place under the same bound, so what the
-/// slot counts is operations and not moves.
+/// then; Q855's removals hold the same place under the same bound, and Q911's
+/// create and its four folder operations join them, so what the slot counts is
+/// operations and not moves.
 ///
 /// The frame's inbox is a channel of [`INVENTORY_OP_JOBS`] slots, and a tokio
 /// channel gives a slot back when the receiver takes its job — so the worker
@@ -501,8 +502,10 @@ pub enum OpJob {
 /// ([`TerrainFrame::move_job_done`](crate::TerrainFrame::move_job_done)), so
 /// capacity comes back through delivery and a slow frame holds it. A job that
 /// delivered no row posts nothing to wait for and its worker frees the slot
-/// itself, which is the same bound and costs no request; a removal always
-/// delivers nothing, so its worker always frees the place.
+/// itself, which is the same bound and costs no request; a removal and a folder
+/// operation always deliver nothing, so their worker always frees the place,
+/// and a create frees it that way only where the service refused, the add
+/// failed or an alert answered in place of the 267.
 ///
 /// The shape the buy, take and set-home slots follow: reserved before the work
 /// is built, so a refused packet allocates nothing, and dropped — by the frame,
