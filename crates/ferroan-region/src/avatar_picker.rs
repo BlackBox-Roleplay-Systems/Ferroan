@@ -570,28 +570,48 @@ mod tests {
     ///
     /// The pin has no equivalent — `GetUserData`'s `page_size` and `page_number`
     /// are never read by its own body (276-323) — so a C# region answers all 502
-    /// rows this cache holds and splits them into two datagrams. Ferroan answers
-    /// the pin's own stated page size and reports the cut, with the rows the two
-    /// passes **wanted** as the readout's observed value and not the bound plus
-    /// one, because the bound is applied once over the assembled list
-    /// (`region_info_write::cut_terrain_writes`'s shape).
+    /// rows this cache holds and splits them across seventeen datagrams, the
+    /// 1080 flush firing after every thirtieth 35-byte record (43 + 35 × 29 is
+    /// 1058 and 43 + 35 × 30 is 1093), the last carrying the remaining 22.
+    /// Ferroan answers the pin's own stated page size and reports the cut, with
+    /// the rows the two passes **wanted** as the readout's observed value and not
+    /// the bound plus one, because the bound is applied once over the assembled
+    /// list (`region_info_write::cut_terrain_writes`'s shape).
     ///
     /// The readout's `configured=500 observed=502` figures live in the ring line,
     /// which `ferroan-diag` rate-limits to one per id per minute, so what is
     /// asserted here is the counter and the action behind `# limits` and not the
     /// figures themselves.
+    ///
+    /// Both figures are written out and neither is read from the constant under
+    /// test: a test that took its input count and its expected result from
+    /// `MAX_PICKER_ROWS` would stay green at any bound, and
+    /// `docs/limits/region.avatar-picker-rows.md` records 500 as the pin's own
+    /// stated page size (`GetUserData(query, 500, 1)`, 245). The assertion on the
+    /// constant is the same shape the two cap tests beside it use, and the one on
+    /// `cached_users` is what makes 502 a witnessed figure rather than an intent:
+    /// the cache holds every row it was handed, so the cut takes two off and the
+    /// observed value is 502 and not 501.
     #[tokio::test]
     async fn the_row_bound_fires_reports_and_cuts_to_the_pin_s_own_page_size() {
+        assert_eq!(MAX_PICKER_ROWS, 500, "the limits row's bound");
+
         let service = service(&[]).await;
         let cache = names();
-        for index in 0..=(MAX_PICKER_ROWS as u128) {
+        // 502 rows, two over the bound, from a written-out figure.
+        for index in 0..502u128 {
             cache.add_arrival(id(index), "Resident", "Example");
         }
+        assert_eq!(
+            cache.cached_users().len(),
+            502,
+            "the cache leg answers every row the empty query matches"
+        );
         let before = hits(ferroan_diag::REGION_AVATAR_PICKER_ROWS);
         let users = search(&service.base, id(9), cache, "").await;
         assert_eq!(
             users.len(),
-            MAX_PICKER_ROWS,
+            500,
             "the list is cut to the pin's own stated page size"
         );
         assert!(
