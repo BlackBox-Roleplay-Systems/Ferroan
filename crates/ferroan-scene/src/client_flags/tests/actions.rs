@@ -88,6 +88,15 @@ fn twelve_object_decisions_match_pin8_case_by_case() {
             is_god: viewer.is_god,
             mode: viewer.mode,
             membership: viewer.membership,
+            // The replayed cache holds one pair and the replayed child carries
+            // the root's group (`client_flags.rs` 479), so this filter keeps
+            // every recorded answer: a case whose membership is another group's
+            // (`member_of_other_group`, 335–341) never matched the addressed
+            // part's group in `module_flags` either, and one whose membership
+            // is the object's group matches both slots alike.
+            part_membership: viewer
+                .membership
+                .filter(|(id, _)| *id == target.part.group_id),
             presence,
             administrator,
             bypass_value: !probe.force_deny,

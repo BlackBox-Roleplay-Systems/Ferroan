@@ -176,10 +176,10 @@ impl ReturnParcel {
 pub struct ReturnContext<'a> {
     /// `sp.UUID` / `remote_client.AgentId`.
     pub agent: Uuid,
-    /// `sp.IsGod` (`ScenePresence.cs` 126, set by `GodController` at 128).
-    /// Ferroan grants no god mode in production — the `DeleteRights::is_god`
-    /// input stays unset as it does for `CanDeleteObject` — so this rides the
-    /// viewer's rights like every other gate's god input.
+    /// `sp.IsGod` (`ScenePresence.cs` 126, set by `GodController` at 128). The
+    /// frame feeds it from the god rule the region installs on the parcel map
+    /// and not from a pushed `DeleteRights::is_god`, which answered false in
+    /// every shipped region; the two part at the manual toggle, Q876.
     pub is_god: bool,
     /// `PermissionsModule.IsEstateManager(sp.UUID)` (674-681), the estate
     /// owner-or-manager rule the region folds from the parcel map.

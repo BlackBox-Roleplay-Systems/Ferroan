@@ -3448,14 +3448,14 @@ mod tests {
         use_circuit.circuit_code.session_id = expect.session_id;
         use_circuit.circuit_code.code = expect.circuit_code;
         let mut bytes = Vec::new();
-        build_packet(&use_circuit, 1, true, false, &[], &mut bytes);
+        build_packet(&use_circuit, 1, true, false, &[], &mut bytes).unwrap();
         socket.send_to(&bytes, address).await.unwrap();
         let mut movement = CompleteAgentMovement::default();
         movement.agent_data.agent_id = expect.agent_id;
         movement.agent_data.session_id = expect.session_id;
         movement.agent_data.circuit_code = expect.circuit_code;
         bytes.clear();
-        build_packet(&movement, 2, true, false, &[], &mut bytes);
+        build_packet(&movement, 2, true, false, &[], &mut bytes).unwrap();
         socket.send_to(&bytes, address).await.unwrap();
         let incoming = tokio::time::timeout(Duration::from_secs(2), async {
             let mut buffer = [0; 4096];
@@ -3506,7 +3506,8 @@ mod tests {
             false,
             &packet.acks,
             &mut bytes,
-        );
+        )
+        .unwrap();
         assert_eq!(bytes, capture);
     }
 

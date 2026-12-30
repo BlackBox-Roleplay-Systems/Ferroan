@@ -107,35 +107,30 @@ const ASSET_TYPE_LSL_TEXT: i32 = 10;
 
 /// One admitted remote load's deferred start, posted by the frame's scene
 /// handler and taken by the region's remote-load worker. The job carries
-/// everything the worker needs without a frame read: the surrogate key the
-/// script thread counts the script under, the destination part the rez names,
-/// the copied item's id and asset, the item's flags for the engine routing,
-/// and the start parameter the pin's rez carries.
+/// everything the worker needs without a frame read: the destination part and
+/// the copied item that name the stored row the start is admitted against,
+/// the asset the worker fetches, and the start parameter the pin's rez
+/// carries. The routing is not among them — the held door re-reads the part's
+/// local id and the stored item's flags and running flag off the row the two
+/// ids name (`frame.rs`'s `Request::StartRegionScript` arm).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteLoadRez {
-    /// The script thread's key for this start — its `Command::Rez` id and the
-    /// probe its start parameter answers through. The thread's API carries a
-    /// `u64` and not the item UUID (`SessionId::Rez`, Q432c), so the frame
-    /// allocates one per post: the pin's instance registry keys by the item
-    /// (`m_AllScripts[interp.ItemId]`, `PhloxExecutionScheduler.cs` 371–372),
-    /// and a destination part's local id would collide when a second script
-    /// loads into the same part, which the pin runs both. The production rez
-    /// flow owns the field that would carry the item itself (the seam test at
-    /// `frame.rs`'s remote-data refusal names it).
-    pub id: u64,
-    /// The destination part's local id: `RezRouting.object`, the `LocalId`
-    /// the pin's `TriggerRezScript` posts (`SceneObjectPartInventory.cs`
-    /// 557–558 at Pin10).
-    pub object: u32,
+    /// The destination part's UUID — `RegionScriptItem`'s `part_id`, the
+    /// `destPart` the pin's `CreateScriptInstance` rez's the copy into
+    /// (`Scene.Inventory.cs` 2849 at Pin10). It is the identity the held
+    /// session is admitted against, and the frame resolves the part's local
+    /// id from it at the admission.
+    pub part: Uuid,
     /// The copied item's id — the `UUID.Random()` the pin's copy gives it
-    /// (`Scene.Inventory.cs` 2805), logged with the start.
+    /// (`Scene.Inventory.cs` 2805) — which is also the key the script thread
+    /// holds the session under, the pin's registry key
+    /// (`m_AllScripts[interp.ItemId]`, `PhloxExecutionScheduler.cs` 371–372).
+    /// A destination part's local id would collide when a second script loads
+    /// into the same part, which the pin runs both; the item id cannot.
     pub item_id: Uuid,
     /// The asset the worker fetches: the source item's asset id, which the
     /// pin's copy keeps (2808) and `CreateScriptInstance` reads (533).
     pub asset_id: Uuid,
-    /// The copied item's flags, as `RezRouting`'s — the item the pin's
-    /// `ResolveScriptEngine` reads when it routes the engine (555 at Pin10).
-    pub flags: u32,
     /// The start parameter the LSL call carried: the pin's rez hands it to
     /// `CreateScriptInstance` (2849) and the engine gives the fresh script its
     /// start (`PhloxExecutionScheduler.cs` 368).

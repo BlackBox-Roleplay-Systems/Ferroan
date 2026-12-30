@@ -1,0 +1,7 @@
+## `src/frame/scene_os_attach.rs` (Q512)
+
+Q512 (P4.G14.2) added `src/frame/scene_os_attach.rs` beside them the same way, a feature file and not a split of a banner: its `impl Scene` block holds the seven `os*` attachment calls of the row — the force attach over Q571c's door, the force detach over Q571h's, the four ground drops over Q571d's and the count over Q571a's presence-side registry — with `src/frame.rs` carrying the module declaration and the seven dispatch arms in name order, and `src/frame/scene_script_attach.rs` widening one private helper to `pub(super)` for the permission-mask leg the two `osDrop*` read; its tests are `src/frame/tests/ossl_attach_replay.rs`, the script oracle's `ossl-attach` recording replayed in its own file beside the frame's.
+
+The review of that hand-off on 27 December 2026 found two gaps and both are closed on the same branch: `derez_objects` answers whether an admitted group's copy job rode and both of the wear's writes follow that answer, so a refused copy publishes no item id; and a ground drop posted while the copy is still with the region's worker parks the delete and its removal packet behind the copy's `InventoryCreateUpdate` reply, the pin's synchronous copy ordering the add at 1202 before the delete at 891.
+
+The hold is bounded at `TAKE_JOBS + 1` and reports [`region.attach-copy-waits`](../../../docs/limits/region.attach-copy-waits.md), and the cases are `src/frame/tests/attach_copy_handoff.rs` beside the replay's own, the end-to-end one living in `crates/ferroan-region/src/take_drive.rs`.

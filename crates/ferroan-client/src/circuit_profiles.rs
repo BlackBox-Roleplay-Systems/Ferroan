@@ -630,6 +630,33 @@ mod tests {
         T::decode(&state.pending_task[0].bytes[len..]).unwrap()
     }
 
+    /// Every datagram a builder queued, decoded as `T`, each with the body length
+    /// it carries. [`queued`] is the one-datagram case of this: a message the pin
+    /// splits joins the outbox one entry per datagram (Q884), each repeating the
+    /// Singles and carrying one section of the Variable blocks
+    /// (`ferroan_protocol::split::pack`), so the row count each decodes to **is**
+    /// the count byte that datagram carries — a wrapped one would decode a
+    /// different number of rows — and `len + HEADER_SIZE` is what the packing was
+    /// allowed to spend against `split::PACKET_MTU`.
+    fn queued_split<T: Msg>(state: &super::super::State) -> Vec<(usize, T)> {
+        state
+            .pending_task
+            .iter()
+            .map(|payload| {
+                let (id, len) = MsgId::decode(&payload.bytes).unwrap();
+                assert_eq!(
+                    id,
+                    T::ID,
+                    "every datagram carries the message this builder sends"
+                );
+                (
+                    payload.bytes.len(),
+                    T::decode(&payload.bytes[len..]).unwrap(),
+                )
+            })
+            .collect()
+    }
+
     /// [`ferroan_diag`]'s counter for one limit id and action, read the way
     /// `circuit.rs`'s own bound probes read theirs.
     fn limit_hits(id: &str, action: &str) -> u64 {
@@ -686,11 +713,25 @@ mod tests {
     /// silently. The pin does neither: its writer serialises every row and writes
     /// `count % 256`, measured against the pinned assembly at 256 rows under a
     /// count of 0 and 300 under 44, so a viewer reads a short list of the wrong
-    /// rows. Nothing reaches the wire at this length either way — 255 rows with no
-    /// name at all are 4378 bytes, past `MAX_DATAGRAM`, so `udp.datagram` refuses
-    /// and the circuit stays up, the shape Q651's oversized (216) probe records —
-    /// and what this test witnesses is the count bound's half of that: the readout
-    /// fires and no packet is queued.
+    /// rows.
+    ///
+    /// What happens to the cut reply is Q884's, and it is the pin's. 255 rows with
+    /// no name at all are 4378 bytes, and the (42) carries a variable block, which
+    /// is the shape `LLUDPServer.SendPacket` (691-706 at Pin10 `7dbaf74dd6`)
+    /// splits whenever splitting is allowed — and `OutPacket(ac,
+    /// ThrottleOutPacketType.Task)` at 4434 takes the two-argument overload, which
+    /// passes `true` (12901) — so the pin packs the reply into several datagrams
+    /// instead of dropping it. Before Q884 this side had no splitter and refused
+    /// the reply past `udp.datagram`, leaving the circuit up with nothing sent,
+    /// which is what this test used to witness; it witnesses the other half now.
+    /// The cut still reports once, the size bound does **not** fire — nothing is
+    /// past `MAX_DATAGRAM` once the message is packed — and the 255 kept rows
+    /// leave as four datagrams carrying 68, 68, 68 and 51 of them in the list's
+    /// own order, each repeating both AgentData ids, each inside the split size,
+    /// and each with a count byte the byte can hold. The refusal counter is not
+    /// read here: a sibling test in this binary can fire `udp.datagram` between
+    /// two reads of a process-global, and the four datagrams below are the
+    /// witness that nothing refused this one.
     #[test]
     fn a_classifieds_list_past_the_count_byte_is_cut_and_reported() {
         let _serial = lock_bounds();
@@ -700,30 +741,64 @@ mod tests {
             .map(|n| (Uuid::from_u128(0x1000 + u128::from(n)), String::new()))
             .collect();
         let counted = limit_hits(ferroan_diag::CLIENT_CLASSIFIEDS_ROWS, "truncate");
-        let refused = limit_hits(ferroan_diag::UDP_DATAGRAM, "refuse");
         let mut state = state(agent);
         state
             .send_classifieds_reply(&expect(agent), target, rows)
             .expect("an oversized (42) must not fail the circuit");
-        assert!(
-            state.pending_task.is_empty(),
-            "255 rows are past MAX_DATAGRAM, so nothing may be queued"
-        );
         assert_eq!(
             limit_hits(ferroan_diag::CLIENT_CLASSIFIEDS_ROWS, "truncate"),
             counted + 1,
             "the cut reports once"
         );
-        assert!(
-            limit_hits(ferroan_diag::UDP_DATAGRAM, "refuse") > refused,
-            "the size bound reports the refusal beside it"
+        let datagrams = queued_split::<AvatarClassifiedReply>(&state);
+        assert_eq!(
+            datagrams
+                .iter()
+                .map(|(len, reply)| (*len, reply.data.len()))
+                .collect::<Vec<_>>(),
+            vec![(1193, 68), (1193, 68), (1193, 68), (904, 51)],
+            "255 rows over four datagrams, the share `split::pack` gives them"
         );
+        let carried: Vec<Uuid> = datagrams
+            .iter()
+            .flat_map(|(_, reply)| reply.data.iter().map(|row| row.classified_id))
+            .collect();
+        assert_eq!(
+            carried,
+            (0..255_u16)
+                .map(|n| Uuid::from_u128(0x1000 + u128::from(n)))
+                .collect::<Vec<_>>(),
+            "every kept row, in the list's own order, none lost across the split"
+        );
+        for (len, reply) in &datagrams {
+            assert_eq!(
+                reply.agent_data.agent_id, agent,
+                "each datagram repeats the Singles"
+            );
+            assert_eq!(reply.agent_data.target_id, target);
+            assert!(
+                len + ferroan_protocol::packet::HEADER_SIZE <= ferroan_protocol::split::PACKET_MTU,
+                "no datagram is past the split size"
+            );
+            assert!(
+                reply.data.len() <= ferroan_protocol::split::COUNT_MAX,
+                "no datagram's count byte wraps, which is TB455"
+            );
+        }
     }
 
-    /// The control for the cut: a list the datagram carries leaves whole, every row
-    /// in the list's own order, and reports nothing under the count's id.
+    /// The control for the cut: a list the count byte can hold leaves with every
+    /// row in it, in the list's own order, and reports nothing under the count's
+    /// id. What "leaves" means is Q884's. 200 rows with no name at all are 3437
+    /// bytes, over the pin's split trigger of `Length + 20 > MTU` with `MTU` 1400,
+    /// so the pin packs them and this side packs them too: three datagrams
+    /// carrying 68, 68 and 64 rows. This test was written to witness the cut's
+    /// other half — that a list short enough not to be cut sends all of it — and
+    /// that still holds; what changed is that "all of it" is now three datagrams
+    /// rather than the one `queued` reads, which is why it no longer uses that
+    /// helper and why its name says what it measures.
     #[test]
-    fn a_classifieds_list_the_datagram_carries_leaves_whole() {
+    fn a_classifieds_list_inside_the_count_byte_leaves_every_row_in_order() {
         let _serial = lock_bounds();
         let agent = Uuid::from_u128(0x01);
         let target = Uuid::from_u128(0x02);
@@ -735,17 +810,41 @@ mod tests {
         state
             .send_classifieds_reply(&expect(agent), target, rows)
             .expect("200 rows with no name are inside MAX_DATAGRAM");
-        let packet = queued::<AvatarClassifiedReply>(&state);
-        assert_eq!(packet.data.len(), 200);
+        let datagrams = queued_split::<AvatarClassifiedReply>(&state);
         assert_eq!(
-            packet.data[199].classified_id,
-            Uuid::from_u128(0x2000 + 199),
-            "the list's own order reaches the wire"
+            datagrams
+                .iter()
+                .map(|(len, reply)| (*len, reply.data.len()))
+                .collect::<Vec<_>>(),
+            vec![(1193, 68), (1193, 68), (1125, 64)],
+            "200 rows over three datagrams, the share `split::pack` gives them"
         );
+        let carried: Vec<Uuid> = datagrams
+            .iter()
+            .flat_map(|(_, reply)| reply.data.iter().map(|row| row.classified_id))
+            .collect();
+        assert_eq!(
+            carried,
+            (0..200_u16)
+                .map(|n| Uuid::from_u128(0x2000 + u128::from(n)))
+                .collect::<Vec<_>>(),
+            "the list's own order reaches the wire across the datagrams"
+        );
+        for (len, reply) in &datagrams {
+            assert_eq!(
+                reply.agent_data.agent_id, agent,
+                "each datagram repeats the Singles"
+            );
+            assert_eq!(reply.agent_data.target_id, target);
+            assert!(
+                len + ferroan_protocol::packet::HEADER_SIZE <= ferroan_protocol::split::PACKET_MTU,
+                "no datagram is past the split size"
+            );
+        }
         assert_eq!(
             limit_hits(ferroan_diag::CLIENT_CLASSIFIEDS_ROWS, "truncate"),
             counted,
-            "a list inside the datagram reports nothing"
+            "a list inside the count byte reports nothing"
         );
     }
 
@@ -1352,7 +1451,7 @@ mod tests {
 
     async fn send<M: Msg>(sock: &UdpSocket, to: SocketAddr, seq: u32, message: &M, reliable: bool) {
         let mut bytes = Vec::new();
-        build_packet(message, seq, reliable, false, &[], &mut bytes);
+        build_packet(message, seq, reliable, false, &[], &mut bytes).unwrap();
         sock.send_to(&bytes, to).await.unwrap();
     }
 
@@ -1584,7 +1683,7 @@ mod tests {
     fn assert_reencoded<M: Msg>(raw: &[u8], message: &M, what: &str) {
         assert_eq!(raw[0], 0x40, "{what} is not a reliable datagram");
         let mut framed = Vec::new();
-        build_packet(message, 0, true, false, &[], &mut framed);
+        build_packet(message, 0, true, false, &[], &mut framed).unwrap();
         assert_eq!(framed, raw, "{what} re-encodes byte for byte");
     }
 
