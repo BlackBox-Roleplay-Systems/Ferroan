@@ -896,6 +896,20 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
+        // Q917 FIX 6: the row writes this agent's previous session left queued,
+        // before the read of them. The pin stores the row inside the close and
+        // returns (`AvatarFactoryModule.cs` 148 into the synchronous 921 and 923),
+        // so a relog cannot read a row the session before it had not written;
+        // Ferroan hands that write to the save worker and acknowledges the removal
+        // at once, which leaves the worker inside the inventory read while this
+        // viewer is already back. The wait is here and not on the frame thread,
+        // and the count it waits on is the one the frame thread raised when it
+        // queued the job (`pending_writes`), so no service I/O reaches the frame
+        // and no second writer reaches the scene (D6).
+        if let Some(frame) = terrain.as_deref() {
+            ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
+                .await;
+        }
         let (mut avatar, stored) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,

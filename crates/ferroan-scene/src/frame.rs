@@ -6409,6 +6409,13 @@ pub struct TerrainFrame {
     /// and the save queue read one set of rows. [`Self::outfit_window`] hands it
     /// out.
     outfit_window: crate::outfit_window::OutfitWindow,
+    /// How many appearance row writes per agent are queued or in flight (Q917
+    /// FIX 6). The frame thread's scene raises this count as it puts a job on the
+    /// save queue and the region's save worker lowers it once the row is written.
+    /// [`Self::pending_writes`] hands out the same count, so the login that reads
+    /// the stored row waits for the previous session's write and not for a copy
+    /// of the count.
+    pending_writes: crate::pending_writes::PendingWrites,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
@@ -21362,10 +21369,12 @@ impl Scene {
                 .items()
                 .iter()
                 .filter_map(|worn| {
-                    named.get(&worn.item).map(|asset| ferroan_services::avatar::AppearanceItem {
-                        item: worn.item,
-                        asset: *asset,
-                    })
+                    named
+                        .get(&worn.item)
+                        .map(|asset| ferroan_services::avatar::AppearanceItem {
+                            item: worn.item,
+                            asset: *asset,
+                        })
                 })
                 .collect();
             if stamps.is_empty() {
@@ -21898,9 +21907,18 @@ impl Scene {
             // writes the stored rows back untouched.
             wearables: self.now_wearing.get(agent).unwrap_or_default(),
         };
+        // Q917 FIX 6: raised before the send and not after. The worker can take
+        // the job and write the row while this thread is still between the two
+        // lines, and a `finish` for an agent nothing has raised yet would be lost
+        // — the raise would then stand for a write that was never queued, and the
+        // next login for this agent would wait out its bound on it. Both failure
+        // arms lower it again: a refused or dropped job is not in flight, and the
+        // pin's own queue holds nothing for either.
+        self.pending_writes.begin(agent);
         match tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                self.pending_writes.finish(agent);
                 refuse(
                     REGION_APPEARANCE_SAVES,
                     Kind::Hard,
@@ -21910,6 +21928,7 @@ impl Scene {
                 );
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                self.pending_writes.finish(agent);
                 // No save worker holds the receiver: the region has no avatar
                 // service URI. That is not the queue bound and no queue depth
                 // was measured, so the job is dropped with its own line
@@ -43192,6 +43211,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            pending_writes: crate::pending_writes::PendingWrites::new(),
             delete_tx: None,
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
@@ -68546,6 +68566,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            pending_writes: crate::pending_writes::PendingWrites::new(),
             delete_tx: None,
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),

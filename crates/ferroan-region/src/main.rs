@@ -15397,6 +15397,17 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let uri = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+            Self::with_avatar_service_uri(scene, uri).await
+        }
+
+        /// The avatar-service harness over an endpoint the test owns (Q917 FIX
+        /// 6). [`Harness::with_avatar_service`] answers every call with one
+        /// fixed reply and so cannot tell a test what order its own reads and
+        /// writes arrived in, nor hold one open; a test that watches the
+        /// `getavatar` of a login against the `setavatar` of the session before
+        /// it needs the endpoint itself. Everything else — the ini key, the
+        /// recipe and the settings — is the same in both.
+        async fn with_avatar_service_uri(scene: Option<Arc<TerrainFrame>>, uri: String) -> Self {
             Self::with_scene_and_settings(
                 false,
                 false,
@@ -16895,6 +16906,214 @@ mod tests {
         assert!(
             held.get(5).is_none_or(|layer| layer.items().is_empty()),
             "the zero row cleared slot 5"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q917 FIX 6. A viewer who changes its shirt and logs out inside the
+    /// five seconds `APPEARANCE_SAVE_DELAY` gives has a row write still queued
+    /// when it is back: the next login's appearance read is ordered after it.
+    ///
+    /// The pin has no race to order, because it has no queue to fall behind.
+    /// `FlushAppearanceSaveOnClose` (`AvatarFactoryModule.cs` 129–148 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) takes the agent out of
+    /// `m_savequeue` with `TryRemove` (132), warns and gives up when the presence
+    /// is gone (134–141), skips a child (143–144) and otherwise calls
+    /// `SaveAppearance(new List<UUID> { agentId })` (148) **on the close's own
+    /// thread**, where 921 (`SetAppearanceAssets`) and 923
+    /// (`m_scene.AvatarService.SetAppearance`) are synchronous connector calls.
+    /// The row is stored before the close returns, so a relog's `GetAvatar`
+    /// cannot run ahead of it. Ferroan's frame thread does not block on HTTP
+    /// (D6), so that leg hands the job to the region's save worker and
+    /// acknowledges the removal at once — which leaves the worker inside the
+    /// read when the viewer is already back, and the login then answers the row
+    /// the write has not reached.
+    ///
+    /// The witness is the order the stub saw, and it is the whole of the
+    /// argument: `read read write read` is the fixed order, the previous
+    /// session's write stored before this one read, and `read read read write`
+    /// is the race, the second session's read answered before the first one's
+    /// row was written. The stub is a recording of the pinned connector's two
+    /// calls (`fixtures/avatar/connector.json`, whose `pin` this test checks):
+    /// `stored_reply` for the `getavatar` and `write_reply` for the `setavatar`,
+    /// both the capture's own bytes. The packet is the recording's
+    /// [`recorded_three_rows`], and the five seconds the release waits out are
+    /// `APPEARANCE_SAVE_DELAY`, the figure `frame.rs` carries for the pin's own
+    /// appearance-timer delay. Nothing here is read off this region's own
+    /// answer.
+    ///
+    /// Either arm of the pin's queueing can put the job there and both queue
+    /// exactly one, so the test does not depend on which: the logout inside the
+    /// window makes the close flush take `timing.save`, and a logout outside it
+    /// leaves the timer to have taken it — the flush then finds nothing pending
+    /// and queues nothing (`AvatarFactoryModule.cs` 132's `TryRemove` has
+    /// already taken the entry). The write is held either way.
+    #[tokio::test]
+    async fn the_next_login_reads_the_row_after_the_close_write_reaches_the_service() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let stored_reply = fixture["scenarios"][0]["stored_reply"]
+            .as_str()
+            .expect("the capture's first scenario carries the stored row")
+            .to_owned();
+        let write_reply = fixture["scenarios"][0]["write_reply"]
+            .as_str()
+            .expect("the capture's first scenario carries the write reply")
+            .to_owned();
+
+        // What the endpoint saw, in arrival order, and the permit that holds
+        // the one `setavatar` open until the test lets it through.
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let app = {
+            let log = Arc::clone(&log);
+            let hold = Arc::clone(&hold);
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let log = Arc::clone(&log);
+                    let hold = Arc::clone(&hold);
+                    let stored = stored_reply.clone();
+                    let accepted = write_reply.clone();
+                    async move {
+                        let method = body
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("METHOD="))
+                            .unwrap_or_default()
+                            .to_owned();
+                        match method.as_str() {
+                            "getavatar" => {
+                                log.lock().unwrap().push("read");
+                                stored
+                            }
+                            "setavatar" => {
+                                // The service stores the row when it answers,
+                                // which is `AvatarService.SetAvatar` at 923's
+                                // call; the permit is the test standing in for
+                                // a service that has not answered yet.
+                                let _permit = hold.acquire().await;
+                                log.lock().unwrap().push("write");
+                                accepted
+                            }
+                            _ => String::new(),
+                        }
+                    }
+                }),
+            )
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // The harness spawns `dispatch_circuits` itself rather than running
+        // `startup::serve`, so none of its stages ran and no worker is installed
+        // — the estate fan-out's `None` beside the seat is the same absence. This
+        // test therefore installs the one `stage_workers` installs beside a real
+        // region's logins: the inbox the scene built, over the URI the login read
+        // uses and with no inventory service, as a region whose
+        // `[InventoryService]` carries no URI runs. Without it the close's job
+        // sits in a channel nobody drains, the count the frame raised for it
+        // never falls, and this test would be waiting on a worker that does not
+        // exist. What the worker does is the region's own, so the ordering below
+        // is the ordering a region runs.
+        let _worker = ferroan_region::appearance_save::spawn(
+            frame
+                .appearance_inbox()
+                .expect("the scene built the save channel"),
+            uri.clone(),
+            None,
+            Arc::clone(&frame),
+        );
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let listed = recorded_three_rows();
+        let shirt = listed.first().expect("the recording names rows").item_id;
+        let mut packet = ferroan_protocol::msgs::AgentIsNowWearing::default();
+        packet.agent_data.agent_id = agent;
+        packet.agent_data.session_id = first.session_id;
+        packet.wearable_data = listed;
+        send(&socket, &packet, 3).await;
+        // The fold lands on the frame's own thread a tick or two after the
+        // packet, and the deadline the close flush takes is set with it. The
+        // poll is bounded well inside the five seconds so that a timeout is a
+        // fold that never arrived rather than a window that slipped.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !frame.outfit_window().get(agent).is_some_and(|rows| {
+            rows.get(4)
+                .is_some_and(|layer| layer.items().iter().any(|worn| worn.item == shirt))
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the viewer's list never reached the frame's outfit in 2 s, so no save was queued for the close to flush"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = first.session_id;
+        send(&socket, &logout, 4).await;
+        wait_packet(&socket, LogoutReply::ID).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
+
+        // The replacement admission, which `circuit_dispatch.rs` 717 holds until
+        // the previous generation's `_logout_done` has fired. The dispatch task
+        // then runs `serve_agent`, and this region's wait is the first thing it
+        // reaches — before the read below it.
+        let second = harness.admit(true, false).await;
+        // Released when this region's own login has read a third time, which is
+        // the race and means the read ran ahead, or after two seconds, which is
+        // the fixed path's login still waiting inside `WAIT_BOUND`'s five. Two
+        // leaves the handshake, the arrival and the seat a second each inside
+        // `wait_packet`'s and `scene_until`'s three.
+        let releaser = tokio::spawn({
+            let log = Arc::clone(&log);
+            async move {
+                let by_read = tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        if log.lock().unwrap().iter().filter(|e| **e == "read").count() >= 3 {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .is_ok();
+                hold.add_permits(1);
+                by_read
+            }
+        });
+
+        let socket = open(&harness, second).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, second, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        let by_read = tokio::time::timeout(Duration::from_secs(10), releaser)
+            .await
+            .expect("the releaser finished")
+            .unwrap();
+        assert!(
+            !by_read,
+            "the login read before the held write was released: the read ran ahead of the row the previous session's close had queued"
+        );
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec!["read", "read", "write", "read"],
+            "the first `read` is this region's login read, the second the save worker's read-back of the stored row, the `write` the close's job reaching the service and the last `read` the next session's; the unfixed order is read read read write, the next session's login answered before the row it was looking for had been written"
         );
         harness.finish().await.unwrap();
     }

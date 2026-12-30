@@ -99,6 +99,8 @@ pub enum SaveError {
 /// that zero over the stored one. The handle is the same one
 /// [`crate::set_home_drive::spawn`] takes, and the post rides the frame's
 /// bounded inbound queue, which refuses and reports (`region.scene-inbound`).
+/// It also hands out the count of queued row writes this worker lowers (Q917
+/// FIX 6), the one [`after_queued_writes`] waits on from a login.
 pub fn spawn(
     inbox: tokio::sync::mpsc::Receiver<AppearanceSave>,
     uri: String,
@@ -114,6 +116,13 @@ async fn run(
     inventory: Option<InventoryClient>,
     frame: Arc<ferroan_scene::TerrainFrame>,
 ) {
+    // Q917 FIX 6: the count the frame thread raised when it handed each job over,
+    // and the one this worker lowers. The pin writes the row inside the close,
+    // before it returns (`AvatarFactoryModule.cs` 148 into 921 and 923, both
+    // synchronous), so a relog cannot read a row the previous session had not
+    // written; Ferroan's frame thread does not block on HTTP (D6) and acknowledges
+    // the removal at once, so the login is what waits.
+    let writes = frame.pending_writes();
     while let Some(job) = inbox.recv().await {
         // Filled by the resolution whether or not the write is accepted, as the
         // pin's 921 runs before its 923 and mutates the presence either way.
@@ -129,6 +138,67 @@ async fn run(
                 job.agent
             );
         }
+        // Last, and for every job rather than only the ones a close queued: the
+        // row is off the queue and written, refused or not, and a login waiting
+        // for this agent's count to reach zero is waiting for the write and not
+        // for its verdict.
+        writes.finish(job.agent);
+    }
+}
+
+/// How long a login waits for the row writes its previous session left queued
+/// (`region.appearance-save-wait`).
+///
+/// Five seconds is the figure the pin itself allows between a change and its row
+/// write — `APPEARANCE_SAVE_DELAY` (`frame.rs`'s own five seconds, from
+/// `AvatarFactoryModule`'s appearance timer) — so a write that has not landed by
+/// then has outlasted the pin's own patience with an unwritten change. It is also
+/// `region.stop-bound`'s and `region.attachment-save-drain`'s figure, the one this
+/// codebase gives a wait on a worker.
+///
+/// The bound is short because what a crossing buys is not correctness: the row is
+/// left as the pin would leave it when its own `SetAppearance` times out (the
+/// connector's 30000 ms, `WebUtil.cs` 297), and a login that waited the whole
+/// queue behind it — `region.appearance-saves` holds 64 jobs, each with its own
+/// 30 second legs — would be a login that never answers.
+pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Q917 FIX 6: order this login's appearance read after the row writes its
+/// previous session left queued.
+///
+/// The pin has no wait here because it has no race: `FlushAppearanceSaveOnClose`
+/// (`AvatarFactoryModule.cs` 129-148) writes the row synchronously on the close's
+/// own thread, so the presence is gone and the row is stored before the close
+/// returns and a relog's `GetAvatar` can run. Ferroan hands that write to the save
+/// worker and acknowledges the removal at once, which leaves the worker inside the
+/// inventory read while the viewer is already back: the read answers the row the
+/// write has not reached, and the new shirt is stored a moment after the login
+/// that asked for it read the old one.
+///
+/// The wait is off the frame thread and off the scene's lock — the count is a
+/// `Mutex<HashMap<Uuid, (u32, watch::Sender<()>)>>` the frame thread raises, the
+/// worker lowers and this task waits on — so no service I/O reaches the frame and
+/// no second writer reaches the scene (D6). A crossing reports
+/// `region.appearance-save-wait` and returns anyway: the row is then whatever the
+/// service holds, which is what the pin's own write leaves when the service does
+/// not answer within its timeout.
+pub async fn after_queued_writes(frame: &ferroan_scene::TerrainFrame, agent: uuid::Uuid) {
+    let writes = frame.pending_writes();
+    if tokio::time::timeout(WAIT_BOUND, writes.wait(agent))
+        .await
+        .is_err()
+    {
+        let millis = u64::try_from(WAIT_BOUND.as_millis()).unwrap_or(u64::MAX);
+        ferroan_diag::drop_bound(
+            ferroan_diag::REGION_APPEARANCE_SAVE_WAIT,
+            ferroan_diag::Kind::Hard,
+            millis,
+            millis,
+            "appearance-save-wait",
+        );
+        tracing::warn!(
+            "ferroan-region: the login for {agent} waited {millis} ms for its previous session's row write and read the stored row anyway; the write may not have reached the service"
+        );
     }
 }
 

@@ -348,6 +348,13 @@ impl TerrainFrame {
         // meet, and the circuit would reply with the list its viewer arrived in
         // for the rest of the session.
         let outfit_window = crate::outfit_window::OutfitWindow::new();
+        // The same one value, built here and cloned into both, for the same
+        // reason and the same trap (Q917 FIX 6): the scene raises this count as
+        // it hands a row write to the region's save worker and that worker lowers
+        // it once the row is written, and the region's login read waits on it. Two
+        // `PendingWrites::new()` calls would be two counts that never meet, and a
+        // login waiting on one would be released by a write the other never saw.
+        let pending_writes = crate::pending_writes::PendingWrites::new();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -639,6 +646,7 @@ impl TerrainFrame {
             _landmark_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
+            pending_writes: pending_writes.clone(),
             delete_tx: Some(delete_tx),
             attachment_save_tx: Some(attachment_save_tx),
             cross_tx,
@@ -719,6 +727,7 @@ impl TerrainFrame {
             health,
             live_god_flags,
             outfit_window,
+            pending_writes,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
@@ -815,6 +824,16 @@ impl TerrainFrame {
     #[must_use]
     pub fn outfit_window(&self) -> crate::outfit_window::OutfitWindow {
         self.outfit_window.clone()
+    }
+
+    /// The count of appearance row writes queued or in flight per agent (Q917
+    /// FIX 6). The frame thread's scene raises it as `queue_save` hands a job to
+    /// the region's save worker; this hands out the same count, so the region's
+    /// login can wait for the previous session's row write before it reads the
+    /// stored one, and the save worker can lower it from its own task.
+    #[must_use]
+    pub fn pending_writes(&self) -> crate::pending_writes::PendingWrites {
+        self.pending_writes.clone()
     }
 
     /// The region task takes this once and writes each queued batch.

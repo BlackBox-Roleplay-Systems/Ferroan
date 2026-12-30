@@ -1340,6 +1340,12 @@ pub(super) struct Scene {
     /// Appearance save jobs bound for the region's save worker. `None` until the
     /// region installs it, so a bare scene queues the broadcast and drops the row.
     pub(super) save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
+    /// How many of each agent's row writes are queued or in flight (Q917 FIX 6),
+    /// raised by [`Self::queue_save`] and lowered by the region's save worker.
+    /// The region's login reads wait on it through
+    /// [`TerrainFrame::pending_writes`](crate::TerrainFrame::pending_writes),
+    /// which hands out the same count the frame thread raises.
+    pub(super) pending_writes: crate::pending_writes::PendingWrites,
     /// Inventory item deletes bound for the region's delete worker (Q571d):
     /// `AttachmentsModule.DetachSingleAttachmentToGround`'s
     /// `InventoryService.DeleteItems` (891 at Pin10 `7dbaf74dd6`). `None`

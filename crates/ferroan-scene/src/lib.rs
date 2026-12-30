@@ -179,6 +179,7 @@ pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
+pub mod pending_writes;
 mod persist;
 mod persist_mysql;
 mod persist_pgsql;

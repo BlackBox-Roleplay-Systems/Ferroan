@@ -1474,6 +1474,16 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// How long a login waits for the row writes its previous session left queued
+/// (`region.appearance-save-wait`, Q917 FIX 6). The pin has no wait to bound:
+/// `FlushAppearanceSaveOnClose` (`AvatarFactoryModule.cs` 148 at Pin10) calls
+/// `SaveAppearance` on the close's own thread, where 921 and 923 are synchronous
+/// connector calls, so the row is stored before the close returns. Ferroan's
+/// frame thread does not block on HTTP (D6) and acknowledges the removal at once,
+/// so the next login's `getavatar` can run while the previous session's write is
+/// still in the worker; this is the bound on that wait, and a crossing reports
+/// here and reads the stored row anyway.
+pub const REGION_APPEARANCE_SAVE_WAIT: &str = "region.appearance-save-wait";
 /// Inventory item delete jobs the frame has accepted and the region's delete
 /// worker has not taken yet (`region.item-delete-jobs`, Q571d). One job is one
 /// agent's item list and one ground detach posts one: the worn object's
