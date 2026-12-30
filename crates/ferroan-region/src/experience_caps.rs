@@ -791,7 +791,7 @@ impl ExperienceCaps {
         // The reservation moves into the hop and is not held here: a handler the
         // transport drops takes its place with the request, and the frame gives the
         // place back when it consumes the request (Q721's review FIX B).
-        let walked = match scene
+        match scene
             .experience_revoke(agent, experience, reservation)
             .await
         {
@@ -803,8 +803,7 @@ impl ExperienceCaps {
                 );
                 None
             }
-        };
-        walked
+        }
     }
 
     /// `CanAcquireExperience` 342–351 over the bound context.
@@ -1070,23 +1069,25 @@ impl ExperienceCaps {
         // `Some` is exactly the disallowing bodies, and exactly those that got a
         // place: the `match` above answered 503 for one that did not. A body the
         // service refused (`updated` false) therefore holds its place for the
-        // length of this method and gives it back when the answer is built.
-        if let Some(reservation) = reservation {
-            if updated {
-                let walked = self
-                    .post_block_revoke(exchange.agent_id, experience_id, reservation)
-                    .await;
-                // Q721's review FIX 2: the walk found no land under the avatar and
-                // stopped before `ForEachSOG` (668), which is the pin's null `land`
-                // at 658 and its `NullReferenceException` at 662. That throw is not
-                // caught inside the module — it leaves `SetExperiencePermissions` at
-                // 382, past the cache write at 372-375 and the service write at 369,
-                // and reaches `SimpleStreamHandler.Handle`'s catch (98-101 at Pin10),
-                // which sets the 500 and writes no body. The stored block stands, as
-                // it does in the pin, and the avatar's next cause re-derives from it.
-                if matches!(walked, Some(RevokeWalk::NoLand)) {
-                    return server_error();
-                }
+        // length of this method and gives it back when the answer is built; the
+        // chain below reads the same, since a false `updated` moves nothing and
+        // the place goes back at the end of this scope either way.
+        if let Some(reservation) = reservation
+            && updated
+        {
+            let walked = self
+                .post_block_revoke(exchange.agent_id, experience_id, reservation)
+                .await;
+            // Q721's review FIX 2: the walk found no land under the avatar and
+            // stopped before `ForEachSOG` (668), which is the pin's null `land`
+            // at 658 and its `NullReferenceException` at 662. That throw is not
+            // caught inside the module — it leaves `SetExperiencePermissions` at
+            // 382, past the cache write at 372-375 and the service write at 369,
+            // and reaches `SimpleStreamHandler.Handle`'s catch (98-101 at Pin10),
+            // which sets the 500 and writes no body. The stored block stands, as
+            // it does in the pin, and the avatar's next cause re-derives from it.
+            if matches!(walked, Some(RevokeWalk::NoLand)) {
+                return server_error();
             }
         }
         let state = if allowed {
