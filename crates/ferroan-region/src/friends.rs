@@ -111,6 +111,19 @@
 //!   another region the pin sends the **acceptor** a (322) of their own at 770,
 //!   and [`Outcome::NotHere`] carries no notices, so the acceptor hears nothing
 //!   on the one path where it would have.
+//! - **The inbound half of that leg, which is the region's own route.** The same
+//!   six method names arrive at a region the other way round: `InitModule`
+//!   registers `FriendsSimpleRequestHandler` at `FriendsModule.cs` 182-184 on
+//!   `[Friends] Port` through `MainServer.Instance.GetHttpServer`, and it serves
+//!   `friendship_offered`, `_approved`, `_denied`, `_terminated`, `grant_rights`
+//!   and `status` (`FriendsRequestHandler.cs` 109-129) by calling the `Local*`
+//!   methods above and answering the `<ServerResponse><RESULT>` form at 276-296,
+//!   behind a `POST`-only check (77-81), a null-scene `501` (71-75) and
+//!   `ControlPlaneAccess.Authorize` (83-84). Nothing here registers such a route
+//!   and nothing reads `[Friends] Port`, so a grid whose friends service
+//!   notifies regions directly reaches a Ferroan region that is not listening.
+//!   The outbound forward above and this are one leg seen from two sides, and
+//!   both belong with the cross-region work rather than with the three doors.
 //! - **The calling-card trio** (`OfferCallingCard` 301, `AcceptCallingCard`
 //!   302, `DeclineCallingCard` 303, `CallingCardModule.cs`). `AddFriendship`'s
 //!   `ccm?.CreateCallingCard` (745) is a null-conditional call and a
