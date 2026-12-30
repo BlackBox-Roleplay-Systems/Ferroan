@@ -1562,7 +1562,7 @@ fn velocity_mass_worn_viewer(groups: Vec<ObjectGroup>) -> (TerrainFrame, Arc<Vie
                     height: 1.9,
                     hover: 0.0,
                 }),
-                teleport_flags: 0,
+                teleport_flags: Arc::new(AtomicU32::new(0)),
                 rights: DeleteRights::default(),
                 god: crate::GodController::default(),
             },

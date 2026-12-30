@@ -148,6 +148,8 @@
 //! its tail cut and reports `region.terrain-blocks`, where the pin fires one
 //! event per block with no bound beyond the wire.
 
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
@@ -2955,7 +2957,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -3027,7 +3029,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -4842,7 +4844,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };

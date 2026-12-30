@@ -235,7 +235,7 @@ fn seat_viewer_with_groups(
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: look_of("Script"),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights {
             groups,
             ..DeleteRights::default()
