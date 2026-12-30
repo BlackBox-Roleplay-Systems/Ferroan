@@ -1,0 +1,2794 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "en-US",
+  "runtime": ".NET 10.0.15",
+  "handlers": [
+    "UserProfileModule.NotesUpdate (UserProfileModule.cs 1438-1470)",
+    "UserProfileModule.ClassifiedDelete (UserProfileModule.cs 828-860)",
+    "UserProfileModule.PickDelete (UserProfileModule.cs 1352-1383)",
+    "UserProfileModule.UpdateUserPreferences (UserProfileModule.cs 1487-1507)"
+  ],
+  "module_state": {
+    "route": "UserProfileModule.RegionLoaded (UserProfileModule.cs 363-380), the assignment at 370 and the two subscriptions at 378-379",
+    "initialise_called": false,
+    "initialise_reason": "UserProfileModule.Initialise (275-315) reaches MainConsole.Instance.Commands at 310-313 and MainConsole.Instance is an unset static field (MainConsole.cs 32, 34-38), so it throws at 301 before 314 sets Enabled; the two fields it would have left are set here and 297-304\u0027s canonicalisation is measured under uri_form",
+    "enabled_before_region_loaded": true,
+    "enabled_after_region_loaded": true,
+    "user_management_module_is_the_rigs": true,
+    "groups_module_is_null": true,
+    "on_new_client_subscribed": true,
+    "on_client_closed_subscribed": true,
+    "scene_is_the_built_one": true,
+    "profile_server_uri_is_the_stub_s_canonical_form": true
+  },
+  "endpoint_resolution": "UserProfileModule.GetUserProfileServerURI (UserProfileModule.cs 1918-1934)",
+  "locality": [
+    "UserManagementModule.IsLocalGridUser (UserManagementModule.cs 1312-1335)",
+    "UserManagementModule.GetUserServerURL (UserManagementModule.cs 893-959)",
+    "UserManagementModule.AddUser (UserManagementModule.cs 1084-1101)"
+  ],
+  "find_presence": "UserProfileModule.cs 1957-1964 (GetScenePresence, then !IsChildAgent)",
+  "senders": [
+    "LLClientView.SendAgentAlertMessage (LLClientView.cs 3232-3244)",
+    "LLClientView.SendAvatarPicksReply (LLClientView.cs 4374-4410)"
+  ],
+  "rpc_overloads": {
+    "ref_osd": "JsonRpcRequestManager.cs 142-184: _Result must be a map and carry no error; result is not read",
+    "ref_object": "JsonRpcRequestManager.cs 65-122: the same, and result must also be present and a map",
+    "bound_to_ref_osd": [
+      "classified_delete",
+      "picks_delete"
+    ],
+    "bound_to_ref_object": [
+      "avatar_notes_update",
+      "user_preferences_update"
+    ]
+  },
+  "http_clients": {
+    "built_by": "WebUtil.SetupHTTPClients(true, true, null, 0), the call BaseOpenSimServer.cs 105 makes with the two defaults 72-73",
+    "used_by": "WebUtil.GetNewGlobalHttpClient(timeout), WebUtil.cs 283-285, taken at 601",
+    "allow_auto_redirect": true,
+    "max_automatic_redirects": 10,
+    "use_proxy": false,
+    "max_connections_per_server": 32,
+    "automatic_decompression": "None",
+    "connect_timeout_seconds": 120,
+    "connection_limit_source": "WebUtil.cs 219 falls back to s_connectionLimit (63) because the 0 BaseOpenSimServer.cs 105 passes is not greater than 0"
+  },
+  "request_headers": {
+    "content_type": "WebUtil.cs 632-633 sets it from the rpc flag, and BaseHttpServer.cs 659-668 switches on it: \u0060application/json-rpc\u0060 is the only value that reaches the JSON-RPC table at 1426-1495, so a post recorded here arrived with that value",
+    "header_names": "the names \u0060OSHttpRequest.Headers\u0060 (85) carries on each post, sorted: \u0060content-type\u0060 and \u0060opensim-request-id\u0060, which \u0060WebUtil.cs\u0060 632-633 and 649 set, and \u0060remote_addr\u0060 and \u0060remote_port\u0060, which the listener carries. \u0060content-length\u0060 is read off \u0060OSHttpRequest.ContentLength\u0060 (60-64) and not off the collection, and \u0060Connection\u0060 \u2014 which \u0060WebUtil.cs\u0060 640-647 sets on every post \u2014 is in neither the collection nor a property any of the four handlers reads, so nothing the client put on the wire for it is observable from here",
+    "request_id": "WebUtil.cs 649 sends \u0060opensim-request-id\u0060, numbered by RequestNumber (107)"
+  },
+  "uri_form": {
+    "sample": "http://127.0.0.1:12345/",
+    "oshttpuri": {
+      "is_valid_host": true,
+      "is_resolved_host": true,
+      "uri": "http://127.0.0.1:12345/"
+    },
+    "oshhtphost": {
+      "is_valid_host": true,
+      "uri": "http://127.0.0.1:12345"
+    }
+  },
+  "id_placeholder": "00000000-0000-0000-0000-000000000000",
+  "id_mask": "the posted \u0060id\u0060 is UUID.Random().ToString() at UserProfileModule.cs 844, 1362, 1464 and 1501; every recorded body has its 36 characters replaced by id_placeholder, which is the same length, so body_len is the length posted and id_masked says the replacement matched exactly once",
+  "service_rows": "fixtures/profiles/service.json",
+  "scenarios": [
+    {
+      "name": "notes-local-success",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "NotesUpdate(view, Subject, \u0022a note about a resident\u0022)",
+      "reply": "note-accepted",
+      "reply_source": "fixtures/profiles/service.json, the avatar_notes_update row",
+      "reply_note": null,
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "avatar_notes_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022avatar_notes_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "body_len": 235,
+          "body_cut": false,
+          "content_length": 235,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022result\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "reply_len": 204,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "notes-local-refused",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "NotesUpdate(view, Subject, \u0022a note about a resident\u0022)",
+      "reply": "settings-refused",
+      "reply_source": "fixtures/profiles/service.json, the user_preferences_update row",
+      "reply_note": "a notes write answered with the preferences refusal: 318-319 and 322-328 are the two paths UserProfilesHandlers.NotesUpdate sets an error on, and -32604 is the shape every refusal carries",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "avatar_notes_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022avatar_notes_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "body_len": 235,
+          "body_cut": false,
+          "content_length": 235,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022UserAccountService settings error in UserProfileService!\u0022}}",
+          "reply_len": 154,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa00152f4572726f72207570646174696e67206e6f746500",
+          "plain_len": 49,
+          "zero_hex": "400000000000ffff000187000faa0001152f4572726f72207570646174696e67206e6f74650001",
+          "zero_len": 39,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": false,
+          "message_hex": "2f4572726f72207570646174696e67206e6f746500",
+          "message_len": 21,
+          "message_text": "/Error updating note",
+          "message_units": 20,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "notes-no-result-refused",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "NotesUpdate(view, Subject, \u0022a note about a resident\u0022)",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": "the ref object overload: JsonRpcRequestManager.cs 113-118 refuses a reply with no result member, and UserProfilesHandlers.NotesUpdate 338-339 is the path that answers a failed write with exactly that reply \u2014 docs/tranquillity-bugs/notesupdate-returns-true-when-the-write-failed.md",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "avatar_notes_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022avatar_notes_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "body_len": 235,
+          "body_cut": false,
+          "content_length": 235,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa00152f4572726f72207570646174696e67206e6f746500",
+          "plain_len": 49,
+          "zero_hex": "400000000000ffff000187000faa0001152f4572726f72207570646174696e67206e6f74650001",
+          "zero_len": 39,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": false,
+          "message_hex": "2f4572726f72207570646174696e67206e6f746500",
+          "message_len": 21,
+          "message_text": "/Error updating note",
+          "message_units": 20,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "notes-npc-root-refused",
+      "actor": "local-resident",
+      "presence": "npc-root",
+      "call": "NotesUpdate(view, Npc, \u0022a note about a resident\u0022) with a root NPC in the graph",
+      "reply": "note-accepted",
+      "reply_source": "fixtures/profiles/service.json, the avatar_notes_update row",
+      "reply_note": "no post is made, so the reply is not reached",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa001e2f4e6f74657320666f72204e504373206e6f7420617661696c61626c6500",
+          "plain_len": 58,
+          "zero_hex": "400000000000ffff000187000faa00011e2f4e6f74657320666f72204e504373206e6f7420617661696c61626c650001",
+          "zero_len": 48,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": false,
+          "message_hex": "2f4e6f74657320666f72204e504373206e6f7420617661696c61626c6500",
+          "message_len": 30,
+          "message_text": "/Notes for NPCs not available",
+          "message_units": 29,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "notes-npc-child-proceeds",
+      "actor": "local-resident",
+      "presence": "npc-child",
+      "call": "NotesUpdate(view, Npc, \u0022a note about a resident\u0022) with a child NPC in the graph",
+      "reply": "note-accepted",
+      "reply_source": "fixtures/profiles/service.json, the avatar_notes_update row",
+      "reply_note": null,
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "avatar_notes_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022avatar_notes_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000cc\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "body_len": 235,
+          "body_cut": false,
+          "content_length": 235,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022result\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000cc\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "reply_len": 204,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "notes-presence-not-an-npc-proceeds",
+      "actor": "local-resident",
+      "presence": "resident",
+      "call": "NotesUpdate(view, Subject, \u0022a note about a resident\u0022) with a resident in the graph",
+      "reply": "note-accepted",
+      "reply_source": "fixtures/profiles/service.json, the avatar_notes_update row",
+      "reply_note": null,
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "avatar_notes_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022avatar_notes_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "body_len": 235,
+          "body_cut": false,
+          "content_length": 235,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022result\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "reply_len": 204,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "notes-mrosim-silent",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "NotesUpdate(view, Constants.m_MrOpenSimID, \u0022a note about a resident\u0022)",
+      "reply": "note-accepted",
+      "reply_source": "fixtures/profiles/service.json, the avatar_notes_update row",
+      "reply_note": "no post is made, so the reply is not reached",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "notes-home-success",
+      "actor": "visitor-with-home-profile-address",
+      "presence": "absent",
+      "call": "NotesUpdate(view, Subject, \u0022a note about a resident\u0022) for a visitor with a home profile address",
+      "reply": "note-accepted",
+      "reply_source": "fixtures/profiles/service.json, the avatar_notes_update row",
+      "reply_note": null,
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "home",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "avatar_notes_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022avatar_notes_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "body_len": 235,
+          "body_cut": false,
+          "content_length": 235,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022result\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022TargetId\u0022:\u002200000000-0000-0000-0000-0000000000bb\u0022,\u0022Notes\u0022:\u0022a note about a resident\u0022}}",
+          "reply_len": 204,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "notes-nohome-silent",
+      "actor": "visitor-without-home-profile-address",
+      "presence": "absent",
+      "call": "NotesUpdate(view, Subject, \u0022a note about a resident\u0022) for a visitor with no home profile address",
+      "reply": "note-accepted",
+      "reply_source": "fixtures/profiles/service.json, the avatar_notes_update row",
+      "reply_note": "no post is made, so the reply is not reached",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "classified-local-success-flushes-classifieds-and-leaves-picks",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "ClassifiedDelete(ClassB, view) over a cache entry holding both picks and both classifieds",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": null,
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [],
+        "classifieds_list_nulled": true,
+        "classifieds": [],
+        "classifieds_nulled": true
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "classified_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022classified_delete\u0022,\u0022params\u0022:{\u0022classifiedId\u0022:\u002200000000-0000-0000-0000-0000000000e2\u0022}}",
+          "body_len": 155,
+          "body_cut": false,
+          "content_length": 155,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "classified-local-refused-leaves-the-cache",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "ClassifiedDelete(ClassB, view) over a cache entry holding both picks and both classifieds",
+      "reply": "data-refused",
+      "reply_source": "fixtures/profiles/service.json, the classified_delete row \u2014 the one text UserProfilesHandlers.cs 150-152 and 281-283 share",
+      "reply_note": null,
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "classified_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022classified_delete\u0022,\u0022params\u0022:{\u0022classifiedId\u0022:\u002200000000-0000-0000-0000-0000000000e2\u0022}}",
+          "body_len": 155,
+          "body_cut": false,
+          "content_length": 155,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022data error removing record\u0022}}",
+          "reply_len": 124,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa001b2f4572726f722064656c6574696e6720636c617373696669656400",
+          "plain_len": 55,
+          "zero_hex": "400000000000ffff000187000faa00011b2f4572726f722064656c6574696e6720636c61737369666965640001",
+          "zero_len": 45,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": false,
+          "message_hex": "2f4572726f722064656c6574696e6720636c617373696669656400",
+          "message_len": 27,
+          "message_text": "/Error deleting classified",
+          "message_units": 26,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "classified-local-no-result-accepted",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "ClassifiedDelete(ClassB, view) over a cache entry holding both picks and both classifieds",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": "the ref OSD overload: JsonRpcRequestManager.cs 167-183 accepts the same reply and never reads result",
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [],
+        "classifieds_list_nulled": true,
+        "classifieds": [],
+        "classifieds_nulled": true
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "classified_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022classified_delete\u0022,\u0022params\u0022:{\u0022classifiedId\u0022:\u002200000000-0000-0000-0000-0000000000e2\u0022}}",
+          "body_len": 155,
+          "body_cut": false,
+          "content_length": 155,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "classified-local-no-cache-entry",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "ClassifiedDelete(ClassB, view) with no cache entry for the viewer",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": null,
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "classified_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022classified_delete\u0022,\u0022params\u0022:{\u0022classifiedId\u0022:\u002200000000-0000-0000-0000-0000000000e2\u0022}}",
+          "body_len": 155,
+          "body_cut": false,
+          "content_length": 155,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "classified-home-modal-refusal",
+      "actor": "visitor-with-home-profile-address",
+      "presence": "absent",
+      "call": "ClassifiedDelete(ClassB, view) for a visitor with a home profile address",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": "no post is made, so the reply is not reached",
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa012c506c65617365206368616e676520636c617373696669656473206f6e20796f757220686f6d65206772696400",
+          "plain_len": 72,
+          "zero_hex": "400000000000ffff000187000faa012c506c65617365206368616e676520636c617373696669656473206f6e20796f757220686f6d6520677269640001",
+          "zero_len": 61,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": true,
+          "message_hex": "506c65617365206368616e676520636c617373696669656473206f6e20796f757220686f6d65206772696400",
+          "message_len": 44,
+          "message_text": "Please change classifieds on your home grid",
+          "message_units": 43,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "classified-nohome-silent",
+      "actor": "visitor-without-home-profile-address",
+      "presence": "absent",
+      "call": "ClassifiedDelete(ClassB, view) for a visitor with no home profile address",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": "no post is made, so the reply is not reached",
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "picks-local-success-empty-cache",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "PickDelete(view, PickB) with no cache entry for the viewer",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": null,
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "picks_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022picks_delete\u0022,\u0022params\u0022:{\u0022pickId\u0022:\u002200000000-0000-0000-0000-0000000000d2\u0022}}",
+          "body_len": 144,
+          "body_cut": false,
+          "content_length": 144,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "picks_reply"
+      ],
+      "packets": [
+        {
+          "type": "AvatarPicksReply",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff00b2000000000000000000000000000000aa000000000000000000000000000000aa00",
+          "plain_len": 43,
+          "zero_hex": "400000000000ffff0001b2000faa000faa0001",
+          "zero_len": 19,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "target_id": "00000000-0000-0000-0000-0000000000aa",
+          "data": [],
+          "data_count": 0,
+          "kind": "picks_reply"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "picks-local-success-leaves-the-other-picks",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "PickDelete(view, PickB) over a cache entry holding three picks and both classifieds",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": null,
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "picks_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022picks_delete\u0022,\u0022params\u0022:{\u0022pickId\u0022:\u002200000000-0000-0000-0000-0000000000d2\u0022}}",
+          "body_len": 144,
+          "body_cut": false,
+          "content_length": 144,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "picks_reply"
+      ],
+      "packets": [
+        {
+          "type": "AvatarPicksReply",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff00b2000000000000000000000000000000aa000000000000000000000000000000aa02000000000000000000000000000000d10b416c706861207069636b00000000000000000000000000000000d30b47616d6d61207069636b00",
+          "plain_len": 99,
+          "zero_hex": "400000000000ffff0001b2000faa000faa02000fd10b416c706861207069636b0010d30b47616d6d61207069636b0001",
+          "zero_len": 48,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "target_id": "00000000-0000-0000-0000-0000000000aa",
+          "data": [
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d1",
+              "pick_name_hex": "416c706861207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Alpha pick",
+              "pick_name_units": 10
+            },
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d3",
+              "pick_name_hex": "47616d6d61207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Gamma pick",
+              "pick_name_units": 10
+            }
+          ],
+          "data_count": 2,
+          "kind": "picks_reply"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "picks-local-refused-alerts-and-leaves-the-cache",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "PickDelete(view, PickB) over a cache entry holding three picks and both classifieds",
+      "reply": "data-refused",
+      "reply_source": "fixtures/profiles/service.json, the classified_delete row \u2014 the one text UserProfilesHandlers.cs 150-152 and 281-283 share",
+      "reply_note": "a picks delete answered with the classified refusal: the one text both deletes share",
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "picks_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022picks_delete\u0022,\u0022params\u0022:{\u0022pickId\u0022:\u002200000000-0000-0000-0000-0000000000d2\u0022}}",
+          "body_len": 144,
+          "body_cut": false,
+          "content_length": 144,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022data error removing record\u0022}}",
+          "reply_len": 124,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa00142f4572726f72207069636b732064656c65746500",
+          "plain_len": 48,
+          "zero_hex": "400000000000ffff000187000faa0001142f4572726f72207069636b732064656c6574650001",
+          "zero_len": 38,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": false,
+          "message_hex": "2f4572726f72207069636b732064656c65746500",
+          "message_len": 20,
+          "message_text": "/Error picks delete",
+          "message_units": 19,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "picks-local-no-result-accepted",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "PickDelete(view, PickB) over a cache entry holding three picks and both classifieds",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": "the ref OSD overload: JsonRpcRequestManager.cs 167-183 accepts the same reply and never reads result",
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "picks_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022picks_delete\u0022,\u0022params\u0022:{\u0022pickId\u0022:\u002200000000-0000-0000-0000-0000000000d2\u0022}}",
+          "body_len": 144,
+          "body_cut": false,
+          "content_length": 144,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "picks_reply"
+      ],
+      "packets": [
+        {
+          "type": "AvatarPicksReply",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff00b2000000000000000000000000000000aa000000000000000000000000000000aa02000000000000000000000000000000d10b416c706861207069636b00000000000000000000000000000000d30b47616d6d61207069636b00",
+          "plain_len": 99,
+          "zero_hex": "400000000000ffff0001b2000faa000faa02000fd10b416c706861207069636b0010d30b47616d6d61207069636b0001",
+          "zero_len": 48,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "target_id": "00000000-0000-0000-0000-0000000000aa",
+          "data": [
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d1",
+              "pick_name_hex": "416c706861207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Alpha pick",
+              "pick_name_units": 10
+            },
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d3",
+              "pick_name_hex": "47616d6d61207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Gamma pick",
+              "pick_name_units": 10
+            }
+          ],
+          "data_count": 2,
+          "kind": "picks_reply"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "picks-local-absent-from-the-cache",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "PickDelete(view, PickAbsent) over a cache entry holding three picks, PickAbsent being one the list does not hold",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": null,
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "picks_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022picks_delete\u0022,\u0022params\u0022:{\u0022pickId\u0022:\u002200000000-0000-0000-0000-0000000000d4\u0022}}",
+          "body_len": 144,
+          "body_cut": false,
+          "content_length": 144,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "picks_reply"
+      ],
+      "packets": [
+        {
+          "type": "AvatarPicksReply",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff00b2000000000000000000000000000000aa000000000000000000000000000000aa03000000000000000000000000000000d10b416c706861207069636b00000000000000000000000000000000d20a42657461207069636b00000000000000000000000000000000d30b47616d6d61207069636b00",
+          "plain_len": 126,
+          "zero_hex": "400000000000ffff0001b2000faa000faa03000fd10b416c706861207069636b0010d20a42657461207069636b0010d30b47616d6d61207069636b0001",
+          "zero_len": 61,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "target_id": "00000000-0000-0000-0000-0000000000aa",
+          "data": [
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d1",
+              "pick_name_hex": "416c706861207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Alpha pick",
+              "pick_name_units": 10
+            },
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d2",
+              "pick_name_hex": "42657461207069636b00",
+              "pick_name_len": 10,
+              "pick_name_text": "Beta pick",
+              "pick_name_units": 9
+            },
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d3",
+              "pick_name_hex": "47616d6d61207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Gamma pick",
+              "pick_name_units": 10
+            }
+          ],
+          "data_count": 3,
+          "kind": "picks_reply"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "picks-home-success",
+      "actor": "visitor-with-home-profile-address",
+      "presence": "absent",
+      "call": "PickDelete(view, PickB) for a visitor with a home profile address",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": null,
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [
+        {
+          "endpoint": "home",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "picks_delete",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022picks_delete\u0022,\u0022params\u0022:{\u0022pickId\u0022:\u002200000000-0000-0000-0000-0000000000d2\u0022}}",
+          "body_len": 144,
+          "body_cut": false,
+          "content_length": 144,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "picks_reply"
+      ],
+      "packets": [
+        {
+          "type": "AvatarPicksReply",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff00b2000000000000000000000000000000aa000000000000000000000000000000aa02000000000000000000000000000000d10b416c706861207069636b00000000000000000000000000000000d30b47616d6d61207069636b00",
+          "plain_len": 99,
+          "zero_hex": "400000000000ffff0001b2000faa000faa02000fd10b416c706861207069636b0010d30b47616d6d61207069636b0001",
+          "zero_len": 48,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "target_id": "00000000-0000-0000-0000-0000000000aa",
+          "data": [
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d1",
+              "pick_name_hex": "416c706861207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Alpha pick",
+              "pick_name_units": 10
+            },
+            {
+              "pick_id": "00000000-0000-0000-0000-0000000000d3",
+              "pick_name_hex": "47616d6d61207069636b00",
+              "pick_name_len": 11,
+              "pick_name_text": "Gamma pick",
+              "pick_name_units": 10
+            }
+          ],
+          "data_count": 2,
+          "kind": "picks_reply"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "picks-nohome-silent",
+      "actor": "visitor-without-home-profile-address",
+      "presence": "absent",
+      "call": "PickDelete(view, PickB) for a visitor with no home profile address",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": "no post is made, so the reply is not reached",
+      "cache_before": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "cache_after": {
+        "present": true,
+        "picks_list": [
+          [
+            "00000000-0000-0000-0000-0000000000d1",
+            "Alpha pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d2",
+            "Beta pick"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000d3",
+            "Gamma pick"
+          ]
+        ],
+        "picks_list_nulled": false,
+        "picks": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000d1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Alpha pick",
+            "top": true
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Beta pick",
+            "top": false
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000d3",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "Gamma pick",
+            "top": false
+          }
+        ],
+        "picks_nulled": false,
+        "classifieds_list": [
+          [
+            "00000000-0000-0000-0000-0000000000e1",
+            "A shop"
+          ],
+          [
+            "00000000-0000-0000-0000-0000000000e2",
+            "B stall"
+          ]
+        ],
+        "classifieds_list_nulled": false,
+        "classifieds": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000e1",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "A shop"
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000e2",
+            "creator": "00000000-0000-0000-0000-0000000000aa",
+            "name": "B stall"
+          }
+        ],
+        "classifieds_nulled": false
+      },
+      "posts": [],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "preferences-local-success",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "UpdateUserPreferences(true, true, view)",
+      "reply": "preferences-accepted",
+      "reply_source": "fixtures/profiles/service.json, the user_preferences_update email row",
+      "reply_note": "the region posts no EMail (UserProfileModule.cs 1489-1494), so the echoed result carries two members and not the row\u0027s three",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "user_preferences_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022user_preferences_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022IMViaEmail\u0022:true,\u0022Visible\u0022:true}}",
+          "body_len": 188,
+          "body_cut": false,
+          "content_length": 188,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022result\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022Visible\u0022:true}}",
+          "reply_len": 135,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "preferences-local-refused",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "UpdateUserPreferences(true, true, view)",
+      "reply": "settings-refused",
+      "reply_source": "fixtures/profiles/service.json, the user_preferences_update row",
+      "reply_note": null,
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "user_preferences_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022user_preferences_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022IMViaEmail\u0022:true,\u0022Visible\u0022:true}}",
+          "body_len": 188,
+          "body_cut": false,
+          "content_length": 188,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022UserAccountService settings error in UserProfileService!\u0022}}",
+          "reply_len": 154,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa001c2f4572726f72207570646174696e6720707265666572656e63657300",
+          "plain_len": 56,
+          "zero_hex": "400000000000ffff000187000faa00011c2f4572726f72207570646174696e6720707265666572656e6365730001",
+          "zero_len": 46,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": false,
+          "message_hex": "2f4572726f72207570646174696e6720707265666572656e63657300",
+          "message_len": 28,
+          "message_text": "/Error updating preferences",
+          "message_units": 27,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "preferences-local-no-result-refused",
+      "actor": "local-resident",
+      "presence": "absent",
+      "call": "UpdateUserPreferences(true, true, view)",
+      "reply": "no-result",
+      "reply_source": "fixtures/profiles/service.json, the picks_delete row \u2014 its one row with neither a result nor an error, and the shape UserProfilesHandlers.cs 148 and 279 leave by returning true without setting one",
+      "reply_note": "the ref object overload: JsonRpcRequestManager.cs 113-118 refuses a reply with no result member",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "local",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "user_preferences_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022user_preferences_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022IMViaEmail\u0022:true,\u0022Visible\u0022:true}}",
+          "body_len": 188,
+          "body_cut": false,
+          "content_length": 188,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022}",
+          "reply_len": 61,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [
+        "alert"
+      ],
+      "packets": [
+        {
+          "type": "AgentAlertMessage",
+          "zerocoded": false,
+          "plain_hex": "400000000000ffff0087000000000000000000000000000000aa001c2f4572726f72207570646174696e6720707265666572656e63657300",
+          "plain_len": 56,
+          "zero_hex": "400000000000ffff000187000faa00011c2f4572726f72207570646174696e6720707265666572656e6365730001",
+          "zero_len": 46,
+          "agent_id": "00000000-0000-0000-0000-0000000000aa",
+          "modal": false,
+          "message_hex": "2f4572726f72207570646174696e6720707265666572656e63657300",
+          "message_len": 28,
+          "message_text": "/Error updating preferences",
+          "message_units": 27,
+          "kind": "alert"
+        }
+      ],
+      "threw": null
+    },
+    {
+      "name": "preferences-home-success",
+      "actor": "visitor-with-home-profile-address",
+      "presence": "absent",
+      "call": "UpdateUserPreferences(true, true, view) for a visitor with a home profile address",
+      "reply": "preferences-accepted",
+      "reply_source": "fixtures/profiles/service.json, the user_preferences_update email row",
+      "reply_note": "the region posts no EMail (UserProfileModule.cs 1489-1494), so the echoed result carries two members and not the row\u0027s three",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [
+        {
+          "endpoint": "home",
+          "path": "/",
+          "http_method": "POST",
+          "jsonrpc_method": "user_preferences_update",
+          "content_type": "application/json-rpc",
+          "header_names": [
+            "content-type",
+            "opensim-request-id",
+            "remote_addr",
+            "remote_port"
+          ],
+          "header_names_cut": false,
+          "request_id_is_digits": true,
+          "status": 200,
+          "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022method\u0022:\u0022user_preferences_update\u0022,\u0022params\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022IMViaEmail\u0022:true,\u0022Visible\u0022:true}}",
+          "body_len": 188,
+          "body_cut": false,
+          "content_length": 188,
+          "reply": "{\u0022id\u0022:\u002200000000-0000-0000-0000-000000000000\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022result\u0022:{\u0022UserId\u0022:\u002200000000-0000-0000-0000-0000000000aa\u0022,\u0022Visible\u0022:true}}",
+          "reply_len": 135,
+          "reply_cut": false,
+          "dispatch_keys": {
+            "opensim_remote_address": "127.0.0.1",
+            "opensim_llhttp_request": false
+          },
+          "id_masked": {
+            "body": true,
+            "reply": true
+          },
+          "threw": null
+        }
+      ],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    },
+    {
+      "name": "preferences-nohome-silent",
+      "actor": "visitor-without-home-profile-address",
+      "presence": "absent",
+      "call": "UpdateUserPreferences(true, true, view) for a visitor with no home profile address",
+      "reply": "preferences-accepted",
+      "reply_source": "fixtures/profiles/service.json, the user_preferences_update email row",
+      "reply_note": "no post is made, so the reply is not reached",
+      "cache_before": {
+        "present": false
+      },
+      "cache_after": {
+        "present": false
+      },
+      "posts": [],
+      "sent": [],
+      "packets": [],
+      "threw": null
+    }
+  ]
+}
