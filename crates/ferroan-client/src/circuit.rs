@@ -13155,19 +13155,16 @@ mod tests {
     /// readout `refuse_hits` above takes for `udp.derez-transactions`, for a
     /// bound that drops rather than refuses.
     fn bound_hits(limit: &str) -> u64 {
-        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
-        ferroan_diag::metrics()
-            .lines()
-            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
-            .unwrap_or(0)
+        hits(limit, "drop")
     }
 
-    /// The refuse counter for one limit id, the sibling of `bound_hits` for a
-    /// bound that refuses rather than drops. Only a lower bound is assertable
-    /// with it: the store is process-global and other tests on other threads
-    /// report through it between the two reads.
-    fn refused_hits(limit: &str) -> u64 {
-        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    /// The counter for one limit id and action, read out of the same render:
+    /// `ferroan_limit_hits_total{limit,action}` counts every report, so a bound
+    /// that refuses, truncates, drops or delays is read the same way. Only a lower
+    /// bound is assertable with it — the store is process-global and other tests
+    /// on other threads report through it between the two reads.
+    fn hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
@@ -13496,6 +13493,94 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    /// A stored field past the (59)'s wire allowance goes out cut and reports under
+    /// `client.group-notice-text-bytes`, and one inside the allowance on the same
+    /// reply goes out untouched.
+    ///
+    /// `LLClientView.HandleGroupNoticesListRequest` (12159-12160) writes `FromName`
+    /// and `Subject` through `Util.StringToBytes256`, and both are stored rows:
+    /// `os_groups_notices.FromName` and `Subject` are `varchar(255)` at
+    /// `os_groups_Store.migrations` 68-69, which counts characters and not bytes,
+    /// so 300 bytes is a row the region can hand back and not a rejection.
+    /// `string_to_bytes` cut it and said nothing, which `docs/LIMITS.md` 3 asks a
+    /// bound to report; the bytes are the pin's either way, and this requires them
+    /// to stay the pin's — 254 of the name and the terminator, the same
+    /// `Util.StringToBytes256` answers — while the counter moves. The subject here
+    /// is inside the allowance, so one reply witnesses both halves.
+    ///
+    /// The table of every recorded input and the exact cut each one takes is
+    /// `notice_text_answers_the_bytes_the_pin_recorded_for_every_str2bytes_case` in
+    /// `circuit_groups.rs`; this is the circuit's half, that the field reaching the
+    /// scene is the field that gets cut and that the readout leaves the process.
+    #[tokio::test]
+    async fn the_fifty_nine_reports_a_stored_field_past_the_wire_allowance() {
+        use ferroan_protocol::msgs::{GroupNoticesListReply, GroupNoticesListRequest};
+        let group = Uuid::from_u128(0x5803);
+        let long = "s".repeat(300);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(asked) if asked == group => {
+                    Ok(SceneReply::GroupNotices(vec![super::SceneGroupNotice {
+                        notice_id: Uuid::from_u128(0xf3),
+                        timestamp: 1_700_000_002,
+                        from_name: long.clone(),
+                        subject: "Stored subject".to_string(),
+                        has_attachment: false,
+                        asset_type: 0,
+                    }]))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let before = hits(ferroan_diag::CLIENT_GROUP_NOTICE_TEXT_BYTES, "truncate");
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = group;
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 1, "one 59 per request");
+        let block = &replies[0].data[0];
+        assert_eq!(block.notice_id, Uuid::from_u128(0xf3));
+        assert_eq!(block.timestamp, 1_700_000_002);
+        let mut expected = vec![b's'; 254];
+        expected.push(0);
+        assert_eq!(
+            block.from_name, expected,
+            "the stored name is cut to the pin's 254 bytes and terminated, not to \
+             the whole row and not short of the bound"
+        );
+        assert_eq!(
+            block.subject, b"Stored subject\0",
+            "a field inside the allowance is left alone"
+        );
+        assert!(
+            hits(ferroan_diag::CLIENT_GROUP_NOTICE_TEXT_BYTES, "truncate") > before,
+            "the cut left no readout under client.group-notice-text-bytes"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
     /// The (58)'s reply is one packet however many rows it carries, and the rows
     /// are not bounded by this circuit: `groups.notice-list-rows` admits 4,096 of
     /// them on the region's read, and a `Data` block holding two 255-byte strings
@@ -13589,14 +13674,14 @@ mod tests {
 
         // The first request: the list past the budget. Nothing of it reaches the
         // wire, and the refusal is reported under the splitter's own id.
-        let before = refused_hits(ferroan_diag::UDP_SPLIT_DATAGRAMS);
+        let before = hits(ferroan_diag::UDP_SPLIT_DATAGRAMS, "refuse");
         let mut request = GroupNoticesListRequest::default();
         request.agent_data.agent_id = agent.agent_id;
         request.agent_data.session_id = agent.session_id;
         request.data.group_id = big_group;
         send(&sock, addr, 2, &request, true).await;
         let leaked = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
-            (packet.id == GroupNoticesListReply::ID).then(|| packet.id)
+            (packet.id == GroupNoticesListReply::ID).then_some(packet.id)
         })
         .await;
         assert!(
@@ -13605,7 +13690,7 @@ mod tests {
              out: {leaked:?}"
         );
         assert!(
-            refused_hits(ferroan_diag::UDP_SPLIT_DATAGRAMS) > before,
+            hits(ferroan_diag::UDP_SPLIT_DATAGRAMS, "refuse") > before,
             "the refused reply reported udp.split-datagrams"
         );
 

@@ -263,6 +263,23 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The two string fields one (59) notice block carries
+/// (`client.group-notice-text-bytes`, Q767). `GroupNoticesListReply`'s `Data`
+/// block is `Variable 2` over both strings, and the pin writes each through
+/// `Util.StringToBytes256` (`LLClientView.cs` 12159-12160 at Pin10
+/// `7dbaf74dd6`), the one-line wrapper `Util.cs` 2880-2882 defines over
+/// `Utils.StringToBytes(str, 255)`: the first U+0000 ends the text, 254 bytes of
+/// it fit, and the terminator is the 255th. Both fields are stored rows, and
+/// `os_groups_notices.FromName` and `Subject` are `varchar(255)` at
+/// `os_groups_Store.migrations` 68-69 — characters and not bytes, so a 128-character
+/// three-byte subject is 384 UTF-8 bytes — with SQLite enforcing no length at all.
+/// The cap is the pin's and Ferroan's bytes are the pin's; what was missing was the
+/// readout, because `string_to_bytes` clipped silently. A text the stored row's own
+/// NUL ended is the pin's rule and not a bound of Ferroan's and is not reported,
+/// and neither is a text at or under the bound; only a cut the length bound took is,
+/// with the action `truncate`. The configured count is the bound and the observed
+/// count is the stored text's length in bytes before the cut.
+pub const CLIENT_GROUP_NOTICE_TEXT_BYTES: &str = "client.group-notice-text-bytes";
 /// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
 /// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
 /// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
