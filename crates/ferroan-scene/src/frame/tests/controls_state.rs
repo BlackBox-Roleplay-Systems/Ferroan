@@ -2754,7 +2754,11 @@ fn a_forced_release_skips_a_holder_linked_beneath_another_object() {
     let mut second = crate::xml::blank_part();
     second.uuid = Uuid::from_u128(FORCE_LINK_CHILD);
     second.owner_id = Uuid::from_u128(CTRL_OWNER);
-    second.items.push(granted_item(2, Uuid::from_u128(FORCE_LINK_CHILD_ITEM), PERM_TAKE));
+    second.items.push(granted_item(
+        2,
+        Uuid::from_u128(FORCE_LINK_CHILD_ITEM),
+        PERM_TAKE,
+    ));
     let frame = TerrainFrame::with_objects(
         None,
         Arc::new(vec![
@@ -2808,12 +2812,10 @@ fn a_forced_release_skips_a_holder_linked_beneath_another_object() {
         }
     };
     assert!(
-        frame
-            .objects
-            .commit_link(vec![member(second_local), member(part_local(&frame))], (
-                Uuid::nil(),
-                None
-            )),
+        frame.objects.commit_link(
+            vec![member(second_local), member(part_local(&frame))],
+            (Uuid::nil(), None)
+        ),
         "the link committed"
     );
     assert_ne!(

@@ -433,12 +433,9 @@ fn seat_linkset() -> (Scene, Arc<ViewerFeed>) {
     child.group_position = [129.0, 128.0, 25.0];
     child.shape.pcode = 9;
     child.shape.scale = [1.0, 1.0, 1.0];
-    child.items.push(granted_script(
-        1,
-        SEAT_CHILD_SCRIPT,
-        agent(),
-        PERM_CAMERA,
-    ));
+    child
+        .items
+        .push(granted_script(1, SEAT_CHILD_SCRIPT, agent(), PERM_CAMERA));
     let group = crate::ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
@@ -489,7 +486,12 @@ fn the_stand_from_a_scripted_seat_strips_both_bits_over_the_whole_linkset() {
     );
     let _ = feed.take_avatar_packets(usize::MAX);
     assert!(
-        scene.presences.get(&agent()).expect("the presence").seat.is_some(),
+        scene
+            .presences
+            .get(&agent())
+            .expect("the presence")
+            .seat
+            .is_some(),
         "the viewer is seated on the object"
     );
 
@@ -524,9 +526,7 @@ fn the_stand_from_a_scripted_seat_strips_both_bits_over_the_whole_linkset() {
         .take_avatar_packets(usize::MAX)
         .iter()
         .filter_map(|packet| match packet {
-            AvatarPacket::ClearFollowCamProperties(message) => {
-                Some(message.object_data.object_id)
-            }
+            AvatarPacket::ClearFollowCamProperties(message) => Some(message.object_data.object_id),
             _ => None,
         })
         .collect::<Vec<_>>();

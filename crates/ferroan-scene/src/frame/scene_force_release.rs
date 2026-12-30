@@ -271,8 +271,11 @@ impl Scene {
                 // 2048 | 4)`, over every part of the linkset — a child prim's
                 // script that holds camera permission and never took the
                 // controls is in it, and the strip at 6567 cannot reach one.
-                self.objects
-                    .remove_scripts_permissions_for(seat, agent, SCRIPT_PERMISSIONS_TO_REMOVE);
+                self.objects.remove_scripts_permissions_for(
+                    seat,
+                    agent,
+                    SCRIPT_PERMISSIONS_TO_REMOVE,
+                );
                 // 3356: `ControllingClient.SendClearFollowCamProperties(part.ParentUUID)`,
                 // the group's own uuid, which the seat set with `llSetCameraParams`.
                 self.send_clear_follow_cam_properties(agent, seat);

@@ -26204,8 +26204,13 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             "6562 ran, so the stand below is the guard's and not an early return"
         );
         assert_eq!(
-            q930_avatar_parent(&watching, sitter.agent_id, |parent| parent == 0, "the stood-up block")
-                .await,
+            q930_avatar_parent(
+                &watching,
+                sitter.agent_id,
+                |parent| parent == 0,
+                "the stood-up block"
+            )
+            .await,
             0,
             "3358's ParentID = 0, broadcast to every presence at 3426"
         );
