@@ -102,6 +102,17 @@ enum Knock {
     Untried(&'static str),
     /// This walk does do the step, but an earlier one left it nothing to work
     /// with, so the packet never went out.
+    ///
+    /// This is a [`Verdict::Fail`] and not a [`Verdict::Missing`], and the
+    /// difference is the one the two verdicts exist to keep apart: MISSING is the
+    /// walk did the step and the server did not answer it, which needs a packet to
+    /// have gone out. Here none did, so there is no answer to be missing and the
+    /// fault is the walk's own -- an earlier step left no local id to link, copy
+    /// or take. Recording it as MISSING would put it in the gaps list's language,
+    /// append "no gaps line names it" to the note, and make the compare say the
+    /// step is at fault *with the reference region*, blaming the pin for a build id
+    /// this bot never got. `Fail` prints its own note, so the reader is told which
+    /// earlier step failed instead.
     Unready(&'static str),
     /// The circuit would not carry the packet.
     Refused(String),
@@ -243,21 +254,49 @@ async fn step_once(
     untried: &[first_hour::Untried],
     built: &mut Built,
 ) -> Observed {
-    let (verdict, note) = match knock(harness, owner, chat, step, built).await {
-        Knock::Witnessed(name) => (Verdict::Pass, format!("the region answered {name}")),
-        Knock::Sent => match wait_for_answer(owner, chat, step.id).await {
-            Some(name) => (Verdict::Pass, format!("the region answered {name}")),
-            None => (
-                Verdict::Missing,
-                format!("no answer within {} s", first_hour::STEP_WAIT.as_secs()),
-            ),
-        },
-        Knock::Untried(how) => (
+    let knock = knock(harness, owner, chat, step, built).await;
+    // The one arm that has to talk to a region: a step whose packet went out and
+    // whose answer is not already in hand. Every other arm was decided before a
+    // byte left the bot, so no wait is run for it and [`row_of`] below can be
+    // tested without a session.
+    let waited = match &knock {
+        Knock::Sent => wait_for_answer(owner, chat, step.id).await,
+        _ => None,
+    };
+    row_of(step, knock, waited, gaps, untried)
+}
+
+/// Turn what the knock returned, and what the wait behind it heard, into the row
+/// the recording carries. Split out of [`step_once`] so the verdicts that mean
+/// *no packet went out* can be tested without a region to talk to:
+/// [`Knock::Untried`] and [`Knock::Unready`] are decided before a byte leaves the
+/// bot, and neither had a test, because the decision was inlined behind a live
+/// session.
+///
+/// `waited` is the answer [`wait_for_answer`] heard, and it is only ever `Some`
+/// for [`Knock::Sent`], the one arm that reaches the region: every other arm
+/// carries its own answer in the `Knock` or none at all, so the `_` in those arms
+/// discards a `None` and not an answer.
+fn row_of(
+    step: &'static Step,
+    knock: Knock,
+    waited: Option<String>,
+    gaps: &[first_hour::Gap],
+    untried: &[first_hour::Untried],
+) -> Observed {
+    let (verdict, note) = match (knock, waited) {
+        (Knock::Witnessed(name), _) => (Verdict::Pass, format!("the region answered {name}")),
+        (Knock::Sent, Some(name)) => (Verdict::Pass, format!("the region answered {name}")),
+        (Knock::Sent, None) => (
+            Verdict::Missing,
+            format!("no answer within {} s", first_hour::STEP_WAIT.as_secs()),
+        ),
+        (Knock::Untried(how), _) => (
             Verdict::Untried,
             format!("the walk does not do this step yet: {how}"),
         ),
-        Knock::Unready(how) => (Verdict::Missing, format!("not knocked: {how}")),
-        Knock::Refused(error) => (Verdict::Fail, format!("the circuit refused: {error}")),
+        (Knock::Unready(how), _) => (Verdict::Fail, format!("not knocked: {how}")),
+        (Knock::Refused(error), _) => (Verdict::Fail, format!("the circuit refused: {error}")),
     };
 
     // A step says which line of the list holds it, so a reader of the recording
@@ -714,8 +753,8 @@ fn instant_message(agent: Agent, to: Uuid) -> InstantMessagePacket {
 #[cfg(test)]
 mod tests {
     use super::{
-        Built, HERE, NO_REASON, answers, built_in, duplicate_of, is_answer, link_of, no_builder,
-        read_gaps, read_untried, witness,
+        Built, HERE, Knock, NO_REASON, Verdict, answers, built_in, duplicate_of, is_answer,
+        link_of, no_builder, read_gaps, read_untried, row_of, witness,
     };
     use crate::session::Agent;
     use crate::world;
@@ -1040,5 +1079,102 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A step the walk never sent is a `Fail` and not a `Missing`, and its note is
+    /// the walk's own and not either list's.
+    ///
+    /// [`Knock::Unready`] is the one path where the bot decided not to send, and
+    /// it used to record [`Verdict::Missing`], which this crate and `docs/LIVE.md`
+    /// both define as the walk did the step and the server did not answer inside a
+    /// bounded wait. Three things followed, and none of them showed in a run
+    /// because no run has reached the path yet: `judge` printed "got no answer from
+    /// the reference region, which no gaps line excuses: the step is at fault",
+    /// blaming the pin for a build id this bot never got; the note gained "no gaps
+    /// line names it", which is language about a list of *server* doors and read as
+    /// if the region had been asked; and a Ferroan-side `Unready` on a step `gaps.txt`
+    /// names would have been excused, letting the walk's own defect hide behind the
+    /// server's. `Verdict::Fail` prints the row's own note, so the reader is told
+    /// which earlier step left it nothing to work with.
+    ///
+    /// The two lists below are stand-ins and not the shipped files: `row_of` reads
+    /// whichever lists it is given, and the point is that an `Unready` note never
+    /// reads either one, which a shipped list could not show because it does not
+    /// name `link-objects`.
+    #[test]
+    fn a_step_the_walk_never_sent_is_a_fail_and_not_a_missing() {
+        let step = crate::first_hour::Step::find("link-objects").expect("link-objects is a step");
+        let gaps = vec![crate::first_hour::Gap {
+            step: "link-objects".to_owned(),
+            closes: "P6.52".to_owned(),
+            why: "the region does not link".to_owned(),
+        }];
+        let taught = vec![crate::first_hour::Untried {
+            step: "link-objects".to_owned(),
+            teaches: "Q935".to_owned(),
+            why: "the walk does not link".to_owned(),
+        }];
+
+        let unready = row_of(
+            step,
+            Knock::Unready("the build step left no object to link"),
+            None,
+            &gaps,
+            &taught,
+        );
+        assert_eq!(unready.verdict, Verdict::Fail, "{}", unready.note);
+        assert!(
+            unready
+                .note
+                .contains("the build step left no object to link"),
+            "the note does not say which earlier step left it nothing: {}",
+            unready.note
+        );
+        for absent in [
+            "no gaps line names it",
+            "no untried line names it",
+            "closes it",
+        ] {
+            assert!(
+                !unready.note.contains(absent),
+                "a step that was never knocked reads {absent:?}, which is list language: {}",
+                unready.note
+            );
+        }
+
+        // The same step, sent and unanswered, is a MISSING and does read the gaps
+        // list -- so the assertion above is about the verdict and not about the
+        // note's shape. Sent and answered is a PASS: that is the shape
+        // `link-objects` records on both servers, and the one the 027 entry's
+        // caveat says witnesses the window and not the link.
+        let sent = row_of(step, Knock::Sent, None, &gaps, &taught);
+        assert_eq!(sent.verdict, Verdict::Missing, "{}", sent.note);
+        assert!(sent.note.contains("P6.52 closes it"), "{}", sent.note);
+        let answered = row_of(
+            step,
+            Knock::Sent,
+            Some("ImprovedTerseObjectUpdate".to_owned()),
+            &gaps,
+            &taught,
+        );
+        assert_eq!(answered.verdict, Verdict::Pass, "{}", answered.note);
+        assert!(
+            answered.note.contains("ImprovedTerseObjectUpdate"),
+            "the note does not name what answered: {}",
+            answered.note
+        );
+
+        // And a step the walk does not do reads the untried list and not the gaps
+        // one, which is the other half of the two-lists rule.
+        let untried = row_of(
+            step,
+            Knock::Untried("the walk has no seeded target"),
+            None,
+            &gaps,
+            &taught,
+        );
+        assert_eq!(untried.verdict, Verdict::Untried, "{}", untried.note);
+        assert!(untried.note.contains("Q935 teaches it"), "{}", untried.note);
+        assert!(!untried.note.contains("closes it"), "{}", untried.note);
     }
 }

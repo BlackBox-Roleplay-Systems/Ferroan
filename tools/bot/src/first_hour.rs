@@ -587,7 +587,7 @@ pub fn render_table(
     let mut text = String::from(
         "# Q922 the first hour: one row per step, the two servers side by side\n\
          # PASS the region answered and the answer is the one the step looks for\n\
-         # FAIL the region answered and it is not\n\
+         # FAIL the region answered and it is not, or the walk never sent it\n\
          # MISSING the walk did the step and nothing came back inside the wait\n\
          # UNTRIED the walk does not do the step yet, on both servers alike\n\
          # closes: the item that closes a MISSING step (fixtures/first-hour/gaps.txt)\n\
@@ -903,7 +903,7 @@ pub fn recording_text(side: &str, observed: &[Observed]) -> String {
         "# Q922 the first hour\n\
          # side: {side}\n\
          # columns: step verdict note\n\
-         # verdict: PASS the region answered as the step looks for, FAIL it answered otherwise, MISSING the walk did the step and nothing came back inside the wait, UNTRIED the walk does not do the step yet\n\
+         # verdict: PASS the region answered as the step looks for, FAIL it answered otherwise or the walk never sent it, MISSING the walk did the step and nothing came back inside the wait, UNTRIED the walk does not do the step yet\n\
          # note: what the region answered, bounded and redacted; never a session id, an address or a capability\n",
     );
     for row in observed {
