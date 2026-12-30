@@ -76,12 +76,13 @@
 
 use std::time::{Duration, Instant};
 
+use ferroan_protocol::msgs::AgentUpdate;
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
 use super::observer::{POSE_SAMPLE_LIMIT, PoseSample};
 use super::{Harness, ObserverSession, near_vec};
-use crate::session::Session;
+use crate::session::{Agent, Session};
 use crate::world::{self, SeenObject};
 
 /// How long each wait for a region's reply is allowed to take, the same span
@@ -651,10 +652,11 @@ async fn walk_course(
     // own, so the watcher starts the script knowing nothing about it.
     watcher.seen.peer_terse = None;
     for index in 0..SCRIPT_STEPS {
-        let update = world::agent_update(
+        let update = script_update(
             walker.session.agent(),
-            scripted(origin, forward, index),
+            origin,
             facing,
+            index,
             world::CONTROL_AT_POS,
         );
         walker
@@ -665,12 +667,7 @@ async fn walk_course(
         walker.step().await?;
         watcher.step().await?;
     }
-    let stop = world::agent_update(
-        walker.session.agent(),
-        scripted(origin, forward, SCRIPT_STEPS),
-        facing,
-        0,
-    );
+    let stop = script_update(walker.session.agent(), origin, facing, SCRIPT_STEPS, 0);
     walker
         .session
         .send(&stop, false)
@@ -702,6 +699,31 @@ async fn walk_course(
 /// second input for the two sides to interpret differently.
 fn scripted(origin: Vec3, forward: Vec3, index: usize) -> Vec3 {
     origin + forward * (index as f32 * SCRIPT_STRIDE)
+}
+
+/// One update of the fixed script, built the way [`walk_course`] sends it.
+///
+/// Both call sites used to build their own and had to agree on the position and on
+/// the control flags. One function holds them now, so the invariant the stop update
+/// rests on - the point the script would have reached next, and no flags - is held
+/// here and not by two callers remembering it.
+///
+/// Every argument is a fact about the arrival or about the two constants
+/// [`SCRIPT_STEPS`] and [`SCRIPT_STRIDE`], and none is a fact the region reported:
+/// the position is [`scripted`]'s, the facing is the arrival's, and the agent is
+/// the session's own identity, which carries no position. A test drives this
+/// function over all [`SCRIPT_STEPS`] + 1 indices and reads the packets back, so
+/// "the script reads nothing off the server" is a claim about the bytes the two
+/// circuits send and not only about the position they carry.
+fn script_update(
+    agent: Agent,
+    origin: Vec3,
+    facing: Quat,
+    index: usize,
+    control: u32,
+) -> AgentUpdate {
+    let forward = world::horizontal_forward(facing);
+    world::agent_update(agent, scripted(origin, forward, index), facing, control)
 }
 
 fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
@@ -1467,7 +1489,7 @@ mod tests {
         high - low
     }
 
-    /// The script reads nothing off the server.
+    /// The script reads nothing off the server, and the packet says so.
     ///
     /// This is Q909's first fault. The old [`walk_course`] aimed each update at the
     /// position the region had last reported for the walker, so the two circuits'
@@ -1475,31 +1497,72 @@ mod tests {
     /// a server that answered less often was walked less far, and the run then
     /// reported a difference whose cause was the script and not the server.
     ///
-    /// The claim a test can make without a region is the one the fix rests on. The
-    /// position is a function of the arrival, the facing and the step number and of
-    /// nothing else: it starts at the arrival, advances by a fixed stride down a
-    /// fixed line, and changes on no other axis. A script that read the region's
-    /// answer back would not be one, and the stride and the line are the two things
-    /// [`walk_course`] used to take from it.
+    /// The test drives [`script_update`], the one function [`walk_course`] builds
+    /// every update it sends from, over all [`SCRIPT_STEPS`] + 1 indices and reads
+    /// the packets back and not only the position: the control flags, the body
+    /// rotation and the number of updates are the other things the first item names,
+    /// and nothing asserted them before. Two identities that differ in all three of
+    /// their fields produce the same script fields, so none of those fields is read
+    /// off the session either.
+    ///
+    /// What no region-free test can witness is which `origin` [`walk_course`] is
+    /// handed - the arrival its own `wait_arrival` read - so a change there would
+    /// leave this green. [docs/found/Q909.md](../../../../docs/found/Q909.md) names
+    /// that gap and does not claim it closed.
     #[test]
     fn the_script_advances_by_a_fixed_stride_and_off_nothing_else() {
         let origin = Vec3::new(128.0, 128.0, 26.06);
         let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
         let forward = world::horizontal_forward(facing);
         let left = Vec3::Z.cross(forward);
+        let agent = Agent {
+            agent_id: Uuid::from_u128(1),
+            session_id: Uuid::from_u128(2),
+            circuit_code: 42,
+        };
+        // A second identity that differs in every field. The script's own fields
+        // must not move when it does, or they are being read off the session and
+        // not off the arrival.
+        let other = Agent {
+            agent_id: Uuid::from_u128(3),
+            session_id: Uuid::from_u128(4),
+            circuit_code: 99,
+        };
 
         // The first update aims at the arrival itself, and not at somewhere the
         // region has to catch up to.
+        let first = script_update(agent, origin, facing, 0, world::CONTROL_AT_POS);
         assert!(
-            (scripted(origin, forward, 0) - origin).length() <= 1.0e-6,
+            (first.agent_data.camera_center - origin).length() <= 1.0e-6,
             "the script's first update is at {:?}, not the arrival's {origin:?}",
-            scripted(origin, forward, 0)
+            first.agent_data.camera_center
+        );
+        assert_eq!(
+            first.agent_data.control_flags,
+            world::CONTROL_AT_POS,
+            "the script's first update carries no control flags"
+        );
+        assert_eq!(
+            first.agent_data.body_rotation, facing,
+            "the script's first update does not turn the body onto the arrival's facing"
+        );
+        assert_eq!(
+            first.agent_data.head_rotation, facing,
+            "the script's first update does not turn the head onto the arrival's facing"
         );
 
-        let mut previous = scripted(origin, forward, 0);
+        let mut previous = first.agent_data.camera_center;
         for index in 1..=SCRIPT_STEPS {
-            let here = scripted(origin, forward, index);
-            let step = here - previous;
+            // Every update the script holds forward carries the flags, and the one
+            // after them carries none. That is the whole of the stop update.
+            let control = if index == SCRIPT_STEPS {
+                0
+            } else {
+                world::CONTROL_AT_POS
+            };
+            let here = script_update(agent, origin, facing, index, control);
+            let position = here.agent_data.camera_center;
+            let step = position - previous;
             assert!(
                 (step - forward * SCRIPT_STRIDE).length() <= 1.0e-4,
                 "update {index} moves {step:?}, which is not the {SCRIPT_STRIDE} m stride \
@@ -1518,7 +1581,33 @@ mod tests {
                 "update {index} moves {step:?} vertically by {} m",
                 step.z
             );
-            previous = here;
+            assert_eq!(
+                here.agent_data.control_flags, control,
+                "update {index} carries the wrong control flags"
+            );
+            assert_eq!(
+                here.agent_data.body_rotation, facing,
+                "update {index} turns the body off the arrival's facing"
+            );
+            assert_eq!(
+                here.agent_data.head_rotation, facing,
+                "update {index} turns the head off the arrival's facing"
+            );
+            // And none of those fields belongs to the identity that sent it.
+            let again = script_update(other, origin, facing, index, control);
+            assert_eq!(
+                again.agent_data.camera_center, position,
+                "update {index}'s position moves with the agent"
+            );
+            assert_eq!(
+                again.agent_data.body_rotation, facing,
+                "update {index}'s body rotation moves with the agent"
+            );
+            assert_eq!(
+                again.agent_data.control_flags, control,
+                "update {index}'s control flags move with the agent"
+            );
+            previous = position;
         }
 
         // The script outlasts the course. The stop update is one stride past the last
