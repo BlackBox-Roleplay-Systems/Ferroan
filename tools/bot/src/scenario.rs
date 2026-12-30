@@ -169,6 +169,22 @@ pub struct Harness {
     /// and to recover at most one lost C# region logout per user per run.
     /// A run shares one ledger across every bot run it makes.
     pub login_sessions: std::sync::Arc<crate::session_ledger::SessionLedger>,
+    /// What a scripted-object set's scripts must say, from which object, and
+    /// where that object stands (Q895, row P4.20d3c).
+    /// [`crate::scripted_objects::witness`] waits for every pair, so an object
+    /// whose script never started is reported as a failure of the set-up and not
+    /// as a result of the test, and a line heard from an object the set does not
+    /// name is not a start. The position is what makes an out-of-range object
+    /// reachable: the pin bounds chat by distance, so the witness walks to the
+    /// objects that stay silent where they stand rather than reporting a set-up
+    /// failure that is only a long way off. Empty for every run that installed
+    /// no set, and the caller that fills it in calls the witness once per leg
+    /// rather than from [`run`]: a sequence scenario reaches `run` once per
+    /// scenario of its selection, and `run_bot` is reached once per leg too, so
+    /// the one registered row that sets `login_probe` — `login`, `register.rs`
+    /// 589-602, guard `grid.rs` 2090 — runs the witness twice and every other
+    /// row once, though the report carries one witness line either way.
+    pub scripted_witnesses: Vec<crate::scripted_objects::Expected>,
 }
 
 /// The home region's remote console: its HTTP base, the console user and the
@@ -2315,7 +2331,7 @@ async fn inventory_scenario(http: &reqwest::Client, harness: &Harness) -> Result
     Ok("inventory: pass".to_string())
 }
 
-async fn enter(
+pub(crate) async fn enter(
     http: &reqwest::Client,
     harness: &Harness,
     account: &Account,
@@ -2406,7 +2422,11 @@ async fn enter_prepared(
     Ok((session, response))
 }
 
-async fn leave(harness: &Harness, session: &mut Session, account: &Account) -> Result<(), String> {
+pub(crate) async fn leave(
+    harness: &Harness,
+    session: &mut Session,
+    account: &Account,
+) -> Result<(), String> {
     leave_observing_before_request(harness, session, account, |_| {}).await
 }
 
@@ -3356,6 +3376,7 @@ mod tests {
             home_ferroan: false,
             home_console: None,
             login_sessions: std::sync::Arc::clone(&ledger),
+            scripted_witnesses: Vec::new(),
         };
         let error = enter_prepared(
             &crate::login::http_client().unwrap(),
