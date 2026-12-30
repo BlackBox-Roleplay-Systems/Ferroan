@@ -38,3 +38,17 @@ sqlite3 .scratch/live/runs/<base>-<pid>/grid/home/OpenSim.db "select writefile('
 ```
 
 A new recording moves the arrival times and may move the start tick. Update the tick and count assertions in the test with it.
+
+# The POS avatar collision the stand-in does not have
+
+`pos-cbcd-drop.json` is the measurement behind the one compatibility exception [D-Q924](../../docs/decisions/D-Q924-avatar-physics-on-by-default.md) records. It is two `POSScene.Simulate` traces at pin `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and the drop is the one the independent review of that row made: an avatar added at (40, 40, 13) over flat terrain - every heightmap cell 0 - for 25 steps of 0.05 s, once with a 4 m cube centred at (40, 40, 10) and once without. The `box` trace stops at Z 11.8975 with zero vertical velocity from step 10 on; the `control` trace falls past it to Z 5.0375 at -12.25 m/s. `POSScene` registers the scene (`POSScene.cs` 89), stores the prims it is given (148), tests the avatar's overlap against them inside `Simulate` (170) and restores the avatar's Z with the result (225), while Ferroan's walking stand-in ignores prims (`crates/ferroan-scene/src/walk.rs` 28). So `physics = POS` is a value the pin answers to whose avatars stop at a prim and whose Ferroan stand-in walks through one; the stand-in stays because the row's brief keeps D38's writer, and the difference is recorded rather than smoothed over.
+
+Each trace's first row is the actor before any `Simulate`, then one row per step, each `[Position.Z, Velocity.Z]`. `POSScene.AddAvatar` (`POSScene.cs` 113-122) drops the size and velocity arguments, so the actor keeps `Vector3.Zero` for both and that Zero is the avatar half of the overlap test's per-axis threshold; the size the oracle passes is the stand-in's box and witnesses nothing.
+
+`tools/pos-oracle` checks the file. It parses each number as `float` and compares `Simulate` bit for bit. It does not rewrite the file, and `cargo xtask check` does not build it.
+
+```
+dotnet run --project tools/pos-oracle -- verify fixtures/walk/pos-cbcd-drop.json
+```
+
+Set `FerroanRef` to the reference checkout when it is not `~/Git/reference`. The oracle compiles against `OpenSim.Region.PhysicsModules.SharedBase.dll` in that project's `bin/Debug/net10.0` directory and against the pin's own `OpenSim.Region.PhysicsModules.POS` project beside it; building either writes it. `print` regenerates the file from the module as built, and the file carries the pin it was measured at so a pin move shows in the diff and not only in this recipe.
