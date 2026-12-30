@@ -2406,13 +2406,24 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         // sides meet in `live compare first-hour`, which is the only place a
         // step can be called a gap, because a gap is a step the reference region
         // answers and Ferroan does not.
+        //
+        // The recording is kept before the capture is finished, and before
+        // anything else this arm can fail on: with no port base both documented
+        // runs share one `grid/`, and the next run deletes it at its start, so a
+        // recording that is only ever inside `grid/` belongs to whichever side
+        // ran last.
         let walked = crate::first_hour::side(&home_log, ferroan)?;
+        let kept = crate::first_hour::preserve(&home_log, ferroan)?;
         let capture = live::finish_capture(
             &root.join("capture-udp.cap"),
             &report.http,
             &[&estate, &chat],
         )?;
-        Ok(format!("{}\n{walked}\n{capture}", report.lines))
+        Ok(format!(
+            "{}\n{walked}\nthe recording is kept at {}\n{capture}",
+            report.lines,
+            kept.display()
+        ))
     } else if compare == ferroan_bot::register::Compare::ObjectProperties {
         let fixture = object_properties::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))

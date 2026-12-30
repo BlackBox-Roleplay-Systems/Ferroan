@@ -4,13 +4,14 @@
 //! Q922: judge the two first-hour recordings against the two expected lists.
 //!
 //! Each side runs alone and writes its own recording beside its region's log;
-//! this arm reads that recording back, checks it is the side it says it is, and
-//! reports the verdict counts the walk got. It writes no table: the run leg has
-//! no second side to put beside the first, and a table with one column in it is
-//! not the brief's table. `live compare first-hour` starts nothing: it finds the
-//! recording each side left beside its own region log, takes the newest of each
-//! and judges the two together, which is the only place the brief's one table
-//! with both servers side by side can be written.
+//! this arm reads that recording back, checks it is the side it says it is,
+//! keeps a copy of it under `.scratch/live/first-hour/<side>` so the next run
+//! clearing `grid/` cannot take it, and reports the verdict counts the walk got.
+//! It writes no table: the run leg has no second side to put beside the first,
+//! and a table with one column in it is not the brief's table.
+//! `live compare first-hour` starts nothing: it finds the recording each side
+//! left, takes the newest of each and judges the two together, which is the only
+//! place the brief's one table with both servers side by side can be written.
 //!
 //! Both lists are read from the repository, not from a run directory, so a run
 //! cannot edit its own expectations. `fixtures/first-hour/gaps.txt` holds the
@@ -44,6 +45,21 @@ const UNTRIED: &str = include_str!("../../fixtures/first-hour/untried.txt");
 
 /// The table, written into the run directory beside the two recordings.
 const TABLE: &str = "first-hour-table.txt";
+
+/// The folder under `.scratch/live` each side keeps its newest recording in.
+///
+/// A grid run clears `grid/` when it starts, and with no port base -- which the
+/// three documented commands carry none of -- both of them clear the *same*
+/// `grid/`: `grid_root()` falls back to `live_root()` when no run is registered,
+/// because `ports::isolated()` is false. The second run therefore deletes the
+/// first's recording, and the compare is left with one side and asks for both.
+/// This folder is a sibling of `grid/` and no run clears it, so each side's
+/// recording outlives the runs behind it.
+///
+/// Inside `live_root()` and not elsewhere on purpose: [`run_compare`] already
+/// scans that root, so a kept recording is found by the scan that was already
+/// there and the scan's own entry bound covers it.
+const KEPT: &str = "first-hour";
 
 /// The entries one scan may visit, directories and files alike.
 ///
@@ -117,6 +133,31 @@ fn run_compare() -> Result<String, String> {
     for root in [crate::ports::run_root(), crate::live::live_root()] {
         collect(&root, &mut found)?;
     }
+    let (csharp, ferroan) = newest_of_each(found)?;
+    let root = csharp
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    compare_two(&root, &csharp, &ferroan)
+}
+
+/// The newest recording of each side out of everything a scan collected, each
+/// named by the region log beside it -- the name [`compare_with`] derives the
+/// recording from, so the scan's own convention and the compare's are one.
+///
+/// Both sides have to be there. A compare with one column in it is not the
+/// brief's table, and the refusal names the two runs that make the missing one
+/// rather than guess at a side: which server was never run is not something the
+/// recordings can say, because a recording only ever speaks for itself.
+///
+/// The rule is the newest of each and not the newest pair: a run of one side
+/// after a run of the other leaves the two a run apart, and that is what the
+/// kept folders are for -- without them the second run deletes the first's
+/// recording and there is no pair left to choose from at all.
+fn newest_of_each(
+    found: Vec<(String, std::time::SystemTime, PathBuf)>,
+) -> Result<(PathBuf, PathBuf), String> {
     let mut csharp: Option<(std::time::SystemTime, PathBuf)> = None;
     let mut ferroan: Option<(std::time::SystemTime, PathBuf)> = None;
     for (side, when, log) in found {
@@ -137,12 +178,7 @@ fn run_compare() -> Result<String, String> {
                 .to_string(),
         );
     };
-    let root = csharp
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    compare_two(&root, &csharp, &ferroan)
+    Ok((csharp, ferroan))
 }
 
 /// Every recording under `root`, each tagged with the side its own header
@@ -274,14 +310,26 @@ struct Recording {
 }
 
 fn record_at(path: &Path) -> Result<Recording, String> {
+    Ok(read_recording(path)?.0)
+}
+
+/// One recording and the bytes it was read from, under [`first_hour::RECORD_BYTES`].
+///
+/// The bytes come back with it because [`preserve_under`] keeps exactly what it
+/// read: a kept copy is then the same file the compare would have read, at the
+/// same cap, without a second read that could land on different bytes.
+fn read_recording(path: &Path) -> Result<(Recording, Vec<u8>), String> {
     let bytes = first_hour::read_recording_bytes(path)?;
     let rows = first_hour::parse_recording(&bytes)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
-    Ok(Recording {
-        side: first_hour::side_of(text)?.to_owned(),
-        rows,
-    })
+    Ok((
+        Recording {
+            side: first_hour::side_of(text)?.to_owned(),
+            rows,
+        },
+        bytes,
+    ))
 }
 
 /// One side of the comparison: read its recording, check the side it claims,
@@ -294,15 +342,62 @@ fn record_at(path: &Path) -> Result<Recording, String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn side(home_log: &Path, ferroan: bool) -> Result<String, String> {
     let record = record_at(&recording_of(home_log))?;
-    let wanted = if ferroan { "ferroan" } else { "csharp" };
-    if record.side != wanted {
-        return Err(format!(
-            "the recording beside {} says it is the {} side and this run is {wanted}",
-            home_log.display(),
-            record.side
-        ));
-    }
+    check_sides(&record, home_log, side_of_run(ferroan), "run")?;
     Ok(summary(&record.rows))
+}
+
+/// Which side a run is, in the word the recording's own header uses.
+fn side_of_run(ferroan: bool) -> &'static str {
+    if ferroan { "ferroan" } else { "csharp" }
+}
+
+/// Keep this run's recording under its own side's folder, so neither the run
+/// behind it nor the one after it can take it.
+///
+/// Gated with its only caller, for the reason [`side`] gives.
+#[cfg(target_os = "linux")]
+pub(crate) fn preserve(home_log: &Path, ferroan: bool) -> Result<PathBuf, String> {
+    preserve_under(home_log, ferroan, &crate::live::live_root())
+}
+
+/// [`preserve`] with the root the kept folders live under passed in, so a test
+/// can watch one run's recording outlive the directory the next run clears
+/// without writing a grid to do it.
+///
+/// The recording is read and side-checked here and not only at compare time,
+/// because by then the run that made it is gone: a recording copied from the
+/// wrong leg, or one past `bot.first-hour-record-bytes`, is refused while the
+/// run can still be re-made.
+fn preserve_under(home_log: &Path, ferroan: bool, live: &Path) -> Result<PathBuf, String> {
+    let wanted = side_of_run(ferroan);
+    let source = recording_of(home_log);
+    let (record, bytes) = read_recording(&source)?;
+    check_sides(&record, &source, wanted, "run")?;
+    let dir = kept_dir(live, wanted);
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    let path = kept_recording(live, wanted);
+    std::fs::write(&path, &bytes)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+    Ok(path)
+}
+
+/// The folder one side keeps its recording in, under [`KEPT`].
+fn kept_dir(live: &Path, side: &str) -> PathBuf {
+    live.join(KEPT).join(side)
+}
+
+/// One side's kept recording, named the way the bot names the one it writes
+/// beside a region log.
+///
+/// The name is not `<side>.<RECORDING>` and has to be the run's own: the scan
+/// hands the compare `path.parent().join("region.log")` and the compare reads
+/// [`recording_of`] of that, so a kept recording named anything else would be
+/// collected here and not found again at compare time. The kept folder holds no
+/// `region.log` and needs none -- nothing opens one, and the two places that
+/// name it derive a path from a name rather than read a file.
+fn kept_recording(live: &Path, side: &str) -> PathBuf {
+    kept_dir(live, side).join(recording_of(Path::new("region.log")))
 }
 
 /// Both sides: judge the two recordings against the two lists, write the table
@@ -333,8 +428,8 @@ fn compare_with(
 ) -> Result<String, String> {
     let left = record_at(&recording_of(csharp))?;
     let right = record_at(&recording_of(ferroan))?;
-    check_sides(&left, csharp, "csharp")?;
-    check_sides(&right, ferroan, "ferroan")?;
+    check_sides(&left, csharp, "csharp", "compare")?;
+    check_sides(&right, ferroan, "ferroan", "compare")?;
 
     let failures = first_hour::judge(&left.rows, &right.rows, &lists.gaps, &lists.untried);
     let table = first_hour::render_table(&left.rows, &right.rows, &lists.gaps, &lists.untried);
@@ -381,10 +476,16 @@ fn recording_of(home_log: &Path) -> PathBuf {
     home_log.with_extension(RECORDING)
 }
 
-fn check_sides(record: &Recording, home_log: &Path, wanted: &str) -> Result<(), String> {
+/// The recording's own header has to name the side the caller is holding it for.
+///
+/// `by` says which of the three holders refused -- a run reporting on itself, a
+/// run keeping its recording, or a compare -- because the three read the same
+/// file at three different moments and a refusal that did not say which would
+/// send the reader to the wrong one of them.
+fn check_sides(record: &Recording, home_log: &Path, wanted: &str, by: &str) -> Result<(), String> {
     if record.side != wanted {
         return Err(format!(
-            "the recording beside {} says it is the {} side and this compare wants {wanted}",
+            "the recording beside {} says it is the {} side and this {by} wants {wanted}",
             home_log.display(),
             record.side
         ));
@@ -415,13 +516,24 @@ fn summary(observed: &[Observed]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     #[cfg(target_os = "linux")]
     use super::summary;
     use super::{
         Lists, RECORDING, SCAN_ENTRIES, collect, collect_within, compare_with, gaps, lists,
-        record_at, recording_of, untried,
+        newest_of_each, record_at, recording_of, untried,
     };
     use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
+
+    /// A recording written beside a region log, the way the bot writes it.
+    fn write_recording(home_log: &Path, side: &str, rows: &[(&str, Verdict)]) {
+        std::fs::write(
+            recording_of(home_log),
+            recording_text(side, &observed(rows)),
+        )
+        .expect("the recording");
+    }
 
     /// A scratch directory this test owns and removes, named for the test so two
     /// of them cannot land on one another in a parallel run.
@@ -915,6 +1027,212 @@ mod tests {
         .expect("the recording");
         assert!(super::side(&log, true).is_err());
         assert!(super::side(&log, false).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The newest recording of each side, and the refusal when one is missing.
+    ///
+    /// The selection moved out of `run_compare` so it can be witnessed without a
+    /// scan and a grid. What it decides is which run of a side a compare holds,
+    /// and that is the rule the kept folders feed.
+    #[test]
+    fn newest_of_each_takes_the_newest_run_of_each_side_and_refuses_a_missing_one() {
+        let at = |seconds: u64| {
+            std::time::SystemTime::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_secs(seconds))
+                .expect("a time inside the epoch's range")
+        };
+        let found = vec![
+            (
+                "csharp".to_owned(),
+                at(1),
+                PathBuf::from("/old/csharp/region.log"),
+            ),
+            (
+                "csharp".to_owned(),
+                at(9),
+                PathBuf::from("/new/csharp/region.log"),
+            ),
+            (
+                "ferroan".to_owned(),
+                at(5),
+                PathBuf::from("/new/ferroan/region.log"),
+            ),
+        ];
+        let (csharp, ferroan) = newest_of_each(found).expect("both sides are there");
+        assert_eq!(csharp, PathBuf::from("/new/csharp/region.log"));
+        assert_eq!(ferroan, PathBuf::from("/new/ferroan/region.log"));
+
+        let error = newest_of_each(vec![(
+            "ferroan".to_owned(),
+            at(5),
+            PathBuf::from("/new/ferroan/region.log"),
+        )])
+        .expect_err("one side only");
+        assert!(
+            error.contains("needs one recording from each side"),
+            "{error}"
+        );
+        assert!(
+            error.contains("live run first-hour grid --region ferroan"),
+            "the refusal does not name the run that makes the missing side: {error}"
+        );
+    }
+
+    /// FIX 1 witnessed without a grid: one run keeps its recording, the next run
+    /// deletes the directory it was written in, and the compare still finds one
+    /// recording per side under the name it reads back.
+    ///
+    /// The two runs share one `grid/` because neither carries a port base, which
+    /// is what the three documented commands do: `grid_root()` then falls back to
+    /// `live_root()`, and the second run's clearing takes the first's recording
+    /// with it. Writing both runs into one directory and clearing it between them
+    /// is the whole of the defect, and the kept folder is the whole of the fix.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kept_recording_outlives_the_grid_directory_the_next_run_clears() {
+        let dir = scratch("kept");
+        let live = dir.join("live");
+        let grid = live.join("grid");
+        let home = grid.join("home");
+
+        // The first run: a C# region writes its recording beside its own log.
+        std::fs::create_dir_all(&home).expect("the first run's grid directory");
+        let first_log = home.join("region.log");
+        write_recording(&first_log, "csharp", &[("walk", Verdict::Pass)]);
+        let kept = super::preserve_under(&first_log, false, &live).expect("the recording is kept");
+        assert_eq!(
+            kept,
+            live.join("first-hour")
+                .join("csharp")
+                .join("region.first-hour.txt"),
+            "the kept recording is not where the scan looks for it"
+        );
+
+        // The second run clears `grid/` before it writes anything, then keeps its
+        // own recording the same way.
+        std::fs::remove_dir_all(&grid).expect("the grid directory");
+        assert!(
+            !first_log.exists(),
+            "the run deleted the directory the first recording was written in"
+        );
+        std::fs::create_dir_all(&home).expect("the second run's grid directory");
+        let second_log = home.join("region.log");
+        write_recording(
+            &second_log,
+            "ferroan",
+            &[("walk", Verdict::Pass), ("chat", Verdict::Pass)],
+        );
+        super::preserve_under(&second_log, true, &live).expect("the second recording is kept");
+        std::fs::remove_dir_all(&grid).expect("the second run's grid directory");
+
+        // What is left is the two kept recordings and nothing else, found by the
+        // scan that was already there and told to look nowhere new.
+        let mut found = Vec::new();
+        collect_within(&live, &mut found, SCAN_ENTRIES).expect("the scan reaches the kept folder");
+        assert_eq!(
+            found.len(),
+            2,
+            "one recording per side and nothing else: {found:?}"
+        );
+        let (csharp, ferroan) = newest_of_each(found).expect("both sides are there");
+
+        // The names round-trip. The scan hands the compare a log path, the
+        // compare derives the recording from it, and what it derives is the file
+        // on disk: a kept recording named anything else would be collected here
+        // and not found again at compare time.
+        assert_eq!(csharp, kept.parent().expect("a folder").join("region.log"));
+        assert_eq!(recording_of(&csharp), kept);
+        assert_eq!(
+            record_at(&recording_of(&csharp))
+                .expect("the kept recording reads")
+                .rows
+                .len(),
+            1
+        );
+        assert_eq!(
+            record_at(&recording_of(&ferroan))
+                .expect("the kept recording reads")
+                .rows
+                .len(),
+            2
+        );
+
+        // And the table lands in the kept folder, which outlives both runs.
+        let root = csharp
+            .parent()
+            .and_then(Path::parent)
+            .expect("a root for the table");
+        assert_eq!(root, live.join("first-hour"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recording copied from the wrong leg is refused where it is kept and not
+    /// at compare time, when the run that could re-make it is long gone. The
+    /// side is checked before the folder is made, so a refusal leaves nothing
+    /// behind for the next compare to find.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recording_from_the_wrong_side_is_refused_before_it_is_kept() {
+        let dir = scratch("kept-wrong-side");
+        let live = dir.join("live");
+        let log = dir.join("grid").join("home").join("region.log");
+        std::fs::create_dir_all(log.parent().expect("a directory")).expect("the run directory");
+        write_recording(&log, "ferroan", &[("walk", Verdict::Pass)]);
+
+        let error = super::preserve_under(&log, false, &live).expect_err("this run is the C# side");
+        assert!(error.contains("says it is the ferroan side"), "{error}");
+        assert!(
+            error.contains("this run wants csharp"),
+            "the refusal does not say which of the three holders it came from: {error}"
+        );
+        assert!(
+            !live.join("first-hour").join("csharp").exists(),
+            "a refused recording was kept anyway"
+        );
+        assert!(
+            !live.join("first-hour").join("ferroan").exists(),
+            "a refused recording left the other side's folder behind"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A second run replaces the recording it keeps rather than adding to it, so
+    /// the kept folder holds one recording per side however many runs came before
+    /// it and the newest-of-each rule has nothing stale to choose between.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_second_run_replaces_the_recording_it_keeps_and_does_not_add_to_it() {
+        let dir = scratch("kept-again");
+        let live = dir.join("live");
+        let log = dir.join("grid").join("home").join("region.log");
+        std::fs::create_dir_all(log.parent().expect("a directory")).expect("the run directory");
+
+        write_recording(&log, "csharp", &[("walk", Verdict::Pass)]);
+        let first = super::preserve_under(&log, false, &live).expect("the first run is kept");
+        write_recording(
+            &log,
+            "csharp",
+            &[("walk", Verdict::Pass), ("chat", Verdict::Pass)],
+        );
+        let second = super::preserve_under(&log, false, &live).expect("the second run is kept");
+        assert_eq!(first, second);
+
+        let mut found = Vec::new();
+        collect_within(&live, &mut found, SCAN_ENTRIES).expect("the scan");
+        assert_eq!(
+            found.len(),
+            1,
+            "the kept folder holds one recording per side: {found:?}"
+        );
+        let rows = record_at(&recording_of(&found[0].2))
+            .expect("the kept recording reads")
+            .rows;
+        assert_eq!(
+            rows.len(),
+            2,
+            "what is kept is the newest run and not the first"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
