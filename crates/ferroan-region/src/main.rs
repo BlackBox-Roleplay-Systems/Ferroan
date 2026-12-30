@@ -26856,12 +26856,16 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 .as_str()
                 .expect("the recorded reply"),
         );
-        let asked_refusal: Vec<u8> = String::from_utf8(refusal)
-            .expect("the recorded refusal is text")
-            .replace(
-                &format!("avatar {alpha} {last}"),
-                &format!("avatar {asked_first} {last}"),
-            )
+        let refusal_text = String::from_utf8(refusal).expect("the recorded refusal is text");
+        let from_name = format!("avatar {alpha} {last}");
+        // `replace` answers its input where the pattern is absent, so the swap is
+        // proved to have happened the way the request's re-spelling above is.
+        assert!(
+            refusal_text.contains(&from_name),
+            "case 17's refusal names the avatar the request asked: {refusal_text}"
+        );
+        let asked_refusal: Vec<u8> = refusal_text
+            .replace(&from_name, &format!("avatar {asked_first} {last}"))
             .into_bytes();
 
         // The pair: two forms, one home, and the second request answering the
