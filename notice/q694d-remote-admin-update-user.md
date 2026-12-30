@@ -17,8 +17,8 @@ connectors the shipped configuration selects hold,
 `Source/OpenSim.Services.Connectors/UserAccounts/UserAccountServicesConnector.cs`
 89–102),
 `Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/UserAccountCache.cs`
-(the name-keyed store at 86 and 91, read lowercased at 116, and the three
-expiries at 37–39),
+(the name-keyed store at 86 and 91, read under the same `ToLowerInvariant` at
+116, and the three expiries at 37–39),
 `Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs`
 (`AddRegion` 144–157 caching the running scene and the cache read at 262–265 that
 precedes every remote call) and
@@ -80,9 +80,9 @@ reaches **twice as interface calls and once on the wire** where the accounts ser
 answers the name the request asked for, as all 23 recorded rows do: the second, at
 `UUID.Zero` as 2643 does, is then answered from the shipped connector's name cache
 (RemoteUserAccountServiceConnector.cs 149–151) and posts nothing, the cache being
-keyed on the account's lowercased **reply** name and on neither the scope nor the
-principal id, so an answer spelling the pair differently keys the entry out of reach
-of that second read and costs it a post rather than a hit;
+keyed on the account's invariant-mapped **reply** name and on neither the scope nor
+the principal id, so an answer spelling the pair differently keys the entry out of
+reach of that second read and costs it a post rather than a hit;
 `Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs`
 (`GetRegionByPosition` 257–290, answering the connector's null from the catch at
 285–289) becomes grid.rs's `region_id_by_position`; and
@@ -136,7 +136,9 @@ and drives one case from a real HTTP POST through the axum router the region
 mounts. `crates/ferroan-region/src/main.rs` then runs the production mount
 itself: a configured region, the three builders `stage_listeners` calls over it,
 the listener `bind_policy` chooses for that configuration bound and served, and
-the recording's local-home and refused-home cases posted to the bound address.
+the recording's local-home and refused-home cases posted to the bound address, then
+the pair the name cache's key turns on — `Νίκος Avatar` cached against
+`ΝΊΚΟΣ Avatar` asked, and an exact repeat of the first.
 Nothing in the fixture is generated — the body mints no principal, so the account's
 is seeded and the file carries no placeholder and no substitution — it carries no
 stack trace, and the two `UpdateUserAppearance` lines Q695 (P5.76c) owns are cut and
