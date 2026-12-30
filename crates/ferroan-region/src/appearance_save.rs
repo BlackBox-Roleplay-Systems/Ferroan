@@ -162,8 +162,7 @@ async fn save(
                 agent = job.agent
             ),
             Some(inventory) => {
-                let (wearables, named) =
-                    resolve_assets(job.agent, &job.wearables, inventory).await;
+                let (wearables, named) = resolve_assets(job.agent, &job.wearables, inventory).await;
                 appearance.wearables = wearables;
                 resolved.extend(named);
             }
@@ -1087,9 +1086,7 @@ mod tests {
                         }
                         "GETITEM" => {
                             let id = uuid::Uuid::parse_str(&value("ID")).ok();
-                            let held = assets
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
+                            let held = assets.lock().unwrap_or_else(|poison| poison.into_inner());
                             let asset = id.and_then(|item| {
                                 held.iter()
                                     .find(|(known, _)| *known == item)
@@ -1241,7 +1238,8 @@ mod tests {
                 .map(|(_, value)| value.clone())
                 .unwrap_or_default()
         };
-        let mut document = String::from("<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">");
+        let mut document =
+            String::from("<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">");
         for name in ["AvatarType", "Serial", "AvatarHeight", "VisualParams"] {
             let text = value(name);
             if !text.is_empty() {
