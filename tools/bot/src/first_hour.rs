@@ -314,7 +314,12 @@ pub const STEPS: &[Step] = &[
 pub enum Verdict {
     /// The region answered and the answer is the one the step looks for.
     Pass,
-    /// The region answered and the answer is not the one the step looks for.
+    /// The region answered and the answer is not the one the step looks for, or
+    /// there was no answer to judge at all: the walk never sent the step, either
+    /// because an earlier one left it no local id to link, copy or take or
+    /// because the circuit refused to send it. Either way the fault is this bot's
+    /// and not a door the server failed to open, so a `Fail` row is named in no
+    /// expected-gap list and carries its own note instead.
     Fail,
     /// The viewer's packet went out and nothing came back inside [`STEP_WAIT`].
     /// The walk did the step; the server did not answer it.
