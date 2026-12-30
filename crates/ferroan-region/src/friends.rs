@@ -136,7 +136,7 @@ use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
-use crate::grid::{service_fields, service_form_text};
+use crate::grid::service_form_text;
 
 // The three dialogs live on the circuit's side, as the group chat session's four
 // do (`crate::group_chat`), because the circuit is what reads a dialog off a
@@ -421,8 +421,20 @@ impl FriendsClient {
         let Some(source) = &self.source else {
             return Vec::new();
         };
-        let mut fields = service_fields("getfriends");
+        // 88-93: `PRINCIPALID` then `METHOD=getfriends`, in that order and
+        // with nothing else. [`crate::grid::service_fields`] adds
+        // `VERSIONMIN` and `VERSIONMAX` ahead of `METHOD`, which is right for
+        // the account and the grid-user connectors and wrong for this one:
+        // `GetFriends(UUID)` (88-93), `StoreFriend` (158-163 over
+        // `ToKeyValuePairs` 254-262) and `Delete(UUID, string)` (208-215) each
+        // build a dictionary that holds no version field, and
+        // `ServerUtils.BuildQueryString` enumerates it in insertion order, so
+        // the order is part of the form as well. The stock handler ignores
+        // both the extras and the order, which makes this a divergence a
+        // viewer cannot see and not a bug it can hit.
+        let mut fields = FieldMap::new();
         fields.insert("PRINCIPALID".into(), Field::Str(principal.to_string()));
+        fields.insert("METHOD".into(), Field::Str("getfriends".to_owned()));
         let text = match service_form_text(&source.endpoint, &fields).await {
             Ok(text) => text,
             Err(error) => {
@@ -476,10 +488,14 @@ impl FriendsClient {
         let Some(source) = &self.source else {
             return false;
         };
-        let mut fields = service_fields("storefriend");
+        // 158-163: `PrincipalID`, `Friend` and `MyFlags` from
+        // `ToKeyValuePairs` (254-262) and then `METHOD=storefriend`, and no
+        // version fields — the form `get_friends` documents.
+        let mut fields = FieldMap::new();
         fields.insert("PrincipalID".into(), Field::Str(principal.to_string()));
         fields.insert("Friend".into(), Field::Str(friend.to_string()));
         fields.insert("MyFlags".into(), Field::Str(flags.to_string()));
+        fields.insert("METHOD".into(), Field::Str("storefriend".to_owned()));
         Self::post_bool(source, &fields, "storefriend").await
     }
 
@@ -492,9 +508,12 @@ impl FriendsClient {
         let Some(source) = &self.source else {
             return false;
         };
-        let mut fields = service_fields("deletefriend");
+        // 208-215: `PRINCIPALID`, `FRIEND` and then `METHOD=deletefriend`, and
+        // no version fields — the form `get_friends` documents.
+        let mut fields = FieldMap::new();
         fields.insert("PRINCIPALID".into(), Field::Str(principal.to_string()));
         fields.insert("FRIEND".into(), Field::Str(friend.to_string()));
+        fields.insert("METHOD".into(), Field::Str("deletefriend".to_owned()));
         Self::post_bool(source, &fields, "deletefriend").await
     }
 
@@ -519,7 +538,13 @@ impl FriendsClient {
         let Ok(reply) = ferroan_http::parse_xml_response(&text) else {
             return false;
         };
-        let Some(Field::Str(result)) = reply.get("result") else {
+        // 181 and 236: `ContainsKey("Result")`, capitalised, and a .NET
+        // dictionary's `ContainsKey` takes case — so a reply holding a
+        // lowercase `result` misses the guard and answers the null response
+        // the else at 187-189 and 242-244 logs, and not a `false` read out of
+        // `TryParse`. The read at `get_friends` stays lowercase because 120's
+        // is: that one is `ContainsKey("result")`.
+        let Some(Field::Str(result)) = reply.get("Result") else {
             return false;
         };
         // `Boolean.TryParse` (184 and 239), whose grammar this repository has
@@ -990,9 +1015,16 @@ impl Friendships {
         if !self.client.registered() {
             return (Outcome::NoService, none);
         }
-        let stamp = self.stamp(frame).await;
         // 742: StoreFriendships(agentID, friendID) — both directions, each with
         // CanSeeOnline.
+        //
+        // The stamp is read **after** these two writes and not before them.
+        // `GridInstantMessage`'s constructor stamps the timestamp
+        // (`GridInstantMessage.cs` 95-102) and the message is built inside
+        // `LocalFriendshipApproved` at 979-980, which 755 reaches only once
+        // 742 has returned — so a store that took time is inside the message's
+        // own time and not before it, and a reply cannot be stamped with an
+        // earlier second than the write that caused it.
         self.store_friendships(agent, friend).await;
         // 745: ccm?.CreateCallingCard(agentID, friendID, UUID.Zero). A
         // Ferroan region registers no ICallingCardModule, so the null-conditional
@@ -1003,6 +1035,7 @@ impl Friendships {
         // 973-994 — the message to the friend, the friend's own calling card,
         // and the friend's list re-read.
         let name = self.client_name(agent);
+        let stamp = self.stamp(frame).await;
         let message =
             self.response_message(agent, &name, friend, DIALOG_FRIENDSHIP_ACCEPTED, &stamp);
         let delivered = self.deliver_message(frame, friend, &message).await;
@@ -1061,11 +1094,13 @@ impl Friendships {
         if !self.client.registered() {
             return (Outcome::NoService, none);
         }
-        let stamp = self.stamp(frame).await;
-        // 779: DeleteFriendship(agentID, friendID).
+        // 779: DeleteFriendship(agentID, friendID). The stamp is read after it,
+        // for the reason `accept` documents: 1002-1003 builds the message inside
+        // `LocalFriendshipDenied`, which 786 reaches once 779 has returned.
         self.delete_friendship(agent, friend).await;
         // 786: LocalFriendshipDenied(agentID, client.Name, friendID).
         let name = self.client_name(agent);
+        let stamp = self.stamp(frame).await;
         let message =
             self.response_message(agent, &name, friend, DIALOG_FRIENDSHIP_DECLINED, &stamp);
         if self.deliver_message(frame, friend, &message).await {
@@ -1963,5 +1998,217 @@ mod tests {
         );
 
         slow.stop().await;
+    }
+
+    /// A connector registered against `uri`, over the same three keys
+    /// [`module_over`] sets.
+    fn client_over(uri: &str) -> FriendsClient {
+        let mut config = Config::default();
+        config.set("Modules", "FriendsModule", "FriendsModule");
+        config.set(
+            "Friends",
+            "Connector",
+            "OpenSim.Services.Connectors.dll:FriendsServicesConnector",
+        );
+        config.set("FriendsService", "FriendsServerURI", uri);
+        FriendsClient::from_config(&config).expect("the connector opens")
+    }
+
+    /// A friends endpoint that answers every call with one fixed reply and
+    /// records the keys of the form it was sent, in wire order.
+    ///
+    /// The reply is a string the case chooses because what the pin reads out of
+    /// it is the whole of what [`the_write_reply_key_is_the_pins_capitalised_one`]
+    /// turns on, and the recorded keys are the whole of what
+    /// [`the_three_friends_forms_carry_the_pins_keys_and_no_version_fields`]
+    /// turns on. Nothing is stored and no door is reached here, as with
+    /// [`SlowFriends`]: the store the three doors write is the real one
+    /// `tests/friendships.rs` serves.
+    struct RecordingFriends {
+        forms: Arc<Mutex<Vec<Vec<String>>>>,
+        uri: String,
+        serving: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    impl RecordingFriends {
+        /// A listener on a loopback port answering every call with `reply`.
+        async fn start(reply: &'static str) -> Self {
+            let forms: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+            let listener =
+                tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .await
+                    .expect("a loopback port");
+            let uri = format!(
+                "http://{}",
+                listener.local_addr().expect("the bound address")
+            );
+            let recorded = Arc::clone(&forms);
+            let router = axum::Router::new().route(
+                "/friends",
+                axum::routing::post(move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        let fields = ferroan_http::parse_query_string(&body)
+                            .unwrap_or_else(|error| panic!("the form did not parse: {error}"));
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(fields.keys().cloned().collect());
+                        reply
+                    }
+                }),
+            );
+            let serving = tokio::spawn(async move {
+                axum::serve(listener, router)
+                    .await
+                    .expect("the recording friends service served")
+            });
+            Self {
+                forms,
+                uri,
+                serving: Some(serving),
+            }
+        }
+
+        /// The URI the connector is pointed at.
+        fn uri(&self) -> &str {
+            &self.uri
+        }
+
+        /// The keys of every form received, in the order they arrived.
+        fn forms(&self) -> Vec<Vec<String>> {
+            self.forms
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        }
+
+        /// Aborts the listener and joins it, so nothing is still answering while
+        /// the case unwinds.
+        async fn stop(mut self) {
+            if let Some(handle) = self.serving.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// **The three forms carry the pin's keys, in the pin's order, and no
+    /// version fields.**
+    ///
+    /// `GetFriends(UUID)` (`FriendsServicesConnector.cs` 88-93) writes
+    /// `PRINCIPALID` and then `METHOD=getfriends`; `StoreFriend` (158-163)
+    /// writes `ToKeyValuePairs`' `PrincipalID`, `Friend` and `MyFlags`
+    /// (254-262) and then `METHOD=storefriend`; `Delete(UUID, string)`
+    /// (208-215) writes `PRINCIPALID`, `FRIEND` and then `METHOD=deletefriend`.
+    /// `ServerUtils.BuildQueryString` enumerates the dictionary in insertion
+    /// order, so the order is part of the form too, and none of the three holds
+    /// `VERSIONMIN` or `VERSIONMAX` — the two [`crate::grid::service_fields`]
+    /// adds ahead of `METHOD` for the account and the grid-user connectors.
+    ///
+    /// The capitalisation is the pin's own and not a slip: the read and the
+    /// delete carry `PRINCIPALID` and the store carries `PrincipalID`, because
+    /// 90 and 211 write the former and `ToKeyValuePairs` 257 writes the latter,
+    /// and the service reads each under the name it is sent.
+    #[tokio::test]
+    async fn the_three_friends_forms_carry_the_pins_keys_and_no_version_fields() {
+        let stub = RecordingFriends::start(
+            "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"/></ServerResponse>",
+        )
+        .await;
+        let client = client_over(stub.uri());
+        assert!(
+            client.registered(),
+            "the connector opened from the test's three keys"
+        );
+
+        let principal = Uuid::from_u128(0x914_0601);
+        let friend = Uuid::from_u128(0x914_0602);
+        client.get_friends(principal).await;
+        client.store_friend(principal, friend, 1).await;
+        client.delete_friend(principal, friend).await;
+
+        assert_eq!(
+            stub.forms(),
+            vec![
+                vec!["PRINCIPALID".to_owned(), "METHOD".to_owned()],
+                vec![
+                    "PrincipalID".to_owned(),
+                    "Friend".to_owned(),
+                    "MyFlags".to_owned(),
+                    "METHOD".to_owned(),
+                ],
+                vec![
+                    "PRINCIPALID".to_owned(),
+                    "FRIEND".to_owned(),
+                    "METHOD".to_owned(),
+                ],
+            ],
+            "the pin's three forms, key for key and in the order the dictionary \
+             holds them, with no `VERSIONMIN` or `VERSIONMAX` on any of them"
+        );
+        stub.stop().await;
+    }
+
+    /// **The write reply's key is the pin's capitalised `Result`, and the read's
+    /// stays lowercase.**
+    ///
+    /// 181 and 236 read `replyData.ContainsKey("Result")`, and a .NET
+    /// dictionary's `ContainsKey` takes case, so a reply holding a lowercase
+    /// `result` misses the guard and answers the null response the else at
+    /// 187-189 and 242-244 logs rather than a `false` read out of `TryParse`.
+    /// `GetFriends` keeps the lowercase read because 120's is
+    /// `ContainsKey("result")`, which is why this case drives the two write
+    /// forms and not the read.
+    ///
+    /// The third row is the one this repository's own service answers:
+    /// `crates/ferroan-services/src/friends/http.rs` 59-61 replies
+    /// `<Result>Success</Result>`, and `Boolean.TryParse` reads nothing in that
+    /// word, so 183's out parameter stays at the `false` it was initialised to.
+    /// Every caller in the module discards the boolean — `StoreFriendships`
+    /// (1144-1148) is `void` and `DeleteFriendship` (1150-1155) returns its own
+    /// `true` — so no door turns on it, and the case is the line's and not a
+    /// behaviour's.
+    #[tokio::test]
+    async fn the_write_reply_key_is_the_pins_capitalised_one() {
+        let principal = Uuid::from_u128(0x914_0603);
+        let friend = Uuid::from_u128(0x914_0604);
+        for (reply, want, why) in [
+            (
+                "<?xml version=\"1.0\"?><ServerResponse><Result>true</Result>\
+                 </ServerResponse>",
+                true,
+                "184's `Boolean.TryParse` reads the word, and 239 reads the same \
+                 shape on the delete",
+            ),
+            (
+                "<?xml version=\"1.0\"?><ServerResponse><result>true</result>\
+                 </ServerResponse>",
+                false,
+                "181's `ContainsKey(\"Result\")` takes case, so the lowercase key \
+                 is the null response at 187-189 and not a `false` out of `TryParse`",
+            ),
+            (
+                "<?xml version=\"1.0\"?><ServerResponse><Result>Success</Result>\
+                 </ServerResponse>",
+                false,
+                "the word is not in `TryParse`'s grammar, so 183's out parameter \
+                 stays at the `false` it was initialised to",
+            ),
+        ] {
+            let stub = RecordingFriends::start(reply).await;
+            let client = client_over(stub.uri());
+            assert_eq!(
+                client.store_friend(principal, friend, 1).await,
+                want,
+                "{why}"
+            );
+            assert_eq!(
+                client.delete_friend(principal, friend).await,
+                want,
+                "{why}, on the delete's own copy of the same shape at 236-240"
+            );
+            stub.stop().await;
+        }
     }
 }
