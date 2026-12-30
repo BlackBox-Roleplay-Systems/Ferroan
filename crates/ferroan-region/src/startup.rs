@@ -2080,9 +2080,9 @@ async fn stage_workers(
                 let assets = http
                     .as_ref()
                     .and_then(|http| AssetClient::new(&config.asset_server_uri, http.clone()));
-                let inventory = http
-                    .as_ref()
-                    .and_then(|http| InventoryClient::new(&config.inventory_server_uri, http.clone()));
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
                 match (assets, inventory) {
                     (Some(assets), Some(inventory)) => {
                         transfer_drive = Some(ferroan_region::asset_transfer_drive::spawn(

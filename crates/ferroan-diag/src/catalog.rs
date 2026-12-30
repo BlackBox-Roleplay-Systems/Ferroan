@@ -126,7 +126,7 @@ pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
 /// (`LLClientView.cs` 3726-3808 at Pin10) chunks the whole of `AssetInf.Data` at
 /// 600 bytes a packet with no total in sight, and the only ceiling on what it
 /// will carry is the asset service's own document, which `AssetClient` caps at
-/// 16 MiB (`crates/ferroan-region/src/remote_asset.rs` 41) — so one viewer could
+/// 16 MiB (`crates/ferroan-region/src/remote_asset.rs` 42) — so one viewer could
 /// ask for sixteen megabytes eight times over and the region would send all of
 /// it, paced by `ThrottleRates.Asset` (10500 B/s) and never dropped by it.
 /// Ferroan charges the answer's size against the agent's figure before it is

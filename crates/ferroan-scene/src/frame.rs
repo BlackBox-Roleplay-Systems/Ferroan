@@ -232,6 +232,7 @@ use crate::stored_scene::PartCameraState;
 // that posts the events from a physics update is P5.47b's and P4.G26.8's, so
 // this row's frame holds the filter walk and the routing alone and the test
 // posts through `ScriptThread::post_object`, as the detected-pose replay does.
+use crate::asset_transfer::{TRANSFER_JOBS, TransferFetch, TransferInbox, TransferJob};
 use crate::chat::{
     ChatViewers, DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink, ViewerChat,
 };
@@ -240,7 +241,6 @@ use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
 use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountInbox, AccountJob, AccountNames};
-use crate::asset_transfer::{TRANSFER_JOBS, TransferFetch, TransferInbox, TransferJob};
 use crate::notecard::{
     Card, NOTECARD_EOF, NOTECARD_NAK, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox,
     NotecardJob, NotecardQ376Answer, NotecardQ376Read, NotecardRead, count_miss_sleep,
@@ -335,7 +335,7 @@ mod scene_terrain_upload;
 // carries. The push wrapper is below and the `Inbound` post and its apply arm
 // are in `inbound.rs`.
 mod scene_task_inventory_file;
-// Q939's (P5.103) asset transfer: `HandleTransferRequest`'s three sources, the
+// Q939's (P5.117) asset transfer: `HandleTransferRequest`'s three sources, the
 // inventory item's two gates, `MakeAssetRequest`'s two ids and the three
 // answers' admission, in their own file while this file is being split, as the
 // split's busy-file rule carries. The push wrappers and the fetch door are
@@ -8639,7 +8639,7 @@ impl TerrainFrame {
         self.push(Inbound::RequestTaskInventory { agent, local_id })
     }
 
-    /// [`Inbound::TransferRequest`] (Q939, P5.103): the viewer opened a notecard
+    /// [`Inbound::TransferRequest`] (Q939, P5.117): the viewer opened a notecard
     /// or a script and asked for the asset behind an inventory item, a plain
     /// asset or the region's covenant. `LLClientView::HandleTransferRequest`
     /// (`LLClientView.cs` 10192-10221 at Pin10) reads `TransferInfo.SourceType`

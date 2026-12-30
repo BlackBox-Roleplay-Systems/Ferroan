@@ -56,7 +56,7 @@
 //      the asset; AssetReceived 13317-13379, the foreign-server retry, the
 //      not-found answer and "Scripts cannot be retrieved by direct request";
 //      CalculateNumPackets 13386-13399; SendAsset 3726-3808, the two null
-//      refusals, the twenty parameters of source 2 and the chunk loop;
+//      refusals, the twenty parameter bytes of source 2 and the chunk loop;
 //      SendAssetNotFound 3810-3821; SendTransferAbort 3318-3325; HandleTransferAbort
 //      11586-11588, empty at the pin; and MaxTransferBytesPerPacket 347)
 //   Source/OpenSim.Framework/AssetRequestToClient.cs (40-59, the fields the
@@ -91,7 +91,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The asset transfer's shared half (Q939, P5.103): the job the frame posts
+//! The asset transfer's shared half (Q939, P5.117): the job the frame posts
 //! when a viewer opens a notecard or a script, what comes back from the region's
 //! asset worker, and the three answers the pin cuts.
 //!
@@ -132,11 +132,11 @@ pub const SOURCE_ASSET: i32 = 2;
 pub const SOURCE_SIM_INVENTORY_ITEM: i32 = 3;
 pub const SOURCE_SIM_ESTATE: i32 = 4;
 
-/// `AssetRequestToClient.AssetRequestSource` (`AssetRequestToClient.cs` 55),
+/// `AssetRequestToClient.AssetRequestSource` (`AssetRequestToClient.cs` 50),
 /// the byte `SendAsset` branches on at 3744 and 3751 — and the only thing it
 /// branches on, because `ChannelType` is the literal 2 at 3741 whichever source
 /// asked. `AssetReceived` starts it at `(byte)SourceType.Asset` (13322) and moves
-/// it to `SourceType.SimInventoryItem` for that source alone (13353-13360), so
+/// it to `SourceType.SimInventoryItem` for that source alone (13357-13362), so
 /// the covenant keeps 2 and takes the twenty-byte parameters with a **zero**
 /// request id: `requestID` is recomputed for `Asset` and `SimInventoryItem`
 /// alone (13353-13362).
@@ -152,7 +152,7 @@ pub const REQUEST_SOURCE_ITEM: u8 = 3;
 /// column, an `int` off the inventory service.
 pub const ASSET_TYPE_CODE_LSL_TEXT: i8 = 10;
 
-/// The parameter offsets `MakeAssetRequest` (13296-13300) and
+/// The parameter offsets `MakeAssetRequest` (13295-13301) and
 /// `HandleSimInventoryTransferRequestWithPermsCheck` (10225-10227) read out of
 /// `TransferRequest.TransferInfo.Params`. The pin's `UUID(Byte[], Int32)`
 /// constructor takes a **byte offset**, which a round trip over the package's
@@ -176,7 +176,7 @@ pub const TRANSFER_INFLIGHT: usize = 8;
 /// `transfer.bytes`: the bytes of asset data one viewer may be sent across the
 /// reads it holds open. The pin has no figure — `IAssetService.Get` is bounded
 /// only by the asset service's own document, which `AssetClient` caps at 16 MiB
-/// (`crates/ferroan-region/src/remote_asset.rs` 41) — so this is Ferroan's, and
+/// (`crates/ferroan-region/src/remote_asset.rs` 42) — so this is Ferroan's, and
 /// it is charged where the size is first known, at the answer, ahead of the
 /// chunk loop that would turn it into datagrams. A refusal there costs the
 /// viewer nothing: no `TransferInfo` and no chunk has been sent, so the transfer
@@ -282,7 +282,7 @@ pub struct TransferClaim {
     pub request_source: i32,
     /// `AssetRequestSource` (2 or 3), which decides the answer's parameters.
     /// `AssetReceived` starts it at `(byte)SourceType.Asset` (13322) and moves it
-    /// to `SimInventoryItem` for that source alone (13353-13360), so the covenant
+    /// to `SimInventoryItem` for that source alone (13357-13362), so the covenant
     /// keeps 2.
     pub source: u8,
     /// `AssetRequestToClient.RequestAssetID` (13346, 13376), from the `requestID`
@@ -310,7 +310,7 @@ impl TransferClaim {
         self.params.clone()
     }
 
-    /// `SendAsset`'s parameters (3744-3753) for an asset of `asset_type`.
+    /// `SendAsset`'s parameters (3744-3754) for an asset of `asset_type`.
     pub fn answer_params(&self, asset_type: i8) -> Vec<u8> {
         if self.source == REQUEST_SOURCE_ITEM {
             return self.params.clone();
@@ -399,7 +399,7 @@ pub enum TransferFetch {
     Item(Option<TransferItem>),
     /// `IAssetService.Get` (13307). `None` is the service's null, which
     /// `AssetReceived` answers with `SendAssetNotFound` (13337-13350). The
-    /// foreign-server retry between the null and the answer (13326-13335) has no
+    /// foreign-server retry between the null and the answer (13328-13335) has no
     /// Ferroan counterpart and none is wanted: `InventoryAccessModule` is the
     /// module the region installs, and its `IsForeignUser` (1392-1396) answers
     /// `false` with an empty URL unconditionally, so the retry does not run in
@@ -440,7 +440,7 @@ pub struct TransferItem {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransferAsset {
     /// `AssetBase.Type`, the `sbyte` `SendAsset` writes at parameter offset 16
-    /// (3749-3750) and `AssetReceived` compares against `AssetType.LSLText`
+    /// (3749) and `AssetReceived` compares against `AssetType.LSLText`
     /// (13365).
     pub type_code: i8,
     pub data: Option<Vec<u8>>,
@@ -454,9 +454,9 @@ pub enum AssetAnswer {
     /// the null asset with `SendAssetNotFound`, and the second is the
     /// `data: None` above.
     Refused,
-    /// 3741-3758 and then 3760-3806: the `TransferInfo` and the one or many
+    /// 3741-3758 and then 3760-3807: the `TransferInfo` and the one or many
     /// `TransferPacket`s that follow it. `NumPackets == 1` sends the whole
-    /// asset in one packet (3761-3770); every other count takes the chunk loop,
+    /// asset in one packet (3760-3770); every other count takes the chunk loop,
     /// which for `NumPackets == 0` — empty data — runs zero times and leaves
     /// the `TransferInfo` alone.
     Sent {
@@ -502,7 +502,12 @@ pub fn send_asset(claim: &TransferClaim, asset: &TransferAsset) -> AssetAnswer {
             let chunk = (data.len() - done).min(max);
             // 3793-3799: 0 while more packets follow, 1 on the last.
             let status = if data.len() - done > max { 0 } else { 1 };
-            packets.push(transfer_packet(claim, number, status, &data[done..done + chunk]));
+            packets.push(transfer_packet(
+                claim,
+                number,
+                status,
+                &data[done..done + chunk],
+            ));
             done += chunk;
             number += 1;
         }
@@ -568,6 +573,11 @@ mod tests {
     /// agree here, which is what `Asset` and `SimInventoryItem` both give:
     /// `MakeAssetRequest` and `AssetReceived` compute the same id for those two
     /// sources (13297-13298 against 13355, 13359).
+    ///
+    /// A source that parts the two ids must override **both**, because they are
+    /// two fields and neither is derived: the helper leaves them together, and
+    /// overriding only the one the test reads would let the other's stale value
+    /// reach `answer_params`. `the_covenant_claims_diverge` does.
     fn claim(source: u8) -> TransferClaim {
         TransferClaim {
             agent: Uuid::from_u128(7),
@@ -590,10 +600,15 @@ mod tests {
         let covenant = Uuid::from_u128(77);
         let claim = TransferClaim {
             fetch_asset: covenant,
+            // `transfer_claim` gives every source outside `Asset` and
+            // `SimInventoryItem` a nil `request_asset` (`scene_asset_transfer.rs`
+            // 548-552), so the helper's 11 must be overridden too.
+            request_asset: Uuid::nil(),
             request_source: SOURCE_SIM_ESTATE,
             ..claim(REQUEST_SOURCE_ASSET)
         };
         assert_eq!(claim.fetch_asset, covenant);
+        assert_ne!(claim.request_asset, claim.fetch_asset);
         // 3747-3750 with a zero `RequestAssetID`.
         let params = claim.answer_params(20);
         assert_eq!(&params[..16], &[0u8; 16]);
@@ -620,9 +635,13 @@ mod tests {
     fn the_chunk_loop_covers_the_whole_asset_once() {
         let claim = claim(REQUEST_SOURCE_ASSET);
         let data = vec![0x41u8; 1500];
-        let AssetAnswer::Sent { info, packets } =
-            send_asset(&claim, &TransferAsset { type_code: 7, data: Some(data.clone()) })
-        else {
+        let AssetAnswer::Sent { info, packets } = send_asset(
+            &claim,
+            &TransferAsset {
+                type_code: 7,
+                data: Some(data.clone()),
+            },
+        ) else {
             panic!("an asset with bytes is sent");
         };
         assert_eq!(info.transfer_info.size, 1500);
@@ -644,9 +663,13 @@ mod tests {
         // 3760's else branch with `NumPackets == 0`: the loop at 3779 runs
         // zero times, so the viewer is told the size is 0 and gets no packet.
         let claim = claim(REQUEST_SOURCE_ASSET);
-        let AssetAnswer::Sent { info, packets } =
-            send_asset(&claim, &TransferAsset { type_code: 7, data: Some(Vec::new()) })
-        else {
+        let AssetAnswer::Sent { info, packets } = send_asset(
+            &claim,
+            &TransferAsset {
+                type_code: 7,
+                data: Some(Vec::new()),
+            },
+        ) else {
             panic!("an empty asset still answers");
         };
         assert_eq!(info.transfer_info.size, 0);
@@ -659,7 +682,13 @@ mod tests {
         // 3734-3738.
         let claim = claim(REQUEST_SOURCE_ASSET);
         assert_eq!(
-            send_asset(&claim, &TransferAsset { type_code: 7, data: None }),
+            send_asset(
+                &claim,
+                &TransferAsset {
+                    type_code: 7,
+                    data: None
+                }
+            ),
             AssetAnswer::Refused
         );
     }
@@ -714,7 +743,10 @@ mod tests {
         // probe answered for length 95 at offset 81.
         let mut shorter = [0u8; 16];
         shorter[..14].copy_from_slice(&params[81..95]);
-        assert_eq!(uuid_at(&params, PARAMS_REQUEST + 1), Uuid::from_bytes(shorter));
+        assert_eq!(
+            uuid_at(&params, PARAMS_REQUEST + 1),
+            Uuid::from_bytes(shorter)
+        );
         // An offset past the array, and an empty array.
         assert_eq!(uuid_at(&params, 96), Uuid::nil());
         assert_eq!(uuid_at(&[], PARAMS_TASK), Uuid::nil());

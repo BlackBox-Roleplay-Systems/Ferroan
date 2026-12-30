@@ -34,7 +34,7 @@
 //   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
 //     (CanGetAgentInventoryItem 1343-1389, the `GetItem` at 1345 this worker
 //      runs for the viewer's own inventory, and IsForeignUser 1392-1396, the
-//      retry `AssetReceived` 13326-13335 would take and never does)
+//      retry `AssetReceived` 13328-13335 would take and never does)
 //   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
 //     (CanViewScript 2083-2164 and CanViewNotecard 2174-2231's user-inventory
 //      arms, 2092-2126 and 2183-2201, which re-read the item the same way)
@@ -45,7 +45,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The region's asset-transfer worker (Q939, P5.103): one task drains the
+//! The region's asset-transfer worker (Q939, P5.117): one task drains the
 //! frame's transfer queue and runs the two reads the frame thread may not,
 //! because the frame thread does no I/O (D6, D39).
 //!
@@ -78,7 +78,7 @@
 //!   answers: `SendAssetNotFound` (3810-3821) for the null and `SendAsset`'s
 //!   nil check (3734-3738) for the nil.
 //!
-//! The dead retry at 13326-13335 is not ported. It tests
+//! The dead retry at 13328-13335 is not ported. It tests
 //! `inventoryAccessModule.IsForeignUser` and re-reads the asset from a foreign
 //! server, and `IsForeignUser` (1392-1396) sets the URL to the empty string and
 //! answers `false`, so the branch never runs at the pin either — and the pin
@@ -157,11 +157,7 @@ async fn run(
 /// way — which is what the pin does at 1354-1355 once the library fallback has
 /// also answered nothing. Both are the frame's 1347-1356 silence: no packet and
 /// no log line.
-async fn fetch_item(
-    inventory: &InventoryClient,
-    agent: Uuid,
-    item: Uuid,
-) -> Option<TransferItem> {
+async fn fetch_item(inventory: &InventoryClient, agent: Uuid, item: Uuid) -> Option<TransferItem> {
     match inventory.get_item(agent, item).await {
         Ok(Some(found)) => Some(TransferItem {
             asset_type: found.asset_type,
@@ -299,8 +295,9 @@ mod tests {
                             ItemAnswer::Empty => {
                                 (axum::http::StatusCode::OK, server_response(true)).into_response()
                             }
-                            ItemAnswer::Fault => axum::http::StatusCode::INTERNAL_SERVER_ERROR
-                                .into_response(),
+                            ItemAnswer::Fault => {
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                            }
                         }
                     } else {
                         // An item this service does not know: a success with no
@@ -313,20 +310,28 @@ mod tests {
 
         let assets = {
             let recorded = Arc::clone(&recorded);
-            axum::routing::get(move |axum::extract::Path(id): axum::extract::Path<String>| {
-                let recorded = Arc::clone(&recorded);
-                async move {
-                    recorded.assets.lock().unwrap().push(format!("/assets/{id}"));
-                    match asset {
-                        AssetAnswer::Served => asset_reply(false),
-                        AssetAnswer::NilData => asset_reply(true),
-                        AssetAnswer::Missing => axum::http::StatusCode::NOT_FOUND.into_response(),
-                        AssetAnswer::Fault => {
-                            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            axum::routing::get(
+                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .assets
+                            .lock()
+                            .unwrap()
+                            .push(format!("/assets/{id}"));
+                        match asset {
+                            AssetAnswer::Served => asset_reply(false),
+                            AssetAnswer::NilData => asset_reply(true),
+                            AssetAnswer::Missing => {
+                                axum::http::StatusCode::NOT_FOUND.into_response()
+                            }
+                            AssetAnswer::Fault => {
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                            }
                         }
                     }
-                }
-            })
+                },
+            )
         };
 
         let app = axum::Router::new()
@@ -405,11 +410,13 @@ mod tests {
         let open = document
             .find("<Data>")
             .expect("the encoder writes a Data element");
-        let close = document
-            .find("</Data>")
-            .expect("the encoder closes it")
-            + "</Data>".len();
-        format!("{}<Data i:nil=\"true\" />{}", &document[..open], &document[close..]).into_bytes()
+        let close = document.find("</Data>").expect("the encoder closes it") + "</Data>".len();
+        format!(
+            "{}<Data i:nil=\"true\" />{}",
+            &document[..open],
+            &document[close..]
+        )
+        .into_bytes()
     }
 
     fn asset_reply(nil_data: bool) -> axum::response::Response {

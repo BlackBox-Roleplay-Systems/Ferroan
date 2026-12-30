@@ -623,7 +623,7 @@ pub enum AvatarPacket {
     /// `AgentData`, so there is no session to stamp. The file itself rides the
     /// feed as [`AvatarPacket::Xfer`] once the viewer asks for it by name.
     ReplyTaskInventory(Box<ferroan_protocol::msgs::ReplyTaskInventory>),
-    /// `LLClientView.SendAsset` (Q939, P5.103): the first of the two answers a
+    /// `LLClientView.SendAsset` (Q939, P5.117): the first of the two answers a
     /// `TransferRequest` (153) earns, and the whole of `SendAssetNotFound`
     /// (3810-3821) — the same packet with `Status` at -2 and `Size` at zero.
     /// `SendAsset` (3726-3808) writes the literals `ChannelType` 2 (3741),

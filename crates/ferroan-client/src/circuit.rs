@@ -135,10 +135,9 @@ use ferroan_protocol::msgs::{
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, TransferAbort, TransferRequest,
     UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode,
-    agent_group_data_update,
-    avatar_interests_reply, avatar_properties_reply, force_object_select, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
+    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
+    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -1524,7 +1523,7 @@ pub enum SceneCall {
     /// its own — the region's inventory-edit check sets the two figures the
     /// file's asset ids and its privileged mask are built from.
     RequestTaskInventory { local_id: u32 },
-    /// `TransferRequest` (153, Q939, P5.103): a viewer opened a notecard or a
+    /// `TransferRequest` (153, Q939, P5.117): a viewer opened a notecard or a
     /// script and asked for the asset behind it.
     /// `HandleTransferRequest` (`LLClientView.cs` 10192-10221) branches on
     /// `TransferInfo.SourceType`, and the packet's four fields are all that
@@ -1547,7 +1546,10 @@ pub enum SceneCall {
     /// `HandleTransferAbort` (11586-11588) is registered at 8530 and empty, so
     /// this post carries the packet's two fields to a frame arm that answers
     /// nothing. One post, no answer.
-    TransferAbort { transfer_id: Uuid, channel_type: i32 },
+    TransferAbort {
+        transfer_id: Uuid,
+        channel_type: i32,
+    },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q939's (P5.103) asset-transfer replay: the fifteen `transfer_cases`
+//! Q939's (P5.117) asset-transfer replay: the fifteen `transfer_cases`
 //! `fixtures/xfer/observations.json` carries, driven through the region's own
 //! door and read off the viewer's feed.
 //!
@@ -14,7 +14,7 @@
 //! what comes back, and `SendAsset` (3726-3808), `SendAssetNotFound`
 //! (3810-3821) and `HandleTransferAbort` (11586-11588) are the three answers.
 //! What this file owns is the scene's decisions on that road: which gate runs and
-//! in which order, which of the five inline checks at 10289-10311 fires, which id
+//! in which order, which of the five inline checks at 10272-10312 fires, which id
 //! the source names, what parameters come back, how the bytes are cut, and what a
 //! refusal leaves on the feed.
 //!
@@ -30,8 +30,8 @@
 //! carries — each `TransferInfo`'s channel, target, status, size, parameters and
 //! transfer id, each `TransferPacket`'s number, status and bytes, and the alert's
 //! text. A case whose `sent` array is empty asserts the feed got nothing of any
-//! kind, which is the whole of a refusal's observable shape: 10240-10244,
-//! 10259-10261, 10264-10266 and 10289-10311's seven returns are all silence.
+//! kind, which is the whole of a refusal's observable shape: 10241-10247,
+//! 10260-10261, 10265-10266 and 10272-10312's five returns are all silence.
 //!
 //! The pin has no queue. `MakeAssetRequest` calls `m_assetService.Get` from the
 //! packet thread (13306-13307) and the inventory read at 1345 runs on the thread
@@ -40,7 +40,7 @@
 //! every scene call on its own loop (D6, D39), so both reads go to the region's
 //! worker and come back through [`Scene::transfer_fetched`] the way Q375's
 //! notecard fetch does. A scene built by hand has no worker behind it
-//! (`frame.rs` 43302-43307 says why), so [`Rig::seated`] takes the receiver out
+//! (`frame.rs` 43303-43307 says why), so [`Rig::seated`] takes the receiver out
 //! and wraps it in the same [`TransferInbox`] the region's
 //! `asset_transfer_drive.rs` holds. [`Rig::answer_queued`] then stands in for the
 //! worker's loop: it takes each admitted job, answers it with what the recorded
@@ -71,7 +71,7 @@
 //!   recording's one notecard case names the item's own asset, so it cannot show
 //!   the mismatch going unanswered; [`a_notecard_item_never_has_its_asset_id_compared_and_a_texture_item_does`]
 //!   builds the world that does.
-//! - The gate at 10198-10209 under both modes in one world.
+//! - The gate at 10198-10211 under both modes in one world.
 //!   [`the_gate_at_10200_is_the_only_thing_between_a_viewer_and_an_asset_id`]
 //!   holds the recorded case 13's request — a task whose item does not exist and
 //!   an asset id the prim holds no item for — and answers it under `Bypass` and
@@ -126,7 +126,7 @@ const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// The viewer the recorded cases seat, taken from the recording's own `agent`
 /// line rather than invented. The recorded prim's `owner_id` and the recorded
 /// item's `owner_id` are the same UUID, and a hand-built viewer would refuse at
-/// 10289-10296 and 10299-10300 in every case that means to grant. It collides
+/// 10272-10278 and 10288-10294 in every case that means to grant. It collides
 /// with nothing the other frame replays use.
 const AGENT: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0735);
 
@@ -149,8 +149,8 @@ const TEXTURE_ASSET: Uuid = Uuid::from_u128(0x939b_0000_0000_0000_0000_0000_0000
 const PRIM_ASSET: Uuid = Uuid::from_u128(0x939b_0000_0000_0000_0000_0000_0000_0002);
 const ASKED_ASSET: Uuid = Uuid::from_u128(0x939b_0000_0000_0000_0000_0000_0000_0003);
 
-/// Ids no part and no inventory item holds, for the two refusals at 10232-10236
-/// and 10238-10244.
+/// Ids no part and no inventory item holds, for the two refusals at 10241-10247
+/// and 10250-10256.
 const MISSING_PRIM: Uuid = Uuid::from_u128(0x939c_0000_0000_0000_0000_0000_0000_00fd);
 const MISSING_ITEM: Uuid = Uuid::from_u128(0x939c_0000_0000_0000_0000_0000_0000_00fe);
 
@@ -159,7 +159,7 @@ const MISSING_ITEM: Uuid = Uuid::from_u128(0x939c_0000_0000_0000_0000_0000_0000_
 const HAND_TRANSFER_ID: Uuid = Uuid::from_u128(0x939a_0000_0000_0000_0000_0000_0000_0001);
 
 /// The channel the recorded requests carry, and the only one the answers use:
-/// `SendAsset` (3741), `SendAssetNotFound` (3812) and `transfer_packet` (3763,
+/// `SendAsset` (3741), `SendAssetNotFound` (3813) and `transfer_packet` (3763,
 /// 3782) each hardcode 2, and the request's own `channel_type` reaches nothing on
 /// this road but [`crate::asset_transfer::send_transfer_abort`], which has no
 /// caller in the pin's transfer path.
@@ -202,7 +202,7 @@ fn uuid(text: &str) -> Uuid {
 
 fn hex_to_bytes(text: &str) -> Vec<u8> {
     assert!(
-        text.len() % 2 == 0,
+        text.len().is_multiple_of(2),
         "the fixture's hex {text} is whole bytes"
     );
     (0..text.len() / 2)
@@ -325,7 +325,7 @@ struct PrimItem {
     item_id: String,
     asset_id: String,
     name: String,
-    /// The asset type, which is what 10257 and 10262 switch on and what
+    /// The asset type, which is what 10258 and 10263 switch on and what
     /// `with_task_inventory_source` hands the gate.
     #[serde(rename = "type")]
     asset_type: i32,
@@ -399,7 +399,7 @@ fn fixture() -> Fixture {
             fixture.transfer_types.source_sim_estate,
         ),
         (SOURCE_ASSET, SOURCE_SIM_INVENTORY_ITEM, SOURCE_SIM_ESTATE),
-        "the recording's three source figures are the constants 10198-10214's branch reads"
+        "the recording's three source figures are the constants 10198-10217's branch reads"
     );
     assert_eq!(
         (
@@ -408,7 +408,7 @@ fn fixture() -> Fixture {
             fixture.transfer_types.asset_lsl_text,
         ),
         (0, 7, 10),
-        "the recording's three asset-type figures are the two 10257 and 10262 switch on and \
+        "the recording's three asset-type figures are the two 10258 and 10263 switch on and \
          the one 13365 refuses on"
     );
     assert_eq!(
@@ -549,6 +549,11 @@ impl Rig {
     /// [`Self::answer_queued`] runs, which is what lets a test post several
     /// requests before any of them is answered.
     fn post_request(&mut self, source_type: i32, params: Vec<u8>) {
+        // How many reads this one arrival admitted, measured at the door. The
+        // count belongs here rather than in the drain because the bounds tests
+        // post eight arrivals before any of them is answered, and the drain then
+        // serves all sixteen.
+        let before = self.waiting();
         apply_inbound(
             Inbound::TransferRequest {
                 agent: self.agent,
@@ -559,6 +564,13 @@ impl Rig {
             },
             &mut self.scene,
             None,
+        );
+        let admitted = self.waiting().saturating_sub(before);
+        assert!(
+            admitted <= 2,
+            "one request admits at most two reads -- the viewer's own inventory's item at \
+             1345, and then the asset the gate let through at 13307 -- and this one admitted \
+             {admitted}"
         );
     }
 
@@ -591,7 +603,7 @@ impl Rig {
                 );
             }
             "transfer_abort" => self.post_abort(
-                uuid(want(&step.op, "transfer_id", step.transfer_id.clone())),
+                uuid(want(&step.op, "transfer_id", step.transfer_id.as_deref())),
                 want(&step.op, "channel_type", step.channel_type),
             ),
             other => panic!(
@@ -601,9 +613,12 @@ impl Rig {
     }
 
     /// Take every job the queue holds and answer it, in order, until the queue is
-    /// empty, then hand back what landed on the viewer's feed. Two reads is the
-    /// longest chain this road has: the viewer's own inventory's item at 1345, and
-    /// then the asset the gate let through at 13307.
+    /// empty, then hand back what landed on the viewer's feed.
+    ///
+    /// The drain serves whichever arrivals are still outstanding, so it is bounded
+    /// by the shared queue rather than by one request's two reads. That per-request
+    /// bound is witnessed in [`Self::post_request`], where it can be measured
+    /// against the arrival that caused it.
     fn answer_queued(&mut self) -> Vec<AvatarPacket> {
         let mut answered = 0usize;
         loop {
@@ -611,8 +626,9 @@ impl Rig {
             let Ok(job) = taken else { break };
             answered += 1;
             assert!(
-                answered <= 2,
-                "one request admits at most two reads and this one admitted {answered}"
+                answered <= TRANSFER_JOBS,
+                "the queue holds at most `region.transfer-jobs` reads and this drain answered \
+                 {answered}"
             );
             let fetch = self.fetch(&job);
             self.scene.transfer_fetched(job, fetch);
@@ -707,10 +723,10 @@ fn recorded_group(case: &Case, prim: &Prim) -> crate::ObjectGroup {
     part.owner_id = uuid(&prim.owner_id);
     part.owner_mask = prim.owner_mask;
     // The recorded prim carries no `baseMask` column, and `LinksetPermissions::fold`
-    // (`client_flags.rs` 152-190) narrows the owner by `(root.base_mask &
-    // PERM_ALL_EFFECTIVE) | PERM_MOVE` at 172, so a zero `base_mask` would leave
+    // (`client_flags.rs` 151-189) narrows the owner by `(root.base_mask &
+    // PERM_ALL_EFFECTIVE) | PERM_MOVE` at 170, so a zero `base_mask` would leave
     // the part with no Modify bit and every granting case below would refuse at
-    // 10297-10298 instead of reaching the gate it means to test.
+    // 10280-10286 instead of reaching the gate it means to test.
     // `task_inventory_replay.rs`'s `worn_gate` at 1400-1404 sets the same pair.
     part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
     if let Some(item) = &case.setup.item {
@@ -775,7 +791,7 @@ fn inventory_item(
 }
 
 /// The recorded source-2 parameter block: the asset id at offset 0, which is the
-/// only place 13296 reads for that source, the same id again at 80 exactly as the
+/// only place 13297 reads for that source, the same id again at 80 exactly as the
 /// recording's own source-2 blocks carry it, and zeros between.
 fn asset_request_params(asset: Uuid) -> Vec<u8> {
     item_request_params(asset, Uuid::nil(), Uuid::nil())
@@ -842,7 +858,7 @@ fn compare_feed(at: &str, sent: &[Sent], seen: &[AvatarPacket]) {
                 assert_eq!(
                     info.transfer_info.channel_type,
                     want(at, "channel_type", entry.channel_type),
-                    "{at}: 3741's ChannelType, 2 on the send arm and on the 3812 not-found arm alike"
+                    "{at}: 3741's ChannelType, 2 on the send arm and on the 3813 not-found arm alike"
                 );
                 assert_eq!(
                     info.transfer_info.target_type,
@@ -861,15 +877,15 @@ fn compare_feed(at: &str, sent: &[Sent], seen: &[AvatarPacket]) {
                 );
                 assert_eq!(
                     info.transfer_info.params,
-                    hex_to_bytes(&want(at, "params", entry.params)),
-                    "{at}: 3744-3751's parameters, twenty bytes when the request's source is the asset \
+                    hex_to_bytes(want(at, "params", entry.params.as_deref())),
+                    "{at}: 3744-3754's parameters, twenty bytes when the request's source is the asset \
                      and the request's own ninety-six when it is the item; 3815's not-found arm carries \
                      the request's own too"
                 );
                 assert_eq!(
                     info.transfer_info.transfer_id,
-                    uuid(&want(at, "transfer_id", entry.transfer_id)),
-                    "{at}: 3756 and 3817 both carry the request's own transfer id"
+                    uuid(want(at, "transfer_id", entry.transfer_id.as_deref())),
+                    "{at}: 3756 and 3818 both carry the request's own transfer id"
                 );
             }
             ("transfer_packet", AvatarPacket::TransferPacket(chunk)) => {
@@ -890,24 +906,24 @@ fn compare_feed(at: &str, sent: &[Sent], seen: &[AvatarPacket]) {
                 );
                 assert_eq!(
                     chunk.transfer_data.data,
-                    hex_to_bytes(&want(at, "data", entry.data)),
+                    hex_to_bytes(want(at, "data", entry.data.as_deref())),
                     "{at}: the chunk's own bytes, which are the pattern's slice at the offset the cut leaves"
                 );
                 assert_eq!(
                     chunk.transfer_data.transfer_id,
-                    uuid(&want(at, "transfer_id", entry.transfer_id)),
+                    uuid(want(at, "transfer_id", entry.transfer_id.as_deref())),
                     "{at}: 3762 and 3781 carry the request's own transfer id"
                 );
             }
             ("other", AvatarPacket::AgentAlert(text)) => {
                 // Ferroan's `AgentAlert` carries the bare sentence: the slash is
-                // the circuit's rule, which `entity_feed.rs` 675-697 adds when it
+                // the circuit's rule, which `entity_feed.rs` 675-698 adds when it
                 // encodes, and 3238's own prepend is what the recorded body holds.
                 assert_eq!(
                     text, VIEW_SCRIPT,
                     "{at}: 1366's sentence, which the notecard arm at 1373 repeats with \"notecard\" in it"
                 );
-                let body = hex_to_bytes(&want(at, "body", entry.body));
+                let body = hex_to_bytes(want(at, "body", entry.body.as_deref()));
                 assert_eq!(
                     body.len(),
                     59,
@@ -916,7 +932,7 @@ fn compare_feed(at: &str, sent: &[Sent], seen: &[AvatarPacket]) {
                 assert_eq!(
                     &body[..16],
                     AGENT.as_bytes(),
-                    "{at}: the alert goes to the agent who asked, 3236's recipient"
+                    "{at}: the alert goes to the agent who asked, 3240's recipient"
                 );
                 assert_eq!(
                     body[16..18],
@@ -986,8 +1002,8 @@ fn the_recording_carries_fifteen_transfer_cases_at_the_pinned_revision() {
 
 /// Every recorded step's ninety-six parameter bytes carry the three ids at the
 /// offsets the gate reads them from: the task at 48 (10225), the item at 64
-/// (10226) and the id the viewer named at 80 (13297 and 13300), with the same id
-/// again at 0 (13296) and thirty-two untouched bytes between. This is a fixture
+/// (10226) and the id the viewer named at 80 (13298), with the same id
+/// again at 0 (13297) and thirty-two untouched bytes between. This is a fixture
 /// figure rather than a scene figure, and it is here because the rig's inputs are
 /// the step's recorded ids and not its `task_id`/`item_id`/`request_id` columns:
 /// if the two ever disagreed the walk below would drive a request the recording
@@ -1018,7 +1034,7 @@ fn the_recorded_parameters_carry_the_three_ids_at_the_offsets_the_gate_reads() {
             assert_eq!(
                 uuid_at(&params, 0),
                 asked,
-                "{at}: 13296 reads the asset id at 0, and the recording puts the id the viewer named there"
+                "{at}: 13297 reads the asset id at 0, and the recording puts the id the viewer named there"
             );
             assert_eq!(
                 &params[16..48],
@@ -1072,6 +1088,40 @@ fn the_twelve_cases_whose_columns_ferroans_gate_reproduces_are_answered_as_recor
             "{}: the recorded viewer is the one every case's prim and item name as owner",
             case.name
         );
+        // The four id columns the setup carries and the rig does not build a world
+        // from. A missing id is missing by not being in `asset`, `prim`, `item` or
+        // `agent_item`, so there is nothing to look up; what can be looked up is
+        // whether the two halves of the recording still agree about which id it is.
+        // A setup column naming an id no step asks for, or a step asking for an id
+        // the setup does not declare, would leave the case's expectation attached to
+        // a world neither half describes.
+        let asked: Vec<&str> = case
+            .steps
+            .iter()
+            .flat_map(|step| {
+                [
+                    step.task_id.as_deref(),
+                    step.item_id.as_deref(),
+                    step.request_id.as_deref(),
+                ]
+            })
+            .flatten()
+            .collect();
+        for (column, named) in [
+            ("missing_asset", case.setup.missing_asset.as_deref()),
+            ("missing_item", case.setup.missing_item.as_deref()),
+            ("missing_prim", case.setup.missing_prim.as_deref()),
+            ("requested_asset", case.setup.requested_asset.as_deref()),
+        ] {
+            if let Some(id) = named {
+                assert!(
+                    asked.contains(&id),
+                    "{}: the setup names {column} {id} and no step asks for it, so the case is \
+                     expecting an answer about an id the world does not lack",
+                    case.name
+                );
+            }
+        }
         for (index, step) in case.steps.iter().enumerate() {
             let at = format!("{} step {index}", case.name);
             rig.post(step);
@@ -1081,29 +1131,40 @@ fn the_twelve_cases_whose_columns_ferroans_gate_reproduces_are_answered_as_recor
                 assert!(
                     seen.is_empty(),
                     "{at}: the recording sent nothing and the feed carries {}, so the refusal is the \
-                     silence 10240-10244, 10259-10261, 10264-10266 and 10289-10311's seven returns all are",
+                     silence 10241-10247, 10260-10261, 10265-10266 and 10272-10312's five returns all are",
                     seen.len()
                 );
             }
-            // The chunks a case sent are the pattern's bytes in order, so the
-            // modulus, the 600-byte cut and the order are one figure rather than
-            // three, and the figure is the recording's own rather than one derived
-            // here.
+            // The chunks the recording carries concatenate to the asset's own
+            // bytes under its own pattern, so the modulus, the 600-byte cut and
+            // the order are one figure rather than three, and the figure is the
+            // recording's rather than one derived here. `compare_feed` above has
+            // already put the feed beside those chunks entry by entry, so this
+            // one closes the loop from the recording's side. A case that recorded
+            // no chunks — the four refusals and the abort — concatenates to
+            // nothing even where its `setup` names an asset, because 13364-13366
+            // and the gates never reach `SendAsset`, and that is the figure worth
+            // pinning: the bytes were never sent.
             if let Some(asset) = &case.setup.asset {
-                let chunks: Vec<u8> = seen
+                let sent_any_packet = step
+                    .sent
                     .iter()
-                    .filter_map(|packet| match packet {
-                        AvatarPacket::TransferPacket(chunk) => {
-                            Some(chunk.transfer_data.data.clone())
-                        }
-                        _ => None,
-                    })
-                    .flatten()
+                    .any(|entry| entry.kind == "transfer_packet");
+                let chunks: Vec<u8> = step
+                    .sent
+                    .iter()
+                    .filter(|entry| entry.kind == "transfer_packet")
+                    .flat_map(|entry| hex_to_bytes(want(&at, "data", entry.data.as_deref())))
                     .collect();
                 assert_eq!(
                     chunks,
-                    pattern(asset.bytes),
-                    "{at}: the chunks concatenate to the asset's own {} bytes under the recording's pattern",
+                    if sent_any_packet {
+                        pattern(asset.bytes)
+                    } else {
+                        Vec::new()
+                    },
+                    "{at}: the recorded chunks are the whole {}-byte asset under the pattern when the case \
+                     sent any, and nothing at all when it refused",
                     asset.bytes
                 );
             }
@@ -1128,14 +1189,14 @@ fn the_twelve_cases_whose_columns_ferroans_gate_reproduces_are_answered_as_recor
 /// (1443-1518) for an agent who may not edit the object", so this seats a stranger
 /// and keeps every other recorded column — the prim, the item, the request's
 /// parameters, the transfer id and the channel — exactly as the recording carries
-/// them. What is witnessed is 10264-10266's return: silence, no packet, and the
+/// them. What is witnessed is 10265-10266's return: silence, no packet, and the
 /// read never reaching the queue.
 #[test]
 fn a_notecard_the_viewer_may_not_edit_is_answered_with_silence() {
     let fixture = fixture();
     let case = transfer_case(&fixture, "transfer_prim_notecard_denied");
     assert!(
-        !case.gate.can_edit_notecard,
+        !case.setup.gate.can_edit_notecard,
         "the recording's own reading, which this case reproduces through a stranger and not through a \
          subscribed handler"
     );
@@ -1145,20 +1206,20 @@ fn a_notecard_the_viewer_may_not_edit_is_answered_with_silence() {
     let seen = rig.answer_queued();
     assert!(
         seen.is_empty(),
-        "10264-10266 returns with no log line and no packet, so the feed holds nothing and the queue \
+        "10265-10266 returns with no log line and no packet, so the feed holds nothing and the queue \
          holds nothing either"
     );
     assert_eq!(
         rig.waiting(),
         0,
-        "the read never reached the queue, which is what tells 10264-10266's silence apart from the \
-         missing item's at 10238-10244 — the recording's own `why` says the gate reading is the only \
+        "the read never reached the queue, which is what tells 10265-10266's silence apart from the \
+         missing item's at 10250-10256 — the recording's own `why` says the gate reading is the only \
          thing that distinguishes them"
     );
     assert_eq!(
         rig.inflight(),
         0,
-        "and no slot was reserved, because 10198-10209's gate runs before `MakeAssetRequest` at 10220"
+        "and no slot was reserved, because 10198-10211's gate runs before `MakeAssetRequest` at 10220"
     );
 }
 
@@ -1169,10 +1230,10 @@ fn a_notecard_the_viewer_may_not_edit_is_answered_with_silence() {
 /// permissions, so Ferroan's `can_edit_script_perms` answers **true** and the
 /// recorded request would be answered here. The stranger stands in for the
 /// subscribed veto, every other column is the recording's, and what is witnessed
-/// is 10259-10261's return. The two arms differ in one argument — `script` is true
+/// is 10260-10261's return. The two arms differ in one argument — `script` is true
 /// here and false for the notecard — and the two gates differ in one more:
 /// `can_edit_script_perms` passes `privileged` as a hardcoded `false`
-/// (`object_permissions.rs` 371-421) where `can_edit_notecard` passes the caller's
+/// (`object_permissions.rs` 371-392) where `can_edit_notecard` passes the caller's
 /// administrator flag, so the script arm refuses a stranger even where an
 /// administrator would be granted.
 #[test]
@@ -1180,7 +1241,7 @@ fn a_script_the_viewer_may_not_edit_is_answered_with_silence() {
     let fixture = fixture();
     let case = transfer_case(&fixture, "transfer_prim_script_denied");
     assert!(
-        !case.gate.can_edit_script,
+        !case.setup.gate.can_edit_script,
         "the recording's own reading, which this case reproduces through a stranger and not through a \
          subscribed handler"
     );
@@ -1189,7 +1250,7 @@ fn a_script_the_viewer_may_not_edit_is_answered_with_silence() {
     let seen = rig.answer_queued();
     assert!(
         seen.is_empty(),
-        "10259-10261 returns, silently, as the notecard arm does"
+        "10260-10261 returns, silently, as the notecard arm does"
     );
     assert_eq!(
         rig.waiting(),
@@ -1205,10 +1266,10 @@ fn a_script_the_viewer_may_not_edit_is_answered_with_silence() {
 /// own with `currentPermissions` 2147483647 and it records `can_view_script:
 /// false`, but [`Scene::transfer_agent_item_gate`]'s `can_view_in_inventory` has
 /// no owner branch and no group branch under `Enforce`
-/// (`object_permissions.rs` 488-513): the mask is the only lever, and this item's
+/// (`object_permissions.rs` 483-494): the mask is the only lever, and this item's
 /// mask grants. So this strips `PERM_COPY` off the fetched row after the rig is
 /// built — the reading `CanViewScript`'s user-inventory branch (2092-2126) refuses
-/// on, since `can_view_script_in_inventory` asks for Modify **and** Copy at 472 —
+/// on, since `can_view_script_in_inventory` asks for Modify **and** Copy at 468 —
 /// and keeps every other recorded column. What is witnessed is 1366's alert and
 /// 1367's `return false`, and the (135) it puts on the task category instead of a
 /// transfer.
@@ -1217,7 +1278,7 @@ fn a_script_in_the_viewers_own_inventory_that_cannot_be_viewed_alerts_and_sends_
     let fixture = fixture();
     let case = transfer_case(&fixture, "transfer_agent_item_script_denied");
     assert!(
-        !case.gate.can_view_script,
+        !case.setup.gate.can_view_script,
         "the recording's own reading, which this case reproduces by taking the Copy bit off the item's \
          mask, the only lever `can_view_in_inventory` has under `Enforce`"
     );
@@ -1227,7 +1288,6 @@ fn a_script_in_the_viewers_own_inventory_that_cannot_be_viewed_alerts_and_sends_
         .as_mut()
         .expect("the recorded case carries the viewer's own item");
     row.1.current_permissions &= !ferroan_types::PERM_COPY;
-    drop(row);
     rig.post(&case.steps[0]);
     let seen = rig.answer_queued();
     compare_feed(&case.name, &case.steps[0].sent, &seen);
@@ -1258,21 +1318,21 @@ fn a_script_in_the_viewers_own_inventory_that_cannot_be_viewed_alerts_and_sends_
 enum Break {
     /// Nothing, which is the control and the one arrangement the pin answers.
     None,
-    /// 10232-10236: `local_of_uuid` answers `None` for a task id no part holds.
+    /// 10241-10247: `local_of_uuid` answers `None` for a task id no part holds.
     Prim,
-    /// 10238-10244: the prim is there and the item named at 64 is not in its
+    /// 10250-10256: the prim is there and the item named at 64 is not in its
     /// inventory.
     Item,
-    /// 10289-10296: the part's owner is not the agent.
+    /// 10272-10278: the part's owner is not the agent.
     PartOwner,
-    /// 10297-10298: the part's folded owner mask carries no Modify.
+    /// 10280-10286: the part's folded owner mask carries no Modify.
     PartModify,
-    /// 10299-10300: the item's owner is not the agent.
+    /// 10288-10294: the item's owner is not the agent.
     ItemOwner,
-    /// 10300-10305: the item's mask does not carry Modify, Copy and Transfer
+    /// 10296-10304: the item's mask does not carry Modify, Copy and Transfer
     /// together.
     ItemPerms,
-    /// 10306-10310: the item's asset is not the id the viewer named. This is the
+    /// 10306-10312: the item's asset is not the id the viewer named. This is the
     /// recording's own case 8, rebuilt here so the other six have a control.
     AssetId,
 }
@@ -1329,7 +1389,7 @@ fn prim_road(break_which: Break) -> (Rig, Vec<u8>) {
             item_perms,
         )],
     );
-    let mut rig = Rig::seated(vec![group], AGENT, false).with_asset(TEXTURE_ASSET, 0, 700);
+    let rig = Rig::seated(vec![group], AGENT, false).with_asset(TEXTURE_ASSET, 0, 700);
     (rig, item_request_params(request, task, item))
 }
 
@@ -1339,12 +1399,12 @@ fn prim_road(break_which: Break) -> (Rig, Vec<u8>) {
 /// **Not a fixture expectation.** The recording carries one prim-road refusal
 /// shape — case 8's asset-id mismatch — and case 7's two missing ids, so it names
 /// three of the eight arrangements and cannot show that the other five refuse on
-/// their own, nor that the type switch at 10257/10262 runs **before** the five
+/// their own, nor that the type switch at 10258/10263 runs **before** the five
 /// inline checks. This builds the world that does.
 ///
 /// What the feed can and cannot witness is worth saying plainly. The pin writes a
-/// different `log::warn` for each of the seven returns (10234, 10242, 10294,
-/// 10298, 10300, 10304, 10309), and those lines are the only thing that names the
+/// different `log::warn` for each of the seven returns (10243, 10252, 10274,
+/// 10282, 10290, 10300, 10308), and those lines are the only thing that names the
 /// order from outside; there is no log-capture helper anywhere in the crates, so
 /// no test here can read one. What this drives instead is the half of the order
 /// the feed can carry: **one link broken at a time with every other link sound**,
@@ -1364,8 +1424,8 @@ fn the_prim_road_checks_the_part_then_the_item_then_the_type_then_the_five() {
     assert_eq!(
         kinds(&seen),
         ["transfer_info", "transfer_packet", "transfer_packet"],
-        "the control: every link sound, so 10311's fall-through reaches `MakeAssetRequest` at 10220 and \
-         the 700-byte texture goes out as two chunks under 3760-3806"
+        "the control: every link sound, so the last check at 10306 falls through to `MakeAssetRequest` at 10220 and \
+         the 700-byte texture goes out as two chunks under 3771-3807"
     );
     let chunks: Vec<usize> = seen
         .iter()
@@ -1389,13 +1449,13 @@ fn the_prim_road_checks_the_part_then_the_item_then_the_type_then_the_five() {
     );
 
     for (broken, at) in [
-        (Break::Prim, "10232-10236"),
-        (Break::Item, "10238-10244"),
-        (Break::PartOwner, "10289-10296"),
-        (Break::PartModify, "10297-10298"),
-        (Break::ItemOwner, "10299-10300"),
-        (Break::ItemPerms, "10300-10305"),
-        (Break::AssetId, "10306-10310"),
+        (Break::Prim, "10241-10247"),
+        (Break::Item, "10250-10256"),
+        (Break::PartOwner, "10272-10278"),
+        (Break::PartModify, "10280-10286"),
+        (Break::ItemOwner, "10288-10294"),
+        (Break::ItemPerms, "10296-10304"),
+        (Break::AssetId, "10306-10312"),
     ] {
         let (mut rig, params) = prim_road(broken);
         let seen = rig.request(SOURCE_SIM_INVENTORY_ITEM, params);
@@ -1413,7 +1473,7 @@ fn the_prim_road_checks_the_part_then_the_item_then_the_type_then_the_five() {
         assert_eq!(
             rig.inflight(),
             0,
-            "{at}: and no slot was reserved, because the gate at 10198-10209 runs before `MakeAssetRequest`"
+            "{at}: and no slot was reserved, because the gate at 10198-10211 runs before `MakeAssetRequest`"
         );
     }
 }
@@ -1421,8 +1481,8 @@ fn the_prim_road_checks_the_part_then_the_item_then_the_type_then_the_five() {
 /// The asymmetry at 10268, from both sides in one world.
 ///
 /// **Not a fixture expectation.** `HandleSimInventoryTransferRequestWithPermsCheck`'s
-/// type switch is an `else`: 10257-10261 takes the script arm, 10262-10266 the
-/// notecard arm, and only the `else` at 10267 runs the five inline checks. So a
+/// type switch is an `else`: 10258-10262 takes the script arm, 10263-10267 the
+/// notecard arm, and only the `else` at 10268 runs the five inline checks. So a
 /// notecard item in a prim never has its `AssetID` compared against the request's
 /// at 10306, and a resident who may edit one notecard can name **any** asset id on
 /// that road and have it sent back. The recording's one notecard case
@@ -1453,7 +1513,7 @@ fn a_notecard_item_never_has_its_asset_id_compared_and_a_texture_item_does() {
     );
     assert!(
         texture.is_empty(),
-        "10306-10310: a texture item's asset is not the id the viewer named, so the road refuses \
+        "10306-10312: a texture item's asset is not the id the viewer named, so the road refuses \
          silently and the item's own asset is not what the viewer gets"
     );
 
@@ -1464,7 +1524,7 @@ fn a_notecard_item_never_has_its_asset_id_compared_and_a_texture_item_does() {
     assert_eq!(
         kinds(&notecard),
         ["transfer_info", "transfer_packet", "transfer_packet"],
-        "10262-10266 returns before the five inline checks, so the same mismatch is not a mismatch and \
+        "10263-10267 returns before the five inline checks, so the same mismatch is not a mismatch and \
          the asset the viewer **named** is what comes back"
     );
     let AvatarPacket::TransferInfo(info) = &notecard[0] else {
@@ -1478,7 +1538,7 @@ fn a_notecard_item_never_has_its_asset_id_compared_and_a_texture_item_does() {
     assert_eq!(
         info.transfer_info.params,
         item_request_params(ASKED_ASSET, PART, NOTECARD_ITEM),
-        "3744-3751's item arm: the request's own ninety-six bytes, carrying the id the viewer named at \
+        "3751-3754's item arm: the request's own ninety-six bytes, carrying the id the viewer named at \
          80 and the item's own id at 64, and the two disagreeing is exactly what 10306 would have refused"
     );
     assert_eq!(
@@ -1488,7 +1548,7 @@ fn a_notecard_item_never_has_its_asset_id_compared_and_a_texture_item_does() {
     );
 }
 
-/// The gate at 10198-10209 under both modes, in one request.
+/// The gate at 10198-10211 under both modes, in one request.
 ///
 /// **Not a fixture expectation.** The recording carries case 13
 /// (`transfer_bypass_inventory_item`) under bypass and case 8 under a real gate,
@@ -1535,17 +1595,17 @@ fn the_gate_at_10200_is_the_only_thing_between_a_viewer_and_an_asset_id() {
     assert_eq!(
         info.transfer_info.params.len(),
         96,
-        "3744-3751's item arm, and the ninety-six bytes are the request's own: the viewer is handed \
+        "3751-3754's item arm, and the ninety-six bytes are the request's own: the viewer is handed \
          back the id it asked for and nothing that would have refused it"
     );
 
-    // The same request under `Enforce`, with the item id missing: 10238-10244.
+    // The same request under `Enforce`, with the item id missing: 10250-10256.
     let mut enforced = Rig::recorded(recorded, uuid(&recorded.setup.agent));
     enforced.scene.permission_mode = PermissionMode::Enforce;
     let seen = enforced.request(SOURCE_SIM_INVENTORY_ITEM, params.clone());
     assert!(
         seen.is_empty(),
-        "10198-10209's gate runs, the prim exists and the item named at 64 does not, and 10240-10244 \
+        "10198-10211's gate runs, the prim exists and the item named at 64 does not, and 10241-10247 \
          returns with nothing"
     );
     assert_eq!(
@@ -1555,7 +1615,7 @@ fn the_gate_at_10200_is_the_only_thing_between_a_viewer_and_an_asset_id() {
     );
 
     // And under `Enforce` with the item present but holding another asset:
-    // 10306-10310. The gate is the only difference between the two answers above.
+    // 10306-10312. The gate is the only difference between the two answers above.
     let mut held = Rig::seated(
         vec![ground(
             AGENT,
@@ -1579,7 +1639,7 @@ fn the_gate_at_10200_is_the_only_thing_between_a_viewer_and_an_asset_id() {
     );
     assert!(
         seen.is_empty(),
-        "10238-10244 again: the item named at 64 is `MISSING_ITEM` and the prim holds `TEXTURE_ITEM`, \
+        "10250-10256 again: the item named at 64 is `MISSING_ITEM` and the prim holds `TEXTURE_ITEM`, \
          so the road refuses before 10306 is reached"
     );
     let seen = held.request(
@@ -1588,7 +1648,7 @@ fn the_gate_at_10200_is_the_only_thing_between_a_viewer_and_an_asset_id() {
     );
     assert!(
         seen.is_empty(),
-        "10306-10310: the item is there and the viewer may read it, but the asset it holds is not the \
+        "10306-10312: the item is there and the viewer may read it, but the asset it holds is not the \
          one named at 80, and the road refuses"
     );
     let seen = held.request(
@@ -1604,7 +1664,7 @@ fn the_gate_at_10200_is_the_only_thing_between_a_viewer_and_an_asset_id() {
             "transfer_packet"
         ],
         "and when the id named at 80 is the one the item holds, the gate lets it through and the whole \
-         1500-byte texture comes back — three chunks under 3760-3806"
+         1500-byte texture comes back — three chunks under 3771-3807"
     );
 }
 
@@ -1625,7 +1685,11 @@ fn the_gate_at_10200_is_the_only_thing_between_a_viewer_and_an_asset_id() {
 #[test]
 fn the_inflight_bound_refuses_with_silence_and_releases_its_slot() {
     let _lock = crate::parcels::limits_lock();
+    // Both counters are snapshotted, because both run in the same process as the
+    // queue bound's test below and a delta measured off the wrong baseline would
+    // read another test's refusals as this one's.
     let before = refuse_count(&ferroan_diag::metrics(), ferroan_diag::TRANSFER_INFLIGHT);
+    let jobs_before = refuse_count(&ferroan_diag::metrics(), ferroan_diag::REGION_TRANSFER_JOBS);
 
     let mut rig = Rig::seated(Vec::new(), AGENT, true).with_asset(TEXTURE_ASSET, 0, 130);
     for _ in 0..TRANSFER_INFLIGHT {
@@ -1659,7 +1723,7 @@ fn the_inflight_bound_refuses_with_silence_and_releases_its_slot() {
         "and it is reported once, on the id this module owns"
     );
     assert_eq!(
-        refuse_count(&ferroan_diag::metrics(), ferroan_diag::REGION_TRANSFER_JOBS) - before,
+        refuse_count(&ferroan_diag::metrics(), ferroan_diag::REGION_TRANSFER_JOBS) - jobs_before,
         0,
         "while the region's own queue id reports nothing, because the refusal happened before a slot \
          was taken"
@@ -1724,7 +1788,7 @@ fn the_queue_bound_refuses_with_silence_and_the_workers_inbox_frees_a_slot() {
     let params = asset_request_params(TEXTURE_ASSET);
 
     // Eight viewers at eight reads each fills the queue exactly, and the ninth
-    // viewer's eight are refused: `TransferSlot::take` (`scene_state.rs` 1793) sees
+    // viewer's eight are refused: `TransferSlot::take` (`scene_state.rs` 1798) sees
     // sixty-four held, reports `region.transfer-jobs` with the observed figure
     // sixty-five and answers `None`, so `admit_transfer` releases the inflight slot
     // and returns.
@@ -1870,13 +1934,13 @@ fn the_byte_bound_is_charged_at_the_answer_before_the_asset_is_cut() {
             "transfer_packet"
         ],
         "1500 bytes lands exactly on the bound, and the comparison at 664 is a strict `>`, so the \
-         arrival is answered: three chunks under 3760-3806"
+         arrival is answered: three chunks under 3771-3807"
     );
     assert_eq!(
         rig.bytes() - (TRANSFER_BYTES - 1500),
         1500,
         "the tally moved by the asset's own 1500 bytes and not by the three packets it was cut into, \
-         which is the witness that `send_asset_answer` charges at 13372-13376 **before** `send_asset` \
+         which is the witness that `send_asset_answer` charges at 13369-13378 **before** `send_asset` \
          cuts it"
     );
     assert_eq!(
@@ -2001,7 +2065,7 @@ fn the_estate_covenant_answers_with_the_source_two_parameters_and_a_nil_request(
     assert_eq!(
         step.source_type,
         Some(SOURCE_SIM_ESTATE),
-        "the recorded source, which is the one 10211-10214 reads the covenant into `taskID` for"
+        "the recorded source, which is the one 10212-10217 reads the covenant into `taskID` for"
     );
     let mut rig = Rig::recorded(case, uuid(&case.setup.agent));
     assert_eq!(
@@ -2025,7 +2089,7 @@ fn the_estate_covenant_answers_with_the_source_two_parameters_and_a_nil_request(
         info.transfer_info.params,
         vec![0u8; 20],
         "13321 and 13348-13357 leave `requestID` at `UUID.Zero` unless the request's source is 2 or 3, \
-         so a covenant answer takes `SendAsset`'s source-2 arm at 3744-3751 and its parameters are a \
+         so a covenant answer takes `SendAsset`'s source-2 arm at 3744-3750 and its parameters are a \
          fresh twenty bytes: sixteen zeros where the requested asset id would go, then the type code"
     );
     assert_eq!(

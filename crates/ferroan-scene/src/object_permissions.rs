@@ -368,11 +368,7 @@ impl ActionPermissions<'_> {
     /// the group's mask. Handing it the [`ItemPerms`] those four words make
     /// keeps the door from copying an inventory row to ask a question about it,
     /// the cost Q856's review of 27 December 2026 found in the contents door.
-    pub fn can_edit_script_perms(
-        &self,
-        target: &ActionTarget,
-        item: Option<&ItemPerms>,
-    ) -> bool {
+    pub fn can_edit_script_perms(&self, target: &ActionTarget, item: Option<&ItemPerms>) -> bool {
         match self.mode {
             PermissionMode::NoModule => return true,
             PermissionMode::Bypass => return self.bypass_value,
@@ -447,8 +443,7 @@ impl ActionPermissions<'_> {
             };
             if item.group_id == item.owner_id
                 && powers & OBJECT_MANIPULATE != 0
-                && item.current_permissions & (PERM_MODIFY | PERM_COPY)
-                    == PERM_MODIFY | PERM_COPY
+                && item.current_permissions & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
             {
                 return true;
             }

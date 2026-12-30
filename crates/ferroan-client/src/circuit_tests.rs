@@ -27146,7 +27146,7 @@ fn of_id(sent: &[Vec<u8>], id: ferroan_protocol::MsgId) -> Vec<&Vec<u8>> {
 ///
 /// No splice stands between the recording and this arm, which the Q856 pair at
 /// `spliced_request` could not say: 153 carries no `AgentData` block, so
-/// `id_check` names nothing and `valid_packet_ids` (7450-7463) has nothing to
+/// `id_check` names nothing and `valid_packet_ids` (9541-9554) has nothing to
 /// compare. `expect.agent_id` is the only identity the post carries, and it is
 /// the circuit's and not the packet's.
 #[tokio::test]
@@ -27156,7 +27156,12 @@ async fn the_recorded_transfer_requests_post_the_four_fields_they_carry() {
         let name = case["name"].as_str().expect("the case is named");
         let setup_transfer = recorded_uuid(&case["setup"]["transfer_id"]);
         let setup_channel = case["setup"]["channel_type"].as_i64().expect("the channel");
-        for (index, step) in case["steps"].as_array().expect("the steps").iter().enumerate() {
+        for (index, step) in case["steps"]
+            .as_array()
+            .expect("the steps")
+            .iter()
+            .enumerate()
+        {
             let Some(source) = step["source_type"].as_i64() else {
                 // `transfer_abort`: 155 carries two fields and no source.
                 continue;
@@ -27196,15 +27201,17 @@ async fn the_recorded_transfer_requests_post_the_four_fields_they_carry() {
                 params,
             } = &calls[0]
             else {
-                panic!("{name} step {index}: expected a transfer request post, got {:?}", calls[0]);
+                panic!(
+                    "{name} step {index}: expected a transfer request post, got {:?}",
+                    calls[0]
+                );
             };
             assert_eq!(
                 transfer_id, &setup_transfer,
                 "{name} step {index}: the transfer id at 10 is the session's, copied from the packet"
             );
             assert_eq!(
-                *channel_type,
-                setup_channel as i32,
+                *channel_type, setup_channel as i32,
                 "{name} step {index}: `ChannelType` at 26 little-endian"
             );
             assert_eq!(
@@ -27212,7 +27219,11 @@ async fn the_recorded_transfer_requests_post_the_four_fields_they_carry() {
                 "{name} step {index}: `SourceType` at 30 is the one 10198 and 10212 branch on"
             );
             let want_params = hex_bytes(step["params"].as_str().expect("the params"));
-            assert_eq!(params.len(), 96, "{name} step {index}: the viewer's block is 96 bytes");
+            assert_eq!(
+                params.len(),
+                96,
+                "{name} step {index}: the viewer's block is 96 bytes"
+            );
             assert_eq!(
                 params, &want_params,
                 "{name} step {index}: the parameter block arrives byte for byte, `Variable 2` at 3461"
@@ -27360,10 +27371,8 @@ async fn a_fed_transfer_info_is_the_pinned_datagram() {
                     "{name}: `Size` of the parameter block is what 3746 or 3753 allocated"
                 );
 
-                let (sent_bytes, _) = fed_run(vec![crate::AvatarPacket::TransferInfo(
-                    Box::new(message),
-                )])
-                .await;
+                let (sent_bytes, _) =
+                    fed_run(vec![crate::AvatarPacket::TransferInfo(Box::new(message))]).await;
                 let infos = of_id(&sent_bytes, TransferInfo::ID);
                 assert_eq!(
                     infos.len(),
@@ -27412,7 +27421,7 @@ async fn a_fed_transfer_info_is_the_pinned_datagram() {
 ///
 /// `message_template.msg` 3481 marks 17 `Unencoded`, and the pin sets
 /// `Header.Zerocoded = true` on the packet object at 3768 and 3801 anyway, so
-/// the circuit's arm forces `Coding::Zero` (4448-4450) and this test is what
+/// the circuit's arm forces `Coding::Zero` (4536-4538) and this test is what
 /// holds that override to the recording: without it the datagram would come out
 /// plain, at 637 bytes instead of 624 and with a flags byte of 0x40 instead of
 /// 0xc0, and a Firestorm viewer's zero decoder would read the body as garbage.
@@ -27448,10 +27457,8 @@ async fn a_fed_transfer_packet_is_the_pinned_datagram() {
                 message.transfer_data.status = sent["status"].as_i64().expect("the status") as i32;
                 message.transfer_data.data = data;
 
-                let (sent_bytes, _) = fed_run(vec![crate::AvatarPacket::TransferPacket(
-                    Box::new(message),
-                )])
-                .await;
+                let (sent_bytes, _) =
+                    fed_run(vec![crate::AvatarPacket::TransferPacket(Box::new(message))]).await;
                 let packets = of_id(&sent_bytes, TransferPacket::ID);
                 assert_eq!(
                     packets.len(),
@@ -27504,10 +27511,10 @@ async fn a_fed_transfer_packet_is_the_pinned_datagram() {
 ///
 /// The figure the 1500-byte recording cannot carry, and the reason
 /// `AvatarPacket::TransferPacket` holds **one** chunk and not the run.
-/// `take_avatar_packets` (`circuit.rs` 3314) takes one packet per pass and
+/// `take_avatar_packets` (`circuit.rs` 3402) takes one packet per pass and
 /// holds a message whole when its datagrams do not fit the bucket; the hold is
-/// all-or-nothing per message and `bucket_room` (4756) cannot exceed
-/// `task_room` (4734), which is `MAX_UNACKED.saturating_sub(pending + unacked)`
+/// all-or-nothing per message and `bucket_room` (4844) cannot exceed
+/// `task_room` (4822), which is `MAX_UNACKED.saturating_sub(pending + unacked)`
 /// against `MAX_UNACKED` 256
 /// (`crates/ferroan-protocol/src/reliability.rs` 49). A run of 257 chunks or
 /// more in **one** feed entry would therefore never be admitted: it would sit
@@ -27562,7 +27569,7 @@ async fn one_transfer_chunk_is_one_datagram_and_a_run_is_admitted_one_at_a_time(
         })
         .collect();
     let want: Vec<(i32, usize, i32)> = (0..20)
-        .map(|index| (index as i32, 600, i32::from(index == 19)))
+        .map(|index| (index, 600, i32::from(index == 19)))
         .collect();
     assert_eq!(
         bodies, want,
@@ -27574,7 +27581,7 @@ async fn one_transfer_chunk_is_one_datagram_and_a_run_is_admitted_one_at_a_time(
             raw[0] & ferroan_protocol::PacketFlags::ZEROCODED,
             0,
             "every chunk leaves zero-coded: the template says `ZEROCODED = false` for a High \
-             packet and the circuit overrides it at 4448, which is what 3801 does"
+             packet and the circuit overrides it at 4537, which is what 3801 does"
         );
     }
 

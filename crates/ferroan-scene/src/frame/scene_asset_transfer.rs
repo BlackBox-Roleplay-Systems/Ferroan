@@ -56,7 +56,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The asset transfer's frame half (Q939, P5.103): the (153) `TransferRequest`
+//! The asset transfer's frame half (Q939, P5.117): the (153) `TransferRequest`
 //! the viewer sends when it opens a notecard or a script, and the (155)
 //! `TransferAbort` the pin registers an empty handler for.
 //!
@@ -161,10 +161,10 @@
 
 use super::*;
 use crate::asset_transfer::{
-    ASSET_TYPE_CODE_LSL_TEXT, PARAMS_ITEM, PARAMS_REQUEST, PARAMS_TASK, REQUEST_SOURCE_ASSET,
-    REQUEST_SOURCE_ITEM, SOURCE_ASSET, SOURCE_SIM_ESTATE, SOURCE_SIM_INVENTORY_ITEM, TRANSFER_BYTES,
-    TRANSFER_INFLIGHT, AssetAnswer, TransferAsset, TransferClaim, TransferFetch, TransferItem,
-    TransferJob, send_asset, send_asset_not_found, uuid_at,
+    ASSET_TYPE_CODE_LSL_TEXT, AssetAnswer, PARAMS_ITEM, PARAMS_REQUEST, PARAMS_TASK,
+    REQUEST_SOURCE_ASSET, REQUEST_SOURCE_ITEM, SOURCE_ASSET, SOURCE_SIM_ESTATE,
+    SOURCE_SIM_INVENTORY_ITEM, TRANSFER_BYTES, TRANSFER_INFLIGHT, TransferAsset, TransferClaim,
+    TransferFetch, TransferItem, TransferJob, send_asset, send_asset_not_found, uuid_at,
 };
 use crate::client_flags::PermissionMode;
 use crate::notecard::{ASSET_TYPE_LSL_TEXT, ASSET_TYPE_NOTECARD};
@@ -218,7 +218,14 @@ impl Scene {
             task_id = self.region_info.settings.covenant;
         }
         // 10219-10220: "This is non-blocking".
-        self.make_asset_request(agent, transfer_id, channel_type, source_type, task_id, &params);
+        self.make_asset_request(
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            task_id,
+            &params,
+        );
     }
 
     /// `HandleSimInventoryTransferRequestWithPermsCheck`
@@ -238,7 +245,7 @@ impl Scene {
         params: &[u8],
     ) {
         // 10225-10227. `uuid_at` zero-fills a short array rather than throwing,
-        // which the package's own constructor does (`asset_transfer.rs` 170-202)
+        // which the package's own constructor does (`asset_transfer.rs` 225-232)
         // and which sends a request whose parameters run short down the
         // **agent** road at 10315, where the zero item id is looked up in the
         // viewer's inventory and not found.
@@ -256,8 +263,14 @@ impl Scene {
             // `MakeAssetRequest` reads offset 80 for this source, so the
             // prim's own item asset — the id 10306 compares on the third road
             // only — is not what gets fetched.
-            let claim =
-                self.transfer_claim(agent, transfer_id, channel_type, source_type, task_id, params);
+            let claim = self.transfer_claim(
+                agent,
+                transfer_id,
+                channel_type,
+                source_type,
+                task_id,
+                params,
+            );
             self.admit_transfer(agent, TransferJob::Asset { claim });
             return;
         }
@@ -269,7 +282,14 @@ impl Scene {
         // (10197), so the claim's `fetch_asset` is offset 80 — the id the
         // viewer named, and the id 1379-1386 compares the item's asset
         // against.
-        let claim = self.transfer_claim(agent, transfer_id, channel_type, source_type, task_id, params);
+        let claim = self.transfer_claim(
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            task_id,
+            params,
+        );
         self.admit_transfer(
             agent,
             TransferJob::Item {
@@ -485,13 +505,11 @@ impl Scene {
             // current permissions.
             self.send(
                 &agent,
-                AvatarPacket::AgentAlert(
-                    if script {
-                        "Insufficient permissions to view script".to_owned()
-                    } else {
-                        "Insufficient permissions to view notecard".to_owned()
-                    },
-                ),
+                AvatarPacket::AgentAlert(if script {
+                    "Insufficient permissions to view script".to_owned()
+                } else {
+                    "Insufficient permissions to view notecard".to_owned()
+                }),
             );
         }
         allowed
@@ -561,7 +579,14 @@ impl Scene {
         task_id: Uuid,
         params: &[u8],
     ) {
-        let claim = self.transfer_claim(agent, transfer_id, channel_type, source_type, task_id, params);
+        let claim = self.transfer_claim(
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            task_id,
+            params,
+        );
         self.admit_transfer(agent, TransferJob::Asset { claim });
     }
 
@@ -624,7 +649,7 @@ impl Scene {
     /// The entry is created here and removed again by [`Self::release_transfer`]
     /// once the viewer holds no read open and has been charged no bytes, so the
     /// map holds one entry per viewer that has either, and a departure takes the
-    /// last of them (`frame.rs` 15244, beside the group-service copy).
+    /// last of them (`frame.rs` 15338, beside the group-service copy).
     fn reserve_transfer(&mut self, agent: Uuid) -> bool {
         let entry = self.transfers.entry(agent).or_default();
         if entry.inflight >= TRANSFER_INFLIGHT {
@@ -762,7 +787,7 @@ impl Scene {
     /// `AssetRequestSource.Item` for the latter — are already in the claim,
     /// because [`Self::transfer_claim`] computes them where the pin computes
     /// them and the estate covenant leaves both alone. The dead retry at
-    /// 13326-13335 is not ported: it tests `inventoryAccessModule.IsForeignUser`
+    /// 13328-13335 is not ported: it tests `inventoryAccessModule.IsForeignUser`
     /// and re-reads the asset from a foreign server, and
     /// `InventoryAccessModule.IsForeignUser` (1392-1396) sets the URL to empty
     /// and answers `false`, so the branch never runs at the pin either. Ferroan
@@ -796,9 +821,11 @@ impl Scene {
         match send_asset(&claim, asset) {
             AssetAnswer::Refused => {
                 // The only refusal `send_asset` still has is the
-                // `i32::try_from` at 3741-3743, which the 16 MiB asset cap makes
-                // unreachable; a nil data was refused above. The pin logs the
-                // null case there and nothing here.
+                // `i32::try_from` at `asset_transfer.rs` 477, standing in for
+                // the pin's `Size = req.AssetInf.Data.Length` at 3755, which
+                // the 16 MiB asset cap makes unreachable; a nil data was
+                // refused above. The pin logs the null case there and nothing
+                // here.
                 log::warn!(
                     "ferroan-scene: cannot send asset {} ({}) — the size does not fit the packet",
                     claim.fetch_asset,
@@ -878,18 +905,22 @@ mod answers {
             params: vec![0u8; 96],
         };
         assert_eq!(
-            send_asset(&claim, &TransferAsset {
-                type_code: 7,
-                data: None
-            }),
+            send_asset(
+                &claim,
+                &TransferAsset {
+                    type_code: 7,
+                    data: None
+                }
+            ),
             crate::asset_transfer::AssetAnswer::Refused
         );
-        let crate::asset_transfer::AssetAnswer::Sent { info, packets } =
-            send_asset(&claim, &TransferAsset {
+        let crate::asset_transfer::AssetAnswer::Sent { info, packets } = send_asset(
+            &claim,
+            &TransferAsset {
                 type_code: 7,
                 data: Some(Vec::new()),
-            })
-        else {
+            },
+        ) else {
             panic!("an empty asset still answers");
         };
         assert_eq!(info.transfer_info.size, 0);
@@ -915,13 +946,16 @@ mod answers {
             type_code: ASSET_TYPE_CODE_LSL_TEXT,
             data: Some(b"vector v = ZERO;".to_vec()),
         };
-        assert!(claim.request_source == SOURCE_ASSET
-            && script.type_code == ASSET_TYPE_CODE_LSL_TEXT);
+        assert!(
+            claim.request_source == SOURCE_ASSET && script.type_code == ASSET_TYPE_CODE_LSL_TEXT
+        );
         let mut indirect = claim.clone();
         indirect.request_source = SOURCE_SIM_INVENTORY_ITEM;
         indirect.source = REQUEST_SOURCE_ITEM;
-        assert!(!(indirect.request_source == SOURCE_ASSET
-            && script.type_code == ASSET_TYPE_CODE_LSL_TEXT));
+        assert!(
+            !(indirect.request_source == SOURCE_ASSET
+                && script.type_code == ASSET_TYPE_CODE_LSL_TEXT)
+        );
     }
 
     /// The `msgs` import is here for the two packet types the answers carry,

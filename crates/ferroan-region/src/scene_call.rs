@@ -888,7 +888,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::RequestTaskInventory { local_id } => {
             queued(frame.request_task_inventory(agent, local_id))
         }
-        // Q939's asset transfer (P5.103): the viewer opened a notecard or a
+        // Q939's asset transfer (P5.117): the viewer opened a notecard or a
         // script. `HandleTransferRequest` (`LLClientView.cs` 10192-10221 at
         // Pin10) reads the packet's source and branches on it, and the gate is
         // `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332); both
@@ -902,13 +902,7 @@ pub(super) fn scene_call_with_address(
             channel_type,
             source_type,
             params,
-        } => queued(frame.transfer_request(
-            agent,
-            transfer_id,
-            channel_type,
-            source_type,
-            params,
-        )),
+        } => queued(frame.transfer_request(agent, transfer_id, channel_type, source_type, params)),
         // Q939's (155) abort: `HandleTransferAbort` (11586-11588) is registered
         // at 8530 and empty, and `SendTransferAbort` (3318-3325) has no caller
         // in the tree. The post carries the packet to a frame arm that answers
