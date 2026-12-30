@@ -4352,6 +4352,48 @@ mod tests {
         .expect("the reply the method names leaves the region")
     }
 
+    /// The first (19) whose dialog is `dialog`, and nothing else.
+    ///
+    /// [`only_packet`] names a packet id and all three of Q914's doors answer
+    /// with the same one, so a leg that read forward on the id alone could be
+    /// satisfied by a **resend** of an earlier door's dialog: the circuit keeps
+    /// resending a reliable packet this socket never acks
+    /// (`ferroan-client/src/circuit.rs` 207-208, 3320-3369), the friend's
+    /// circuit is sent 38, 39 and 40 in one walk, and a leg slow enough to
+    /// outlive the first resend would read the 38 again where the 40 belongs.
+    /// That is not hypothetical — taking the decline arm out of the
+    /// login-scene closure reddened this walk at the 40's assertion having read
+    /// a 38, where the wait that says the 40 never came is what should have
+    /// reddened it. Filtering on the dialog turns the stale read into that
+    /// wait. A datagram that will not parse and one whose dialog is not the one
+    /// being waited for are both passed by, and the wait ends with a message
+    /// naming what never came.
+    async fn only_dialog(
+        socket: &tokio::net::UdpSocket,
+        dialog: u8,
+    ) -> ferroan_protocol::msgs::ImprovedInstantMessage {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = vec![0; 65536];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id != ImprovedInstantMessage::ID {
+                    continue;
+                }
+                let message = packet.decode::<ImprovedInstantMessage>().unwrap();
+                if message.message_block.dialog == dialog {
+                    return message;
+                }
+            }
+        })
+        .await
+        .expect("the dialog the door answers leaves the region")
+    }
+
     /// The four profile methods on the production route, end to end: a (261)
     /// datagram on a seated viewer's circuit, the login-scene closure
     /// `dispatch_circuits` installs, `profile_bridge` holding the packet's own
@@ -9968,6 +10010,331 @@ mod tests {
             );
         }
         harness.finish().await.unwrap();
+    }
+
+    /// The pin's friends service on a loopback port over the fixture's own SQLite
+    /// schema, and the pool the walk reads its rows back through.
+    ///
+    /// This is `tests/friendships.rs`'s `Service` in the shape the region's own
+    /// binary needs. The review's sixth finding asked for the three handlers to be
+    /// walked through "the running region's dispatch" with "the friends service as
+    /// a local listener", and `dispatch_circuits` is a module of this binary and
+    /// not of the library, so the walk has to live here and bring its own listener
+    /// with it.
+    ///
+    /// `serving` is the first field so that it is also the first thing dropped,
+    /// and [`FriendsStore::stop`] aborts **and** joins, so nothing is still
+    /// serving the store while the temp directory removes it.
+    struct FriendsStore {
+        serving: Option<tokio::task::JoinHandle<()>>,
+        uri: String,
+        http: ferroan_services::FriendsHttp,
+        pool: ferroan_db::Pool,
+        dir: ferroan_testkit::TempDir,
+    }
+
+    impl FriendsStore {
+        async fn start() -> Self {
+            let dir = ferroan_testkit::TempDir::new("q914-dispatch-friends");
+            let path = dir.path().join("FriendsStore.db");
+            let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/FriendsStore.db");
+            std::fs::copy(&source, &path).unwrap();
+            let connection = format!("Data Source={};Version=3;", path.display());
+            let mut config = Config::default();
+            config.set(
+                "FriendsService",
+                "LocalServiceModule",
+                "OpenSim.Services.FriendsService.dll:FriendsService",
+            );
+            config.set(
+                "FriendsService",
+                "StorageProvider",
+                "OpenSim.Data.SQLite.dll",
+            );
+            config.set("FriendsService", "ConnectionString", &connection);
+            config.set("FriendsService", "Realm", "Friends");
+            let http = ferroan_services::FriendsHttp::open(&config).await.unwrap();
+            let pool = ferroan_db::Pool::connect(ferroan_db::Backend::Sqlite, &connection)
+                .await
+                .unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = http.clone().into_router();
+            let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            Self {
+                serving: Some(serving),
+                uri: format!("http://{addr}"),
+                http,
+                pool,
+                dir,
+            }
+        }
+
+        /// The rows the table holds, in the order the pin's own join answers them.
+        async fn rows(&self) -> Vec<(String, String, String, String)> {
+            use sqlx::Row as _;
+            let rows = sqlx::query(
+                "select PrincipalID, Friend, Flags, Offered from Friends order by PrincipalID, Friend",
+            )
+            .fetch_all(self.pool.sqlite().expect("a SQLite pool"))
+            .await
+            .unwrap();
+            rows.into_iter()
+                .map(|row| {
+                    (
+                        row.get::<String, _>(0),
+                        row.get::<String, _>(1),
+                        row.get::<String, _>(2),
+                        row.get::<String, _>(3),
+                    )
+                })
+                .collect()
+        }
+
+        async fn stop(mut self) {
+            // The listener first, so the store behind it is not being served while
+            // the pool closes and the temp directory is removed.
+            if let Some(handle) = self.serving.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+            self.pool.close().await;
+            self.http.closer().close().await;
+            self.dir.assert_removed();
+        }
+    }
+
+    /// A text field off a delivered message, read the way the pin reads one: the
+    /// circuit's encoder NUL-pads the two fixed-width name and message cells and
+    /// `Util.FieldToString` / `Utils.BytesToString` (9132-9133) drop the padding,
+    /// so a trailing NUL is not part of the comparison.
+    fn text_field(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes)
+            .trim_end_matches('\0')
+            .to_owned()
+    }
+
+    /// **The three friendship doors, from the packet through the running region's
+    /// dispatch to both viewers and to the service** (Q914, the review's sixth
+    /// finding).
+    ///
+    /// Every case in `tests/friendships.rs` builds its inputs locally and calls a
+    /// handler, and so does `circuit_tests.rs`'s, and the review's finding was
+    /// that nothing observed the friends service or either viewer **after a
+    /// handler ran** and that the seam between the two halves was a `SceneCall`
+    /// neither of them watched. This is that walk. A 19 whose dialog is 38, a 297
+    /// and a 298 go out on the owner's circuit as real datagrams,
+    /// `dispatch_circuits`' login-scene closure routes each to the `SceneCall`
+    /// `circuit.rs` decodes them into, the three doors run against a friends
+    /// service this test stands up as a local listener over the pin's own SQLite
+    /// schema, and what comes back is read off **both** viewers' sockets and out
+    /// of the `Friends` table:
+    ///
+    /// * the offer stores the backwards half with no rights (691, 1139-1142) and
+    ///   the friend hears dialog 38 (966), named with `GetFriendshipRequesterName`'s
+    ///   null-account answer (703, 731) because the harness configures no account
+    ///   service;
+    /// * the accept stores both halves with `CanSeeOnline` (742, 1144-1148), the
+    ///   friend hears dialog 39 with the acceptor's own uuid as its message (980)
+    ///   and `client.Name` as its name (755, 451), and the acceptor's **own**
+    ///   circuit is answered with the (322) `SendAgentOnline` names (757,
+    ///   `LLClientView.cs` 3446-3462);
+    /// * the decline deletes both halves (779, 1150-1155) and the friend hears
+    ///   dialog 40 (1003), named with the decliner's `client.Name` (786).
+    ///
+    /// The rows are read out of the table by SQL and not back through the
+    /// connector, for the reason `tests/friendships.rs` gives: a row the store
+    /// holds is the service's effect, and a row read back through the connector is
+    /// that connector's opinion of it.
+    ///
+    /// Recording the same three exchanges from a clean Pin10 is Q950, which
+    /// starts when this branch merges; `docs/found/Q914.md` says the row stays
+    /// open until it closes.
+    #[tokio::test]
+    async fn a_friendship_packet_walks_the_dispatch_to_both_viewers_and_the_service() {
+        use ferroan_client::friends::{
+            DIALOG_FRIENDSHIP_ACCEPTED, DIALOG_FRIENDSHIP_DECLINED, DIALOG_FRIENDSHIP_OFFERED,
+        };
+        use ferroan_protocol::msgs::{
+            AcceptFriendship, DeclineFriendship, ImprovedInstantMessage, OnlineNotification,
+        };
+
+        // The fixture's own name halves (`fixtures/region-login/
+        // create-agent.request.json`), which is what `client.Name` (451) joins for
+        // the acceptor and for the decliner and what `serve_agent` hands the
+        // module at `OnNewClient` (352-373).
+        const OWNER_LOGIN: &str = "Fixture Resident";
+        const OFFER_TEXT: &str = "Will you be my friend?";
+
+        let store = FriendsStore::start().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            // Selecting the module and pointing the URI at a listener this test
+            // stands up is the whole of the config. The fixed ini already carries
+            // the connector and a URI — the mock grid service — so that a caller
+            // which does select the module does not trip `InitModule`'s throw, and
+            // the merge joins a section key by key, so `[FriendsService]`'s URI is
+            // replaced and not appended. A `[Modules]` section the ini did not
+            // carry before also reaches `MapImageService::from_config`, whose gate
+            // at 412-417 then reads an absent key as "" and answers off; that
+            // region had no `[MapImageService]` section and was already off at the
+            // gate below it, so nothing else moves.
+            format!(
+                "[Modules]\nFriendsModule=FriendsModule\n[FriendsService]\nFriendsServerURI={}\n",
+                store.uri
+            ),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+        // The friend: a second root on a second circuit, which is what
+        // `LocateClientObject` (574-587) has to find for any of the three to
+        // deliver, and what 581's `!IsChildAgent` refuses until the arrival below
+        // has cleared the flag `ScenePresence.cs` 1185 set.
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        // 9126-9149: a 19 whose dialog is 38, on the owner's circuit.
+        let mut offer = ImprovedInstantMessage::default();
+        offer.agent_data.agent_id = owner.agent_id;
+        offer.agent_data.session_id = owner.session_id;
+        offer.message_block.to_agent_id = other.agent_id;
+        offer.message_block.dialog = DIALOG_FRIENDSHIP_OFFERED;
+        offer.message_block.from_agent_name = OWNER_LOGIN.as_bytes().to_vec();
+        offer.message_block.message = OFFER_TEXT.as_bytes().to_vec();
+        send(&socket, &offer, 3).await;
+
+        // 38, on the packet 694 forwarded and not one the region invented. The
+        // read names the dialog as well as the packet, so a resend of another
+        // door's cannot answer it.
+        let offered = only_dialog(&other_socket, DIALOG_FRIENDSHIP_OFFERED).await;
+        assert_eq!(offered.message_block.to_agent_id, other.agent_id, "9138");
+        assert_eq!(
+            text_field(&offered.message_block.message),
+            OFFER_TEXT,
+            "698-726 rewrites two fields and does not touch the text 9133 read"
+        );
+        assert_eq!(
+            text_field(&offered.message_block.from_agent_name),
+            ferroan_region::friends::NAME_UNKNOWN,
+            "703 replaces the packet's own name with `GetFriendshipRequesterName`'s \
+             (728-732), and the harness configures no account service, so 731's \
+             null account answers Unknown"
+        );
+        assert_eq!(
+            store.rows().await,
+            vec![(
+                other.agent_id.to_string(),
+                owner.agent_id.to_string(),
+                "0".to_owned(),
+                "0".to_owned()
+            )],
+            "691's `StoreBackwards` (1139-1142) writes the friend's half with no \
+             rights, and the offerer's own half is not written"
+        );
+
+        // 9151-9167: a 297 carrying the friend in its transaction field.
+        let mut accept = AcceptFriendship::default();
+        accept.agent_data.agent_id = owner.agent_id;
+        accept.agent_data.session_id = owner.session_id;
+        accept.transaction_block.transaction_id = other.agent_id;
+        send(&socket, &accept, 4).await;
+
+        let online = only_packet::<OnlineNotification>(&socket, OnlineNotification::ID).await;
+        assert_eq!(
+            online
+                .agent_block
+                .iter()
+                .map(|block| block.agent_id)
+                .collect::<Vec<Uuid>>(),
+            vec![other.agent_id],
+            "757's `SendAgentOnline` (`LLClientView.cs` 3446-3462) names the \
+             friend and nothing else, and it is the acceptor's own circuit that is \
+             answered and not the frame"
+        );
+
+        // 39, which 755's `LocalFriendshipApproved` writes, named by the read.
+        let approved = only_dialog(&other_socket, DIALOG_FRIENDSHIP_ACCEPTED).await;
+        assert_eq!(
+            approved.agent_data.agent_id, owner.agent_id,
+            "974 sends userID, the acceptor"
+        );
+        assert_eq!(approved.message_block.to_agent_id, other.agent_id, "978");
+        assert_eq!(
+            text_field(&approved.message_block.message),
+            owner.agent_id.to_string(),
+            "980 passes userID.ToString() as the message"
+        );
+        assert_eq!(
+            text_field(&approved.message_block.from_agent_name),
+            OWNER_LOGIN,
+            "755's `client.Name` (451) is the acceptor's own login name, which is \
+             the login the circuit carried and not a name any service answered"
+        );
+        assert_eq!(
+            store.rows().await,
+            vec![
+                (
+                    other.agent_id.to_string(),
+                    owner.agent_id.to_string(),
+                    "1".to_owned(),
+                    "0".to_owned()
+                ),
+                (
+                    owner.agent_id.to_string(),
+                    other.agent_id.to_string(),
+                    "1".to_owned(),
+                    "0".to_owned()
+                ),
+            ],
+            "742's `StoreFriendships` (1144-1148) writes both halves, each with \
+             `FriendRights.CanSeeOnline`, and the query above orders them by \
+             `PrincipalID`"
+        );
+
+        // 9169-9173: a 298, carrying the same friend.
+        let mut decline = DeclineFriendship::default();
+        decline.agent_data.agent_id = owner.agent_id;
+        decline.agent_data.session_id = owner.session_id;
+        decline.transaction_block.transaction_id = other.agent_id;
+        send(&socket, &decline, 5).await;
+
+        // 40, which 786's `LocalFriendshipDenied` writes, named by the read.
+        let denied = only_dialog(&other_socket, DIALOG_FRIENDSHIP_DECLINED).await;
+        assert_eq!(
+            denied.agent_data.agent_id, owner.agent_id,
+            "997 sends userID, the decliner"
+        );
+        assert_eq!(denied.message_block.to_agent_id, other.agent_id, "998");
+        assert_eq!(
+            text_field(&denied.message_block.message),
+            owner.agent_id.to_string(),
+            "1003 passes userID.ToString() as the message"
+        );
+        assert_eq!(
+            text_field(&denied.message_block.from_agent_name),
+            OWNER_LOGIN,
+            "786's `client.Name` (451), the decliner's own, on 755's expression"
+        );
+        assert!(
+            store.rows().await.is_empty(),
+            "779's `DeleteFriendship` (1150-1155) removes both directions"
+        );
+
+        harness.finish().await.unwrap();
+        store.stop().await;
     }
 
     /// The (260) `instantmessage`'s production routing (Q664): the raise
