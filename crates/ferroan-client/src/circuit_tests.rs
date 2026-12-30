@@ -25383,13 +25383,15 @@ fn script_capture(name: &str, sequence: u32) -> Vec<u8> {
 /// `message_template.msg` 6421.
 ///
 /// Its body is `AgentData`'s three UUIDs and then `InventoryData`'s two fields,
-/// and the folder is the first of the three: 288 is the one task-inventory
-/// request that carries `FolderID` inside `AgentData`, where 286, 287 and 289
-/// carry their folder in a block beside `InventoryData`. `HandleMoveTaskInventory`
-/// (`LLClientView.cs` 10643-10650) casts the packet and reads nothing else of
-/// it — `AgentData.FolderID` at 10647, `InventoryData.LocalID` at 10648 and
-/// `InventoryData.ItemID` at 10649 — so those three figures are the whole of
-/// what the door may post, and this test holds them to the capture.
+/// and the folder is the third of the three, at 42-58 of the datagram: 288 is
+/// the one task-inventory request that carries `FolderID` inside `AgentData`,
+/// where 286 is the only sibling carrying a folder at all and carries one in
+/// its own `InventoryData`, while 287 and 289 carry none.
+/// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) casts the packet
+/// and reads nothing else of it — `AgentData.FolderID` at 10647,
+/// `InventoryData.LocalID` at 10648 and `InventoryData.ItemID` at 10649 — so
+/// those three figures are the whole of what the door may post, and this test
+/// holds them to the capture.
 ///
 /// The splice is `spliced_request`'s and for the same reason: the oracle fills
 /// every Single-block UUID with one sample value and leaves both id cells nil
