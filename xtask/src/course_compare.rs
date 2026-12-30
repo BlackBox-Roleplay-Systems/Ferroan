@@ -50,11 +50,16 @@
 //! # What the recording cannot witness
 //!
 //! The course passes on one metre of travel and its nearest piece's near face is
-//! 2.5 m down the walk line, so a run may never meet the geometry; Q830 said so
-//! in as many words and left it here. A recording that met nothing but flat ground
-//! therefore exercises the standing, walking and arrival rows and none of the
-//! step, ramp, wall or landing ones, and this module says which rows a recording
-//! exercised rather than letting an empty section read as a passing one.
+//! 2.0 m down the walk line, so a run may still pass without meeting the geometry.
+//! Q909 re-cut the course and moved that limit rather than removing it: the fixed
+//! input now carries the avatar fifteen metres down the line, past every piece
+//! including the landing's far face at 14.5 m, and a rezzed platform puts flat
+//! ground under the whole of it, so it is geometry and not the script that decides
+//! where a side stops. A side that halts short of the first piece still leaves a
+//! recording that met nothing but flat ground, and that exercises the standing,
+//! walking and arrival rows and none of the step, ramp, wall or landing ones. This
+//! module says which rows a recording exercised rather than letting an empty
+//! section read as a passing one.
 
 use std::io::Read;
 use std::path::Path;
