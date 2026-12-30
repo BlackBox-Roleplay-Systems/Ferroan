@@ -1081,7 +1081,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 feed: Arc::clone(&feed),
                 seeds_sent: Arc::clone(&agent.seeds_sent),
                 circuit_open: Arc::clone(&circuit_open),
-                teleport_flags: agent.teleport_flags,
+                teleport_flags: Arc::clone(&agent.teleport_flags_cell),
                 look: Arc::new(ferroan_scene::AvatarLook {
                     first_name: avatar.first_name.clone(),
                     last_name: avatar.last_name.clone(),
