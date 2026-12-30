@@ -14,17 +14,21 @@
 //! builds and runs; it skips with a printed reason when that tool is not built.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::BOUNDS_SERIAL;
+use super::InventoryService;
 use super::model::{Folder, Item};
 use super::store::{
     ACTIVE_GESTURE_FLAGS, GESTURE_ASSET_TYPE, InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS,
     StoreError,
 };
+use crate::login::adapter::item_base;
+use crate::login::response::{GestureHash, fill_out_active_gestures};
 
 const AGENT: &str = "11111111-1111-4111-8111-111111111111";
 /// An identifier with letters in it, so case is observable.
@@ -951,6 +955,135 @@ async fn a_gesture_row_the_toggle_writes_is_the_row_the_login_list_selects() {
         "SQLite leaves a row at 3 out of the list, which is the pin's own \
          behaviour and the divergence `store.rs` 690-699 records"
     );
+}
+
+/// Q929 FIX 2's recorded-toggle leg. The selector test above, the packet test
+/// in `circuit_tests.rs` and the running-circuit test in `main.rs` can all
+/// pass if a login omits a toggled gesture: each writes flags of its own
+/// choosing and compares ids of its own choosing. This test takes the rows the
+/// pin's packets actually updated, from `fixtures/viewer-bakes/cases.json`'s
+/// `gesture_toggles`, and asks what the next login's gesture list carries after
+/// each toggle.
+///
+/// The recording ran the pinned packet handlers over a seeded scene: two
+/// inactive gesture rows, an activate packet naming both, a deactivate packet
+/// naming the first, and each row read back through the pin's own `GetItem`
+/// after each step. The pin's own login list cannot be recorded there — the
+/// test storage plugin's `GetActiveGestures` (TestXInventoryDataPlugin.cs 189)
+/// throws `NotImplementedException` — and the pin-side selection SQL is
+/// witnessed separately by `tools/inventory-oracle`'s get-active-gestures
+/// recording. What this leg adds is the pairing: each step's recorded rows go
+/// into Ferroan's store as the pin's service held them, and the list comes back
+/// through the real chain — `InventoryService::get_active_gestures` behind the
+/// pin's `GetActiveGestures`, `item_base` as the connector's `BuildItem` builds
+/// it, and `fill_out_active_gestures`
+/// (`crates/ferroan-services/src/login/response.rs` 668) — compared as
+/// `(item_id, asset_id)` pairs, which is what the viewer reads. A chain that
+/// dropped the asset id, mis-ordered, or selected the wrong rows fails here.
+///
+/// The expectation is the recording's own rows filtered by the pin's selection
+/// criteria — `assetType = 21` and SQLite's exact `flags = 1` — so the two sides
+/// of the comparison come from different witnesses: the packet path from the
+/// C# run, the selection from the SQL both ports mirror.
+#[tokio::test]
+async fn the_next_login_returns_the_pairs_the_recorded_toggles_left_active() {
+    let root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/viewer-bakes/cases.json");
+    let text = std::fs::read_to_string(&root).expect("cases.json is committed");
+    let recording: Value = serde_json::from_str(&text).expect("cases.json parses");
+    let toggles = &recording["gesture_toggles"];
+    let agent = toggles["agent"]
+        .as_str()
+        .expect("the recording names its agent");
+
+    for step in ["activate", "deactivate"] {
+        let rows = toggles[step]["rows_after"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{step} records the rows the packet updated"));
+        assert_eq!(rows.len(), 2, "{step} leaves both rows standing: {rows:?}");
+
+        let fixture = Fixture::new();
+        let store = fixture.store().await;
+        for row in rows {
+            // No folder row for the recorded folder, as neither side needs one:
+            // the pin's plugin stores without validating, and the selection reads
+            // avatarID, assetType and flags alone.
+            assert!(
+                store
+                    .store_item(&recorded_item(row))
+                    .await
+                    .expect("the recorded row stores"),
+                "the store took the row the pin's packets left"
+            );
+        }
+
+        let service = InventoryService::new(Arc::new(store), false);
+        let views = service
+            .get_active_gestures(uuid(agent))
+            .await
+            .expect("the selection");
+        let hashes =
+            fill_out_active_gestures(Some(&views.into_iter().map(item_base).collect::<Vec<_>>()));
+
+        let expected: Vec<GestureHash> = rows
+            .iter()
+            .filter(|row| {
+                row["asset_type"].as_i64() == Some(i64::from(GESTURE_ASSET_TYPE))
+                    && row["flags"].as_i64() == Some(i64::from(ACTIVE_GESTURE_FLAGS))
+            })
+            .map(|row| GestureHash {
+                item_id: row["item_id"]
+                    .as_str()
+                    .expect("the row names its item id")
+                    .to_string(),
+                asset_id: row["asset_id"]
+                    .as_str()
+                    .expect("the row names its asset id")
+                    .to_string(),
+            })
+            .collect();
+        assert_eq!(
+            hashes, expected,
+            "the next login's gesture list after {step} carries the pairs the \
+             recorded rows leave active"
+        );
+    }
+}
+
+/// One recorded row as the store's `Item`, field for field what the recording
+/// names. The fields it does not name — creator, sale, dates, the permissions
+/// besides the current one — are the `item` helper's filler and take no part in
+/// the selection or in the pair.
+fn recorded_item(row: &Value) -> Item {
+    let mut item = item(
+        row["item_id"].as_str().expect("the row names its item id"),
+        row["folder"].as_str().expect("the row names its folder"),
+    );
+    item.asset_id = uuid(
+        row["asset_id"]
+            .as_str()
+            .expect("the row names its asset id"),
+    );
+    item.asset_type = row["asset_type"]
+        .as_i64()
+        .expect("the row names its asset type") as i32;
+    item.inventory_name = row["name"]
+        .as_str()
+        .expect("the row names its name")
+        .to_string();
+    item.inventory_description = row["description"]
+        .as_str()
+        .expect("the row names its description")
+        .to_string();
+    item.inv_type = row["inv_type"]
+        .as_i64()
+        .expect("the row names its inv type") as i32;
+    item.avatar_id = uuid(row["owner"].as_str().expect("the row names its owner"));
+    item.inventory_current_permissions = row["permissions"]
+        .as_i64()
+        .expect("the row names its permissions") as i32;
+    item.flags = row["flags"].as_i64().expect("the row names its flags") as i32;
+    item
 }
 
 fn ids(rows: &[Item]) -> Vec<String> {

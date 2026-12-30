@@ -17,6 +17,7 @@ using OpenSim.Framework.Capabilities;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.AvatarFactory;
+using OpenSim.Region.CoreModules.Avatar.Gestures;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
@@ -113,6 +114,7 @@ static class Program
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
             ["saved_item_asset"] = SavedItemAsset(),
+            ["gesture_toggles"] = GestureToggles(),
             ["user_set_parse"] = UserSetParse(),
             ["json_rpc_root"] = JsonRpcRootCases()
         };
@@ -1412,6 +1414,10 @@ static class Program
             return new Wire(scene, udp, client);
         }
 
+        public Scene Scene => scene;
+
+        public LLClientView Client => client;
+
         public void Seat()
         {
             presence = SceneHelpers.AddScenePresence(scene, Agent);
@@ -1464,6 +1470,35 @@ static class Program
             if (sent.Length != 1)
                 throw new InvalidOperationException(name + " produced " + sent.Length + " cached-texture replies");
             return sent[0];
+        }
+
+        /// <summary>
+        /// Sends a packet through the pin's real dispatch and returns once the
+        /// pin's async queue has drained past it. The two gesture handlers are
+        /// registered async (`LLClientView.cs` 8657-8658:
+        /// `new(HandleActivateGestures, true)`), and `ProcessPacketMethod`
+        /// (777-812) hands an async packet to `m_asyncPacketProcess.QueueJob`,
+        /// discarding the result — so a packet sent to an engine nobody started
+        /// is dropped in silence (`JobEngine.cs`: `if (!IsRunning) return
+        /// false;`). The engine is a public field (326) and `Start()` (818) is
+        /// what `Client.Start` runs; starting it here and queueing a probe job
+        /// behind the packet's job gives a deterministic wait: the engine runs
+        /// one worker over a FIFO queue (concurrency defaults to 1, and
+        /// `QueueJob` spawns a second worker only while `m_numberThreads` is
+        /// under it), and `ProcessRequests` catches a job's exception and goes
+        /// on, so a throwing handler leaves the rows unmarked instead of hanging
+        /// the wait. `Close` stops the engine (`LLClientView.cs` 637), which
+        /// `Dispose` already runs.
+        /// </summary>
+        public void SendThroughDispatch(Packet packet)
+        {
+            var drained = new ManualResetEventSlim();
+            client.m_asyncPacketProcess.Start();
+            client.ProcessInPacket(packet);
+            if (!client.m_asyncPacketProcess.QueueJob("oracle-drain-probe", () => drained.Set()))
+                throw new InvalidOperationException("the async packet engine refused the drain probe");
+            if (!drained.Wait(30_000))
+                throw new InvalidOperationException("the async packet engine did not drain within 30 seconds");
         }
 
         public void Dispose()
@@ -1969,6 +2004,183 @@ static class Program
             },
             ["registration"] = SavedCapRegistration(seated),
             ["cases"] = cases
+        };
+    }
+
+    /// <summary>
+    /// The pinned gesture toggles of Q929 FIX 2: two initially inactive gesture
+    /// rows, the activate packet the viewer sends for both, and the deactivate
+    /// packet for the first, each run through the pin's real dispatch, with the
+    /// rows the packets actually updated recorded after each step. Ferroan
+    /// replays the recorded rows through its selection and its login list
+    /// (`crates/ferroan-services/src/inventory/tests.rs`) and the recorded
+    /// blocks through its gesture walk (`crates/ferroan-region/src/gesture_save.rs`).
+    ///
+    /// The rows are seeded through `Scene.AddInventoryItem` (Scene.Inventory.cs
+    /// 614-624) with a fixed folder UUID that has no folder row of its own: the
+    /// test plugin's `StoreItem` does no folder validation, and
+    /// `AddInventoryItem`'s first branch stores the item as given when its
+    /// folder is nonzero. Each row's asset id differs from its item id — the
+    /// activate block carries both, and the pinned handler passes
+    /// `data[i].AssetID` before `data[i].ItemID` (LLClientView.cs 11514-11517),
+    /// so a walk that swapped the two would write the wrong row's bit.
+    ///
+    /// The pin's own login list cannot be recorded here: the test storage
+    /// plugin's `GetActiveGestures` (TestXInventoryDataPlugin.cs 189) throws
+    /// `NotImplementedException`. The selection SQL is witnessed separately by
+    /// `tools/inventory-oracle`'s get-active-gestures recording; what this
+    /// section witnesses is the packet path — the bit each packet writes to the
+    /// rows it updates, over the ids the packets carry.
+    /// </summary>
+    static JsonObject GestureToggles()
+    {
+        using Wire wire = Wire.Open();
+        Scene scene = wire.Scene;
+        // The module subscribes its two delegates on the client's OnNewClient
+        // event (GesturesModule.cs 54-58, 79-83), the way a region hears of a
+        // client connecting; TriggerOnNewClient (EventManager.cs 1317) fires it.
+        new GesturesModule().AddRegion(scene);
+        scene.EventManager.TriggerOnNewClient(wire.Client);
+
+        UUID folder = GestureIdAt(0xf1);
+        var rows = new (UUID Item, UUID Asset, string Name)[]
+        {
+            (GestureIdAt(1), GestureIdAt(0xa1), "gesture one"),
+            (GestureIdAt(2), GestureIdAt(0xa2), "gesture two")
+        };
+        foreach ((UUID item, UUID asset, string name) in rows)
+        {
+            var seeded = new InventoryItemBase
+            {
+                ID = item,
+                Name = name,
+                Description = "a seeded gesture",
+                AssetID = asset,
+                Owner = Agent,
+                Folder = folder,
+                AssetType = (int)AssetType.Gesture,
+                InvType = (int)InventoryType.Gesture
+            };
+            if (!scene.AddInventoryItem(seeded, false))
+                throw new InvalidOperationException("the pin did not take the seeded row " + item);
+        }
+
+        var seed = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            seed.Add(DescribeGestureRow(scene, item));
+
+        var activateBlocks = new JsonArray();
+        var activate = new ActivateGesturesPacket
+        {
+            AgentData = new ActivateGesturesPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+                Flags = 0
+            },
+            Data = new ActivateGesturesPacket.DataBlock[rows.Length]
+        };
+        for (int i = 0; i < rows.Length; i++)
+        {
+            activate.Data[i] = new ActivateGesturesPacket.DataBlock
+            {
+                ItemID = rows[i].Item,
+                AssetID = rows[i].Asset,
+                GestureFlags = 0
+            };
+            activateBlocks.Add(new JsonObject
+            {
+                ["item_id"] = rows[i].Item.ToString(),
+                ["asset_id"] = rows[i].Asset.ToString(),
+                ["gesture_flags"] = 0
+            });
+        }
+        wire.SendThroughDispatch(activate);
+
+        var afterActivate = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            afterActivate.Add(DescribeGestureRow(scene, item));
+
+        var deactivate = new DeactivateGesturesPacket
+        {
+            AgentData = new DeactivateGesturesPacket.AgentDataBlock
+            {
+                AgentID = Agent,
+                SessionID = Session,
+                Flags = 0
+            },
+            Data = new[]
+            {
+                new DeactivateGesturesPacket.DataBlock { ItemID = rows[0].Item, GestureFlags = 0 }
+            }
+        };
+        var deactivateBlocks = new JsonArray
+        {
+            new JsonObject { ["item_id"] = rows[0].Item.ToString(), ["gesture_flags"] = 0 }
+        };
+        wire.SendThroughDispatch(deactivate);
+
+        var afterDeactivate = new JsonArray();
+        foreach (var (item, _, _) in rows)
+            afterDeactivate.Add(DescribeGestureRow(scene, item));
+
+        return new JsonObject
+        {
+            ["agent"] = Agent.ToString(),
+            ["folder"] = folder.ToString(),
+            ["seed"] = seed,
+            ["activate"] = new JsonObject
+            {
+                ["blocks"] = activateBlocks,
+                ["rows_after"] = afterActivate
+            },
+            ["deactivate"] = new JsonObject
+            {
+                ["blocks"] = deactivateBlocks,
+                ["rows_after"] = afterDeactivate
+            }
+        };
+    }
+
+    /// <summary>
+    /// A fixed id for the gesture rig, on the pattern the save rigs'
+    /// <c>ItemIdAt</c> uses. The base is this section's because the wearables and
+    /// saved-item rigs carry their own and the same id in two inventories would
+    /// read as one item; the asset ids sit at <c>0xa1</c> and <c>0xa2</c> against
+    /// the item ids' <c>1</c> and <c>2</c>, so no row's asset id is its item id.
+    /// </summary>
+    static UUID GestureIdAt(long serial)
+    {
+        string text = string.Format("00000000-0000-0000-0000-{0:X12}", 0x929_0000 + serial);
+        return UUID.TryParse(text, out UUID id)
+            ? id
+            : throw new InvalidOperationException(text);
+    }
+
+    /// <summary>
+    /// One row as the pin's inventory service sees it, read back through the
+    /// <c>GetItem</c> (XInventoryService.cs 755-763) the module's two methods
+    /// call themselves. Throws rather than records a null: a row the packets
+    /// should have updated and the service does not hold is a broken rig, not an
+    /// observation.
+    /// </summary>
+    static JsonObject DescribeGestureRow(Scene scene, UUID id)
+    {
+        InventoryItemBase item = scene.InventoryService.GetItem(Agent, id);
+        if (item is null)
+            throw new InvalidOperationException("the pin's inventory does not hold " + id);
+        return new JsonObject
+        {
+            ["item_id"] = item.ID.ToString(),
+            ["asset_id"] = item.AssetID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description,
+            ["inv_type"] = item.InvType,
+            ["asset_type"] = item.AssetType,
+            ["owner"] = item.Owner.ToString(),
+            ["folder"] = item.Folder.ToString(),
+            ["permissions"] = item.CurrentPermissions,
+            ["flags"] = item.Flags
         };
     }
 

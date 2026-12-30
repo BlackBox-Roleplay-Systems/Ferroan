@@ -409,8 +409,8 @@ mod tests {
     /// The body `fixtures/inventory-move-reply`'s named case injected into the
     /// pin's own connector at status 200.
     fn injected_update_body(case: &str) -> String {
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/inventory-move-reply");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/inventory-move-reply");
         let text = std::fs::read_to_string(root.join(format!("{case}.json")))
             .unwrap_or_else(|error| panic!("{case} is committed: {error}"));
         let value: serde_json::Value =
@@ -419,6 +419,21 @@ mod tests {
             .as_str()
             .unwrap_or_else(|| panic!("{case}: the case records an injected body"))
             .to_owned()
+    }
+
+    /// The `gesture_toggles` section of `fixtures/viewer-bakes/cases.json`: the
+    /// pin's own run of the two gesture packets over its two seeded rows, which
+    /// Q929 FIX 2 asked for. The document is the oracle's `generate` output and
+    /// `verify` compares it byte for byte, so the ids and flags the tests below
+    /// replay are the pin's and not restated ones.
+    fn gesture_recording() -> serde_json::Value {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/viewer-bakes/cases.json");
+        let text = std::fs::read_to_string(&root)
+            .unwrap_or_else(|error| panic!("cases.json is committed: {error}"));
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("cases.json parses: {error}"));
+        value["gesture_toggles"].clone()
     }
 
     /// A `GETITEM` answer's `item` map, carrying every field [`build_item`] reads
@@ -776,6 +791,166 @@ mod tests {
             rig.bodies()
         );
         assert_eq!(rig.held(), Vec::new());
+    }
+
+    /// The pin's own toggles, replayed (Q929 FIX 2): `gesture_toggles` in
+    /// `fixtures/viewer-bakes/cases.json` records the pin running both packet
+    /// handlers over two seeded rows — an activate packet naming both, a
+    /// deactivate packet naming the first, and every row read back through the
+    /// pin's own `GetItem` after each step. Both rows carry flag 1 after the
+    /// activate; the first is back at 0 and the second at 1 after the
+    /// deactivate. This walk runs under the recording's own agent, over the
+    /// recording's own ids and the recording's own blocks, and must land on the
+    /// recording's own bits.
+    ///
+    /// The rows' other fields are the mock's fixed ones — [`Rig`] holds id and
+    /// flags only, and [`item_reply`] answers with its own asset, folder and
+    /// owner — so what this witnesses is the bit and the order, over the ids the
+    /// packets carry. The recording's rows each name an asset id unlike their
+    /// item id, the shape the pin's activate block needs to carry both (the
+    /// handler passes `data[i].AssetID` before `data[i].ItemID`,
+    /// `LLClientView.cs` 11514-11517); the walk reads the item id alone, as the
+    /// module does — the asset id arrives at `GesturesModule.cs` 82 and is never
+    /// read.
+    #[tokio::test]
+    async fn the_recorded_pin_toggles_write_the_flags_the_pin_wrote() {
+        let recording = gesture_recording();
+        let actor = Uuid::parse_str(
+            recording["agent"]
+                .as_str()
+                .expect("the recording names its agent"),
+        )
+        .expect("an id the recording spells");
+        let seed = recording["seed"]
+            .as_array()
+            .expect("the recording seeds two rows");
+        assert_eq!(seed.len(), 2, "the pin ran two rows: {seed:?}");
+        assert!(
+            seed.iter().all(|row| row["flags"].as_i64() == Some(0)),
+            "the pin's rows were inactive to begin with: {seed:?}"
+        );
+        let rows: Vec<Uuid> = seed
+            .iter()
+            .map(|row| {
+                Uuid::parse_str(row["item_id"].as_str().expect("the row names its item"))
+                    .expect("an id the recording spells")
+            })
+            .collect();
+
+        let rig = Rig::new(rows.iter().map(|id| (*id, 0)));
+        let inventory = serve(&rig).await;
+
+        let activate = recording["activate"]["blocks"]
+            .as_array()
+            .expect("the recording's activate packet");
+        assert_eq!(
+            activate.len(),
+            2,
+            "one packet carried both rows: {activate:?}"
+        );
+        let items: Vec<Uuid> = activate
+            .iter()
+            .map(|block| {
+                Uuid::parse_str(block["item_id"].as_str().expect("the block names its item"))
+                    .expect("an id the recording spells")
+            })
+            .collect();
+        assert_eq!(
+            items, rows,
+            "the packet's blocks name the seeded rows, in order"
+        );
+
+        perform_gesture(
+            &GestureJob {
+                actor,
+                items: items.clone(),
+                active: true,
+                slot: MoveSlot::none(),
+            },
+            &inventory,
+        )
+        .await;
+
+        let bodies = rig.bodies();
+        let methods: Vec<String> = bodies.iter().map(|body| term(body, "METHOD")).collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM", "GETITEM", "UPDATEITEM"],
+            "the pin's two reads and two writes, one block at a time: {bodies:?}"
+        );
+        assert_eq!(
+            rig.held(),
+            held_after(&recording["activate"]["rows_after"]),
+            "the walk left the rows where the pin's left them after the activate"
+        );
+
+        let deactivate = recording["deactivate"]["blocks"]
+            .as_array()
+            .expect("the recording's deactivate packet");
+        assert_eq!(
+            deactivate.len(),
+            1,
+            "the deactivate packet named one row: {deactivate:?}"
+        );
+        let target = Uuid::parse_str(
+            deactivate[0]["item_id"]
+                .as_str()
+                .expect("the block names its item"),
+        )
+        .expect("an id the recording spells");
+        assert_eq!(target, rows[0], "the pin deactivated the first seeded row");
+
+        perform_gesture(
+            &GestureJob {
+                actor,
+                items: vec![target],
+                active: false,
+                slot: MoveSlot::none(),
+            },
+            &inventory,
+        )
+        .await;
+
+        let bodies = rig.bodies();
+        let methods: Vec<String> = bodies.iter().map(|body| term(body, "METHOD")).collect();
+        assert_eq!(
+            methods,
+            [
+                "GETITEM",
+                "UPDATEITEM",
+                "GETITEM",
+                "UPDATEITEM",
+                "GETITEM",
+                "UPDATEITEM"
+            ],
+            "the deactivate added one read and one write: {bodies:?}"
+        );
+        assert_eq!(
+            rig.held(),
+            held_after(&recording["deactivate"]["rows_after"]),
+            "the walk left the rows where the pin's left them after the deactivate"
+        );
+    }
+
+    /// The recorded rows as the mock holds them: id and flags, sorted by id the
+    /// way [`Rig::held`] sorts, so the two read alike.
+    fn held_after(rows: &serde_json::Value) -> Vec<(Uuid, u32)> {
+        let rows = rows
+            .as_array()
+            .expect("the recording's rows after the packet");
+        let mut held: Vec<(Uuid, u32)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    Uuid::parse_str(row["item_id"].as_str().expect("the row names its item"))
+                        .expect("an id the recording spells"),
+                    u32::try_from(row["flags"].as_i64().expect("the row names its flags"))
+                        .expect("the flags fit"),
+                )
+            })
+            .collect();
+        held.sort_by_key(|(id, _)| *id);
+        held
     }
 
     /// A `MakeWriter` collecting everything the subscriber formats, as

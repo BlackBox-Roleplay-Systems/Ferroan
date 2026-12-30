@@ -209,8 +209,10 @@ fn folder_base(folder: FolderView) -> FolderBase {
 /// `InventoryItemBase` as the connector's `BuildItem` builds it: the view's
 /// twenty-two fields moved as they are. The reply's gesture section reads
 /// `ID` and `AssetID` and nothing else, but the row travels whole the way
-/// the pin's list does.
-fn item_base(item: ItemView) -> ItemBase {
+/// the pin's list does. Crate-visible for Q929's recorded-toggle test
+/// (`crates/ferroan-services/src/inventory/tests.rs`), which drives the real
+/// row mapping into the login list instead of restating it.
+pub(crate) fn item_base(item: ItemView) -> ItemBase {
     ItemBase {
         asset_id: item.asset_id,
         asset_type: item.asset_type,

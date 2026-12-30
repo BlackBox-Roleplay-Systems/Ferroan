@@ -6661,6 +6661,110 @@
       }
     ]
   },
+  "gesture_toggles": {
+    "agent": "00000000-0000-0000-0000-000000000001",
+    "folder": "00000000-0000-0000-0000-0000092900f1",
+    "seed": [
+      {
+        "item_id": "00000000-0000-0000-0000-000009290001",
+        "asset_id": "00000000-0000-0000-0000-0000092900a1",
+        "name": "gesture one",
+        "description": "a seeded gesture",
+        "inv_type": 20,
+        "asset_type": 21,
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "folder": "00000000-0000-0000-0000-0000092900f1",
+        "permissions": 0,
+        "flags": 0
+      },
+      {
+        "item_id": "00000000-0000-0000-0000-000009290002",
+        "asset_id": "00000000-0000-0000-0000-0000092900a2",
+        "name": "gesture two",
+        "description": "a seeded gesture",
+        "inv_type": 20,
+        "asset_type": 21,
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "folder": "00000000-0000-0000-0000-0000092900f1",
+        "permissions": 0,
+        "flags": 0
+      }
+    ],
+    "activate": {
+      "blocks": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "asset_id": "00000000-0000-0000-0000-0000092900a1",
+          "gesture_flags": 0
+        },
+        {
+          "item_id": "00000000-0000-0000-0000-000009290002",
+          "asset_id": "00000000-0000-0000-0000-0000092900a2",
+          "gesture_flags": 0
+        }
+      ],
+      "rows_after": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "asset_id": "00000000-0000-0000-0000-0000092900a1",
+          "name": "gesture one",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 1
+        },
+        {
+          "item_id": "00000000-0000-0000-0000-000009290002",
+          "asset_id": "00000000-0000-0000-0000-0000092900a2",
+          "name": "gesture two",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 1
+        }
+      ]
+    },
+    "deactivate": {
+      "blocks": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "gesture_flags": 0
+        }
+      ],
+      "rows_after": [
+        {
+          "item_id": "00000000-0000-0000-0000-000009290001",
+          "asset_id": "00000000-0000-0000-0000-0000092900a1",
+          "name": "gesture one",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 0
+        },
+        {
+          "item_id": "00000000-0000-0000-0000-000009290002",
+          "asset_id": "00000000-0000-0000-0000-0000092900a2",
+          "name": "gesture two",
+          "description": "a seeded gesture",
+          "inv_type": 20,
+          "asset_type": 21,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "folder": "00000000-0000-0000-0000-0000092900f1",
+          "permissions": 0,
+          "flags": 1
+        }
+      ]
+    }
+  },
   "user_set_parse": {
     "setting": "allowed_script_editors",
     "enum": "UserSet",
