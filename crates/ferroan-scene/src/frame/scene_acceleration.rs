@@ -70,9 +70,9 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (Acceleration 1123-1149 with its getter's refresh at 1131 and its
 //       setter's non-finite guard at 1137-1141, m_acceleration 382, Stop()
-//       5948-5954 with its zero at 5952 and the two call sites of it in that
-//       file, 2517 and 4977, and DoPhysicsPropertyUpdate 2494-2525 with the
-//       PhysicalPrims return at 2499)
+//       5948-5954 with its zero at 5952, its two call sites in that file 2517
+//       and 4977 — the pin's other two are `SceneObjectGroup.cs` 1442 and
+//       1857 — and DoPhysicsPropertyUpdate 2494-2525, PhysicalPrims at 2499)
 //   OpenSim-NGC/OpenSim-Tranquillity @
 //     7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
