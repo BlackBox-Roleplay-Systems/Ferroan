@@ -13569,7 +13569,7 @@ fn answer(
             // owns, seat or no seat, so the record the arrival lifted survives the
             // refused post and the tick, and the descriptor carries the centre.
             // The order the loop cannot reach on its own — the heartbeat at
-            // `frame/run.rs` 623 runs before the tick at 637 in the
+            // `frame/run.rs` 627 runs before the tick at 641 in the
             // `wait.is_zero()` branch, and the other branch never ticks — is
             // reached only after a **refused** heartbeat (630), and it is now the
             // same order as the one the loop runs.
@@ -42943,7 +42943,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// avatar: [`character::work_for`] creates one for each stepping presence that
 /// holds none on the next heartbeat (`frame/character.rs` 646-686), and a
 /// refused post drops the unplaced ones again so the reconcile asks
-/// (`frame.rs` 17326, [`character::forget_unplaced`]). Gating on the seat alone
+/// (`frame.rs` 17366, [`character::forget_unplaced`]). Gating on the seat alone
 /// therefore left the window between an arrival and its first heartbeat to the
 /// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
 /// unconditionally (`walk.rs` 94) — 27.1 over a 25.0 m cell against the 26.06
@@ -42963,7 +42963,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// `PhysicsActor.Null` avatar does (`JoltScene.cs` 1166-1168).
 ///
 /// Physics off leaves a characters region holding its last pose, which is what
-/// `frame/run.rs` 616-621 already says it does: no state arrives, and falling
+/// `frame/run.rs` 620-625 already says it does: no state arrives, and falling
 /// back to the stand-in there would be two writers on one presence.
 fn step_avatars(
     pose_owner: character::PoseOwner,

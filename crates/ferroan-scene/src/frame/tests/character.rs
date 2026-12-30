@@ -766,7 +766,7 @@ fn q910_arrive(scene: &mut Scene, agent: Uuid, map: &Heightmap, position: [f32; 
 }
 
 /// One frame of the loop's own order and nothing else: the heartbeat at
-/// `frame/run.rs` 623 and then the tick at 637. No walk input, which is the
+/// `frame/run.rs` 627 and then the tick at 641. No walk input, which is the
 /// posture the live course's avatar holds — `walk_course` is the only sender of
 /// `CONTROL_AT_POS` in `tools/bot/src/scenario/physics_course.rs` and it runs
 /// after `wait_arrival` — so what moves between these two calls is the region's
@@ -783,9 +783,9 @@ fn q910_frame(physics: &Physics, scene: &mut Scene, map: &mut Heightmap, frame: 
 
 /// Q910's repair, witnessed at the door a second viewer reads. The arrival
 /// answers the centre and leaves the centre on the record, so the two are one
-/// number: `announce` (`frame.rs` 24534) sends `full_of` (`frame.rs` 20840) to
+/// number: `announce` (`frame.rs` 24621) sends `full_of` (`frame.rs` 20880) to
 /// every other open viewer, and a standing presence's position in that block is
-/// the record's (`frame.rs` 20863).
+/// the record's (`frame.rs` 20903).
 ///
 /// Lifting a copy of the pose left that reader on the seat through the whole
 /// frame between the arrival and the first drain. Measured on a 25.0 m cell, the
@@ -798,14 +798,14 @@ fn the_arrival_puts_one_number_on_the_wire() {
     let centre = captured_arrival_centre();
     let seat = [128.0, 128.0, 0.0];
     // Load-bearing and never read: `full_of` returns `None` without a viewer
-    // (`frame.rs` 20860), so the arriving agent needs one of its own before the
+    // (`frame.rs` 20900), so the arriving agent needs one of its own before the
     // block below can be built. The second viewer is a different agent, because
     // `announce` filters this one out.
     let _arriving_viewer = super::open_stored_viewer(&mut scene, agent);
 
     // Q910 FIX 2: the neighbour subscribes **before** the request, so the block
     // asserted below is the one the production `announce` inside
-    // `Request::Arrive` (`frame.rs` 13574) delivers and not one this test drives
+    // `Request::Arrive` (`frame.rs` 13614) delivers and not one this test drives
     // by hand. Subscribing after the arrival made the assertion pass whatever the
     // record held — the arrival had already announced, and the hand-driven second
     // `announce` reported the record as it stood at the call. A neighbour
@@ -825,7 +825,7 @@ fn the_arrival_puts_one_number_on_the_wire() {
     assert_eq!(
         scene.presences[&agent].pose.position, centre,
         "and the record, which is every other reader's number: the block \
-         `announce` sends, the block `send_initial_data` (`frame.rs` 24644) sends \
+         `announce` sends, the block `send_initial_data` (`frame.rs` 24731) sends \
          a newcomer, the `GridUser` row, and the descriptor the create loop \
          re-derives at `frame/character.rs` 666"
     );
@@ -833,7 +833,7 @@ fn the_arrival_puts_one_number_on_the_wire() {
     // The production door, in the window the repair closes: between the arrival
     // and the first drain, which is the whole gap lifting a copy of the pose left
     // open. `announce` filters the arriving agent out of its own list
-    // (`frame.rs` 24550), so the neighbour has to be another one or the block
+    // (`frame.rs` 24637), so the neighbour has to be another one or the block
     // never goes out.
     let announced = neighbour_feed.take_avatar_packets(usize::MAX);
     let Some(crate::AvatarPacket::Full(full)) = announced
@@ -881,13 +881,13 @@ fn the_arrival_puts_one_number_on_the_wire() {
 /// centre and the record holds the captured centre before anything steps.
 ///
 /// The loop's own order is the first one. `frame/run.rs` takes the heartbeat at
-/// 623 before the tick at 637 in the `wait.is_zero()` branch, and the
+/// 627 before the tick at 641 in the `wait.is_zero()` branch, and the
 /// `wait != 0` branch never ticks at all, so a production arrival cannot fall on
-/// the second order; it needs a heartbeat the worker **refused** (630). Q910
+/// the second order; it needs a heartbeat the worker **refused** (634). Q910
 /// measures that order rather than reaching it.
 ///
 /// The second rig used to pin a residual where the assertions below now pin the
-/// centre. A refused post drops the unplaced seat (`frame.rs` 17326), the frame
+/// centre. A refused post drops the unplaced seat (`frame.rs` 17366), the frame
 /// still ticks (`run.rs` 637), the avatar with no seat took the stand-in step and
 /// `walk::integrate` snapped it to 27.1, and the create loop then re-derived the
 /// spawn from the moved record — a character born a metre above the centre the
@@ -928,7 +928,7 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     // next heartbeat asks for must carry the centre.
     let (physics, mut scene, agent, mut map) = q910_rig(0x910_0006);
     // Load-bearing and never read: `full_of` returns `None` without a viewer
-    // (`frame.rs` 20860), so the block the observer reads at the end is built
+    // (`frame.rs` 20900), so the block the observer reads at the end is built
     // only if the arriving agent has a viewer of its own.
     let _arriving_viewer = super::open_stored_viewer(&mut scene, agent);
     assert_eq!(
@@ -950,7 +950,7 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     assert_eq!(
         scene.presences[&agent].pose.position, centre,
         "tick-first: the record is the centre after the tick. A refused post \
-         drops the unplaced seat (`frame.rs` 17326) and the frame still ticks \
+         drops the unplaced seat (`frame.rs` 17366) and the frame still ticks \
          (`run.rs` 637), so this was the stand-in's window: `step_avatars` \
          stepped a presence that held no seat and `walk::integrate` set \
          `position[2] = terrain + AVATAR_SIZE_Z` unconditionally (`walk.rs` 94), \
@@ -996,7 +996,7 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
 /// a walker arrived on the flat cell and settled for four frames, a watcher
 /// arrived `gap` metres east of it, one frame ran, and the walker's block is read
 /// out of the watcher's feed the way a newcomer's `SendInitialData` reads it
-/// (`frame.rs` 24644, 24683). Returns the walker's settled position, the block the
+/// (`frame.rs` 24731, 24770). Returns the walker's settled position, the block the
 /// watcher was sent, and the watcher's own record after the frame.
 fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let centre = captured_arrival_centre();
@@ -1082,7 +1082,7 @@ fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
 /// and it is evidence on P3.76 rather than a dependency of this query", with P3.76
 /// naming the two-avatar live landing as its evidence. Calling it from
 /// `Request::Arrive` is reachable — `answer` carries `Some(&physics)` at
-/// `frame/run.rs` 704 — but it puts a blocking ray cast on every login and it is
+/// `frame/run.rs` 712 — but it puts a blocking ray cast on every login and it is
 /// another row's evidence, so the residual is pinned here and named in
 /// docs/found/Q910.md rather than closed.
 ///
