@@ -1251,37 +1251,54 @@ async fn stage_caps(
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
+    // The build window's three capabilities and the mesh upload flag (Q919).
+    // The three cost caps ask the frame for the parts one request names, so
+    // they hold the same frame the parcel caps hold and keep `None` before it
+    // is up; the flag answers one word whatever the region holds
+    // (`MeshUploadFlagModule.cs` 122-135) and reads no body, so its service is
+    // stateless like the map layer's. All four names are disjoint from every
+    // name below, so they are tried first.
+    let object_costs = Arc::new(ferroan_region::object_costs::ObjectCosts::new(
+        terrain.clone(),
+    ));
+    let mesh_upload_flag = ferroan_region::mesh_upload_flag::mesh_upload_flag_service();
     // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
     // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
     // names, so the service holds no state and no scene; its name is disjoint
-    // from every name below, so it is tried first.
+    // from every name below, so it is tried before them.
     let map_layer = ferroan_region::world_map::map_layer_service();
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            map_layer,
+            ferroan_region::viewer_bakes::compose(mesh_upload_flag, object_costs.service()),
             ferroan_region::viewer_bakes::compose(
+                map_layer,
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
                             ferroan_region::viewer_bakes::compose(
                                 ferroan_region::viewer_bakes::compose(
                                     ferroan_region::viewer_bakes::compose(
-                                        parcel_props_caps.service(),
-                                        parcel_caps.service(),
+                                        ferroan_region::viewer_bakes::compose(
+                                            parcel_props_caps.service(),
+                                            parcel_caps.service(),
+                                        ),
+                                        region_info_caps.service(),
                                     ),
-                                    region_info_caps.service(),
+                                    estate_access_caps.service(),
                                 ),
-                                estate_access_caps.service(),
+                                estate_change_info_caps.service(),
                             ),
-                            estate_change_info_caps.service(),
+                            inventory_caps,
                         ),
-                        inventory_caps,
+                        experience_caps.service(),
                     ),
-                    experience_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        environment_caps.service(),
+                        media.service(),
+                    ),
                 ),
-                ferroan_region::viewer_bakes::compose(environment_caps.service(), media.service()),
             ),
         )),
     )?;

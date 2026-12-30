@@ -869,6 +869,25 @@ pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-by
 pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
 pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
+/// The ids one build-window request names (`Q919`). The three capabilities
+/// `BunchOfCaps.RegisterRegionServiceHandlers` (192-199) registers —
+/// `GetObjectPhysicsData`, `GetObjectCost` and `ResourceCostSelected` — each
+/// walk a list the request carries, and the pin caps nothing: it converts every
+/// element with `OSD.AsUUID` and looks every one up, so the byte cap does not
+/// bound the work: a list of some 170 000 entries — 49 bytes an id in the
+/// recorded form, inside `region.cap-body-bytes`' 8 MiB — would buy a reply near
+/// 49 MB and a group walk per distinct linkset it names. Ferroan refuses the
+/// count past 16 384 with this readout and the bad request the handler uses for
+/// a refusal, a status the pin would not have sent for such a request, which it
+/// caps nothing and answers in full. The bound admits one whole linkset —
+/// `MAX_LINKSET_PRIMS` is 10 000, and `GetObjectCost` is asked per selected
+/// part, so selecting a single large linkset is the case it exists for — with
+/// room for a second. The reply is proportional to the count and the recording
+/// measures both ends of it: `GetObjectCost`'s entries are 286 bytes each and
+/// `GetObjectPhysicsData`'s 252, so 16 384 ids hold a reply to 4.5 MiB and
+/// 3.9 MiB while the request itself is 784 KiB. Charged under each cap's own
+/// name as the route.
+pub const BUILD_COST_IDS: &str = "region.build-cost-ids";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
 /// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
 /// filled at connect by `OnNewClient` (113-116) and read by the permission

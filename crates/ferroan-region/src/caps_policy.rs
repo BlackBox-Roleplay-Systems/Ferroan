@@ -98,6 +98,19 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // on every region's cap set (`BunchOfCaps.cs` 231-232), in the same
     // unconditional group and before the section check below.
     grants.grant("DispatchRegionInfo", CapTarget::Local);
+    // The build window's three capabilities are registered by the same
+    // `RegisterRegionServiceHandlers` (BunchOfCaps.cs 192-199 at Pin10) and in
+    // the same unconditional group as DispatchRegionInfo: each is a
+    // `SimpleOSDMapHandler` at a random path per agent, with no configuration
+    // switch in front of it. `GetObjectPhysicsData` and `GetObjectCost` read
+    // `object_ids`; `ResourceCostSelected` reads `selected_roots` or
+    // `selected_prims`. Q919.
+    grants.grant(crate::object_costs::PHYSICS_DATA_CAP, CapTarget::Local);
+    grants.grant(crate::object_costs::OBJECT_COST_CAP, CapTarget::Local);
+    grants.grant(
+        crate::object_costs::RESOURCE_COST_SELECTED_CAP,
+        CapTarget::Local,
+    );
     // WorldMapModule.OnRegisterCaps registers MapLayer on every agent's cap set
     // at a random path (`WorldMapModule.cs` 272), in the same unconditional
     // group: it is the module's own event, not a `[ClientStack.LindenCaps]`
@@ -110,6 +123,17 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
     crate::object_media::grant(&mut grants, config)?;
+    // MeshUploadFlagModule registers its one name on the region's own event
+    // too (MeshUploadFlagModule.cs 73-80 and 109-119 at Pin10), so the grant
+    // sits with the media grant's rather than under the section check below.
+    // Its gate differs from the media module's in the default: `Enabled` starts
+    // true in the constructor (55-58), `Initialise` returns without touching it
+    // when `[Mesh]` is absent (62-66), and a `[Mesh]` section without the key
+    // leaves it on because `GetBoolean` is handed `Enabled` as its default
+    // (69). The pin's shipped configuration carries `[Mesh] AllowMeshUpload =
+    // true` (RegionServerDefaults.ini 1139-1143), so a stock region grants the
+    // name. Q919.
+    crate::mesh_upload_flag::grant(&mut grants, config)?;
     // ExperienceModule registers its fourteen caps from RegionLoaded's
     // OnRegisterCaps when `[Experience] Enabled` reads as the string `true`,
     // on the region's own event and independent of the `[ClientStack.LindenCaps]`
