@@ -1696,7 +1696,7 @@ mod tests {
         );
         attach(&frame, agent).await;
         // `arrive` and not `post_login`: the login hold's body is not an actor
-        // (`motion.rs` 645-647, `is_child` is `child || !actor`), and both the
+        // (`motion.rs` 652-654, `is_child` is `child || !actor`), and both the
         // fold's child guard and `queue_save`'s authoritative write barrier read
         // that. The region seats the arrival the same way
         // (`circuit_dispatch.rs`'s `Request::Arrive`).
@@ -1719,7 +1719,7 @@ mod tests {
         // The seed rides the request queue and the fold the inbound one, so a
         // reply-bearing door between them is the barrier: the loop drains the
         // inbound queue before it answers a request ("A call sees every post its
-        // caller made before it", `run.rs` 662), so awaiting `frames()` here puts
+        // caller made before it", `run.rs` 666), so awaiting `frames()` here puts
         // the seed in the scene before the first change is posted.
         frame
             .stored_wearables(agent, AvatarAppearance::default().wearables)

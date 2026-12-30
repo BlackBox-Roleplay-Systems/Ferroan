@@ -17641,7 +17641,7 @@ mod tests {
     /// different items and slot 5 with a zero item, and nothing naming slots 0
     /// to 3. The rows are the recording's `heard` list rather than its
     /// `packet_hex`, because the datagram has to carry this circuit's own
-    /// `AgentData` — `valid_packet_ids` (`circuit.rs` 9234-9247) refuses one
+    /// `AgentData` — `valid_packet_ids` (`circuit.rs` 9389-9402) refuses one
     /// whose ids are not the circuit's — and the handler reads `WearableData`
     /// alone (`circuit_now_wearing.rs`'s `forward_now_wearing`), the circuit's
     /// agent standing in for the packet's as it does for every packet on this
@@ -17968,7 +17968,7 @@ mod tests {
         wait_packet(&socket, LogoutReply::ID).await;
         scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
 
-        // The replacement admission, which `circuit_dispatch.rs` 717 holds until
+        // The replacement admission, which `circuit_dispatch.rs` 777 holds until
         // the previous generation's `_logout_done` has fired. The dispatch task
         // then runs `serve_agent`, and this region's wait is the first thing it
         // reaches — before the read below it.
@@ -18504,7 +18504,7 @@ mod tests {
 
         // The second viewer's appearance and the save the delay queued land on
         // the frame's own two timers — `APPEARANCE_SEND_DELAY` two seconds and
-        // `APPEARANCE_SAVE_DELAY` five (`frame.rs` 1850 and 1854) — and neither
+        // `APPEARANCE_SAVE_DELAY` five (`frame.rs` 1868 and 1872) — and neither
         // at an instant a test can name, so one bounded poll watches for the two
         // together and drains the watcher's socket while it waits. The watcher
         // holds the arrival's own announcement of this viewer beside them, which
@@ -18622,7 +18622,7 @@ mod tests {
         wait_packet(&socket, LogoutReply::ID).await;
         scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
 
-        // The replacement, whose admission `circuit_dispatch.rs` 717 holds until
+        // The replacement, whose admission `circuit_dispatch.rs` 777 holds until
         // the previous generation's `_logout_done` has fired, and whose first
         // statement in `serve_agent` is the wait for the close's write. The
         // arrival, the seat and the outfit the region posts all wait behind it,
