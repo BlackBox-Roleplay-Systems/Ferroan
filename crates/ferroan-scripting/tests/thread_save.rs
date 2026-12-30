@@ -725,6 +725,144 @@ fn a_restored_row_publishes_the_subscription_its_own_enable_allows() {
     thread.stop().unwrap();
 }
 
+/// Q509a's review FIX gave the restore arm its own publication site, and this
+/// is its run: the cell the three name-taking calls read carries the restored
+/// row's own figures, so a stopped row comes back answering stopped and the
+/// read does not fall through to the item's stored flag.
+///
+/// The pin's read of a named item is the scheduler's and not the item's:
+/// `GetScriptRunning` answers the pending request or `ScriptState.GeneralEnable`
+/// (`PhloxExecutionScheduler.cs` 924-939), and the engine's door to it reads
+/// the scheduler (`PhloxEngine.cs` 2185-2192, `HasScript`). Ferroan's thread
+/// is blocked inside the scene call and cannot be asked, so the frame answers
+/// from [`SharedRuntime::lifecycle`] and the restore arm publishes the row's
+/// enable and termination into it the way every other figure-moving site does.
+/// A restore that published nothing would leave the frame's stored-flag
+/// fallback answering for an item the engine does hold: the row came out of
+/// the region database with the flag at its default true because the database
+/// never stores it (`PhloxExecutionScheduler.cs` 483-489), so the fallback
+/// reads true for a row saved stopped, and true is the figure a crash monitor
+/// polls.
+///
+/// The positive control is the same payload restored with a fresh figure, so
+/// the stopped answers below are the row's and not the restore arm publishing
+/// nothing at all. Both restores are routed, the routing being a constant
+/// between them and not the thing under test.
+#[test]
+fn a_restored_row_publishes_the_lifecycle_figures_its_own_row_carries() {
+    let src = b"default {\
+        touch_start(integer n) { llSay(0, \"start\"); }\
+        touch(integer n) { llSay(0, \"touch\"); }\
+        touch_end(integer n) { llSay(0, \"end\"); }\
+    }"
+    .to_vec();
+    let mut thread = ScriptThread::start().unwrap();
+    let runtime = thread.shared_runtime();
+    let item = Uuid::from_u128(0x28840);
+    let (sink, notes) = channel_sink();
+    thread
+        .region_start(
+            item,
+            asset(50),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+    no_notes(&notes);
+
+    // The owner stops it through the door the viewer's Running box uses, and
+    // the save writes the row with the flag off.
+    assert!(
+        thread.region_set_enabled(item, false).unwrap(),
+        "the session was there to stop"
+    );
+    let stopped = wait_lifecycle(&thread, item, |lifecycle| !lifecycle.general_enable);
+    assert!(!stopped.running, "a stopped script is not running");
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script is saved");
+    assert!(
+        !saved[0].lifecycle.general_enable,
+        "the row carries the stop"
+    );
+
+    // The restart restores that row onto a routed item, which is the shape the
+    // frame's own restart arm rides.
+    let frozen_item = Uuid::from_u128(0x28841);
+    let (sink2, _notes2) = channel_sink();
+    thread
+        .restore_script(
+            frozen_item,
+            asset(51),
+            &src,
+            &saved[0].state,
+            saved[0].lifecycle.clone(),
+            saved[0].sleep_rest_ms,
+            sink2,
+            Some(ferroan_scripting::RestoreRouting {
+                object: Uuid::from_u128(0x28842),
+                facts: None,
+                local: None,
+            }),
+        )
+        .unwrap();
+    let published = runtime
+        .lifecycle(ferroan_scripting::SessionId::Item(frozen_item))
+        .expect("the restore arm publishes the restored session's lifecycle");
+    assert!(published.loaded, "a restored session is loaded");
+    assert!(
+        !published.general_enable,
+        "the published flag is the row's own, not the item's stored one"
+    );
+    assert!(
+        !published.running,
+        "the published read answers the row: a stopped script is not running"
+    );
+    assert!(
+        !published.terminated,
+        "the stop the row carries is not a reason"
+    );
+
+    // The positive control: the same payload, the same routing and a live
+    // figure, so the answers above are the row's and not the restore arm
+    // writing one constant for every restore.
+    let live_item = Uuid::from_u128(0x28843);
+    let (sink3, _notes3) = channel_sink();
+    thread
+        .restore_script(
+            live_item,
+            asset(52),
+            &src,
+            &saved[0].state,
+            SavedLifecycle::fresh(),
+            None,
+            sink3,
+            Some(ferroan_scripting::RestoreRouting {
+                object: Uuid::from_u128(0x28844),
+                facts: None,
+                local: None,
+            }),
+        )
+        .unwrap();
+    let published_live = runtime
+        .lifecycle(ferroan_scripting::SessionId::Item(live_item))
+        .expect("the enabled restore publishes too");
+    assert!(published_live.loaded, "the control's session is loaded");
+    assert!(
+        published_live.general_enable && published_live.running,
+        "an enabled row restores publishing its live figure: {published_live:?}"
+    );
+    assert!(
+        !published_live.terminated,
+        "the control carries no reason: {published_live:?}"
+    );
+
+    thread.stop().unwrap();
+}
+
 /// Q799's review FIX, the restored sleeper with time still to serve: a row
 /// saved 200 ms into a 300 ms sleep carries the 100 ms it has not served, and
 /// the owner's start arms the sleep at the restoring clock's reading plus that
