@@ -1,17 +1,82 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1-7 and 9-37, whose first
+// block carries the OpenSimulator contributors' copyright and the file's
+// `LSL_Api.cs` provenance beside the Halcyon one, and
+// Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs 1-26, whose header
+// carries the OpenSimulator contributors' notice. The full Halcyon terms are
+// in licenses/Halcyon.txt and the OpenSimulator terms in
+// licenses/OpenSimulator-BSD-3-Clause.txt.
+//
+// This port remains available under the licences above and forms part of
+// Ferroan's MIT-licensed work.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (llGetAccel 2124-2133 with its three gates at 2130-2131 and the SL wiki
+//       line at 2124-2126; llGetVel 2115-2122, llGetOmega 2139 and llGetMass
+//       2372-2379, the three siblings no gate can be inferred from)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//     (Acceleration 1123-1149 with its getter's refresh at 1131 and its
+//       setter's non-finite guard at 1137-1141, m_acceleration 382, Stop()
+//       5948-5954 and its two live call sites 2517 and 4977, and
+//       DoPhysicsPropertyUpdate 2494-2525 with the PhysicalPrims return at
+//       2499)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
-//
-// Cite Source/Phlox.ScriptEngine/LSLSystemAPI.cs 2124-2133 and
-// Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs 1123-1149, whose
-// llGetAccel and Acceleration property this module ports branch for branch.
-// The two C# bodies are not copied; their rules are, and the rules are stated
-// at each arm below with the line they come from.
-//
-// OpenSim-NGC/OpenSim-Tranquillity @
-//   7dbaf74dd6d4c520d31875b7e37a31fade29323a
-//
-// The C# is MPL-2.0 at that revision and is read, not redistributed: this file
-// is Ferroan's own and carries Ferroan's own licence.
 
 //! Q934 (P4.G8.2b): `llGetAccel`, the one readout of the velocity family whose
 //! value no body keeps.
@@ -23,7 +88,9 @@
 //! only the `mod` line above, the one dispatch arm in name order and no body.
 //!
 //! The pin's body is `llGetAccel()` (`LSLSystemAPI.cs` 2128-2133 at Pin10
-//! `7dbaf74dd6`):
+//! `7dbaf74dd6`), and the three lines below are that body **copied**, not
+//! paraphrased, which is what makes the header's notices this file's and not
+//! a citation alone:
 //!
 //! ```csharp
 //! SceneObjectGroup group = m_host?.ParentGroup;
