@@ -6115,15 +6115,18 @@ impl State {
         } else if packet.id == CreateInventoryItem::ID {
             // `HandleCreateInventoryItem` (LLClientView.cs 10411-10427) reads
             // the one `InventoryBlock`, checks the packet's own `AgentData`
-            // against the session's at 10414-10415 — which `NeedValidateIDs`
-            // (registered at 8594-8602, enforced at `LLUDPServer.PacketReceived`
-            // 1327-1331) has already done for the circuit — and raises
+            // against the session's at 10414-10415 and raises
             // `OnCreateNewInventoryItem` with the block's fields in the
             // handler's reading order and `Util.UnixTimeSinceEpoch()`
-            // (`Util.cs` 1143) captured where the handler runs (10426). This
-            // decode is Ferroan's handler thread, so the date is captured
-            // here. `Scene` subscribes the event (`Scene.cs` 3670-3690) and
-            // `InventoryAccessModule.CreateNewInventoryItem`
+            // (`Util.cs` 1143) captured where the handler runs (10426). The
+            // arm re-runs no id check of its own: the template gives the
+            // message both ids (`message_template.msg` 6770-6772), so
+            // `valid_packet_ids` on the arrival path has already dropped a
+            // packet whose agent or session is not this circuit's, as the pin
+            // drops one at `LLUDPServer.PacketReceived` (1327-1331) over
+            // `NeedValidateIDs`. This decode is Ferroan's handler thread, so
+            // the date is captured here. `Scene` subscribes the event
+            // (`Scene.cs` 3670-3690) and `InventoryAccessModule.CreateNewInventoryItem`
             // (`InventoryAccessModule.cs` 162-302) runs the create and the
             // 267 answer that carries the callback id back (Q911).
             //
@@ -6159,9 +6162,12 @@ impl State {
             // reads the one `FolderData` block and raises
             // `OnCreateNewInventoryFolder` with the folder's id, the type as
             // a `ushort`, the name through `Util.FieldToString` and the
-            // parent — no session or agent check of its own, because
-            // `NeedValidateIDs` (8594-8602) already dropped a mismatch at
-            // `LLUDPServer.PacketReceived` (1327-1331). `Scene` subscribes
+            // parent — no session or agent check of its own, because the
+            // template gives the message both ids
+            // (`crates/ferroan-protocol/message_template.msg` 6087-6089) and
+            // `valid_packet_ids` on the arrival path already dropped a
+            // mismatch, as `LLUDPServer.PacketReceived` (1327-1331) drops one
+            // in the pin over `NeedValidateIDs`. `Scene` subscribes
             // the event (`Scene.cs` 3670-3690) and
             // `Scene.HandleCreateInventoryFolder`
             // (`Scene.PacketHandlers.cs` 639-649) adds the folder and warns
@@ -6235,8 +6241,12 @@ impl State {
         } else if packet.id == PurgeInventoryDescendents::ID {
             // `HandlePurgeInventoryDescendents` (LLClientView.cs
             // 10473-10477) reads the one `InventoryData` block and raises,
-            // running no check of its own — `NeedValidateIDs` (8594-8602)
-            // already did. `Scene.HandlePurgeInventoryDescendents`
+            // running no check of its own — the template gives the message
+            // both ids (`crates/ferroan-protocol/message_template.msg`
+            // 6355-6357) and `valid_packet_ids` on the arrival path already
+            // dropped a mismatch, as `LLUDPServer.PacketReceived` (1327-1331)
+            // does in the pin over `NeedValidateIDs`.
+            // `Scene.HandlePurgeInventoryDescendents`
             // (`Scene.PacketHandlers.cs` 703-718) runs `PurgeFolderAsync`
             // (720-735) on the thread pool, which empties the folder's
             // descendants and answers nothing; the connector's call carries
