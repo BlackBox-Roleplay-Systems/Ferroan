@@ -2442,6 +2442,19 @@ mod tests {
 
         for scenario in scenarios {
             let name = scenario["name"].as_str().expect("a scenario name");
+            // `threw` is the one field the pin's answer can fill without moving a
+            // posted byte. A handler that threw on a scenario that posts nothing leaves
+            // `posts`, `sent` and `packets` empty exactly as the refusal it would have
+            // answered with does, so every comparison below would read the throw as
+            // that silence and pass. The probe refuses to emit such a row
+            // (`WritesCases.Observe`'s own guard); the field is asserted null anyway,
+            // because the file is the record and not the run that made it.
+            let threw = scenario.get("threw").expect("every row carries `threw`");
+            assert!(
+                threw.is_null(),
+                "{name}: the pinned handler threw {threw}, which this test would read as \
+                 the silence the row's empty `posts`, `sent` and `packets` carry"
+            );
             let prefix = name.split('-').next().expect("a name with a prefix");
             let method = match prefix {
                 "notes" => "avatar_notes_update",

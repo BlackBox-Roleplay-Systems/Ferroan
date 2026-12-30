@@ -538,7 +538,11 @@ the shape 339 puts there when the write failed. `reply_source` names the C# line
 produced it and `reply_note` says what it witnesses.
 
 Twenty post and seven post nothing: `sent` is empty on fourteen rows, `["alert"]` on
-eight and `["picks_reply"]` on five, and `threw` is null on all twenty-seven. Each
+eight and `["picks_reply"]` on five, and `threw` is null on all twenty-seven — a
+field neither side will carry a violation of, because `Observe` refuses a scenario
+whose handler threw (on a row that posts nothing the throw leaves `posts`, `sent`
+and `packets` empty exactly as the refusal would, so the row would record a silence
+that is not one) and the test asserts the field null before it compares anything. Each
 `posts` row is what the pin's own HTTP server saw: `endpoint` by name (`local` or
 `home`), `path`, `http_method`, `jsonrpc_method`, `content_type`, `header_names` and
 `header_names_cut`, `request_id_is_digits`, `status`, the whole `body` with its

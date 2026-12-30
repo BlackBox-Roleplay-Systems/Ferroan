@@ -116,6 +116,17 @@ another text reddens on the equality itself, and
 `crates/ferroan-region/Cargo.toml` 54's `preserve_order` is what makes the last of
 those true. Each stub answers with the reply text **its own row** recorded, so the
 effect is produced by the pin's answer and not by a canned one.
+
+Before any of that is compared the row's `threw` is asserted null, naming the
+scenario, and it is the one field the pin's answer can fill without moving a posted
+byte: a handler that threw on a scenario that posts nothing leaves `posts`, `sent`
+and `packets` empty exactly as the refusal it would have answered with does, so
+every comparison in the loop would read the throw as that silence and pass.
+`Observe` refuses such a row at the source for the same reason — the post-count
+guard beside it had already caught the half where the scenario asked for a post, and
+this closes the `Posts = 0` half — and both halves were mutation-proved: setting a
+silent row's `threw` reddens this test alone and nothing else, and forcing a throw
+on a `Posts = 0` row aborts the run with the scenario's name and writes no file.
 `four_profile_write_packets_travel_the_production_route_to_the_service_and_back` in
 `crates/ferroan-region/src/main.rs` is Q861's route test, which gained a block at
 its end comparing the same file: its five legs that have a counterpart are checked on

@@ -1050,6 +1050,19 @@ static class WritesCases
                 + $"the handler threw {(threw ?? "nothing")} and the viewer was sent {Describe(sent)}");
         }
 
+        // A handler that threw is a row this recording cannot carry. Where the
+        // scenario asked for a post the guard above has already refused it and named
+        // the throw; where it asked for none, the throw leaves `posts`, `sent` and
+        // `packets` empty exactly as the refusal the handler would have answered with
+        // does, so the row would record a silence that is not one and every reader of
+        // it would take the throw for that refusal. The four handlers answer a refusal
+        // with an alert and a return rather than an exception, so a throw here is a
+        // change in the pin and not a fact about the write.
+        if (threw is not null)
+        {
+            throw new InvalidOperationException($"{spec.Name}: the pinned handler threw {threw}");
+        }
+
         if (spec.Posts == 1)
         {
             string endpoint = posts.Count == 1 ? EndpointOf(posts[0]) : "";

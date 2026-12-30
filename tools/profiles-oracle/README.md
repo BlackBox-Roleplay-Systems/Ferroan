@@ -698,7 +698,12 @@ that says which is which, and no reading of the module settles it.
 
 Twenty-seven scenarios: nine notes, six classifieds, seven picks, five preferences.
 Twenty post and seven post nothing; `sent` is empty on fourteen, `["alert"]` on
-eight and `["picks_reply"]` on five, and no row throws. Each carries
+eight and `["picks_reply"]` on five, and `threw` is null on every row — which
+`Observe` now refuses to let stand rather than merely records, because a handler
+that threw on a scenario asking for no post leaves `posts`, `sent` and `packets`
+empty exactly as the refusal the handler would have answered with does, so the row
+would carry a silence that is not one. The post-count guard beside it had already
+caught the half where the scenario asked for a post. Each carries
 `cache_before` and `cache_after`, which is what makes the classified delete's effect
 on cached picks a measurement rather than a claim —
 `picks-local-success-leaves-the-other-picks` seeds three picks, deletes one and
