@@ -1299,6 +1299,15 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::GroupNames(_)
             | SceneCall::GroupTitles(_)
             | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            // Q860's (261) generic messages are answered by the profiles module
+            // and not by a scene, so this stub answers them the way the region's
+            // own bridge answers with the connector unregistered. Q861's four
+            // writes belong to the same module and the same connector.
+            SceneCall::GenericMessage { .. }
+            | SceneCall::AvatarNotesUpdate(_)
+            | SceneCall::ClassifiedDelete(_)
+            | SceneCall::PickDelete(_)
+            | SceneCall::UpdateUserInfo(_) => Ok(SceneReply::Missing),
             // Q866's five group finance and vote requests answer Missing too:
             // the pin's five handlers invoke events no module subscribes at
             // Pin10, and this stub answers them the way the region's own arm
@@ -1308,10 +1317,6 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::GroupAccountTransactions { .. }
             | SceneCall::GroupActiveProposals { .. }
             | SceneCall::GroupVoteHistory { .. } => Ok(SceneReply::Missing),
-            // Q860's (261) generic messages are answered by the profiles module
-            // and not by a scene, so this stub answers them the way the region's
-            // own bridge answers with the connector unregistered.
-            SceneCall::GenericMessage { .. } => Ok(SceneReply::Missing),
             // The circuit posts the title it took off the activate's answer to
             // the frame (Q758), and a post with no answer reads as `Applied`.
             SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
