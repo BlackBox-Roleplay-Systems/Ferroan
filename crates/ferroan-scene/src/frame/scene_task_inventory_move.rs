@@ -119,13 +119,12 @@ enum MoveTaskOutcome {
     NoTransfer(&'static str),
     /// 2062: the copy the mover's inventory is about to be given, as
     /// `MoveTaskInventoryItem` holds it after the build and before 2066 sets
-    /// its folder — the folder is the packet's and travels beside it — and
-    /// 2034-2036's own answer, whether the part keeps the row once the copy is
-    /// given. The decision is taken here rather than on the frame's next
-    /// application of the completion because both of the facts it reads — the
-    /// row's `CurrentPermissions` and the region's bypass flag — are in this
-    /// walk's hands and not in the completion's.
-    Built(crate::buy::AgentTaskItem, bool),
+    /// its folder — the folder is the packet's and travels beside it. The
+    /// row's fate is not decided here: the pin reads the row, the bypass flag
+    /// and the copy mask at 2030/2034/2036 after the add at 2067, so
+    /// [`Self::apply_move_task_item_done`] re-reads them over the row as the
+    /// completion finds it and the job carries no decision of its own.
+    Built(crate::buy::AgentTaskItem),
 }
 
 impl Scene {
@@ -225,9 +224,7 @@ impl Scene {
                 // contents buy reaches it through the snapshot's root owner because
                 // a contents buy moves a whole group.
                 match crate::buy::agent_item_from_task(task, agent, part_owner, propagate) {
-                    Ok(item) => {
-                        MoveTaskOutcome::Built(item, crate::buy::removes_from_prim(task, bypass))
-                    }
+                    Ok(item) => MoveTaskOutcome::Built(item),
                     Err(message) => MoveTaskOutcome::NoTransfer(message),
                 }
             });
@@ -264,7 +261,7 @@ impl Scene {
                 // found" arm is past.
                 self.send(&agent, AvatarPacket::AgentAlert(message.to_owned()));
             }
-            MoveTaskOutcome::Built(item, drop_from_prim) => {
+            MoveTaskOutcome::Built(item) => {
                 // 2067 and 2069, on the worker and then on the frame's next
                 // application of its completion, which is the only place 2069's
                 // removal can run: the pin's 2069 follows 2067 and not precedes
@@ -284,7 +281,6 @@ impl Scene {
                         item_id,
                         item,
                         folder,
-                        drop_from_prim,
                         slot,
                     }),
                     &self.inventory_op_tx,
@@ -298,29 +294,47 @@ impl Scene {
     /// 2067 and not before it, so the row leaves the part only once the copy has
     /// been given to the service and its reply queued.
     ///
-    /// `drop_from_prim` is 2034-2036's own test — `!Permissions.BypassPermissions()`
-    /// and `taskItem.CurrentPermissions & PermissionMask.Copy == 0` — read on
-    /// the frame when the job was admitted and carried in it. The row cannot have
-    /// changed between the two: the frame thread is the only writer of the store
-    /// and the worker holds no part, so a re-read here would answer the same
-    /// words and cost a second walk. `Permissions.BypassPermissions()`
-    /// (`PermissionsModule.cs` 692-695) returns the flag and not the forced
-    /// value, and Ferroan keeps both pin fields as the one stored boolean, so
-    /// this reads the same boolean 2276's gate reads.
+    /// 2030-2036's reads are the pin's own and run here, over the row as the
+    /// completion finds it: the pin re-reads the row from the part,
+    /// `Permissions.BypassPermissions()` and the copy mask at
+    /// 2030/2034/2036 after the add, so a write landing between the admission
+    /// and this completion changes the answer — a script's
+    /// `llSetInventoryPermMask` (the Q448 door) can give a locked row its Copy
+    /// bit or take a copyable row's away mid-flight — and the job carries no
+    /// decision of its own. Ferroan keeps the pin's two bypass fields as the
+    /// one stored boolean, so the flag read here is the same one 2276's gate
+    /// reads, and it is read before the walk below because the walk's body runs
+    /// inside the store's lock and must be pure.
     ///
-    /// The four steps after the removal are Q448's and Q799's, over the same
+    /// The steps after the removal are Q448's and Q799's, over the same
     /// store door [`StoredScene::remove_task_items`] (`SceneObjectPartInventory.
     /// RemoveInventoryItem` 1472-1514) the pin's 2044 reaches: the record ends
     /// with the item, `TriggerScriptChangedEvent(Changed.INVENTORY)` (1499) rides
     /// `post_part_changed` after the walk, and the removal's `ScheduleFullUpdate`
     /// (1494) rides one full-update offer.
-    pub(super) fn apply_move_task_item_done(
-        &mut self,
-        local_id: u32,
-        item_id: Uuid,
-        drop_from_prim: bool,
-    ) {
-        if !drop_from_prim {
+    pub(super) fn apply_move_task_item_done(&mut self, local_id: u32, item_id: Uuid) {
+        // Read before the walk below: the body handed to
+        // `with_task_inventory_source` runs inside the store's lock and must be
+        // pure (`stored_scene.rs` 12700-12706).
+        let bypass = self.objects.bypass_permissions();
+        // 2030-2036, over the row as the completion finds it. A row the part no
+        // longer holds answers false, as the pin's 2030-2032 null does: nothing
+        // runs either way.
+        let Some(removal) = self
+            .objects
+            .with_task_inventory_source(local_id, |_, _, items| {
+                items
+                    .iter()
+                    .find(|row| row.item_id == item_id)
+                    .is_some_and(|task| crate::buy::removes_from_prim(task, bypass))
+            })
+        else {
+            // The part resolves to nothing here though 2087's walk found it
+            // when the job was admitted — a delete or a hide in between — and
+            // the row is gone with it.
+            return;
+        };
+        if !removal {
             // 2034-2036: the item can be copied, or permissions are bypassed,
             // and the row stays in the part. The mover has their copy either way.
             return;
@@ -330,9 +344,10 @@ impl Scene {
             .remove_task_items(local_id, std::slice::from_ref(&item_id))
             == 0
         {
-            // The part no longer holds the row — a delete or a take between the
-            // admission and this completion. The pin's 2030-2032 answers null
-            // and returns, so nothing else runs either.
+            // The part no longer holds the row the walk above just found. Both
+            // walks run on this thread and nothing between them writes the
+            // store, so this is defensive; were it to fire, the pin's own
+            // 2030-2032 null is the same nothing.
             return;
         }
         self.retire_control_records(std::slice::from_ref(&item_id));

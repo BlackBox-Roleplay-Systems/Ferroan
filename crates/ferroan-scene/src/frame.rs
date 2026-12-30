@@ -4478,17 +4478,16 @@ pub(crate) enum Request {
         slot: crate::inventory_ops::MoveSlot,
     },
     /// One admitted `MoveTaskInventory` (288, Q915) finished its service half:
-    /// the copy is with the inventory service, its `UpdateCreateInventoryItem`
-    /// is queued, and the row the pin's `RemoveNonCopyTaskItemFromPrim`
-    /// (`Scene.Inventory.cs` 2028-2047) may take back out of the prim leaves
-    /// here. `drop_from_prim` is 2036's own test, read when the job was
-    /// admitted and carried in it. The frame applies it and frees the job's
-    /// place in [`INVENTORY_OP_JOBS`], so the bound counts task moves the
-    /// region has admitted and not yet answered.
+    /// the copy is with the inventory service and its
+    /// `UpdateCreateInventoryItem` is queued. The frame runs the pin's
+    /// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047) here,
+    /// over the row as the completion finds it — 2030/2034/2036 are read after
+    /// the add at 2067 and not when the job was admitted, so no decision rides
+    /// this post — and frees the job's place in [`INVENTORY_OP_JOBS`], so the
+    /// bound counts task moves the region has admitted and not yet answered.
     MoveTaskItemDone {
         local_id: u32,
         item_id: Uuid,
-        drop_from_prim: bool,
         slot: crate::inventory_ops::MoveSlot,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
@@ -9317,23 +9316,23 @@ impl TerrainFrame {
     /// One admitted `MoveTaskInventory` (288, Q915)'s service half done, posted
     /// by the region's inventory worker once it has added the copy and queued
     /// its reply. The frame runs `RemoveNonCopyTaskItemFromPrim`
-    /// (`Scene.Inventory.cs` 2028-2047, called from 2069) and frees the job's place in
-    /// [`INVENTORY_OP_JOBS`], which is what lets the worker take the next
-    /// packet: a frame that falls behind holds capacity instead of the
-    /// completions piling up behind it (Q854's independent review, as Q855's
-    /// removals and Q683's buys follow). A stopped frame refuses the post and
-    /// the slot frees with it.
+    /// (`Scene.Inventory.cs` 2028-2047, called from 2069) over the row as the
+    /// completion finds it — the pin reads 2030/2034/2036 after the add and not
+    /// when the job was admitted, so no decision rides this post — and frees
+    /// the job's place in [`INVENTORY_OP_JOBS`], which is what lets the worker
+    /// take the next packet: a frame that falls behind holds capacity instead
+    /// of the completions piling up behind it (Q854's independent review, as
+    /// Q855's removals and Q683's buys follow). A stopped frame refuses the
+    /// post and the slot frees with it.
     pub fn move_task_item_done(
         &self,
         local_id: u32,
         item_id: Uuid,
-        drop_from_prim: bool,
         slot: crate::inventory_ops::MoveSlot,
     ) -> Result<(), TerrainError> {
         self.request(Request::MoveTaskItemDone {
             local_id,
             item_id,
-            drop_from_prim,
             slot,
         })
     }
@@ -15234,16 +15233,16 @@ fn answer(
         Request::MoveJobDone { slot: _slot } => {}
         // Q915's task move's completion: the pin's
         // `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047),
-        // which 2076 runs after the add and not before it. The slot is bound
-        // rather than dropped here so its place in the bound is freed once the
-        // removal and its offer are queued, as a move's is.
+        // which 2069 runs after the add and not before it, over the row as the
+        // completion finds it. The slot is bound rather than dropped here so
+        // its place in the bound is freed once the removal and its offer are
+        // queued, as a move's is.
         Request::MoveTaskItemDone {
             local_id,
             item_id,
-            drop_from_prim,
             slot: _slot,
         } => {
-            scene.apply_move_task_item_done(local_id, item_id, drop_from_prim);
+            scene.apply_move_task_item_done(local_id, item_id);
         }
         Request::MoveToTarget {
             agent,
@@ -43708,6 +43707,7 @@ mod tests {
     mod sun_moon_day_replay;
     mod sun_settings_replay;
     mod targets_replay;
+    mod task_inventory_move;
     mod task_inventory_replay;
     mod telehub_replay;
     mod teleports;
@@ -102370,21 +102370,6 @@ mod tests {
         }
     }
 
-    /// Whether the recorded scene still holds a row. That is
-    /// `RemoveNonCopyTaskItemFromPrim`'s answer (2028-2047) read off the
-    /// recording instead of recomputed from a mask, so the replay compares the
-    /// job's `drop_from_prim` against what the pin stored rather than against
-    /// ferroan's own reading of 2036.
-    fn recorded_scene_keeps(case: &serde_json::Value, item_id: Uuid) -> bool {
-        case["scene"]["groups"]
-            .as_array()
-            .expect("scene groups")
-            .iter()
-            .flat_map(|group| group["members"].as_array().into_iter().flatten())
-            .flat_map(|member| member["items"].as_array().into_iter().flatten())
-            .any(|item| fx_uuid(&item["item_id"]) == item_id)
-    }
-
     /// One Q915 case: the world rebuild, the move out of the named part, and
     /// then the three things the recording carries — the job the frame owes the
     /// worker, the alerts the mover hears, and the stored scene after.
@@ -102661,16 +102646,13 @@ mod tests {
             );
             assert_eq!(job.item.group_mask, word("group"), "{name}: the group mask");
             assert_eq!(job.item.flags, word("flags"), "{name}: the flags");
-            assert_eq!(
-                job.drop_from_prim,
-                !recorded_scene_keeps(case, item_id),
-                "{name}: 2034-2036's answer, over the recorded scene"
-            );
-            // The worker posts the completion whatever the copy test said and
-            // the frame frees the job's place either way, so the replay posts it
-            // too and lets the frame decide.
+            // The worker posts the completion once the reply is queued and the
+            // frame frees the job's place either way, so the replay posts it
+            // too; whether the row leaves the part is the frame's to re-read at
+            // 2030-2036 over the row as the completion finds it, and the stored
+            // scene compared below is where that answer meets the recording.
             frame
-                .move_task_item_done(job.local_id, job.item_id, job.drop_from_prim, job.slot)
+                .move_task_item_done(job.local_id, job.item_id, job.slot)
                 .unwrap();
         }
         wait_frames(&frame, 3);

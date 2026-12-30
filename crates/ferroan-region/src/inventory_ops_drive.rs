@@ -764,13 +764,13 @@ async fn move_task_item_job(
     }
     // 2069, posted after the reply on the same channel so the frame applies the
     // two in the pin's order and not the other way about. The row leaves the
-    // part when 2034-2036 says it does, which the frame decided at admission and
-    // this job carries; `drop_from_prim` false is 2069's own no-op. The
+    // part when 2034-2036 says it does over the row as the completion finds it:
+    // the pin re-reads the row, the bypass flag and the copy mask at
+    // 2030/2034/2036 after the add, so a write landing between the admission
+    // and the completion changes the answer and nothing here decides it. The
     // completion is also the job's place in `region.inventory-op-jobs` given
     // back, as [`move_job`] gives its own back through `move_job_done`.
-    if let Err(error) =
-        frame.move_task_item_done(job.local_id, job.item_id, job.drop_from_prim, job.slot)
-    {
+    if let Err(error) = frame.move_task_item_done(job.local_id, job.item_id, job.slot) {
         tracing::error!(
             "ferroan-region: the completion of the move of task item {} out of prim {} for {} was not posted to the frame: {error}; the item stays in the part",
             job.item_id,

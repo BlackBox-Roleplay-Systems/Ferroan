@@ -1,0 +1,355 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q915's task-inventory move at the frame's own door: the circuit's post and
+//! the row's fate at the completion — the cases the independent review's Q915
+//! item marked FIX (`codex-review-auto-20261230-1316.md`), each driven over the
+//! production doors [`TerrainFrame::move_task_inventory`] (the post the
+//! circuit's `HandleMoveTaskInventory` invokes) and
+//! [`TerrainFrame::move_task_item_done`] (the post the region's worker makes),
+//! with no worker running, as `replay_move_task_case` drives it.
+//!
+//! The pin's completion re-reads are the shape of both: `RemoveNonCopyTaskItemFromPrim`
+//! (2028-2047) reads the row, the bypass flag and the copy mask at
+//! 2030/2034/2036 — after the add at 2067, when the completion runs, and not
+//! when the drag was admitted — so a script's mask write (`llSetInventoryPermMask`,
+//! the Q448 door) landing between the two changes the answer.
+//!
+//! What these cases cannot witness is the worker's half — the service add, the
+//! resolved zero folder and the (267) over it — which is the region's live
+//! test's, `a_packet_288_over_a_real_circuit_is_answered_and_taken_out_of_the_
+//! prim`'s sibling in `crates/ferroan-region/src/main.rs`.
+
+use super::*;
+use crate::objects::InventoryItem;
+use crate::terse::ViewerFeed;
+use ferroan_scripting::scene_ids::SCENE_SET_INVENTORY_PERM_MASK;
+use ferroan_scripting::{SceneArgs, SceneOwner, SessionId};
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// The longest the replay waits for the frame's answer, the login's wake and
+/// the completion's application.
+const WAIT: Duration = Duration::from_secs(30);
+
+// ── The row's own pinned ids, in its 915 block's space ──────────────────────
+
+const MOVE_PART: u128 = 0x915_0101;
+const MOVE_OWNER: u128 = 0x915_0001;
+const MOVE_ROW_A: u128 = 0x915_0010;
+const MOVE_ASSET: u128 = 0x915_0020;
+const MOVE_FOLDER: u128 = 0x915_0030;
+
+/// 2034-2036's locked shape: Move and Transfer, no Copy. The completion's
+/// test reads exactly this bit, so the row's other words ride along with it
+/// and the case turns on the one the pin reads.
+const LOCKED: u32 = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+/// The same word with 2305-2306's Copy bit: a copyable row stays in the part.
+const COPYABLE: u32 = LOCKED | ferroan_types::PERM_COPY;
+
+fn part_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_PART)
+}
+
+fn owner_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_OWNER)
+}
+
+fn row_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_ROW_A)
+}
+
+fn folder_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_FOLDER)
+}
+
+/// One task-inventory row as the stored part carries it: `current` in the
+/// row's own `CurrentPermissions` word — the word the gate's transfer arm,
+/// 2034-2036's copy test and the completion's re-read all read — and
+/// `everyone` in the word 2305-2306's fallback reads. The other mask words
+/// ride at `current` so a fold has something coherent to fold. The asset type
+/// and inventory type are the fixture row's (`asset_type` 3, `inv_type` 7);
+/// nothing on the frame's path reads them, and the numbers stay the fixture's
+/// so the two halves of the row's story agree.
+fn move_row(item_id: u128, name: &str, owner: Uuid, current: u32, everyone: u32) -> InventoryItem {
+    let mut row = crate::xml::blank_item(1_700_000_010);
+    row.item_id = Uuid::from_u128(item_id);
+    row.asset_id = Uuid::from_u128(MOVE_ASSET);
+    row.name = name.to_owned();
+    row.asset_type = 3;
+    row.inv_type = 7;
+    row.owner_id = owner;
+    row.base_permissions = current;
+    row.next_permissions = current;
+    row.group_permissions = current;
+    row.current_permissions = current;
+    row.everyone_permissions = everyone;
+    row
+}
+
+/// The frame the cases run in: one part carrying `rows`, deeded to
+/// `part_owner` within `group`, the god-function key at `allow_god` and the
+/// administrator rule answering for the part's owner when the key is on — the
+/// edits builder's rule, installed in every frame, because the pin's seam
+/// answers true when nothing is attached to it and a frame with no rule would
+/// make every owner an administrator. Bypass is off in every frame, as the
+/// oracle's permissions module reads `serverside_object_permissions` true
+/// (`PermissionsModule.cs` 158) and the replay sets: 2276's arm stays out of
+/// every case below.
+fn move_frame(
+    rows: Vec<InventoryItem>,
+    part_owner: Uuid,
+    group: Uuid,
+    allow_god: bool,
+) -> TerrainFrame {
+    let mut part = crate::xml::blank_part();
+    part.uuid = part_uuid();
+    part.link_num = 1;
+    part.name = "MovePart".to_owned();
+    part.owner_id = part_owner;
+    part.group_id = group;
+    part.items = rows;
+    let parcels = estate(part_owner);
+    let rule_owner = part_owner;
+    parcels.set_administrator(Arc::new(move |candidate| {
+        allow_god && candidate == rule_owner
+    }));
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        Some(parcels),
+        Arc::new(vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+        crate::stored_scene::PhysicsScaleLimits::default(),
+        true,
+        false,
+        String::new(),
+        default_jolt_config().expect("the jolt config resolves"),
+    )
+    .expect("the frame builds");
+    frame
+        .set_allow_god_functions(allow_god)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the key installs");
+    frame.set_bypass_permissions(false);
+    frame
+}
+
+/// The row's part's local id.
+fn move_local(frame: &TerrainFrame) -> u32 {
+    frame
+        .local_id_of_uuid(part_uuid())
+        .expect("no live part carries the row's part")
+}
+
+/// One row of the stored part as the frame's scene reads it — the same
+/// resolution the completion's re-read runs — and `None` for a row the part
+/// no longer holds.
+fn move_stored_row(frame: &TerrainFrame, item_id: Uuid) -> Option<InventoryItem> {
+    frame
+        .objects
+        .script_part(move_local(frame))
+        .expect("the part is not live")
+        .items
+        .iter()
+        .find(|row| row.item_id == item_id)
+        .cloned()
+}
+
+/// One viewer attached, logged in and arrived on the frame, with the attach's
+/// and the login's own traffic drained — the replay's settle, so a case that
+/// reads the mover's alerts later reads them clean.
+fn move_viewer(frame: &TerrainFrame, agent: Uuid, seat: [f32; 3]) -> Arc<ViewerFeed> {
+    let (_avatar, feed, _seeds) = attach(frame, agent);
+    login(frame, agent, pose_at(seat));
+    frame
+        .arrive(agent, pose_at(seat), EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    wait_frames(frame, 6);
+    let _ = wire_fulls_and_kills(&feed);
+    let _ = feed.drain_properties(10_000);
+    let _ = agent_alert_texts(&feed);
+    feed
+}
+
+/// One 288 over the production door — the same post the circuit's
+/// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) invokes — and the
+/// frames it takes to run.
+fn move_drag(frame: &TerrainFrame, agent: Uuid, item_id: Uuid, folder: Uuid) {
+    frame
+        .move_task_inventory(agent, move_local(frame), item_id, folder)
+        .expect("the frame is running");
+    wait_frames(frame, 3);
+}
+
+/// Everything the inbox holds now, in arrival order — the replay's drain, and
+/// the assertion that holds nothing back: a job the frame posted but the drain
+/// missed would make an empty assertion below lie.
+fn move_jobs(
+    inbox: &mut tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>,
+) -> Vec<crate::inventory_ops::OpJob> {
+    let mut jobs = Vec::new();
+    loop {
+        match inbox.try_recv() {
+            Ok(job) => jobs.push(job),
+            Err(error) => {
+                assert!(
+                    matches!(error, tokio::sync::mpsc::error::TryRecvError::Empty),
+                    "the inbox: {error}"
+                );
+                break;
+            }
+        }
+    }
+    jobs
+}
+
+/// One job out of the inbox, as the move-task job it is.
+fn move_job(job: crate::inventory_ops::OpJob) -> crate::inventory_ops::MoveTaskItemJob {
+    match job {
+        crate::inventory_ops::OpJob::MoveTaskItem(job) => job,
+        _ => panic!("a 288 drag admits a move-task job"),
+    }
+}
+
+/// Complete one job by hand, the way the replay drives it: no worker runs in
+/// these cases, so the completion the worker would post is posted here, and the
+/// frame's next frames apply it. The post carries no decision — the frame
+/// re-reads 2030-2036 over the row as the completion finds it.
+fn move_complete(frame: &TerrainFrame, job: crate::inventory_ops::OpJob) {
+    let job = move_job(job);
+    frame
+        .move_task_item_done(job.local_id, job.item_id, job.slot)
+        .expect("the frame is running");
+    wait_frames(frame, 3);
+}
+
+/// One `llSetInventoryPermMask`-shaped scene call — the Q448 door, over the
+/// frame's own request channel: field `index` of the item named `name`, set to
+/// `value`. The handler does not read the call's item, so the drive carries
+/// none, as a rezzed script's drive carries none. The answer is the void every
+/// silent path and the write itself answer; a refusal by any of the handler's
+/// three gates lands as the same void, so the cases below read the stored row
+/// back rather than trusting the answer.
+fn move_mask_write(frame: &TerrainFrame, name: &str, index: i32, value: u32) {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func: SCENE_SET_INVENTORY_PERM_MASK,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(part_uuid()),
+                item: None,
+                args: SceneArgs {
+                    texts: vec![name.as_bytes().to_vec()],
+                    ints: vec![index, value as i32],
+                    ..SceneArgs::default()
+                },
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    let answer = rx.recv_timeout(WAIT).expect("the frame did not answer");
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the mask write answers the void"
+    );
+}
+
+// ── The completion's decision: the row as it stands at 2069 ─────────────────
+
+/// The pin's `RemoveNonCopyTaskItemFromPrim` (2028-2047) reads the row, the
+/// bypass flag and the copy mask at 2030/2034/2036 — after the add at 2067,
+/// when the completion runs — and not when the drag was admitted. A script's
+/// mask write (`llSetInventoryPermMask`, the Q448 door) landing between the
+/// two therefore changes the answer: a row that gains Copy mid-flight stays in
+/// the part, because 2034-2036's test over the then-current row is false.
+/// Ferroan decided at admission and carried the decision in the job, so the
+/// completion removed a row that had become copyable.
+///
+/// Red on the code before the finding: the completion removed the row.
+#[test]
+fn a_row_that_gains_copy_mid_flight_stays_in_the_part() {
+    let frame = move_frame(
+        vec![move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED)],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row = row_uuid();
+
+    move_drag(&frame, mover, row, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the drag admits one job");
+
+    // The mask write lands mid-flight: the row gains Copy. Field 1 is the
+    // row's own `CurrentPermissions` word — the word 2034-2036 reads — and the
+    // written word is the case's read-back, not the handler's answer: every
+    // silent path answers the same void.
+    move_mask_write(&frame, "card", 1, COPYABLE);
+    let stored = move_stored_row(&frame, row).expect("the write leaves the row in");
+    assert_eq!(
+        stored.current_permissions, COPYABLE,
+        "the mask write must land on the row's current word"
+    );
+
+    // The completion runs against the then-current row: a row that has gained
+    // Copy stays, as 2034-2036's test over it is false.
+    move_complete(&frame, jobs.remove(0));
+    assert!(
+        move_stored_row(&frame, row).is_some(),
+        "the row gained Copy mid-flight, so the completion must leave it in the \
+         part: 2034-2036's test is the row's Copy bit as it stands at 2069, and \
+         Ferroan removed a row that had become copyable"
+    );
+}
+
+/// The mirror: a row that loses Copy mid-flight leaves the part, because the
+/// pin's test at 2034-2036 over the then-current row is true once the bit is
+/// gone. Ferroan's carried decision was false — the row was copyable when the
+/// drag was admitted — so the completion left a row the pin would have taken.
+///
+/// Red on the code before the finding: the completion left the row.
+#[test]
+fn a_row_that_loses_copy_mid_flight_leaves_the_part() {
+    let frame = move_frame(
+        vec![move_row(MOVE_ROW_A, "card", owner_uuid(), COPYABLE, LOCKED)],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row = row_uuid();
+
+    move_drag(&frame, mover, row, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the drag admits one job");
+
+    move_mask_write(&frame, "card", 1, LOCKED);
+    let stored = move_stored_row(&frame, row).expect("the write leaves the row in");
+    assert_eq!(
+        stored.current_permissions, LOCKED,
+        "the mask write must land on the row's current word"
+    );
+
+    move_complete(&frame, jobs.remove(0));
+    assert!(
+        move_stored_row(&frame, row).is_none(),
+        "the row lost Copy mid-flight, so the completion must take it out of the \
+         part: 2034-2036's test is the row's Copy bit as it stands at 2069, and \
+         Ferroan kept a row the pin would have taken"
+    );
+}

@@ -718,16 +718,6 @@ pub struct MoveTaskItemJob {
     /// folder is the service's to refuse and `Scene.AddInventoryItem`'s fallback
     /// (628-650) to answer, as it is for Q212's take and Q683's buy.
     pub folder: Uuid,
-    /// Whether the part loses the item once the add is answered, decided on
-    /// the frame thread from the row the gate ran on:
-    /// `Scene.MoveTaskInventoryItem` 2069 calls
-    /// `RemoveNonCopyTaskItemFromPrim` (2028-2047), whose own guard at
-    /// 2034-2036 is `!Permissions.BypassPermissions()` and
-    /// `(taskItem.CurrentPermissions & (uint)PermissionMask.Copy) == 0` — the
-    /// same `PERM_COPY` bit `buy::removes_from_prim` reads, over the same row,
-    /// and the same bypass flag `CanCopyObjectInventory`'s 2276 spends. A
-    /// copyable item stays in the part and the flag is false.
-    pub drop_from_prim: bool,
     /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
     /// admission and freed when the frame applies the completion
     /// ([`MoveSlot`]). Not `Clone`.
