@@ -1,6 +1,6 @@
 ## `src/frame/scene_inventory_ops.rs` (Q912)
 
-Q912 (P5.117) wrote this module into `src/frame/` from the start, as Q795c's
+Q912 (P5.118) wrote this module into `src/frame/` from the start, as Q795c's
 split asks of a feature and as `scene_forced_link_counts` and `scene_item_running`
 beside it are: a feature file and not a split of a banner. It holds the five
 pieces of wiring the three viewer inventory edits — `UpdateInventoryItem` (266),

@@ -641,7 +641,7 @@ static class Program
     ];
 
     /// <summary>
-    /// Q912 (P5.117): the three edits a viewer makes to an item it already has —
+    /// Q912 (P5.118): the three edits a viewer makes to an item it already has —
     /// `UpdateInventoryItem` (266), `CopyInventoryItem` (269) and
     /// `LinkInventoryItem` (426) — recorded at the scene's own methods, which is
     /// where the pin's packet handlers end.
@@ -1493,7 +1493,7 @@ static class Program
         // off-region branch's callback with (265-269).
         public bool TransferFails;
 
-        // Q912 (P5.117): whether a bulk update is handed to the event queue as
+        // Q912 (P5.118): whether a bulk update is handed to the event queue as
         // well as recorded. The give's rows answer true and their elements are
         // what `Crc()` counts, so a row that answers false leaves that block
         // untouched. Q912's update rows carry masks of their own choosing and
@@ -1939,7 +1939,7 @@ static class Program
     }
 
     /// <summary>
-    /// Q912 (P5.117): what <c>Scene.UpdateInventoryItem</c>
+    /// Q912 (P5.118): what <c>Scene.UpdateInventoryItem</c>
     /// (<c>Scene.Inventory.cs</c> 1016-1166) does with the arguments
     /// <c>LLClientView.HandleUpdateInventoryItem</c> (10479-10509) raises, over a
     /// fake inventory service and a fake viewer.

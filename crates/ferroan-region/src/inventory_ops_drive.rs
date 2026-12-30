@@ -184,7 +184,7 @@
 //!   at 202-205. That is the refusal arm and not the failure one, so the job
 //!   carries on to the items.
 //!
-//! The three edits are Q912 (P5.117): `Scene.UpdateInventoryItem`
+//! The three edits are Q912 (P5.118): `Scene.UpdateInventoryItem`
 //! (`Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` 1016-1166),
 //! `Scene.CopyInventoryItem` (1592-1645) and the private
 //! `Scene.HandleLinkInventoryItem` (1804-1848), the last two of them sharing
@@ -4829,7 +4829,7 @@ mod tests {
         (dir, gates(library))
     }
 
-    /// Q912 (P5.117): every recorded update replayed against the recording's own
+    /// Q912 (P5.118): every recorded update replayed against the recording's own
     /// facts — what the pinned `Scene.UpdateInventoryItem` (`Scene.Inventory.cs`
     /// 1016-1166) asked the inventory service for, what it stored, what it told
     /// the viewer and what it refused — and the divergences `docs/found/Q912.md`
@@ -5016,7 +5016,7 @@ mod tests {
         }
     }
 
-    /// Q912 (P5.117): every recorded copy replayed against the recording's own
+    /// Q912 (P5.118): every recorded copy replayed against the recording's own
     /// facts — what the pinned `Scene.CopyInventoryItem` (`Scene.Inventory.cs`
     /// 1592-1645) and `CreateNewInventoryItem`'s private core (1745-1786) asked
     /// the inventory service for, what they built and what they told the viewer —
@@ -5210,7 +5210,7 @@ mod tests {
         }
     }
 
-    /// Q912 (P5.117): every recorded link replayed against the recording's own
+    /// Q912 (P5.118): every recorded link replayed against the recording's own
     /// facts — what the pinned `Scene.HandleLinkInventoryItem`
     /// (`Scene.Inventory.cs` 1804-1848) added and told the viewer, and the two
     /// gates at 1812-1813 and 1815 that refuse one before anything is added.

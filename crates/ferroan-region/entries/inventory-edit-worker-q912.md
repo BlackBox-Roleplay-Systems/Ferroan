@@ -1,7 +1,7 @@
 ### Inventory edit, copy and link worker
 
 The inventory-operations worker (`inventory_ops_drive.rs`) gained Q912's three
-edits (P5.117) beside Q854's move and Q855's removals: `UpdateInventoryItem`
+edits (P5.118) beside Q854's move and Q855's removals: `UpdateInventoryItem`
 (266), `CopyInventoryItem` (269) and `LinkInventoryItem` (426). One job is one
 packet's worth of blocks and the frame posts exactly one per packet, because
 `LLClientView.HandleUpdateInventoryItem` (`LLClientView.cs` 10479-10509),

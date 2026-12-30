@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The viewer's own inventory operations (Q854, P5.101; Q855, P5.102; and
-//! Q912, P5.117): the packets a viewer sends to reorganise and to edit the
+//! Q912, P5.118): the packets a viewer sends to reorganise and to edit the
 //! inventory of the agent on the circuit, as `LLClientView` decoded them and
 //! the region's inventory worker answers. Q854 is the move,
 //! `MoveInventoryItem` (268), which reads rows back and seats them on the

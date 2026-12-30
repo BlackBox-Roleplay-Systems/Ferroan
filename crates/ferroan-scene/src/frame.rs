@@ -741,7 +741,7 @@ mod scene_forced_link_counts;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
 // Q912's own module, written into it from the start as Q795c's split asks of a
-// feature: the three viewer inventory edits of P5.117 — `UpdateInventoryItem`
+// feature: the three viewer inventory edits of P5.118 — `UpdateInventoryItem`
 // (266), `CopyInventoryItem` (269) and `LinkInventoryItem` (426) — which ride
 // the queue and the bound Q854's move and Q855's removals already hold. As with
 // `scene_forced_link_counts` above, this file carries the module line, the two
@@ -89263,7 +89263,7 @@ mod tests {
         );
     }
 
-    /// Q912 (P5.117): the three viewer inventory edits at the frame — each
+    /// Q912 (P5.118): the three viewer inventory edits at the frame — each
     /// packet admitted as **one** job carrying the circuit's agent on the one
     /// queue and under the one bound Q854's move and Q855's removals already
     /// hold, the update's bulk answer seated on the editor's own queue as one

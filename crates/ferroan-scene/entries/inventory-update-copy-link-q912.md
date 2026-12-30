@@ -1,4 +1,4 @@
-## The viewer's own inventory edits (P5.117, Q912)
+## The viewer's own inventory edits (P5.118, Q912)
 
 Three packets complete Q854's survey row on the viewer's own inventory:
 `UpdateInventoryItem` (266), `CopyInventoryItem` (269) and `LinkInventoryItem`

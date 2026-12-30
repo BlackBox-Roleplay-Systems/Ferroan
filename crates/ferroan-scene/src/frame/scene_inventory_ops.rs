@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q912's three viewer inventory edits (P5.117) over the frame's own request
+//! Q912's three viewer inventory edits (P5.118) over the frame's own request
 //! channel: the admission of `UpdateInventoryItem` (266), `CopyInventoryItem`
 //! (269) and `LinkInventoryItem` (426) onto the region's inventory worker, and
 //! the frame's half of the two answers those packets buy.
