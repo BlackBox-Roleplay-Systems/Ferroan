@@ -533,6 +533,36 @@ impl Rig {
         }
     }
 
+    /// A scene built by hand with **no** viewer seated and the transfer queue taken
+    /// out of it: the state a (153) arrives in when the frame holds no seat for the
+    /// agent the circuit posted it under. [`Rig::seated`] cannot stage that, because
+    /// attaching a viewer is the whole of what it does, and staging it by removing a
+    /// seat afterwards would leave the rig's feed attached to a seat the scene no
+    /// longer holds. The feed is built the way [`open_stored_viewer`] builds it at
+    /// `frame.rs` 43864-43867 and is left unattached, so a test can still read what
+    /// the frame would have put on a seat that is not there.
+    fn unseated(agent: Uuid, bypass: bool) -> Self {
+        let mut scene = object_scene(Vec::new(), interest());
+        if bypass {
+            scene.permission_mode = PermissionMode::Bypass;
+        }
+        let feed = Arc::new(ViewerFeed::with_objects(
+            scene.board.clone(),
+            Arc::clone(&scene.objects),
+        ));
+        let inbox = worker(&mut scene);
+        Self {
+            scene,
+            feed,
+            inbox,
+            agent,
+            transfer_id: HAND_TRANSFER_ID,
+            channel_type: RECORDED_CHANNEL,
+            assets: Vec::new(),
+            agent_item: None,
+        }
+    }
+
     /// The recorded case's own world: its prim, its item, its viewer, its
     /// covenant, its bypass reading and the asset and inventory rows the service
     /// answers for.
@@ -2622,4 +2652,71 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
     );
     assert_eq!(rig.inflight(), 0, "and its slot is given back");
     assert_eq!(rig.waiting(), 0, "with both queue slots freed");
+}
+
+/// A (153) from an agent the frame holds no seat for, and the two figures it must
+/// leave alone.
+///
+/// The circuit posts a transfer request with the authenticated circuit's own agent
+/// id (`crates/ferroan-client/src/circuit.rs` 7738-7747) and holds no rule that the
+/// seat exists, so the door is reachable with no viewer behind it. Admitting the read
+/// there spends a `transfer.inflight` slot in `reserve_transfer` — which **creates**
+/// the `transfers` entry — and a `region.transfer-jobs` slot, and has the region's
+/// worker fetch an asset whose answer [`Scene::transfer_fetched`] then drops: the
+/// claim carries no generation, so `seat != seated` returns ahead of
+/// `release_transfer`. The queue slot comes back, because the drain's `try_recv`
+/// frees it, and the in-flight slot does not: nothing removes the entry until the
+/// agent's own `Request::Remove` (`frame.rs` 15577), which for an agent that never
+/// seated is its disconnect. Until then the agent's eight-read allowance is spent on
+/// reads the frame never served, and `docs/limits/transfer.bytes.md`'s "the map
+/// therefore holds one entry per live viewer and no more" is false of a viewer that
+/// was never live.
+///
+/// Both bounds are hard and neither has a setting behind it, so the door refusing the
+/// read is the whole of the repair: the wire answer is silence either way, because
+/// `Scene::send` reads the same seat at `frame.rs` 21198, and what changes is that a
+/// circuit with no seat can no longer put a fetch on the shared 64-deep queue or burn
+/// one of its eight slots. The two figures are the only witness — there is no packet
+/// to compare — which is why [`Rig::unseated`] exists and why the test reads the
+/// scene's own map and not the feed alone.
+#[test]
+fn a_request_from_an_agent_the_frame_holds_no_seat_for_spends_no_slot() {
+    let mut rig = Rig::unseated(AGENT, true).with_asset(TEXTURE_ASSET, 0, 130);
+    assert!(
+        rig.seat().is_none(),
+        "the rig seats nobody, which is the state the circuit's post arrives in"
+    );
+
+    rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
+    assert_eq!(
+        rig.inflight(),
+        0,
+        "and no in-flight slot is spent. This is the assertion the seat check buys, and \
+         it is first because `reserve_transfer` spends it first: it **creates** the entry \
+         it counts in, and the drop in `transfer_fetched` runs ahead of \
+         `release_transfer`, so nothing gives the slot back"
+    );
+    assert!(
+        !rig.scene.transfers.contains_key(&rig.agent),
+        "and the map holds no entry for an agent the region does not seat, as \
+         `docs/limits/transfer.bytes.md` promises. The only thing that removes one is the \
+         agent's own `Request::Remove` (`frame.rs` 15577), and for an agent that never \
+         seated that is its disconnect"
+    );
+    assert_eq!(
+        rig.waiting(),
+        0,
+        "and the read is not put on the queue. Without the door's own seat check it is, \
+         and the worker fetches a 130-byte asset nobody will receive"
+    );
+
+    let seen = rig.answer_queued();
+    assert!(
+        seen.is_empty(),
+        "and nothing reaches the feed, which it never could: `Scene::send` at \
+         `frame.rs` 21198 reads the seat this rig never attached"
+    );
+    assert_eq!(rig.bytes(), 0, "and no bytes are charged");
+    assert_eq!(rig.inflight(), 0, "with the figure still at nothing");
+    assert_eq!(rig.waiting(), 0, "and the queue still empty");
 }
