@@ -268,7 +268,7 @@ fn parse_wearables(data: &FieldMap) -> Vec<WearableLayers> {
         Ok(Some(appearance)) => appearance.wearables,
         Ok(None) | Err(_) => {
             tracing::warn!(
-                "ferroan-region: the stored avatar row's wearable rows could not be read; the login seeds no outfit"
+                "ferroan-region: the stored avatar row's wearable rows could not be read; the login seeds the fold from the admitted appearance or the constructor's defaults"
             );
             Vec::new()
         }
