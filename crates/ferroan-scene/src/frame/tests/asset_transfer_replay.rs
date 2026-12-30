@@ -159,6 +159,24 @@ const ASKED_ASSET: Uuid = Uuid::from_u128(0x939b_0000_0000_0000_0000_0000_0000_0
 const MISSING_PRIM: Uuid = Uuid::from_u128(0x939c_0000_0000_0000_0000_0000_0000_00fd);
 const MISSING_ITEM: Uuid = Uuid::from_u128(0x939c_0000_0000_0000_0000_0000_0000_00fe);
 
+/// The first of the five notecards [`a_notecard_owned_by_someone_else_is_read_on_the_group_branch`]
+/// seats, the other four running on from it.
+const GROUP_ITEM_BASE: u128 = 0x939c_0000_0000_0000_0000_0000_0000_0010;
+
+/// The four groups the notecard group branch (1491-1510) turns on, each with the
+/// membership the viewer's service copy holds. Every prim item the fifteen
+/// recorded cases carry has a nil `GroupID`, so 1493's `ti.GroupID.IsZero()`
+/// answers true in all of them and the branch below is reached by none; these are
+/// hand-built for it. `GROUP` is one the viewer belongs to and which owns nothing,
+/// `DEEDED_MANIPULATE` and `DEEDED_IDLE` are the two groups an item can be deeded
+/// to at once — one whose member carries `ObjectManipulate` and one whose does
+/// not — and `UNKNOWN_GROUP` is the one `GroupMemberPowers` (546-560) holds no
+/// membership row for.
+const GROUP: Uuid = Uuid::from_u128(0x939f_0000_0000_0000_0000_0000_0000_0001);
+const DEEDED_MANIPULATE: Uuid = Uuid::from_u128(0x939f_0000_0000_0000_0000_0000_0000_0002);
+const DEEDED_IDLE: Uuid = Uuid::from_u128(0x939f_0000_0000_0000_0000_0000_0000_0003);
+const UNKNOWN_GROUP: Uuid = Uuid::from_u128(0x939f_0000_0000_0000_0000_0000_0000_0004);
+
 /// A transfer id the hand-built cases name. It collides with nothing the fixture
 /// carries, whose own is `...d1`.
 const HAND_TRANSFER_ID: Uuid = Uuid::from_u128(0x939a_0000_0000_0000_0000_0000_0000_0001);
@@ -1577,6 +1595,165 @@ fn a_notecard_item_never_has_its_asset_id_compared_and_a_texture_item_does() {
         "and the queue drained: the notecard's read came off it, while the texture's refusal never \
          put one on"
     );
+}
+
+/// The notecard group branch (1491-1510), each of its five outcomes in one world.
+///
+/// **Not a fixture expectation, and the recording cannot carry one.** Every prim
+/// item the fifteen cases hold carries a nil `GroupID`, so 1493's
+/// `ti.GroupID.IsZero()` answers true in all of them and the branch under it is
+/// reached by none: the recorded prim-road refusals take 1493-1494 or the item's
+/// own mask at 1512-1515. This builds the world that does — a prim the viewer owns
+/// and may modify, holding five notecards **none of which is the viewer's own**, so
+/// all five enter 1491's `ti.OwnerID.NotEqual(user)` and each differs from the
+/// others in exactly one column.
+///
+/// The five expectations are read off the pin's own structure rather than
+/// recorded, because `CanEditNotecard` 1491-1510 is the whole of the branch: a nil
+/// group refuses (1493-1494, which the recorded cases do carry), a membership
+/// `GroupMemberPowers` (546-560) holds no row for refuses (1496-1498), an item
+/// deeded to a group whose member carries `ObjectManipulate` answers on the item's
+/// own mask and returns there without reading the group's (1500-1505), and
+/// everyone else answers on `ti.GroupPermissions` (1506-1509). Each arrangement
+/// turns one of those terms against the world, and the admitting pair and the
+/// refusing pair differ only in the column named, so the feed's answer and its
+/// silence are what tell them apart. What no arrangement here witnesses is the
+/// *order* of the terms: a refusal is silence on all four, as it is on the prim
+/// road's eight, and there is no log-capture helper to read the pin's
+/// `DebugPermissionInformation` against.
+#[test]
+fn a_notecard_owned_by_someone_else_is_read_on_the_group_branch() {
+    use ferroan_types::{PERM_COPY, PERM_MODIFY};
+
+    // (the item's owner, its group, its own mask, the group's mask, what the pin
+    // answers, and the pin's line for it).
+    let arrangements: [(Uuid, Uuid, u32, u32, bool, &str); 5] = [
+        (
+            STRANGER,
+            UNKNOWN_GROUP,
+            FULL_ITEM_PERMS,
+            PERM_MODIFY | PERM_COPY,
+            false,
+            "1496-1498: the group's own mask carries both bits and is never read, because \
+             `GroupMemberPowers` (546-560) answers false for a membership the group service holds \
+             no row for",
+        ),
+        (
+            STRANGER,
+            GROUP,
+            FULL_ITEM_PERMS & !(PERM_MODIFY | PERM_COPY),
+            PERM_MODIFY | PERM_COPY,
+            true,
+            "1506-1508: a member who owns nothing in the item's group answers on the group's mask, \
+             and the item's own mask is not read on this road at all — which is why it carries \
+             neither bit here",
+        ),
+        (
+            STRANGER,
+            GROUP,
+            FULL_ITEM_PERMS & !(PERM_MODIFY | PERM_COPY),
+            PERM_MODIFY,
+            false,
+            "1506-1509: the same world with Copy taken off the group's mask, which is the second \
+             half of the turn 1506-1508 asks for",
+        ),
+        (
+            DEEDED_MANIPULATE,
+            DEEDED_MANIPULATE,
+            PERM_MODIFY | PERM_COPY,
+            0,
+            true,
+            "1500-1505: an item deeded to a group whose member carries `ObjectManipulate` answers \
+             on the item's own mask and returns there, so the group's mask is never read and carries \
+             nothing here",
+        ),
+        (
+            DEEDED_IDLE,
+            DEEDED_IDLE,
+            PERM_MODIFY | PERM_COPY,
+            0,
+            false,
+            "1500-1509: the same deeded item with `ObjectManipulate` taken off the membership, so \
+             the first turn fails and the fall-through to the group's mask refuses too",
+        ),
+    ];
+
+    let items: Vec<crate::InventoryItem> = arrangements
+        .iter()
+        .enumerate()
+        .map(|(index, (owner, group, current, group_mask, _, _))| {
+            let mut item = inventory_item(
+                Uuid::from_u128(GROUP_ITEM_BASE + index as u128),
+                PRIM_ASSET,
+                crate::notecard::ASSET_TYPE_NOTECARD,
+                crate::notecard::ASSET_TYPE_NOTECARD,
+                *owner,
+                *current,
+            );
+            item.group_id = *group;
+            item.group_permissions = *group_mask;
+            item
+        })
+        .collect();
+    let prim = ground(AGENT, ferroan_types::PERM_ALL_EFFECTIVE, items);
+    let mut rig = Rig::seated(vec![prim], AGENT, false).with_asset(ASKED_ASSET, 0, 130);
+    // The service copy `member_powers(group, true)` reads, which is the pin's
+    // `GroupsModule.GetMembershipData` (552) and not the viewer's client cache:
+    // `CanEditNotecard` reaches the by-UUID form at 546-560, and the client-cache
+    // form (562-574) belongs to the `ScenePresence` overload this branch never
+    // calls. `UNKNOWN_GROUP` is deliberately absent from it.
+    rig.scene.note_group_powers(
+        rig.agent,
+        &HashMap::from([
+            (GROUP, 0),
+            (DEEDED_MANIPULATE, crate::client_flags::OBJECT_MANIPULATE),
+            (DEEDED_IDLE, 0),
+        ]),
+    );
+
+    for (index, (_, _, _, _, admitted, at)) in arrangements.iter().enumerate() {
+        let item_id = Uuid::from_u128(GROUP_ITEM_BASE + index as u128);
+        let params = item_request_params(ASKED_ASSET, PART, item_id);
+        let seen = rig.request(SOURCE_SIM_INVENTORY_ITEM, params.clone());
+        assert_eq!(
+            rig.waiting(),
+            0,
+            "{at}: the queue drained either way, a refusal never posting the read at 10330 and an \
+             admission's read coming off it"
+        );
+        assert_eq!(
+            rig.inflight(),
+            0,
+            "{at}: and no slot is left held, because 10198-10211's gate runs before \
+             `MakeAssetRequest` at 10220"
+        );
+        if *admitted {
+            assert_eq!(
+                kinds(&seen),
+                ["transfer_info", "transfer_packet"],
+                "{at}: the gate at 10265-10267 let the request through, so 10220 fetched the id the \
+                 parameter block named at offset 80 and 130 bytes take `SendAsset`'s one-chunk arm \
+                 at 3760-3769"
+            );
+            let AvatarPacket::TransferInfo(info) = &seen[0] else {
+                panic!("{at}: the first packet is the TransferInfo")
+            };
+            assert_eq!(
+                info.transfer_info.size, 130,
+                "{at}: 3755's Size is `ASKED_ASSET`'s length, not `PRIM_ASSET`'s — the notecard road \
+                 never compares the two, which is 10306's asymmetry"
+            );
+            assert_eq!(
+                info.transfer_info.params, params,
+                "{at}: 3751-3754's item arm, the request's own ninety-six bytes carried back whole"
+            );
+        } else {
+            assert!(
+                seen.is_empty(),
+                "{at}: 10265-10266 returns with no packet, so the feed holds nothing"
+            );
+        }
+    }
 }
 
 /// The gate at 10198-10211 under both modes, in one request.
