@@ -566,10 +566,10 @@ mod tests {
         frame
             .stored_attachments(
                 avatar,
-                vec![attachments::StoredAttachment {
+                Some(vec![attachments::StoredAttachment {
                     point: 1,
                     item: Some(agent(0x0001)),
-                }],
+                }]),
             )
             .unwrap();
         frame
