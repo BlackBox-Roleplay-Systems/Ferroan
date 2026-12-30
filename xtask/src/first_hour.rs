@@ -7,17 +7,23 @@
 //! this arm reads that recording back, checks it is the side it says it is, and
 //! reports the verdict counts the walk got. It writes no table: the run leg has
 //! no second side to put beside the first, and a table with one column in it is
-//! not the brief's table. `live compare first-hour` runs both sides in turn and
-//! judges the two recordings together, which is the only place the brief's one
-//! table with both servers side by side can be written: a step is a gap only
-//! when the reference region answers it and Ferroan does not.
+//! not the brief's table. `live compare first-hour` starts nothing: it finds the
+//! recording each side left beside its own region log, takes the newest of each
+//! and judges the two together, which is the only place the brief's one table
+//! with both servers side by side can be written.
 //!
 //! Both lists are read from the repository, not from a run directory, so a run
 //! cannot edit its own expectations. `fixtures/first-hour/gaps.txt` holds the
-//! steps the walk did and the server did not answer, each with the item that
-//! closes the server's door; `fixtures/first-hour/untried.txt` holds the steps
+//! steps the walk did and a server did not answer, each with the item that
+//! closes that server's door; `fixtures/first-hour/untried.txt` holds the steps
 //! the walk does not do yet, each with the item that teaches it. Both can only
 //! shrink: a listed step that begins to work fails the compare.
+//!
+//! A step the **reference** region does not answer fails the compare whatever
+//! either list says, and a line naming it is for the table's last column and not
+//! for an excuse: the pin is the ground truth, so a step it does not answer is a
+//! step to look at again rather than a door to wait for. `look-at-profile` is
+//! that case today, and the determination is in `docs/found/Q922.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -41,12 +47,24 @@ const TABLE: &str = "first-hour-table.txt";
 
 /// The entries one scan may visit, directories and files alike.
 ///
-/// A run root holds one directory per run and a run holds its region's log, its
-/// recording and whatever else the harness left beside it, so a few hundred runs
-/// is far inside this. Past it the scan refuses rather than stops early: a scan
-/// that stopped would report that one side left no recording when the recording
-/// is sitting under an entry it never reached.
-const SCAN_ENTRIES: usize = 4096;
+/// One grid run measured **2 079 entries** on this host, because a run holds two
+/// whole region publish trees beside its logs and captures -- 1 028 under the
+/// C# region's home, 1 027 under its neighbour's and 24 files in `grid/` itself
+/// -- so this covers about 125 runs and is not "a few hundred". The first draft
+/// carried 4 096 against a model of a run as "its region's log, its recording and
+/// whatever else the harness left beside it", and refused on a tree holding
+/// three: 5 484 entries under `.scratch/live` once the pin checkout is set aside.
+/// Past the bound the scan refuses rather than stops early: a scan that stopped
+/// would report that one side left no recording when the recording is sitting
+/// under an entry it never reached.
+///
+/// Both of a compare's roots are `.scratch/live` on a plain invocation, because
+/// `ports::run_root()` falls back to `live_root()` when no run is registered, so
+/// the tree is walked twice and the figure above counts twice.
+///
+/// Symlinks are counted and not followed, and the pin checkout is skipped by
+/// name; [`collect_within`] says which of the two the refusal came from.
+const SCAN_ENTRIES: usize = 262_144;
 
 /// The route the scan's own refusal reports under, distinct from the recording's
 /// so the two readouts say which of the two bounds was hit.
@@ -129,6 +147,35 @@ fn collect(
     root: &Path,
     found: &mut Vec<(String, std::time::SystemTime, PathBuf)>,
 ) -> Result<(), String> {
+    collect_within(root, found, SCAN_ENTRIES)
+}
+
+/// [`collect`] with the bound passed in, so a test can prove the refusal at a
+/// size it can build: `SCAN_ENTRIES` is a quarter of a million entries and no
+/// test should have to write them to see the branch run.
+///
+/// Two things are counted and never entered, and the first draft entered both.
+///
+/// The pin **checkout** is skipped by name, and that is the refusal the bound was
+/// raised for. `live compare` searches `.scratch/live`, and `src` -- the pin
+/// itself, 16 078 entries -- is inside it by the harness's own design
+/// (`live::source_dir`). The scan reached
+/// `src/Source/OpenSim.Services.HypergridService/obj/Release/net10.0` and stopped
+/// there, naming a bound the run directories had never come close to.
+///
+/// A **symlink** is not entered either, and the name check would not have caught
+/// it. Every one of the 524 links under one grid run on this host points into
+/// that checkout's build output
+/// (`src/Source/OpenSim.Server.RegionServer/bin/Release/net10.0/linux-x64/publish`),
+/// 42 of them directories, so a run's publish farm is a second door back into
+/// `src` from inside a run directory. A recording is a file the harness wrote
+/// into a directory it made, and never one behind a link.
+fn collect_within(
+    root: &Path,
+    found: &mut Vec<(String, std::time::SystemTime, PathBuf)>,
+    bound: usize,
+) -> Result<(), String> {
+    let source = crate::live::source_dir();
     let mut stack = vec![root.to_path_buf()];
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
@@ -137,12 +184,21 @@ fn collect(
         };
         for entry in entries.flatten() {
             visited += 1;
-            if visited > SCAN_ENTRIES {
-                return Err(scan_refused(visited, &dir));
+            if visited > bound {
+                return Err(scan_refused(visited, bound, &dir));
             }
             let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
+            // The entry's own type and not `path.is_dir()`, which follows a link.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                if path != source {
+                    stack.push(path);
+                }
                 continue;
             }
             // `with_extension` leaves the recording named `<region>.<RECORDING>`,
@@ -176,16 +232,16 @@ fn collect(
     Ok(())
 }
 
-fn scan_refused(visited: usize, dir: &Path) -> String {
+fn scan_refused(visited: usize, bound: usize, dir: &Path) -> String {
     ferroan_diag::refuse(
         ferroan_diag::LIVE_FIRST_HOUR_SCAN_ENTRIES,
         ferroan_diag::Kind::Hard,
-        SCAN_ENTRIES as u64,
+        bound as u64,
         visited as u64,
         SCAN_ROUTE,
     );
     format!(
-        "the run directories hold more than {SCAN_ENTRIES} entries; the scan stops at \
+        "the run directories hold more than {bound} entries; the scan stops at \
          {} rather than guess which recording is the newest",
         dir.display()
     )
@@ -270,15 +326,23 @@ fn compare_with(
     std::fs::write(&path, &table)
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
 
+    // What is counted here is what the judge **refuses**, and that is not the set
+    // of steps the two servers read differently. `instant-message` is PASS on the
+    // reference side and MISSING on Ferroan's and the gaps file names it, so the
+    // two columns differ and the count does not move; `look-at-profile` is MISSING
+    // on both and is counted, because a reference-side MISSING is never excused.
+    // The success line therefore does not claim the two servers agree.
     if failures.is_empty() {
         return Ok(format!(
-            "first-hour: {} steps, both servers agree, the table is at {}",
+            "first-hour: {} steps, none of them refused, the table is at {}\n\
+             the two sides can still read differently on a step a list names: a Ferroan \
+             MISSING the gaps file excuses is a gap and not a disagreement",
             left.rows.len(),
             path.display()
         ));
     }
     Err(format!(
-        "first-hour: {} of {} steps differ\n{}\nthe table is at {}",
+        "first-hour: {} of {} steps are refused\n{}\nthe table is at {}",
         failures.len(),
         first_hour::STEPS.len(),
         failures.join("\n"),
@@ -329,7 +393,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::summary;
     use super::{
-        Lists, RECORDING, SCAN_ENTRIES, collect, compare_with, gaps, lists, record_at,
+        Lists, RECORDING, collect, collect_within, compare_with, gaps, lists, record_at,
         recording_of, untried,
     };
     use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
@@ -425,19 +489,95 @@ mod tests {
     /// The scan is bounded too, and it refuses rather than stops early: a scan
     /// that stopped would say one side left no recording when the recording is
     /// under an entry it never reached.
+    ///
+    /// The bound is passed in and not read from `SCAN_ENTRIES`, because that is a
+    /// quarter of a million entries on a tree this harness writes and no test
+    /// should have to build one to see the branch run.
     #[test]
     fn a_scan_past_its_entry_bound_refuses_rather_than_stops_early() {
         let dir = scratch("scan");
         // One past the bound: the bound counts the entries visited, so the
         // bound-many themselves are still inside it.
-        for index in 0..=SCAN_ENTRIES {
+        for index in 0..9 {
             std::fs::write(dir.join(index.to_string()), b"# not a recording\n").expect("an entry");
         }
         let mut found = Vec::new();
-        let error = collect(&dir, &mut found).expect_err("the scan is past its bound");
-        assert!(error.contains("more than"), "{error}");
+        let error = collect_within(&dir, &mut found, 8).expect_err("the scan is past its bound");
+        assert!(
+            error.contains("more than 8"),
+            "the refusal names neither the bound nor the count: {error}"
+        );
         assert!(found.is_empty(), "nothing was collected past the bound");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The refusal above is not a walk that reads nothing. The same tree with a
+    /// recording among its eight entries is inside the bound and collected, which
+    /// is what makes the first test's `expect_err` a witness of the bound and not
+    /// of a scan that would have refused anything at all.
+    #[test]
+    fn a_scan_inside_its_entry_bound_collects_the_recording_it_passes() {
+        let dir = scratch("scan-inside");
+        let log = dir.join("region.log");
+        std::fs::write(
+            log.with_extension(RECORDING),
+            recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the recording");
+        for index in 0..7 {
+            std::fs::write(dir.join(index.to_string()), b"# not a recording\n").expect("an entry");
+        }
+        let mut found = Vec::new();
+        collect_within(&dir, &mut found, 8).expect("eight entries are inside a bound of eight");
+        assert_eq!(
+            found.len(),
+            1,
+            "the recording inside the bound was not collected: {found:?}"
+        );
+        assert_eq!(found[0].0, "ferroan");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run's region home is a publish tree the harness assembles out of the pin
+    /// through directory symlinks, and the scan counts one and does not enter it.
+    /// Following the link walks the read-only pin checkout, which is reference
+    /// material and not run output: the first draft followed it, searched
+    /// `.scratch/live/src` as though it were a run directory, and then refused on
+    /// a tree the compare was never sent to search.
+    ///
+    /// The recording behind the link lives *outside* the scanned root, so a scan
+    /// that entered the link finds it and the assertion fails; a scan that read
+    /// nothing would also pass, so the same root carries a recording that is
+    /// really there.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_symlinked_directory_under_a_run_root_is_counted_and_not_entered() {
+        let dir = scratch("scan-link");
+        let outside = scratch("scan-link-outside");
+        let behind = outside.join("region.log");
+        std::fs::write(
+            behind.with_extension(RECORDING),
+            recording_text("csharp", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the recording behind the link");
+        std::os::unix::fs::symlink(&outside, dir.join("publish")).expect("the link");
+        let inside = dir.join("region.log");
+        std::fs::write(
+            inside.with_extension(RECORDING),
+            recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the recording inside");
+
+        let mut found = Vec::new();
+        collect(&dir, &mut found).expect("the scan stays inside its bound");
+        let sides: Vec<&str> = found.iter().map(|(side, _, _)| side.as_str()).collect();
+        assert_eq!(
+            sides,
+            vec!["ferroan"],
+            "the link was entered, and the pin checkout came with it: {found:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     /// A recording that reads but does not parse is skipped by the scan, so it
@@ -513,9 +653,10 @@ mod tests {
     }
 
     /// One missing step on Ferroan and no gaps line for it is the failure the
-    /// whole command exists to report, and it names the step.
+    /// whole command exists to report, and it names the step. The table is written
+    /// first, so the reader gets all thirty-nine rows beside the one refusal.
     #[test]
-    fn a_compare_that_agrees_writes_the_table_and_a_compare_that_differs_says_which() {
+    fn a_compare_writes_the_table_whether_or_not_it_refuses() {
         let dir = std::env::temp_dir().join(format!("q922-compare-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch directory");
         let left = dir.join("csharp.log");
@@ -551,6 +692,58 @@ mod tests {
         .expect("the ferroan recording");
         let error = compare_with(&dir, &left, &right, &lists).expect_err("a missing step is a gap");
         assert!(error.contains("walk"), "{error}");
+        assert!(
+            error.contains("steps are refused"),
+            "the refusal does not say what is counted: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The two servers reading differently is not the same as the compare refusing.
+    /// A step the gaps file names is PASS on the reference side and MISSING on
+    /// Ferroan's, which is the shape `instant-message` has today: the two columns
+    /// of the table differ and the count does not move, so the compare succeeds and
+    /// its line must not claim the two servers agree.
+    #[test]
+    fn a_listed_ferroan_missing_reads_differently_without_the_compare_refusing() {
+        let dir = std::env::temp_dir().join(format!("q922-listed-differ-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let left = dir.join("csharp.log");
+        let right = dir.join("ferroan.log");
+        let mut lists = lists_doing("walk");
+        lists.gaps.push(ferroan_bot::first_hour::Gap {
+            step: "walk".to_owned(),
+            closes: "Q922".to_owned(),
+            why: "the door does not exist yet".to_owned(),
+        });
+
+        std::fs::write(
+            left.with_extension(RECORDING),
+            recording_text("csharp", &all_steps_doing("walk")),
+        )
+        .expect("the csharp recording");
+        let mut ferroan = all_steps_doing("walk");
+        ferroan
+            .iter_mut()
+            .find(|row| row.step == "walk")
+            .expect("the walk row")
+            .verdict = Verdict::Missing;
+        std::fs::write(
+            right.with_extension(RECORDING),
+            recording_text("ferroan", &ferroan),
+        )
+        .expect("the ferroan recording");
+
+        let ok = compare_with(&dir, &left, &right, &lists)
+            .expect("a listed Ferroan missing is a gap and not a refusal");
+        assert!(
+            ok.contains("none of them refused"),
+            "the success line does not say what is counted: {ok}"
+        );
+        assert!(
+            !ok.contains("both servers agree"),
+            "the two sides read differently here, so the line must not claim agreement: {ok}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
