@@ -492,14 +492,14 @@ const INVARIANT_TABLE_GAPS: &[char] = &[
 /// measurement and the fixture the twenty-one rows are in.
 ///
 /// The same mapping keys the remote admin's account-name cache: `UserAccountCache`
-/// stores and reads its entries under `name.ToLowerInvariant()` (86, 91, read back
-/// at 116) and the name is `FirstName + " " + LastName`
-/// (`RemoteUserAccountServiceConnector.cs` 149). Rust's `str::to_lowercase` there
-/// answers the final sigma for a name ending in one, so `Νίκος Avatar` and
-/// `ΝΊΚΟΣ Avatar` — different keys at the pin, which answers `σ` for both — arrive
-/// at one entry and the second `admin_update_user` is answered from the cache
-/// instead of posting again. `crates/ferroan-region/src/remote_admin.rs`'s
-/// `AccountNameCache` and `crates/ferroan-region/src/grid.rs`'s `AccountRow::name_key`
+/// stores and reads under `name.ToLowerInvariant()` (86, 91, read back at 116) the
+/// name `FirstName + " " + LastName` (`RemoteUserAccountServiceConnector.cs` 149).
+/// Rust's `str::to_lowercase` there answers the final sigma for a name ending in
+/// one, so `Νίκος Avatar` and `ΝΊΚΟΣ Avatar` — U+03C2 for the `ς` the first already
+/// carries and U+03C3 for the second's capital `Σ`, two keys apart where Rust
+/// answers one — arrive at one entry and the second `admin_update_user` is answered
+/// from the cache instead of posting again. In `crates/ferroan-region`,
+/// `remote_admin.rs`'s `AccountNameCache` and `grid.rs`'s `AccountRow::name_key`
 /// are that consumer, and `docs/found/Q694d.md` carries the two requests.
 ///
 /// The answer borrows the input when no character of it changes, which is the
