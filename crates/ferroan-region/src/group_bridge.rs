@@ -129,11 +129,14 @@ pub(super) fn group_activate(
 /// profile passes (898); the two connectors read that difference one statement
 /// and neither finds a row by it (`groups.rs`'s `group_record`).
 ///
-/// Divergence: the pin's `HandleUUIDGroupNameRequest` (8967-8981) drops the
-/// whole request when the client's presence is null, deleted, or in transit and
-/// not in local transit. Ferroan's frame carries no transit or deleted flag for
-/// this path to read, so a seated viewer's names are answered whatever the
-/// crossing state; `docs/found/Q758.md` records it.
+/// Divergence, narrower than it was: the pin's `HandleUUIDGroupNameRequest`
+/// (`LLClientView.cs` 8967-8981) drops the whole request when the client's
+/// presence is null, deleted, or in transit and not in local transit. The frame
+/// carries the two crossing words now (Q762 gave them to it for the
+/// `GroupMemberData` cap, `BunchOfCaps.cs` 2188-2189), but this bridge takes no
+/// frame and still answers a seated viewer's names whatever the crossing state;
+/// `docs/found/Q758.md` records the divergence and `docs/found/Q762.md` records
+/// that the words it needs are now on the frame.
 pub(super) fn group_names(groups: GroupsClient, agent: Uuid, ids: Vec<Uuid>) -> SceneAnswer {
     if !groups.registered() {
         return SceneAnswer::Ready(Ok(SceneReply::Missing));

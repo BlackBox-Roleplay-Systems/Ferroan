@@ -1166,7 +1166,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryMove(_)
             | SceneCall::InventoryRemove(_)
             | SceneCall::AlwaysRun(_)
-            | SceneCall::InTransit(_)
+            | SceneCall::InTransit(_, _)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
             | SceneCall::HandshakeReply(_)
@@ -16038,13 +16038,18 @@ async fn an_update_waits_while_the_always_run_before_it_is_refused() {
 /// The region's own crossing word reaches the frame from the hop and from the
 /// settlement, and no viewer packet carries either (Q511c).
 ///
-/// The pin raises `IsInTransit` inside
-/// `EntityTransferModule.TeleportAgentWithinRegion` (`EntityTransferModule.cs`
-/// 1007) and clears it at every exit of that transfer, 1103 being the failure
-/// exit before `SendTeleportFailed`. The frame reads the word through the door a
-/// script reaches, so a viewer that stops moving after a crossing must not leave
-/// it stale in the admitting direction, and a transfer that fails must not leave
-/// it stale in the other one.
+/// The pin raises `IsInTransit` inside `EntityTransferModule.DoTeleportInternal`
+/// (`EntityTransferModule.cs` 1007) and clears it at every exit of that
+/// transfer, 1103 being the failure exit before `SendTeleportFailed`. The frame
+/// reads the word through the door a script reaches, so a viewer that stops
+/// moving after a crossing must not leave it stale in the admitting direction,
+/// and a transfer that fails must not leave it stale in the other one.
+///
+/// The hop's handle is 256, region loc (0, 1), so the local half of the word is
+/// `true` on the raise and stays `true` on the settle: the pin's settle paths
+/// write `IsInTransit = false` and leave `IsInLocalTransit` where 1006 put it.
+/// `the_crossing_word_carries_the_destination_regions_y` is the test that tells
+/// the two halves apart.
 #[tokio::test(start_paused = true)]
 async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
     let expect = identity(Uuid::from_u128(1));
@@ -16089,16 +16094,102 @@ async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
     assert!(
         raised
             .iter()
-            .any(|call| matches!(call, SceneCall::InTransit(true))),
+            .any(|call| matches!(call, SceneCall::InTransit(true, true))),
         "and the frame hears the raise at once, before any movement update arrives: {raised:?}"
     );
     state.apply_hop(&io, HopCommand::Settle).await.unwrap();
     assert!(!state.in_transit, "and is cleared on the settle");
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert!(
-        matches!(seen.last(), Some(SceneCall::InTransit(false))),
+        matches!(seen.last(), Some(SceneCall::InTransit(false, true))),
         "the settle posts the clear last, so the frame's copy cannot be left marked by a viewer that sends nothing further: {seen:?}"
     );
+}
+
+/// The local half of the crossing word is the **destination** region's
+/// `RegionLocY != 0`, and the two handles below are the two halves (Q762).
+///
+/// `EntityTransferModule.cs` 1006 stores `sp.IsInLocalTransit = reg.RegionLocY
+/// != 0; // HG` beside the `IsInTransit = true` at 1007, and `reg` is not this
+/// region: `GetTeleportDestinationRegion` (793, 847-875) resolves the requested
+/// handle into the destination base region, returning early by base position
+/// when its Y is zero because "handle legacy HG. linked regions are mapped into
+/// y = 0 and have no size information" (853-854). The `GroupMemberData` cap
+/// reads the pair together at `BunchOfCaps.cs` 2188-2189 and refuses a member
+/// list for an agent it does not mark local, so the word decides whether a
+/// crossing root agent can read a group.
+///
+/// Ferroan reads the loc off the handle with `source_hop::region_loc`, the pin's
+/// own `RegionHandleToRegionLoc` decode (`Util.cs` 433-438), because the circuit
+/// holds no grid service and `TeleportRegion` is this region's own world
+/// position. That agrees with the pin everywhere except an address offset inside
+/// a varregion whose base sits at `RegionLocY == 0`, where the pin walks to the
+/// base and reads its zero and this reads the address's; docs/found/Q762.md
+/// records the corner.
+///
+/// Handle 1 is region loc (0, 0) and so marks a crossing **not** local, which is
+/// the leg the cap refuses; handle 256 is (0, 1) and marks it local, which is the
+/// leg the cap answers. A circuit that posted a constant for the second word
+/// fails one of the two.
+#[tokio::test(start_paused = true)]
+async fn the_crossing_word_carries_the_destination_regions_y() {
+    for (handle, local) in [(1u64, false), (256, true)] {
+        let expect = identity(Uuid::from_u128(1));
+        let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+        let mut state = State::new(
+            captured_config(),
+            ArrivalConfig {
+                teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+                source_hop: Some(hop),
+                ..ArrivalConfig::default()
+            },
+        );
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let store = Arc::clone(&seen);
+        state.login_scene = Some(Arc::new(move |_agent, call| {
+            store
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            Ok(SceneReply::Applied).into()
+        }));
+        let io = FakeIo::default();
+        open_viewer(&mut state, &io, expect).await;
+        let region = state.arrival.teleport.clone().unwrap();
+        assert_eq!(
+            crate::source_hop::region_loc(handle).1 != 0,
+            local,
+            "handle {handle} is not the region loc this case names"
+        );
+        state.begin_hop_for(
+            &expect,
+            handle,
+            [10.0, 10.0, 30.0],
+            [1.0, 0.0, 0.0],
+            crate::teleport::VIA_LOCATION,
+            peer(),
+            &region,
+        );
+        let raised = seen
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert!(
+            raised.iter().any(|call| matches!(
+                call,
+                SceneCall::InTransit(true, half) if *half == local
+            )),
+            "handle {handle} must post the crossing word with the destination's own \
+             local half, {local}: {raised:?}"
+        );
+        state.apply_hop(&io, HopCommand::Settle).await.unwrap();
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            matches!(seen.last(), Some(SceneCall::InTransit(false, half)) if *half == local),
+            "and the settle clears the first word and leaves the second where the \
+             raise put it, as 1103-1494 leave it: {seen:?}"
+        );
+    }
 }
 
 /// A refused `SetAlwaysRun` holds the update behind it and not the crossing word
@@ -16182,7 +16273,7 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
         .unwrap_or_else(|poison| poison.into_inner())
         .clone();
     assert!(
-        matches!(raised.last(), Some(SceneCall::InTransit(true))),
+        matches!(raised.last(), Some(SceneCall::InTransit(true, true))),
         "the crossing word went out behind the hop's own departure and while both viewer posts were still held: {raised:?}"
     );
     assert!(
@@ -16203,7 +16294,7 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
         4,
         "the hop's departure, the crossing word already posted, and the two waits draining behind it: {drained:?}"
     );
-    assert!(matches!(drained[1], SceneCall::InTransit(true)));
+    assert!(matches!(drained[1], SceneCall::InTransit(true, true)));
     assert!(matches!(drained[2], SceneCall::AlwaysRun(true)));
     assert!(
         matches!(
@@ -16337,13 +16428,13 @@ async fn a_movement_update_received_during_a_crossing_is_discarded() {
     assert!(
         drained
             .iter()
-            .any(|call| matches!(call, SceneCall::InTransit(true))),
+            .any(|call| matches!(call, SceneCall::InTransit(true, true))),
         "and the raise still goes out, the region's own and not the viewer's: {drained:?}"
     );
     assert!(
         drained
             .iter()
-            .any(|call| matches!(call, SceneCall::InTransit(false))),
+            .any(|call| matches!(call, SceneCall::InTransit(false, true))),
         "and so does the clear the settle posts: {drained:?}"
     );
 }

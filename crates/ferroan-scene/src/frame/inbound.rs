@@ -104,14 +104,30 @@ pub(super) enum Inbound {
     /// The region's own crossing state for one avatar, raised when the hop
     /// starts and cleared when it settles (Q511c). Neither event is a viewer's
     /// packet: the pin raises `IsInTransit` inside
-    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
-    /// exit of that transfer, and `osLocalTeleportAgent` reads the flag at
-    /// `LSLSystemAPI.cs` 13127 in the window between the two. A viewer that
-    /// stops moving leaves that window open, so the word cannot ride the
-    /// movement update alone.
+    /// `EntityTransferModule.DoTeleportInternal` (926) at 1007 and clears it at
+    /// every exit of that transfer (1103-1494), and `osLocalTeleportAgent` reads
+    /// the flag at `LSLSystemAPI.cs` 13127 in the window between the two. A
+    /// viewer that stops moving leaves that window open, so the word cannot ride
+    /// the movement update alone. (The citation here named
+    /// `TeleportAgentWithinRegion` until Q762: that method at 703 is the
+    /// within-region path and never writes either word.)
+    ///
+    /// `local_transit` is `ScenePresence.IsInLocalTransit` (1137), the second
+    /// half of the guard `BunchOfCaps.GroupMemberData` reads at 2188-2189 and
+    /// the only reader the frame has of that word (Q762). The two travel on one
+    /// post because 1006-1007 is the only raise that can separate them, and the
+    /// writers after it either set both (`Cross`, 1851-1852) or clear
+    /// `IsInTransit` alone and leave `IsInLocalTransit` where that raise put it
+    /// (1866, 2164, and the settle paths). A guard needs `IsInTransit` to hold
+    /// before the second word is read at all, so the two agree on every guard
+    /// the frame has. A forwarded `AgentUpdate` carries `IsInTransit` and not
+    /// this: the wire packet has no field for it, and the pin's
+    /// `HandleAgentUpdate` reads the flag off the presence, not off the update
+    /// (8833-8835).
     InTransit {
         agent: Uuid,
         transit: bool,
+        local_transit: bool,
     },
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
     /// the viewer asks for. Applied to the look, then the deferred broadcast and
@@ -1208,6 +1224,22 @@ pub(super) struct Avatar {
     /// which is what keeps a transfer that ends without a settle from
     /// outliving itself. Q511c.
     pub(super) in_transit: bool,
+    /// `ScenePresence.IsInLocalTransit` (1137), under the pin's own three-line
+    /// comment: "this is is only valid if IsInTransit is true", "only false on
+    /// HG tps" and "used work arounf viewers asking source region about
+    /// destination user". One guard reads it, and it reads the two together:
+    /// `BunchOfCaps.GroupMemberData` refuses a member list for an agent that is
+    /// `IsInTransit && !IsInLocalTransit` (2188-2189, Q762).
+    ///
+    /// The constructor sets it at 1206, so a fresh presence starts at `true`
+    /// where `m_inTransit` carries no initialiser and starts at `false`. The
+    /// circuit is the only writer, as the pin's transfer module is, and it posts
+    /// both words together: the one raise that can separate them reads the
+    /// *destination* region's `RegionLocY` (`EntityTransferModule.cs` 1006), and
+    /// every other writer sets both or clears both (`Cross` at 1851-1852, the
+    /// thaw and settle paths at 1129 and 1697). A forwarded `AgentUpdate` does
+    /// not touch it, the wire packet carrying no field for it.
+    pub(super) in_local_transit: bool,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1385,7 +1417,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 // behind any update the circuit is still holding and carrying
                 // the same word read at post time, so the two agree, the
                 // region's own is the later of them, and the flag does not wait
-                // on an update the viewer may never send (Q511c).
+                // on an update the viewer may never send (Q511c). `IsInLocalTransit`
+                // is not written here: the packet has no field for it, so the
+                // presence keeps the word the region's own transition posted.
                 avatar.in_transit = update.in_transit;
                 avatar.body.apply(&update, ignored, &mut avatar.pose)
             });
@@ -1432,9 +1466,14 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 avatar.body.set_always_run(always_run);
             }
         }
-        Inbound::InTransit { agent, transit } => {
+        Inbound::InTransit {
+            agent,
+            transit,
+            local_transit,
+        } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.in_transit = transit;
+                avatar.in_local_transit = local_transit;
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
@@ -1895,6 +1934,11 @@ impl Avatar {
             // starts at `false` as the pin's does, and the first update this
             // presence receives is what writes it.
             in_transit: false,
+            // 1206 sets `IsInLocalTransit = true` in the constructor, so a fresh
+            // presence starts at the opposite of the `false` above: the word the
+            // cap's guard needs to be false is the one the pin's constructor
+            // turns on. Q762.
+            in_local_transit: true,
             interest,
             owner: Uuid::nil(),
             seat: None,

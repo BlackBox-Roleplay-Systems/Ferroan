@@ -106,21 +106,8 @@
 //! # Divergences
 //!
 //! [docs/found/Q762.md](../../../docs/found/Q762.md) records every departure
-//! this module makes from the pin, and there are four:
+//! this module makes from the pin, and there are three:
 //!
-//! - The presence guard's third leg is not ported. [`TerrainFrame::seated`]
-//!   answers the other two: a missing entry is the pin's `sp == null ||
-//!   sp.IsDeleted`, since a departure removes the presence together with its
-//!   viewer, and `Seat::child` is `ScenePresence.IsChildAgent` (1001), the flag
-//!   the frame's own agent list filters on. `IsInTransit && !IsInLocalTransit`
-//!   (2188-2189) has no public read. Ferroan does hold the mark — on the frame's
-//!   own `Avatar`, at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1173,
-//!   raised and cleared by the circuit's two transitions (Q511c) — but it is
-//!   `pub(super)` to the frame and `seated` does not carry it. An agent
-//!   mid-crossing is therefore answered like a root agent, where the pin breaks.
-//!   The member list is not a secret here in any case — the (366) handler hands
-//!   the same list to anyone with a circuit — so the guard is not a boundary
-//!   this side is losing.
 //! - An unwired region, which the pin has no state for, answers 501 for the
 //!   reason `environment_caps.rs` 271-277 gives: the pin's module holds its scene
 //!   and registers only from `OnRegisterCaps`, so there is no state in which the
@@ -163,8 +150,9 @@
 //! `every_recorded_cap_row_answers_the_pinned_bytes` at the foot of this file
 //! replays all 31 cap rows through the real handler over a stub connector that
 //! answers the rows the recording stubbed, and compares the status, the content
-//! type and the whole body; 30 of them are compared byte for byte and one sits
-//! on that test's `NOT_REPRODUCED` table, naming the deviation it stands for.
+//! type and the whole body. Every one of the 31 is compared; the table that used
+//! to hold the 31st, `in-transit`, is gone because the crossing leg it named is
+//! ported now (Q762).
 //!
 //! The role sort at 2229 is a port of its own. `List<T>.Sort(Comparison<T>)` is
 //! .NET's introsort and not a stable sort, so its order among roles of an equal
@@ -250,17 +238,27 @@ impl GroupMemberDataCaps {
         if !self.groups.registered() {
             return empty(Uuid::nil(), exchange.agent_id);
         }
-        // 2184-2189: the presence guard, in the pin's two tests. `seated` is the
-        // frame's own per-agent read of the flags the guard reads: a missing
+        // 2184-2189: the presence guard, in the pin's three tests. `seated` is
+        // the frame's own per-agent read of the flags the guard reads: a missing
         // entry is the pin's `sp == null || sp.IsDeleted`, since a departure
-        // removes the presence together with its viewer, and `Seat::child` is
+        // removes the presence together with its viewer, `Seat::child` is
         // `ScenePresence.IsChildAgent` (1001), the flag the frame's own agent
-        // list filters on. The third leg, `IsInTransit && !IsInLocalTransit`,
-        // has no public read: Ferroan does hold the mark, on the frame's own
-        // `Avatar` at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1173, but
-        // it is `pub(super)` to the frame and `seated` does not carry it, so an
-        // agent mid-crossing is answered like a root agent. docs/found/Q762.md
-        // records the divergence. The frame's absence is the region not being
+        // list filters on, and the two crossing words are `IsInTransit` (1120)
+        // and `IsInLocalTransit` (1137), which the frame stores off the region's
+        // own transition and not off any packet (Q511c, Q762).
+        //
+        // The third leg is the pin's `IsInTransit && !IsInLocalTransit`, and the
+        // exception inside it is the whole of that leg's meaning: `ScenePresence.cs`
+        // 1134-1136 calls the word "only valid if IsInTransit is true", "only
+        // false on HG tps" and "used work arounf viewers asking source region
+        // about destination user", so a local crossing is answered like a seated
+        // agent and only a crossing the source region does not mark local is
+        // refused. The circuit raises both words together from the destination
+        // region's `RegionLocY` (`EntityTransferModule.cs` 1006-1007, whose `reg`
+        // is the destination base region `GetTeleportDestinationRegion` resolved
+        // at 793), so a root agent crossing out of a region at `RegionLocY` zero
+        // gets the empty document before its body is read, and one crossing
+        // anywhere else does not. The frame's absence is the region not being
         // wired at all, and a read the frame cannot answer is a server fault.
         let Some(frame) = &self.frame else {
             tracing::warn!(
@@ -284,10 +282,12 @@ impl GroupMemberDataCaps {
                 return status(StatusCode::INTERNAL_SERVER_ERROR, Vec::new());
             }
         };
-        // 2185-2186: no presence, and the `IsChildAgent` beside it. A view child
-        // and a root culled to a neighbour both answer the empty document,
-        // carrying the zero id the initializer at 2176 gave.
-        if seated.is_none_or(|seat| seat.child) {
+        // 2185-2189: no presence, the `IsChildAgent` beside it, and the
+        // mid-crossing leg. A view child, a root culled to a neighbour and a root
+        // crossing out of a region the pin does not mark local all answer the
+        // empty document, carrying the zero id the initializer at 2176 gave, and
+        // all three answer it before the body at 2193 is read.
+        if seated.is_none_or(|seat| seat.child || (seat.transit && !seat.local_transit)) {
             return empty(Uuid::nil(), exchange.agent_id);
         }
         // 2193-2202: the body is LLSD XML that deserializes to a map. `Deserialize`
@@ -526,27 +526,18 @@ mod tests {
     use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink};
     use std::sync::{Mutex, OnceLock};
 
-    /// The rows the replay below does not visit, each naming the deviation it
-    /// stands for. Every other row of the recording is compared byte for byte,
-    /// and [`the_recording_is_the_size_this_module_documents`] fails if a
-    /// regeneration leaves a row here that the recording has dropped.
-    const NOT_REPRODUCED: &[(&str, &str)] = &[(
-        "in-transit",
-        "the guard's third leg, `IsInTransit && !IsInLocalTransit` (2188-2189), \
-         has no public read: Ferroan holds the mark on the frame's own `Avatar`, \
-         at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1173, and \
-         [`TerrainFrame::seated`] does not carry it, so a mid-crossing agent is \
-         answered like a root agent",
-    )];
-
     /// The rows each targeted test replays, by name. The full replay covers all
-    /// thirty-one; these name one refusal each, so that a change to one leg of the
-    /// guard chain fails the test that says which leg it is and not only the one
-    /// that happens to come first in the recording's order.
+    /// thirty-one and skips none; these name one leg of the guard chain each, so
+    /// that a change to one leg fails the test that says which leg it is and not
+    /// only the one that happens to come first in the recording's order.
     const METHOD_ROWS: &[&str] = &["get-is-404", "put-is-404", "delete-is-404"];
     const PARSE_ROWS: &[&str] = &["bad-llsd-is-400", "empty-body-is-400"];
     const MODULE_ROWS: &[&str] = &["no-module"];
     const PRESENCE_ROWS: &[&str] = &["no-presence", "child-agent", "deleted-presence"];
+    /// The guard's third leg, `IsInTransit && !IsInLocalTransit` (2188-2189), in
+    /// both of its halves: a crossing the pin does not mark local is refused with
+    /// no read at all, and a local one is answered like a seated agent. Q762.
+    const TRANSIT_ROWS: &[&str] = &["in-transit", "local-transit-is-answered"];
     const GROUP_ROWS: &[&str] = &[
         "group-id-missing",
         "group-id-not-a-uuid",
@@ -1147,26 +1138,70 @@ mod tests {
             .expect("the circuit opens");
     }
 
-    /// The frame the row's presence names. A `null` presence is the pin's harness
-    /// configuring none, which is the pin's `sp == null`; `deleted` is folded onto
-    /// it, because Ferroan holds no deleted-presence state and a departure removes
-    /// the presence together with its viewer (`frame.rs` 188-192). `in-transit`
-    /// names no frame: the row is on the `NOT_REPRODUCED` table and the replay
-    /// skips it.
-    fn frame_for(
-        row: &serde_json::Value,
-        root: &Arc<TerrainFrame>,
-        child: &Arc<TerrainFrame>,
-        empty: &Arc<TerrainFrame>,
-    ) -> Arc<TerrainFrame> {
-        let presence = &row["presence"];
-        if presence.is_null() || presence["deleted"].as_bool().expect("the flag") {
-            return Arc::clone(empty);
+    /// The frames the guard's three flags name, built once for the replay: one
+    /// with nobody on it, one made a child, and one per pair of crossing words,
+    /// each over the same cover with the same agent seated.
+    ///
+    /// The crossing words go on through [`TerrainFrame::set_in_transit`], the
+    /// door the region's own hop posts through and not through a field, so a
+    /// frame that answers the guard here is a frame the region would answer the
+    /// same way. All four pairs are built and not only the three the recording
+    /// asks for, which makes [`Frames::for_row`] total: a regeneration that adds
+    /// a pair cannot fall through to a frame carrying another row's words.
+    struct Frames {
+        none: Arc<TerrainFrame>,
+        child: Arc<TerrainFrame>,
+        seated: Vec<((bool, bool), Arc<TerrainFrame>)>,
+    }
+
+    impl Frames {
+        async fn build() -> Frames {
+            let mut seated = Vec::new();
+            for transit in [false, true] {
+                for local_transit in [false, true] {
+                    let frame = root().await;
+                    frame
+                        .set_in_transit(agent(), transit, local_transit)
+                        .expect("the raise posts");
+                    seated.push(((transit, local_transit), frame));
+                }
+            }
+            Frames {
+                none: bare().await,
+                child: child().await,
+                seated,
+            }
         }
-        if presence["child"].as_bool().expect("the flag") {
-            return Arc::clone(child);
+
+        /// The frame the row's presence names. A `null` presence is the pin's
+        /// harness configuring none, which is the pin's `sp == null`; `deleted`
+        /// is folded onto it, because Ferroan holds no deleted-presence state and
+        /// a departure removes the presence together with its viewer
+        /// (`frame.rs` 188-192). Both fold before the crossing words, as the
+        /// pin's guard tests them in that order (2185-2189).
+        fn for_row(&self, row: &serde_json::Value) -> Arc<TerrainFrame> {
+            let presence = &row["presence"];
+            if presence.is_null() || presence["deleted"].as_bool().expect("the flag") {
+                return Arc::clone(&self.none);
+            }
+            if presence["child"].as_bool().expect("the flag") {
+                return Arc::clone(&self.child);
+            }
+            let words = (
+                presence["in_transit"].as_bool().expect("the flag"),
+                presence["in_local_transit"].as_bool().expect("the flag"),
+            );
+            self.seated
+                .iter()
+                .find(|(pair, _)| *pair == words)
+                .map(|(_, frame)| Arc::clone(frame))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{}: the recording names the crossing pair {words:?} and no frame holds it",
+                        case(row)
+                    )
+                })
         }
-        Arc::clone(root)
     }
 
     /// The connector a row is answered over. `no-module` is the one row whose
@@ -1203,52 +1238,50 @@ mod tests {
             15,
             "the UDP rows, which the (366) bridge's own replay covers"
         );
-        // The table names rows that are in the recording, names a deviation for
-        // each, and names no row twice: a regeneration that drops one leaves a
-        // name nothing refers to, and one that adds one leaves a row nobody
-        // replays and nothing notices.
-        let mut names: Vec<&str> = Vec::new();
-        for (name, why) in NOT_REPRODUCED {
-            assert!(
-                cap_cases().iter().any(|row| case(row) == *name),
-                "{name} is on the NOT_REPRODUCED table but not in the recording"
+        // The guard's third leg is witnessed only if the recording holds both
+        // halves of it, so a regeneration that drops either row fails here rather
+        // than leaving the leg untested and the suite green. The two rows differ
+        // in one word and answer differently, which is the whole of the leg.
+        for (name, transit, local) in [
+            ("in-transit", true, false),
+            ("local-transit-is-answered", true, true),
+        ] {
+            let row = cap_cases()
+                .iter()
+                .find(|row| case(row) == name)
+                .unwrap_or_else(|| panic!("{name} is not in the recording"));
+            let presence = &row["presence"];
+            assert_eq!(
+                presence["in_transit"].as_bool(),
+                Some(transit),
+                "{name}'s presence does not carry the crossing the leg reads"
             );
-            assert!(!why.is_empty(), "{name} names no deviation");
-            assert!(!names.contains(name), "{name} is on the table twice");
-            names.push(name);
+            assert_eq!(
+                presence["in_local_transit"].as_bool(),
+                Some(local),
+                "{name}'s presence does not carry the exception the leg reads"
+            );
         }
-        assert_eq!(
-            names,
-            ["in-transit"],
-            "the one row this module does not replay"
-        );
     }
 
     /// Every recorded cap row, replayed through the real handler over the stub
     /// connector and compared with the bytes the pin wrote: the status, the
-    /// content type and the whole body, plus the reads the pin made. The one row
-    /// this does not visit names its deviation on `NOT_REPRODUCED`.
+    /// content type and the whole body, plus the reads the pin made. None is
+    /// skipped, and the fixed count below is the witness that the loop ran.
     #[tokio::test]
     async fn every_recorded_cap_row_answers_the_pinned_bytes() {
-        let root = root().await;
-        let child = child().await;
-        let empty = bare().await;
+        let frames = Frames::build().await;
         let service = Service::start().await;
         let mut replayed = 0;
         for row in cap_cases() {
-            if NOT_REPRODUCED.iter().any(|(name, _)| *name == case(row)) {
-                continue;
-            }
-            let caps = GroupMemberDataCaps::new(
-                Some(frame_for(row, &root, &child, &empty)),
-                client_for(row, &service),
-            );
+            let caps =
+                GroupMemberDataCaps::new(Some(frames.for_row(row)), client_for(row, &service));
             let answer = replay(row, &caps, &service).await;
             expect_row(&answer, row);
             replayed += 1;
         }
-        assert_eq!(replayed, 30, "every row but the one the table names");
-        assert_eq!(replayed, cap_cases().len() - NOT_REPRODUCED.len());
+        assert_eq!(replayed, 31, "every row the recording holds");
+        assert_eq!(replayed, cap_cases().len());
         service.stop().await;
     }
 
@@ -1356,8 +1389,7 @@ mod tests {
 
     /// 2184-2189: the presence guard, in the pin's two tests and Ferroan's one
     /// read. A missing entry is `sp == null || sp.IsDeleted`, and `Seat::child` is
-    /// `IsChildAgent` (1001). The third leg has no public read and the row that
-    /// names it is on `NOT_REPRODUCED`.
+    /// `IsChildAgent` (1001). The third leg, the crossing one, is the test below.
     ///
     /// Both legs are witnessed against a request that would otherwise be answered:
     /// `child-agent` and `no-presence` answer the same bytes as each other, so a
@@ -1410,6 +1442,78 @@ mod tests {
             "the map's membership is a leg of the guard"
         );
         expect_row(&absent, blank_row);
+        service.stop().await;
+    }
+
+    /// 2188-2189: the guard's third leg, in both halves. A root agent the pin
+    /// does not mark local is refused before its body is read and before either
+    /// connector call, and a local crossing is answered like a seated agent.
+    ///
+    /// The witness is one request over two frames. `local-transit-is-answered`
+    /// is the recording's row for the local half and carries a role and a member,
+    /// so the same request answered over a frame whose agent is crossing and not
+    /// marked local has to come back as the empty document with zero reads. That
+    /// is what separates this leg from the role emptiness at 2215-2217 and the
+    /// member emptiness at 2219-2221, which answer the same bytes for a different
+    /// reason and only after both reads: a guard that read neither crossing word,
+    /// or that read `IsInTransit` alone and dropped the exception, fails here and
+    /// nowhere else, because every other recorded row leaves the leg false.
+    ///
+    /// The refused document is then compared with a recorded one rather than with
+    /// an expectation of this module's: `group-id-zero-and-no-active` is the
+    /// other row that breaks with the id still at the zero the initializer at
+    /// 2176 gave, and the two must be byte for byte alike. Q762.
+    #[tokio::test]
+    async fn a_crossing_the_pin_does_not_mark_local_reads_no_members() {
+        let frames = Frames::build().await;
+        let service = Service::start().await;
+        let named = rows_named(TRANSIT_ROWS);
+        assert_eq!(named.len(), 2, "the leg and its exception");
+        let local_row = named[1];
+        let transit_row = named[0];
+        assert_eq!(case(local_row), "local-transit-is-answered");
+        assert_eq!(case(transit_row), "in-transit");
+
+        // Both recorded rows, each over the frame its own presence names.
+        for row in [transit_row, local_row] {
+            let caps =
+                GroupMemberDataCaps::new(Some(frames.for_row(row)), client_for(row, &service));
+            let answer = replay(row, &caps, &service).await;
+            expect_row(&answer, row);
+        }
+
+        // The exception, told from the crossing by one word of the presence and
+        // nothing else: the same stub, the same request, two frames.
+        service.set(local_row);
+        let answered =
+            GroupMemberDataCaps::new(Some(frames.for_row(local_row)), service.client.clone())
+                .handle(exchange_for(local_row))
+                .await;
+        expect_row(&answered, local_row);
+        assert_eq!(
+            service.calls().len(),
+            2,
+            "a local crossing is answered like a seated agent, the roles and the members"
+        );
+
+        service.set(local_row);
+        let refused =
+            GroupMemberDataCaps::new(Some(frames.for_row(transit_row)), service.client.clone())
+                .handle(exchange_for(local_row))
+                .await;
+        assert_eq!(refused.status, answered.status, "both are 200");
+        assert_ne!(
+            refused.body, answered.body,
+            "one word of the presence changes the whole document"
+        );
+        assert!(
+            service.calls().is_empty(),
+            "and neither the roles nor the members are read: 2188-2189 breaks \
+             before 2193 parses the body and before 2215 and 2219 ask"
+        );
+
+        let blank = rows_named(&["group-id-zero-and-no-active"]);
+        expect_row(&refused, blank[0]);
         service.stop().await;
     }
 

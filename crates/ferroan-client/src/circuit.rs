@@ -86,7 +86,7 @@ use crate::server_teleport::{
     ServerTeleportHub, ServerTeleportSeat, TeleportLandmarkDestination, TeleportNameDestination,
     TeleportNameOutcome, TeleportNameSource,
 };
-use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
+use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop, region_loc};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
     CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
@@ -712,7 +712,12 @@ pub enum SceneCall {
     /// `AgentUpdate` the circuit is still holding. Neither transition waits on a
     /// movement update: a viewer that stops moving sends none, and the script
     /// door reads the flag in the window between the two.
-    InTransit(bool),
+    ///
+    /// The second word is `ScenePresence.IsInLocalTransit`, which no packet
+    /// carries and the region's transfer module writes alone
+    /// (`EntityTransferModule.cs` 1006), and the `GroupMemberData` cap's guard
+    /// reads it beside the first (`BunchOfCaps.cs` 2188-2189, Q762).
+    InTransit(bool, bool),
     /// `AgentAnimation`: each block's id and `StartAnim`. One inbound slot,
     /// no answer. A refused post waits on the circuit, behind any animation
     /// post already waiting, and is posted again.
@@ -2933,6 +2938,16 @@ struct State {
     landmark_reads: Arc<AtomicUsize>,
     /// Set before the source hop is spawned. Cleared when that task settles.
     in_transit: bool,
+    /// `ScenePresence.IsInLocalTransit` for the hop this circuit is running,
+    /// read off the **destination** region's `RegionLocY` at the raise
+    /// (`EntityTransferModule.cs` 1006, `reg` being the destination base region
+    /// `GetTeleportDestinationRegion` resolved at 793) and held so the settle
+    /// posts the same word the pin's settle leaves in place: the pin's settle
+    /// paths write `IsInTransit = false` and nothing else, so the local word
+    /// outlives the crossing here as it does there. `true` before any hop,
+    /// matching the presence's constructor (1206), where `IsInTransit` starts
+    /// `false`. Q762.
+    in_local_transit: bool,
     /// A far hop asked this circuit to stop without a viewer kick.
     leave: bool,
     /// Agent the in-flight hop belongs to. Failure packets use this id.
@@ -3010,9 +3025,10 @@ struct State {
     /// hop starts and cleared when it settles (Q511c). Only the newest is worth
     /// keeping, as with [`Self::always_run`] and [`Self::pending_update`], and
     /// it is posted behind any update the circuit is still holding, so the
-    /// region's own transition is the later of the two words; the held update
-    /// carries this same state when it drains, so the two cannot disagree.
-    pending_transit: Option<(Uuid, bool)>,
+    /// region's own transition is the later of the two; the held update carries
+    /// [`Self::in_transit`] when it drains, so the two cannot disagree, and not
+    /// [`Self::in_local_transit`], which no packet carries (Q762).
+    pending_transit: Option<(Uuid, bool, bool)>,
     /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
     /// sends it once per bake and does not resend, so a refused post would
     /// lose the look until the next outfit change; only the newest is worth
@@ -3156,6 +3172,7 @@ impl State {
             landmark_source: None,
             landmark_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
+            in_local_transit: true,
             leave: false,
             hop_agent: Uuid::nil(),
             source_hop,
@@ -7604,15 +7621,22 @@ impl State {
 
     /// The region's own crossing state onto the frame, without waiting and
     /// without a viewer packet (Q511c). The pin raises `IsInTransit` inside
-    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
-    /// exit of that transfer, and neither is something the viewer sends, so the
-    /// frame cannot wait for its next movement update to hear it. Only the
-    /// latest value matters, so a refused post replaces any older one waiting.
-    fn forward_transit(&mut self, agent: Uuid, transit: bool) {
+    /// `EntityTransferModule.DoTeleportInternal` and clears it at every exit of
+    /// that transfer, and neither is something the viewer sends, so the frame
+    /// cannot wait for its next movement update to hear it. Only the latest
+    /// value matters, so a refused post replaces any older one waiting.
+    ///
+    /// `local_transit` rides the same post because the pin writes the two words
+    /// at the same statement (`EntityTransferModule.cs` 1006-1007) and the
+    /// `GroupMemberData` cap reads them together (Q762). The settle passes the
+    /// circuit's held word back rather than a fresh one: the pin's settle paths
+    /// write `IsInTransit = false` and leave `IsInLocalTransit` where the raise
+    /// put it.
+    fn forward_transit(&mut self, agent: Uuid, transit: bool, local_transit: bool) {
         if self.login_scene.is_none() {
             return;
         }
-        self.pending_transit = Some((agent, transit));
+        self.pending_transit = Some((agent, transit, local_transit));
         self.flush_motion();
     }
 
@@ -7689,8 +7713,8 @@ impl State {
                 self.pending_update = None;
             }
         }
-        if let Some((agent, transit)) = self.pending_transit
-            && !scene(agent, SceneCall::InTransit(transit)).refused()
+        if let Some((agent, transit, local_transit)) = self.pending_transit
+            && !scene(agent, SceneCall::InTransit(transit, local_transit)).refused()
         {
             self.pending_transit = None;
         }
@@ -8759,6 +8783,14 @@ impl State {
             attachments: Vec::new(),
         };
         self.in_transit = true;
+        // `EntityTransferModule.cs` 1006 stores `reg.RegionLocY != 0` as
+        // `IsInLocalTransit`, and `reg` is the **destination** base region
+        // `GetTeleportDestinationRegion` resolved the requested handle into at
+        // 793 — not the region the agent is leaving. `region_loc` is the pin's
+        // own `RegionHandleToRegionLoc` decode, which is what makes the word the
+        // `GroupMemberData` cap's guard reads at `BunchOfCaps.cs` 2188-2189 the
+        // destination's and not the source's (Q762).
+        self.in_local_transit = region_loc(handle).1 != 0;
         self.bake = None;
         self.note_slot_transit(true);
         self.hop_agent = expect.agent_id;
@@ -8766,7 +8798,7 @@ impl State {
         // update: a viewer that stops moving sends none, and the window between
         // this line and the settle is exactly where `osLocalTeleportAgent`'s
         // guard at `LSLSystemAPI.cs` 13127 has to read the word (Q511c).
-        self.forward_transit(expect.agent_id, true);
+        self.forward_transit(expect.agent_id, true, self.in_local_transit);
         let out = HopOut::new(tx);
         tokio::spawn(async move {
             let _settle = SettleOnDrop(out.clone());
@@ -8968,7 +9000,12 @@ impl State {
                 // `teleport_failed` does, so an avatar that sends nothing further
                 // is not left marked (`EntityTransferModule.cs` 1103).
                 if self.hop_agent != Uuid::nil() {
-                    self.forward_transit(self.hop_agent, false);
+                    // The local word is the raise's and not a fresh read, because
+                    // the pin's settle paths write `IsInTransit = false` and leave
+                    // `IsInLocalTransit` where `DoTeleportInternal` put it
+                    // (1103-1494). It is only ever read while `IsInTransit` holds
+                    // (`BunchOfCaps.cs` 2188), so the two agree on every guard.
+                    self.forward_transit(self.hop_agent, false, self.in_local_transit);
                 }
                 Ok(())
             }
@@ -12014,7 +12051,7 @@ mod tests {
                 | SceneCall::InventoryMove(_)
                 | SceneCall::InventoryRemove(_)
                 | SceneCall::AlwaysRun(_)
-                | SceneCall::InTransit(_)
+                | SceneCall::InTransit(_, _)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
                 | SceneCall::HandshakeReply(_)

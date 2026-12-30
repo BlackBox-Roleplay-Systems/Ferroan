@@ -2495,6 +2495,14 @@ pub struct Seat {
     pub child: bool,
     pub actor: bool,
     pub camera: [f32; 3],
+    /// `ScenePresence.IsInTransit` and `IsInLocalTransit` (1120, 1137), the two
+    /// words `BunchOfCaps.GroupMemberData` reads together at 2188-2189 to refuse
+    /// a member list for an agent crossing out of a region whose
+    /// `RegionLocY` is zero (Q762). A fresh presence carries `(false, true)`:
+    /// the constructor sets `IsInLocalTransit` at 1206 and `m_inTransit` has no
+    /// initialiser.
+    pub transit: bool,
+    pub local_transit: bool,
 }
 
 /// One presence as the remote admin's agent list reads it (Q693, P5.76): the
@@ -5193,7 +5201,7 @@ pub(crate) enum Request {
     ScriptThreadHandle {
         reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
     },
-    /// The stored pose and the child and actor flags.
+    /// The stored pose, the child and actor flags and the two crossing words.
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
@@ -11678,12 +11686,22 @@ impl TerrainFrame {
     /// packet (Q511c). A missing avatar is left alone, as the always-run is.
     /// One inbound slot, no answer.
     ///
-    /// A movement update carries the same word. The circuit posts this behind
-    /// any update it is still holding, so the region's transition is the later
-    /// of the two and a viewer that stops moving leaves the flag neither stale
-    /// nor wrongly cleared.
-    pub fn set_in_transit(&self, agent: Uuid, transit: bool) -> Result<(), TerrainError> {
-        self.push(Inbound::InTransit { agent, transit })
+    /// A movement update carries `transit` and not `local_transit`, the wire
+    /// packet having no field for the second; the region's transition is the
+    /// only writer of it. The circuit posts this behind any update it is still
+    /// holding, so the region's transition is the later of the two and a viewer
+    /// that stops moving leaves the flag neither stale nor wrongly cleared.
+    pub fn set_in_transit(
+        &self,
+        agent: Uuid,
+        transit: bool,
+        local_transit: bool,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::InTransit {
+            agent,
+            transit,
+            local_transit,
+        })
     }
 
     /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
@@ -15563,6 +15581,8 @@ fn answer(
                 child: avatar.body.child_agent(),
                 actor: avatar.body.has_actor(),
                 camera: avatar.body.view().camera_center,
+                transit: avatar.in_transit,
+                local_transit: avatar.in_local_transit,
             });
             let _ = reply.send(seat);
         }
