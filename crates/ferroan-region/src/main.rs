@@ -15421,6 +15421,39 @@ mod tests {
             .await
         }
 
+        /// The whole-walk harness (Q917 FIX 7): both service URIs an appearance
+        /// save and its asset resolution need, each naming an endpoint the test
+        /// owns, and neither the attachments gate nor a module install.
+        ///
+        /// [`Harness::with_inventory_service`] answers `[Modules]
+        /// InventoryAccessModule=BasicInventoryAccessModule` and activates the
+        /// attachments module beside it, which is the arrival walk's gate and
+        /// nothing to do with the appearance save: [`ferroan_region::appearance_save::spawn`]'s
+        /// inventory client reads no module config, and the rows it resolves are
+        /// the avatar service's `Wearable <type>:<index>` pairs and not `_ap_`
+        /// ones. Its stub also answers one fixed row for every call, so it can
+        /// neither hold a write open nor answer the item the recording names.
+        /// A test that needs both endpoints and neither gate takes them here.
+        async fn with_walk_services(
+            scene: Option<Arc<TerrainFrame>>,
+            avatar_uri: String,
+            inventory_uri: String,
+        ) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!(
+                    "[AvatarService]\nAvatarServerURI={avatar_uri}\n[InventoryService]\nInventoryServerURI={inventory_uri}\n"
+                ),
+            )
+            .await
+        }
+
         /// The presence-service harness (Q862): `[PresenceService]`'s
         /// `PresenceServerURI` names a stub the test owns, so the region's
         /// connector posts to an endpoint whose forms the test reads and whose
@@ -17115,6 +17148,688 @@ mod tests {
             vec!["read", "read", "write", "read"],
             "the first `read` is this region's login read, the second the save worker's read-back of the stored row, the `write` the close's job reaching the service and the last `read` the next session's; the unfixed order is read read read write, the next session's login answered before the row it was looking for had been written"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// One `setavatar` form as the endpoint saw it: name and value, in the order
+    /// `BuildQueryString` (`AvatarService.cs` 458-470) posted them.
+    type Form = Vec<(String, String)>;
+
+    /// The row an avatar service holds after one `setavatar`, rebuilt from the
+    /// fields that write carried.
+    ///
+    /// `AvatarService.SetAvatar` deletes every row before rewriting it
+    /// (`AvatarService.cs` 93, the deletion the pin's own 981-984 quote), so
+    /// what a `getavatar` answers after a write is exactly the write's fields
+    /// and nothing the session before it stored. The header fields are the
+    /// write's own and in the order the capture's documents use; a wearable key
+    /// is written escaped, because `ServerUtils.BuildXmlData` 451-453 puts
+    /// `XmlConvert.EncodeLocalName` on the document beside the key's own name
+    /// and `ScanXmlResponse` 473-481 decodes it on the way back — a reader
+    /// matching the raw name finds `Wearable 4:0` where the wire carries
+    /// `Wearable_x0020_4_x003A_0` and reads no outfit at all.
+    fn stored_row_after(fields: &Form) -> String {
+        let value = |name: &str| -> String {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        let escape = |name: &str| -> String {
+            let mut out = String::with_capacity(name.len());
+            for character in name.chars() {
+                match character {
+                    // The uppercase hex the captures carry:
+                    // `fixtures/avatar/connector.json`'s `partial` read-back
+                    // holds `Wearable_x0020_0_x003A_0` eight times, which is
+                    // what `XmlConvert.EncodeLocalName` writes and what
+                    // `decode_name` 432-453 reads back through
+                    // `from_str_radix(_, 16)`.
+                    ' ' => out.push_str("_x0020_"),
+                    ':' => out.push_str("_x003A_"),
+                    _ => out.push(character),
+                }
+            }
+            out
+        };
+        let mut document =
+            String::from("<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">");
+        for name in ["AvatarType", "Serial", "AvatarHeight", "VisualParams"] {
+            let text = value(name);
+            if !text.is_empty() {
+                document.push_str(&format!("<{name}>{text}</{name}>"));
+            }
+        }
+        for (key, text) in fields {
+            if key.starts_with("Wearable ") {
+                // The whole key is escaped, space and colon alike, as
+                // `BuildXmlData` 451-453 escapes the document's own name and
+                // not a suffix of it: `Wearable 4:0` becomes
+                // `Wearable_x0020_4_x003a_0`.
+                let encoded = escape(key);
+                document.push_str(&format!("<{encoded}>{text}</{encoded}>"));
+            }
+        }
+        document.push_str("</result></ServerResponse>");
+        document
+    }
+
+    /// Q917 FIX 7. The whole walk the review's ruling names, in one process and
+    /// over real circuits: the packet with a new shirt, the save after the
+    /// delay, the second viewer's appearance, the stored item and asset ids, log
+    /// out, log in, the new shirt again, and the wearables reply that names it.
+    ///
+    /// Every leg is one a region runs and none is a job built by hand. The two
+    /// packets go over the viewers' own circuits; the frame folds the outfit and
+    /// defers both timers on its own thread; the save worker is the one
+    /// `startup.rs` 1604-1626 installs, inventory client and all; and the two
+    /// services are endpoints this test owns — an avatar service that records
+    /// what it was asked, holds one write open and answers with the row it was
+    /// given, and an inventory service that answers the table the recording
+    /// holds. Every expectation is a capture's: the stored row, the write and
+    /// the read-back are `fixtures/avatar/connector.json`'s `partial` scenario,
+    /// and the look, the bake and the shirt are
+    /// `fixtures/viewer-bakes/cases.json`. Nothing here is decoded off this
+    /// region's own answer.
+    ///
+    /// Two of the three findings the ruling names turn on an assertion below,
+    /// and each is put back and re-run to witness its own:
+    ///
+    /// * FIX 1 — the wearables reply reads the circuit's seated snapshot rather
+    ///   than the outfit the frame holds now, so the last assertion names the
+    ///   constructor's shirt (`DEFAULT_SHIRT_ITEM`, `AvatarWearable.cs` 90)
+    ///   where the walk changed it.
+    /// * FIX 6 — the returning login's read is not ordered after the write the
+    ///   close queued, so that write is still parked when the read runs, "the
+    ///   new shirt again" finds the row the previous session left, and the
+    ///   assertion before the last one fails.
+    ///
+    /// FIX 2 does not, and that is a fact about the walk rather than an omission
+    /// from it. The hold FIX 2 fixes engages only on a post the frame **refused**;
+    /// `push_inbound` refuses on a full 256-deep inbound queue
+    /// (`region.scene-inbound`, drained whole every `FRAME_TIME`) or on a stopped
+    /// frame, and `TerrainFrame::stop` ends the frame thread for good, so no walk
+    /// over live circuits reaches the leg without first ending the walk. The
+    /// three circuit tests FIX 2's own commit added drive the real
+    /// `forward_now_wearing` and `hold_together` against a stub scene that
+    /// refuses. The same walk live on both servers is Q922's first-hour
+    /// comparison, which is the evidence still open for that half.
+    #[tokio::test]
+    async fn the_walk_a_viewer_changes_into_a_new_shirt_and_comes_back_wearing_it() {
+        use ferroan_protocol::msgs::{
+            AgentSetAppearance, AgentWearablesRequest, AgentWearablesUpdate, AvatarAppearance,
+            agent_set_appearance,
+        };
+
+        // The capture the stored row, the write and the read-back come from: the
+        // pinned connector run through a recording handler in front of the
+        // pinned Robust avatar service.
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let scenario = fixture["scenarios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("partial"))
+            .expect("the capture carries the partial scenario");
+        let stored_row = scenario["stored_reply"]
+            .as_str()
+            .expect("the scenario carries the stored row")
+            .to_owned();
+        let write_reply = scenario["write_reply"]
+            .as_str()
+            .expect("the scenario carries the write reply")
+            .to_owned();
+        // The write the capture recorded, read by field name. This walk's own
+        // change produces the same write: the same look, the same four default
+        // slots the pin's reader fills, and the same header.
+        let written_fields = scenario["write_form"]["fields"]
+            .as_array()
+            .expect("the scenario carries the write form")
+            .clone();
+        let captured = |name: &str| -> String {
+            written_fields
+                .iter()
+                .filter_map(|pair| pair.as_array())
+                .find(|pair| pair.first().and_then(Value::as_str) == Some(name))
+                .and_then(|pair| pair.get(1).and_then(Value::as_str))
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        // The recording the look, the bake and the shirt come from.
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        ))
+        .unwrap();
+        let recording: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            recording["revision"].as_str().unwrap(),
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording was taken against another revision of the reference"
+        );
+        // The capture's write and the recording's look are one look, so either
+        // can be the expectation and the tie is asserted rather than assumed.
+        let look = &recording["set_appearance"];
+        assert_eq!(look["visual_params"], json!([9, 8, 7]));
+        assert_eq!(captured("VisualParams"), "9,8,7");
+        assert_eq!(look["size"][2].as_f64().unwrap(), 1.95);
+        assert_eq!(captured("AvatarHeight"), "1.95");
+        let size: [f32; 3] = [
+            look["size"][0].as_f64().unwrap() as f32,
+            look["size"][1].as_f64().unwrap() as f32,
+            look["size"][2].as_f64().unwrap() as f32,
+        ];
+        let params: Vec<u8> = look["visual_params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_u64().unwrap() as u8)
+            .collect();
+        // The entry the viewer sends and the entry the broadcast carries are not
+        // the same bytes: `SendAppearance` carries `GetBakesBytes`'s output and
+        // not the posted entry, and the recording holds both.
+        let sent_entry = hex(look["incoming_hex"].as_str().unwrap());
+        let baked = hex(look["bakes_hex"].as_str().unwrap());
+        assert_ne!(sent_entry, baked, "the recording's two entries differ");
+
+        // The shirt: the item the recording's own `a-changed-shirt` case lists,
+        // at the slot it lists it at, and the asset the resolution table answers
+        // for it. The slot is asserted and not trusted, because the wearables
+        // reply names a slot too.
+        let changed = recording["is_now_wearing"]["merge"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("a-changed-shirt"))
+            .expect("the recording carries the changed-shirt case");
+        let shirt_item = Uuid::parse_str(changed["listed"][0]["item"].as_str().unwrap()).unwrap();
+        let shirt_slot = changed["listed"][0]["type"].as_u64().unwrap() as u8;
+        assert_eq!(
+            shirt_slot, 4,
+            "the recording changes the shirt, which `AvatarWearable.cs` 54 puts at slot 4"
+        );
+        let table: Vec<(Uuid, Uuid)> = recording["is_now_wearing"]["resolution"]["inventory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    Uuid::parse_str(row["item"].as_str().unwrap()).unwrap(),
+                    Uuid::parse_str(row["asset"].as_str().unwrap()).unwrap(),
+                )
+            })
+            .collect();
+        let shirt_asset = table
+            .iter()
+            .find(|(item, _)| *item == shirt_item)
+            .map(|(_, asset)| *asset)
+            .expect("the resolution table names an asset for the shirt the walk wears");
+        // The shirt is not the constructor's, and that is what makes the
+        // resolution leg run: `SetAppearanceAssets` 959-964 keeps a slot's
+        // default item as it stands and 966-970 resolves anything else through
+        // `GetItem`.
+        assert_ne!(
+            shirt_item,
+            ferroan_services::avatar::DEFAULT_ITEMS[usize::from(shirt_slot)].item,
+            "the walk's shirt is slot {shirt_slot}'s default, which the pin does not resolve"
+        );
+
+        // What the avatar service saw, in arrival order; every field of every
+        // `setavatar` it was sent; the row a `getavatar` is answered with; and
+        // the permit that holds one write open until this test lets it through.
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let who: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let writes: Arc<Mutex<Vec<Form>>> = Arc::new(Mutex::new(Vec::new()));
+        let held: Arc<Mutex<String>> = Arc::new(Mutex::new(stored_row.clone()));
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let avatar_stub = {
+            let (log, who, writes, held, hold) = (
+                Arc::clone(&log),
+                Arc::clone(&who),
+                Arc::clone(&writes),
+                Arc::clone(&held),
+                Arc::clone(&hold),
+            );
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let (log, who, writes, held, hold) = (
+                        Arc::clone(&log),
+                        Arc::clone(&who),
+                        Arc::clone(&writes),
+                        Arc::clone(&held),
+                        Arc::clone(&hold),
+                    );
+                    let accepted = write_reply.clone();
+                    async move {
+                        let fields: Form = ferroan_http::parse_query_string(&body)
+                            .unwrap_or_else(|error| {
+                                panic!("the form the region posted will not parse: {error}")
+                            })
+                            .into_iter()
+                            .map(|(key, value)| match value {
+                                // `BuildQueryString` 458-470 writes every value
+                                // as text, so a posted form carries no typed
+                                // field and one that arrives typed is a form
+                                // this stub was not written for.
+                                Field::Str(text) => (key, text),
+                                other => panic!("the posted form's {key} is {other:?}"),
+                            })
+                            .collect();
+                        let method = fields
+                            .iter()
+                            .find(|(key, _)| key == "METHOD")
+                            .map(|(_, value)| value.clone())
+                            .unwrap_or_default();
+                        // Which principal each call was for, so the order below
+                        // names its reads rather than counting them: this walk
+                        // admits two viewers and the save worker reads a third
+                        // time for the first of them.
+                        who.lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(
+                                fields
+                                    .iter()
+                                    .find(|(key, _)| key == "UserID")
+                                    .map(|(_, value)| value.clone())
+                                    .unwrap_or_default(),
+                            );
+                        match method.as_str() {
+                            "getavatar" => {
+                                log.lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push("read");
+                                held.lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .clone()
+                            }
+                            "setavatar" => {
+                                log.lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push("write");
+                                writes
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push(fields.clone());
+                                // The service stores the row when it answers,
+                                // which is `AvatarService.SetAvatar`'s delete
+                                // and rewrite; the permit is this test standing
+                                // in for a service that has not answered yet.
+                                let _permit = hold.acquire().await;
+                                *held.lock().unwrap_or_else(|poison| poison.into_inner()) =
+                                    stored_row_after(&fields);
+                                accepted
+                            }
+                            _ => String::new(),
+                        }
+                    }
+                }),
+            )
+        };
+        let inventory_stub = {
+            let table = table.clone();
+            axum::Router::new().route(
+                "/xinventory",
+                axum::routing::post(move |body: String| {
+                    let table = table.clone();
+                    async move {
+                        let fields: ferroan_http::FieldMap =
+                            ferroan_http::parse_query_string(&body).unwrap_or_else(|error| {
+                                panic!("the form the save worker posted will not parse: {error}")
+                            });
+                        let text = |name: &str| match fields.get(name) {
+                            Some(Field::Str(value)) => value.clone(),
+                            _ => String::new(),
+                        };
+                        match text("METHOD").as_str() {
+                            // A null answer here is the pin's "user {0} has no
+                            // inventory, appearance isn't going to work" (944),
+                            // which skips the resolution whole and leaves the
+                            // viewer's shirt at the nil asset it sent. Every
+                            // principal is therefore rooted, and the item below
+                            // is the case 966-970 resolves.
+                            "GETROOTFOLDER" => {
+                                let principal = text("PRINCIPAL");
+                                let reply = format!(
+                                    concat!(
+                                        "<?xml version=\"1.0\"?><ServerResponse>",
+                                        "<RESULT>True</RESULT>",
+                                        "<folder type=\"List\"><ID>00000000-0000-0000-0000-000000000001</ID>",
+                                        "<Owner>{principal}</Owner><Name>root</Name>",
+                                        "<Type>0</Type><Version>1</Version></folder>",
+                                        "</ServerResponse>"
+                                    ),
+                                    principal = principal
+                                );
+                                (axum::http::StatusCode::OK, reply)
+                            }
+                            "GETITEM" => {
+                                let asked = Uuid::parse_str(&text("ID")).unwrap_or_default();
+                                let principal = text("PRINCIPAL");
+                                match table.iter().find(|(item, _)| *item == asked) {
+                                    // `EncodeItem` 736-738 answers a
+                                    // dictionary and 443-449 writes one as an
+                                    // element carrying `type="List"`.
+                                    Some((item, asset)) => {
+                                        let reply = format!(
+                                            concat!(
+                                                "<?xml version=\"1.0\"?><ServerResponse>",
+                                                "<RESULT>True</RESULT>",
+                                                "<item type=\"List\"><ID>{item}</ID>",
+                                                "<AssetID>{asset}</AssetID><AssetType>6</AssetType>",
+                                                "<InvType>6</InvType><Name>the worn shirt</Name>",
+                                                "<Owner>{principal}</Owner></item>",
+                                                "</ServerResponse>"
+                                            ),
+                                            item = item,
+                                            asset = asset,
+                                            principal = principal
+                                        );
+                                        (axum::http::StatusCode::OK, reply)
+                                    }
+                                    // A refusal is the connector's null at
+                                    // 536-560, which `resolve_assets` keeps the
+                                    // slot's stored wearable for (974-991).
+                                    None => (
+                                        axum::http::StatusCode::OK,
+                                        "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>"
+                                            .to_owned(),
+                                    ),
+                                }
+                            }
+                            _ => (axum::http::StatusCode::OK, String::new()),
+                        }
+                    }
+                }),
+            )
+        };
+        let avatar_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let avatar_uri = format!("http://{}", avatar_listener.local_addr().unwrap());
+        let avatar_server =
+            tokio::spawn(async move { axum::serve(avatar_listener, avatar_stub).await.unwrap() });
+        let inventory_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inventory_uri = format!("http://{}", inventory_listener.local_addr().unwrap());
+        let inventory_server = tokio::spawn(async move {
+            axum::serve(inventory_listener, inventory_stub)
+                .await
+                .unwrap()
+        });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // The harness spawns `dispatch_circuits` itself rather than running
+        // `startup::serve`, so none of its stages ran and no worker is installed.
+        // This test installs the one `stage_workers` installs beside a real
+        // region's logins, inventory client and all: `startup.rs` 1604-1626
+        // spawns the worker with the client only when the region has an inventory
+        // service URI, and without one `resolve_assets` never runs, the shirt
+        // stays at the nil asset the viewer sent, and "the stored item and asset
+        // ids" below would be witnessed by a region that cannot resolve anything.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("the HTTP client built");
+        let _worker = ferroan_region::appearance_save::spawn(
+            frame
+                .appearance_inbox()
+                .expect("the scene built the save channel"),
+            avatar_uri.clone(),
+            Some(
+                ferroan_region::inventory::InventoryClient::new(&inventory_uri, http)
+                    .expect("the region's inventory service is this test's own endpoint"),
+            ),
+            Arc::clone(&frame),
+        );
+        let mut harness =
+            Harness::with_walk_services(Some(Arc::clone(&frame)), avatar_uri, inventory_uri).await;
+
+        // The viewer who changes, and the viewer who watches.
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        let other = harness.admit_other().await;
+        let watcher_agent = other.agent_id;
+        let watcher = open(&harness, other).await;
+        wait_packet(&watcher, RegionHandshake::ID).await;
+        movement(&watcher, other, 2).await;
+        wait_arrival(&watcher).await;
+        scene_until(
+            &frame,
+            |f| f.presence(other.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+
+        // The shirt, over the viewer's own circuit.
+        let mut wearing = ferroan_protocol::msgs::AgentIsNowWearing::default();
+        wearing.agent_data.agent_id = agent;
+        wearing.agent_data.session_id = first.session_id;
+        wearing.wearable_data = vec![ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
+            item_id: shirt_item,
+            wearable_type: shirt_slot,
+        }];
+        send(&socket, &wearing, 3).await;
+        // And the bake, whose posted entry is the recording's and whose answer
+        // the second viewer is shown is the recording's `GetBakesBytes`.
+        let mut changed = AgentSetAppearance::default();
+        changed.agent_data.agent_id = agent;
+        changed.agent_data.session_id = first.session_id;
+        changed.agent_data.serial_num = 1;
+        changed.agent_data.size = size.into();
+        changed.object_data.texture_entry = sent_entry;
+        changed.visual_param = params
+            .iter()
+            .map(|param_value| agent_set_appearance::VisualParam {
+                param_value: *param_value,
+            })
+            .collect();
+        send(&socket, &changed, 4).await;
+
+        // The second viewer's appearance and the save the delay queued land on
+        // the frame's own two timers — `APPEARANCE_SEND_DELAY` two seconds and
+        // `APPEARANCE_SAVE_DELAY` five (`frame.rs` 1850 and 1854) — and neither
+        // at an instant a test can name, so one bounded poll watches for the two
+        // together and drains the watcher's socket while it waits. The watcher
+        // holds the arrival's own announcement of this viewer beside them, which
+        // carries the constructor's bake and not the recorded one, so the match
+        // is on the entry and the sender and not on the first packet to arrive.
+        let mut appearances: Vec<AvatarAppearance> = Vec::new();
+        let mut pairs: Option<Form> = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(40);
+        let mut bytes = vec![0u8; 65536];
+        while pairs.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the save the delay queued never reached the avatar service; {} `AvatarAppearance` reached the second viewer in the meantime",
+                appearances.len()
+            );
+            loop {
+                let received =
+                    tokio::time::timeout(Duration::from_millis(20), watcher.recv(&mut bytes)).await;
+                let Ok(Ok(len)) = received else { break };
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == AvatarAppearance::ID {
+                    appearances.push(packet.decode::<AvatarAppearance>().unwrap());
+                }
+            }
+            pairs = writes
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .last()
+                .cloned();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let pairs = pairs.expect("the loop above leaves with one");
+
+        let seen = appearances
+            .iter()
+            .find(|packet| {
+                packet.sender.id == agent && packet.object_data.texture_entry == baked
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the second viewer never saw the change: {} `AvatarAppearance` reached it and none carried the {}-byte recorded bake from {agent}",
+                    appearances.len(),
+                    baked.len()
+                )
+            });
+        assert_eq!(
+            seen.visual_param
+                .iter()
+                .map(|param| param.param_value)
+                .collect::<Vec<u8>>(),
+            params,
+            "the broadcast carries the look's own visual parameters"
+        );
+
+        // The stored item and asset ids: the write the delay queued carries the
+        // shirt resolved to the asset the inventory table names for it, and the
+        // four default slots the pin's reader fills keep the pairs the capture's
+        // own write carried. `AvatarService.SetAvatar` deletes every row before
+        // rewriting it, so the row is exactly these fields.
+        let field = |name: &str| -> Option<String> {
+            pairs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        let worn = |slot: u8| -> Option<String> { field(&format!("Wearable {slot}:0")) };
+        for slot in 0..4u8 {
+            assert_eq!(
+                worn(slot),
+                Some(captured(&format!("Wearable {slot}:0"))),
+                "the write altered the default slot {slot}, which `MergeNowWearing` 1391-1396 keeps as the agent already has it; the fields written were {pairs:?}"
+            );
+        }
+        assert_eq!(
+            worn(shirt_slot).as_deref(),
+            Some(format!("{shirt_item}:{shirt_asset}").as_str()),
+            "the write did not carry the shirt resolved to the asset the inventory table names for it; the fields written were {pairs:?}"
+        );
+        assert_eq!(
+            field("AvatarHeight").as_deref(),
+            Some(captured("AvatarHeight").as_str()),
+            "the write did not carry the look's own height; the fields written were {pairs:?}"
+        );
+        assert_eq!(
+            field("VisualParams").as_deref(),
+            Some(captured("VisualParams").as_str()),
+            "the write did not carry the look's own visual parameters; the fields written were {pairs:?}"
+        );
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec!["read", "read", "read", "write"],
+            "the two admissions' reads and the save worker's read-back of the stored row, then the write the delay queued; the worker reads before it writes because `save()` replaces only the visual parameters and the height and keeps the row it read"
+        );
+        assert_eq!(
+            who.lock().unwrap().clone(),
+            vec![
+                agent.to_string(),
+                watcher_agent.to_string(),
+                agent.to_string(),
+                agent.to_string(),
+            ],
+            "the changing viewer's login read, the watcher's login read against the same endpoint for a different principal, the save worker's read-back of the row it is about to write, and the write itself"
+        );
+
+        // The viewer logs out while that write is still parked, which is the
+        // shape the pin's own close has no race with:
+        // `FlushAppearanceSaveOnClose` (129-148) writes the row on the close's
+        // own thread before it returns.
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = first.session_id;
+        send(&socket, &logout, 5).await;
+        wait_packet(&socket, LogoutReply::ID).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
+
+        // The replacement, whose admission `circuit_dispatch.rs` 717 holds until
+        // the previous generation's `_logout_done` has fired, and whose first
+        // statement in `serve_agent` is the wait for the close's write. The
+        // arrival, the seat and the outfit the region posts all wait behind it,
+        // so the write is let through a second after the admission: a region
+        // whose read ran ahead of it has read by then and answers the row the
+        // session before it left, and one that waited for it has two seconds
+        // left inside `wait_packet`'s and `scene_until`'s three.
+        let second = harness.admit(true, false).await;
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            hold.add_permits(1);
+        });
+        let socket = open(&harness, second).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, second, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        releaser.await.unwrap();
+
+        // The new shirt again: the outfit the returning viewer arrives in is the
+        // row the previous session's close stored, and it carries the shirt with
+        // the asset the save resolved. A region whose login read ran ahead of
+        // that write answers the row the session before it left, which has no
+        // slot 4 at all.
+        let rows = frame
+            .outfit_window()
+            .get(agent)
+            .expect("the frame holds the returning viewer's outfit");
+        let layer = rows
+            .get(usize::from(shirt_slot))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the returning viewer wears {:?}, which has no slot {}: the login read the row the previous session's close had not written yet",
+                    rows.iter()
+                        .map(|layer| layer.items().to_vec())
+                        .collect::<Vec<_>>(),
+                    shirt_slot
+                )
+            });
+        assert!(
+            layer
+                .items()
+                .iter()
+                .any(|worn| worn.item == shirt_item && worn.asset == shirt_asset),
+            "the returning viewer's slot {} is {:?}, not the shirt {}:{} the save stored and the inventory resolved",
+            shirt_slot,
+            layer.items(),
+            shirt_item,
+            shirt_asset
+        );
+
+        // And the wearables reply that names it. `WEARABLES_DELAY` is four
+        // seconds (`Client_OnRequestWearables`, `AvatarFactoryModule.cs`
+        // 1275-1288), and `only_packet`'s ten bound the reply has to leave in.
+        let mut request = AgentWearablesRequest::default();
+        request.agent_data.agent_id = agent;
+        request.agent_data.session_id = second.session_id;
+        send(&socket, &request, 3).await;
+        let reply = only_packet::<AgentWearablesUpdate>(&socket, AgentWearablesUpdate::ID).await;
+        let named: Vec<(u8, Uuid, Uuid)> = reply
+            .wearable_data
+            .iter()
+            .map(|row| (row.wearable_type, row.item_id, row.asset_id))
+            .collect();
+        assert!(
+            named
+                .iter()
+                .any(|(kind, item, _)| *kind == shirt_slot && *item == shirt_item),
+            "the wearables reply did not name the shirt the returning viewer is wearing; it named {named:?}"
+        );
+
+        avatar_server.abort();
+        inventory_server.abort();
         harness.finish().await.unwrap();
     }
 
