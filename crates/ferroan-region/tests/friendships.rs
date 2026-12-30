@@ -1,0 +1,676 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q914's first part in a running region: two viewers, one friends service, and
+//! the three doors that turn a viewer's packet into rows and into packets on
+//! somebody else's feed.
+//!
+//! Every case starts from a **datagram**. [`ferroan_protocol::build_packet`]
+//! writes the packet the way the circuit's own encoder does,
+//! [`ferroan_protocol::parse_packet`] reads it back the way the serve loop does
+//! and [`Msg::decode`](ferroan_protocol::Msg::decode) the way the arm does, so
+//! what reaches the region is the field the arm reads and not a value the test
+//! invented. The three packets are 297, 298 and a 19 whose dialog is 38, and the
+//! field each one carries is the one `LLClientView.cs` 9151-9173 and 9126-9149
+//! read at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+//!
+//! What each case then witnesses is the whole of a door: the rows the friends
+//! service holds afterwards, read out of the table rather than read back through
+//! the connector, the packets on **both** viewers' feeds, and the answer the
+//! caller's circuit gets. [`ferroan_services::friends::FriendsHttp`] is the
+//! service the region talks to and it is the pin's own schema, so "what is
+//! stored" is a row and not a call.
+//!
+//! The cross-region leg is not here and cannot be: a friend on another region of
+//! the grid needs `GridService.GetRegionByUUID` and a connector that posts to
+//! that region's server URI, and Q914's brief makes both avatars in one region
+//! the first part. `a_friend_who_is_not_here_is_counted_and_nothing_is_sent`
+//! records what the region does instead.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use ferroan_client::friends::{
+    DIALOG_FRIENDSHIP_ACCEPTED, DIALOG_FRIENDSHIP_DECLINED, DIALOG_FRIENDSHIP_OFFERED,
+    Packet as OfferPacket,
+};
+use ferroan_client::{SceneAnswer, SceneReply};
+use ferroan_config::Config;
+use ferroan_db::{Backend, Pool};
+use ferroan_protocol::msgs::{
+    AcceptFriendship, DeclineFriendship, ImprovedInstantMessage, accept_friendship,
+    decline_friendship, improved_instant_message,
+};
+use ferroan_protocol::{Msg, parse_packet};
+use ferroan_region::friends::{
+    FriendsCache, FriendsClient, Friendships, Outcome, friendship_accept, friendship_decline,
+    friendship_offer,
+};
+use ferroan_scene::terse::ViewerFeed;
+use ferroan_scene::{
+    AvatarLook, AvatarPacket, DeleteRights, EstateInfo, GodController, Presence, RegionInfoModel,
+    TerrainFrame, ViewerLink,
+};
+use ferroan_services::FriendsHttp;
+use sqlx::Row;
+use uuid::Uuid;
+
+/// The offerer: the viewer whose circuit posts the packet.
+const OFFERER: Uuid = Uuid::from_u128(0x914_0001);
+/// The friend: the viewer whose feed the message lands on.
+const FRIEND: Uuid = Uuid::from_u128(0x914_0002);
+/// A viewer the region holds no presence for, the cross-region case's subject.
+const AWAY: Uuid = Uuid::from_u128(0x914_0003);
+/// The region's own uuid, which `GridInstantMessage.cs` 98 stamps.
+const REGION: Uuid = Uuid::from_u128(0x914_0010);
+/// The estate's parent, `EstateInfo`'s default and the value the pin's stock
+/// region carries.
+const ESTATE: u32 = 1;
+/// The offer's text, as a viewer's own UI would write it.
+const OFFER_TEXT: &str = "Will you be my friend?";
+
+/// A running region with nothing in it but the two settings the messages carry.
+async fn region() -> Arc<TerrainFrame> {
+    let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap());
+    frame
+        .set_region_info_model(RegionInfoModel {
+            sim_name: "Q914 Region".to_owned(),
+            estate: EstateInfo {
+                parent_estate_id: ESTATE,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    frame.set_im_region(REGION).unwrap().wait().await.unwrap();
+    frame
+}
+
+/// Attach `agent` to `feed` and log them in, the way a viewer's login leaves
+/// them: a presence the frame's `seated` answers for and an open circuit whose
+/// feed the test reads. `first` and `last` are the names the frame carries and
+/// that `LLClientView.Name` (451) would show, though nothing on this path reads
+/// them — the region asks the account service instead, which is the narrowing
+/// `docs/found/Q914.md` records.
+async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, first: &str) {
+    frame
+        .attach(
+            agent,
+            ViewerLink {
+                feed: Arc::clone(feed),
+                seeds_sent: Arc::new(AtomicBool::new(false)),
+                circuit_open: Arc::new(AtomicBool::new(true)),
+                look: Arc::new(AvatarLook {
+                    first_name: first.to_owned(),
+                    last_name: "Viewer".to_owned(),
+                    title: String::new(),
+                    visual_params: vec![1],
+                    texture: vec![2],
+                    height: 1.8,
+                    hover: 0.0,
+                }),
+                teleport_flags: 1 << 7,
+                rights: DeleteRights::default(),
+                god: GodController::default(),
+            },
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    frame
+        .post_login(
+            agent,
+            Presence {
+                position: [96.0, 96.0, 20.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: 255.0,
+            },
+            Uuid::nil(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+}
+
+/// The pin's friends service on a loopback port, over the same SQLite schema its
+/// own test opens, and the pool a case reads the table back through.
+struct Service {
+    uri: String,
+    http: FriendsHttp,
+    pool: Pool,
+    dir: ferroan_testkit::TempDir,
+}
+
+impl Service {
+    async fn start() -> Self {
+        let dir = ferroan_testkit::TempDir::new("q914-friends");
+        let path = dir.path().join("FriendsStore.db");
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/db/sqlite/FriendsStore.db");
+        std::fs::copy(&source, &path).unwrap();
+        let connection = format!("Data Source={};Version=3;", path.display());
+        let mut config = Config::default();
+        config.set(
+            "FriendsService",
+            "LocalServiceModule",
+            "OpenSim.Services.FriendsService.dll:FriendsService",
+        );
+        config.set(
+            "FriendsService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        config.set("FriendsService", "ConnectionString", &connection);
+        config.set("FriendsService", "Realm", "Friends");
+        let http = FriendsHttp::open(&config).await.unwrap();
+        let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = http.clone().into_router();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        Self {
+            uri: format!("http://{addr}"),
+            http,
+            pool,
+            dir,
+        }
+    }
+
+    /// The rows the table holds, in the order the pin's own join answers them.
+    async fn rows(&self) -> Vec<(String, String, String, String)> {
+        let rows = sqlx::query(
+            "select PrincipalID, Friend, Flags, Offered from Friends order by PrincipalID, Friend",
+        )
+        .fetch_all(self.pool.sqlite().expect("a SQLite pool"))
+        .await
+        .unwrap();
+        rows.into_iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>(0),
+                    row.get::<String, _>(1),
+                    row.get::<String, _>(2),
+                    row.get::<String, _>(3),
+                )
+            })
+            .collect()
+    }
+
+    async fn stop(self) {
+        self.pool.close().await;
+        self.http.closer().close().await;
+        self.dir.assert_removed();
+    }
+}
+
+/// A friends connector over `service`, and the module built from it.
+fn module(service: &Service) -> Friendships {
+    let mut config = Config::default();
+    config.set("FriendsService", "FriendsServerURI", &service.uri);
+    let client = FriendsClient::from_config(&config).unwrap();
+    assert!(
+        client.registered(),
+        "the connector opened from the test's section"
+    );
+    Friendships::new(
+        client,
+        Arc::new(std::sync::Mutex::new(FriendsCache::default())),
+        ferroan_region::grid::LaneAccountNames::new("http://127.0.0.1:1/"),
+        REGION,
+    )
+}
+
+/// The (322) the caller's circuit is answered with, or a panic naming the answer.
+async fn notices(answer: SceneAnswer) -> (Vec<Uuid>, Vec<Uuid>) {
+    let reply = answer.reply();
+    let reply = tokio::time::timeout(Duration::from_secs(30), reply)
+        .await
+        .expect("the region answered")
+        .expect("the reply resolved");
+    match reply {
+        SceneReply::PresenceNotifications(notices) => (notices.online, notices.offline),
+        other => panic!("the answer was {other:?}, not a pair of notification lists"),
+    }
+}
+
+/// The first instant-message packet off `feed` before `deadline`, or `None`.
+/// Every other packet the frame sent is taken and dropped, as the arrival seeds
+/// the feed too.
+async fn message(feed: &ViewerFeed, deadline: Instant) -> Option<ImprovedInstantMessage> {
+    while Instant::now() < deadline {
+        for packet in feed.take_avatar_packets(64) {
+            if let AvatarPacket::InstantMessage(message) = packet {
+                return Some(*message);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    None
+}
+
+/// A 297 datagram carrying `friend` in its transaction field, read back through
+/// the same three calls the circuit's arm makes.
+///
+/// `HandlerAcceptFriendship` (`LLClientView.cs` 9151-9167) reads
+/// `TransactionBlock.TransactionID` at 9157 and nothing else on the friendship
+/// path, and the delegate that carries it is declared
+/// `FriendActionDelegate(IClientAPI, UUID transactionID, List<UUID>)`
+/// (`IClientAPI.cs` 304-306) while the module's parameter is named `friendID`
+/// (`FriendsModule.cs` 734). The test builds the packet the way the viewer does
+/// — the friend's key in the transaction field — and reads it back the way the
+/// region does.
+fn accept_datagram(friend: Uuid) -> Uuid {
+    let packet = AcceptFriendship {
+        agent_data: accept_friendship::AgentData {
+            agent_id: OFFERER,
+            session_id: Uuid::nil(),
+        },
+        transaction_block: accept_friendship::TransactionBlock {
+            transaction_id: friend,
+        },
+        folder_data: Vec::new(),
+        omitted_trailing_blocks: 0,
+    };
+    let mut out = Vec::new();
+    ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut out).unwrap();
+    let incoming = parse_packet(&out).unwrap();
+    assert_eq!(incoming.id, AcceptFriendship::ID, "the packet is a 297");
+    let decoded = incoming.decode::<AcceptFriendship>().unwrap();
+    decoded.transaction_block.transaction_id
+}
+
+/// A 298 datagram, read back as `HandlerDeclineFriendship` (9169-9173) reads it.
+fn decline_datagram(friend: Uuid) -> Uuid {
+    let packet = DeclineFriendship {
+        agent_data: decline_friendship::AgentData {
+            agent_id: OFFERER,
+            session_id: Uuid::nil(),
+        },
+        transaction_block: decline_friendship::TransactionBlock {
+            transaction_id: friend,
+        },
+    };
+    let mut out = Vec::new();
+    ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut out).unwrap();
+    let incoming = parse_packet(&out).unwrap();
+    assert_eq!(incoming.id, DeclineFriendship::ID, "the packet is a 298");
+    let decoded = incoming.decode::<DeclineFriendship>().unwrap();
+    decoded.transaction_block.transaction_id
+}
+
+/// A 19 datagram whose dialog is 38, read back as
+/// `HandlerImprovedInstantMessage` (9126-9149) reads it.
+fn offer_datagram(to: Uuid) -> OfferPacket {
+    let packet = ImprovedInstantMessage {
+        agent_data: improved_instant_message::AgentData {
+            agent_id: OFFERER,
+            session_id: Uuid::nil(),
+        },
+        message_block: improved_instant_message::MessageBlock {
+            from_group: false,
+            to_agent_id: to,
+            parent_estate_id: ESTATE,
+            region_id: REGION,
+            position: Default::default(),
+            offline: 0,
+            dialog: DIALOG_FRIENDSHIP_OFFERED,
+            id: Uuid::nil(),
+            timestamp: 0,
+            from_agent_name: b"Oliver Viewer".to_vec(),
+            message: OFFER_TEXT.as_bytes().to_vec(),
+            binary_bucket: Vec::new(),
+        },
+        estate_block: Default::default(),
+        omitted_trailing_blocks: 0,
+    };
+    let mut out = Vec::new();
+    ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut out).unwrap();
+    let incoming = parse_packet(&out).unwrap();
+    assert_eq!(
+        incoming.id,
+        ImprovedInstantMessage::ID,
+        "the packet is a 19"
+    );
+    let decoded = incoming.decode::<ImprovedInstantMessage>().unwrap();
+    let block = &decoded.message_block;
+    assert_eq!(
+        block.dialog, DIALOG_FRIENDSHIP_OFFERED,
+        "the dialog the arm tests for"
+    );
+    OfferPacket {
+        from_agent: decoded.agent_data.agent_id,
+        to_agent: block.to_agent_id,
+        // `Utils.BytesToString` (9133), which keeps an embedded NUL and drops
+        // one trailing one; the bytes built above carry neither.
+        message: String::from_utf8_lossy(&block.message).into_owned(),
+        from_group: block.from_group,
+        offline: u8::from(block.offline != 0),
+        position: block.position.to_array(),
+        bucket: block.binary_bucket.clone(),
+    }
+}
+
+/// **The accept, end to end.** A 297 from the offerer's circuit stores both
+/// directions with `CanSeeOnline`, messages the friend with dialog 39, and
+/// answers the caller with a (322) naming the friend.
+#[tokio::test]
+async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    let module = module(&service);
+    // `OnNewClient` (352-373) caches the list before any door can read it, and
+    // the cache is what the offer's duplicate test reads.
+    assert!(module.cache_friends(OFFERER).await);
+    assert!(module.cache_friends(FRIEND).await);
+
+    let friend = accept_datagram(FRIEND);
+    assert_eq!(friend, FRIEND, "the field the arm reads is the friend");
+    let (online, offline) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        friend,
+    ))
+    .await;
+    assert_eq!(
+        online,
+        vec![FRIEND],
+        "757's SendAgentOnline names the friend and nothing else"
+    );
+    assert!(offline.is_empty(), "no 323 on this door");
+
+    // The message the friend hears: `LocalFriendshipApproved` (973-994), whose
+    // eighth constructor argument is the *sender's own* uuid as text (980).
+    let sent = message(&friend_feed, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the friend heard the accept");
+    assert_eq!(sent.agent_data.agent_id, OFFERER, "from the acceptor");
+    assert_eq!(sent.message_block.to_agent_id, FRIEND);
+    assert_eq!(
+        sent.message_block.dialog, DIALOG_FRIENDSHIP_ACCEPTED,
+        "39, measured on the deployed enumeration"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&sent.message_block.message).trim_end_matches('\0'),
+        OFFERER.to_string(),
+        "980 passes userID.ToString() as the message"
+    );
+    assert_eq!(
+        sent.message_block.region_id, REGION,
+        "GridInstantMessage.cs 98 stamps the region"
+    );
+
+    // Nothing on the offerer's own feed: 757's packet goes out on the caller's
+    // circuit and not through the frame, and the frame holds nothing for it.
+    assert!(
+        offerer_feed.take_avatar_packets(64).is_empty(),
+        "the acceptor hears nothing on the frame's feed"
+    );
+
+    // What is stored: both directions, each with CanSeeOnline (1).
+    let rows = service.rows().await;
+    assert_eq!(
+        rows,
+        vec![
+            (
+                OFFERER.to_string(),
+                FRIEND.to_string(),
+                "1".to_owned(),
+                "0".to_owned()
+            ),
+            (
+                FRIEND.to_string(),
+                OFFERER.to_string(),
+                "1".to_owned(),
+                "0".to_owned()
+            ),
+        ],
+        "StoreFriendships (1145-1148) writes both halves"
+    );
+
+    service.stop().await;
+}
+
+/// **The decline, end to end.** A 298 deletes both directions and messages the
+/// offerer with dialog 40, and answers the caller with nothing.
+#[tokio::test]
+async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    let module = module(&service);
+    module.cache_friends(OFFERER).await;
+    module.cache_friends(FRIEND).await;
+    // A friendship already stored, so the decline has something to delete. The
+    // accept's own message is taken off the offerer's feed here, because the
+    // decline's is the one this case reads.
+    let accepted = accept_datagram(FRIEND);
+    let (online, _) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        accepted,
+    ))
+    .await;
+    assert_eq!(online, vec![FRIEND]);
+    // 996-1008 sends to `friendID`, which on this door is the viewer whose offer
+    // is being declined, so the accept's own message is taken off that feed here
+    // and the decline's is the one this case reads.
+    let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
+    assert_eq!(service.rows().await.len(), 2, "both directions stored");
+
+    let friend = decline_datagram(FRIEND);
+    assert_eq!(friend, FRIEND);
+    let (online, offline) = notices(friendship_decline(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        friend,
+    ))
+    .await;
+    assert!(
+        online.is_empty() && offline.is_empty(),
+        "the pin sends the caller nothing"
+    );
+
+    let sent = message(&friend_feed, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the viewer whose offer was declined heard it");
+    assert_eq!(
+        sent.agent_data.agent_id, OFFERER,
+        "997 sends userID, the decliner"
+    );
+    assert_eq!(sent.message_block.to_agent_id, FRIEND, "998 sends friendID");
+    assert_eq!(sent.message_block.dialog, DIALOG_FRIENDSHIP_DECLINED, "40");
+    assert_eq!(
+        String::from_utf8_lossy(&sent.message_block.message).trim_end_matches('\0'),
+        OFFERER.to_string(),
+        "1003 passes userID.ToString() as the message"
+    );
+
+    assert!(
+        service.rows().await.is_empty(),
+        "DeleteFriendship (1150-1154) removes both directions"
+    );
+
+    service.stop().await;
+}
+
+/// **The offer, end to end.** A 19 whose dialog is 38 stores the backwards half
+/// with no rights and messages the friend, and the caller's circuit is answered
+/// with nothing.
+#[tokio::test]
+async fn the_offer_stores_the_backwards_half_and_reaches_the_friend() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    let module = module(&service);
+    module.cache_friends(OFFERER).await;
+    module.cache_friends(FRIEND).await;
+
+    let packet = offer_datagram(FRIEND);
+    assert_eq!(packet.from_agent, OFFERER, "9136 reads AgentData.AgentID");
+    assert_eq!(packet.to_agent, FRIEND, "9138 reads MessageBlock.ToAgentID");
+    let answer = friendship_offer(module.clone(), Arc::clone(&frame), packet);
+    let reply = tokio::time::timeout(Duration::from_secs(30), answer.reply())
+        .await
+        .expect("the region answered")
+        .expect("the reply resolved");
+    assert!(
+        matches!(reply, SceneReply::Applied),
+        "OnInstantMessage returns void and the caller's circuit writes nothing: {reply:?}"
+    );
+
+    let sent = message(&friend_feed, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the friend heard the offer");
+    assert_eq!(sent.agent_data.agent_id, OFFERER);
+    assert_eq!(sent.message_block.dialog, DIALOG_FRIENDSHIP_OFFERED, "38");
+    assert_eq!(
+        sent.message_block.id, OFFERER,
+        "703 puts the offerer's own id in the session, the hack the pin's comment at 700-702 describes"
+    );
+
+    // What is stored: the backwards half only, and with no rights. The store
+    // answers TheirFlags from the reverse row, so the offerer now stands on the
+    // friend's list marked -1 — an outstanding offer, which is what
+    // SendFriendsOnlineIfNeeded (473-476) re-sends at login.
+    let rows = service.rows().await;
+    assert_eq!(
+        rows,
+        vec![(
+            FRIEND.to_string(),
+            OFFERER.to_string(),
+            "0".to_owned(),
+            "0".to_owned()
+        )],
+        "StoreBackwards (1140-1143) writes one half with no rights"
+    );
+
+    service.stop().await;
+}
+
+/// **A friend who is not here.** The pin asks presence and forwards to the other
+/// region; that leg is not ported, so the region counts the miss and sends
+/// nothing, and the rows the door wrote before it stand.
+#[tokio::test]
+async fn a_friend_who_is_not_here_is_counted_and_nothing_is_sent() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, OFFERER, &feed, "Oliver").await;
+
+    let module = module(&service);
+    module.cache_friends(OFFERER).await;
+
+    let (outcome, notices) = module.accept(&frame, OFFERER, AWAY).await;
+    assert_eq!(
+        outcome,
+        Outcome::NotHere,
+        "the pin's fall-through answers false"
+    );
+    assert!(
+        notices.online.is_empty(),
+        "757's send is inside the found branch"
+    );
+    assert_eq!(
+        service.rows().await.len(),
+        2,
+        "742's StoreFriendships ran before the presence question"
+    );
+    assert!(feed.take_avatar_packets(64).is_empty(), "nothing was sent");
+
+    service.stop().await;
+}
+
+/// **A viewer who is already a friend.** `OnInstantMessage` (679-687) reads the
+/// offerer's cached list, finds the row and alerts them instead of storing or
+/// forwarding anything.
+#[tokio::test]
+async fn an_offer_to_someone_already_on_the_list_alerts_and_stores_nothing() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    let module = module(&service);
+    module.cache_friends(OFFERER).await;
+    module.cache_friends(FRIEND).await;
+    let accepted = accept_datagram(FRIEND);
+    let (online, _) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        accepted,
+    ))
+    .await;
+    assert_eq!(online, vec![FRIEND]);
+    let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
+    // Re-read the offerer's list, as `RecacheFriends` (748) leaves it.
+    module.cache_friends(OFFERER).await;
+    let cached = module.cached_friends(OFFERER);
+    assert!(
+        cached.iter().any(|row| row.friend == FRIEND.to_string()),
+        "the cache holds the friendship the accept stored: {cached:?}"
+    );
+
+    let packet = offer_datagram(FRIEND);
+    let outcome = module.offer(&frame, &packet).await;
+    assert_eq!(outcome, Outcome::AlreadyFriends, "682-687");
+    assert!(
+        message(&friend_feed, Instant::now() + Duration::from_millis(500))
+            .await
+            .is_none(),
+        "no message went to the friend"
+    );
+    // 684: `SendAgentAlertMessage(text, false)`, which the frame carries as
+    // `ViewerAlert::Dialog` and the circuit builds as an `AgentAlertModal`.
+    let alert = offerer_feed
+        .take_avatar_packets(64)
+        .into_iter()
+        .find_map(|packet| match packet {
+            AvatarPacket::AgentAlertModal(text, modal) => Some((text, modal)),
+            _ => None,
+        });
+    let (text, modal) = alert.expect("684's alert reached the offerer");
+    assert_eq!(text, ferroan_region::friends::ALERT_ALREADY_A_FRIEND);
+    assert!(!modal, "684 passes false");
+    assert_eq!(
+        service.rows().await.len(),
+        2,
+        "StoreBackwards at 691 did not run"
+    );
+
+    service.stop().await;
+}

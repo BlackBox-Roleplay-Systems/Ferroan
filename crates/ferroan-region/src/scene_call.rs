@@ -700,6 +700,31 @@ pub(super) fn scene_call_with_address(
             // packet, no error, and the viewer's message simply goes unanswered.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
         }
+        SceneCall::FriendshipOffer(_) => {
+            // Q914: the login-scene closure routes this call to the region's
+            // friends module before it reaches the frame, as
+            // `FriendsModule.OnInstantMessage` (667-696 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers it from the
+            // friends service and from the frame's own per-agent sends and not
+            // from the scene. The frame holds no friend list of its own, so the
+            // arm keeps the match exhaustive and answers with nothing if the call
+            // is reached directly — the same shape Q862's arm above gives, and
+            // the same outcome the pin's null `IFriendsService` reaches.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::FriendshipAccept { .. } => {
+            // The same routing as `FriendshipOffer` above, for the same reason.
+            // This is the one of the three whose answer carries a packet — the
+            // (322) `AddFriendship` writes at 757 — and a call reached directly
+            // would have no module to write it from.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::FriendshipDecline { .. } => {
+            // The same routing as `FriendshipOffer` above, for the same reason.
+            // `OnDenyFriendRequest` (775-802) answers no packet, so this arm's
+            // `Missing` is what the pin's own nothing looks like from here.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
             // queue before it reaches the frame; the arm keeps the match

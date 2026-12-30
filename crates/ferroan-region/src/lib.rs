@@ -36,6 +36,7 @@ pub mod estate_write;
 pub mod experience;
 pub mod experience_caps;
 pub mod fetch_caps;
+pub mod friends;
 pub mod give_drive;
 pub mod global_pos;
 pub mod grid;

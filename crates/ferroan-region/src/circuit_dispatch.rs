@@ -187,6 +187,23 @@ pub(super) async fn dispatch_circuits(
     // gated, because `[PresenceService] PresenceServerURI` is required and a
     // connector that cannot answer refuses the post instead.
     circuit.set_presence_module(config.presence_module);
+    // Q914: the friends connector and the module's cache, built here and not
+    // inside the terrain block below for the reason Q862's presence connector
+    // gives — the login-scene closure is `move`, and `config` moves into the
+    // dispatch context further down.
+    //
+    // `Friendships::new` takes the region's user-account reach for
+    // `GetFriendshipRequesterName` (`FriendsModule.cs` 728-732) and
+    // `LLClientView.Name` (451), which the same reach already serves the frame
+    // at `startup.rs` 2067; both are one configured URI and a clone.
+    let friendships = ferroan_region::friends::Friendships::new(
+        config.friends.clone(),
+        Arc::new(std::sync::Mutex::new(
+            ferroan_region::friends::FriendsCache::default(),
+        )),
+        ferroan_region::grid::LaneAccountNames::new(&config.user_account_server_uri),
+        config.id,
+    );
     // Q758: the caps registry the membership rows leave as an
     // `AgentGroupDataUpdate` event while the viewing agent's event queue is
     // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
@@ -366,6 +383,43 @@ pub(super) async fn dispatch_circuits(
             // its own.
             if let SceneCall::RequestOnlineNotification(args) = call {
                 return presence_notifications(presence.clone(), args);
+            }
+            // Q914: the three friendship doors — the offer a viewer raises as an
+            // instant message whose dialog is 38, and the accept and the decline
+            // that answer it. All three packets are registered async at the pin
+            // (`LLClientView.cs` 8546-8548), so each reaches this closure from
+            // the circuit's one async engine and the region answers from a
+            // spawned task, the shape Q862's presence door and Q753's group chat
+            // set: the friends service is an HTTP call and D39 keeps the frame
+            // thread off it.
+            //
+            // The frame is what carries the two packets the doors send to a
+            // viewer other than the caller: `TerrainFrame::seated` is
+            // `FriendsModule.LocateClientObject` (574-587) and
+            // `TerrainFrame::send_instant_message` is `SendInstantMessage`
+            // (1167-1256). The caller's own (322) rides the answer.
+            if let SceneCall::FriendshipOffer(packet) = call {
+                return ferroan_region::friends::friendship_offer(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    packet,
+                );
+            }
+            if let SceneCall::FriendshipAccept { friend } = call {
+                return ferroan_region::friends::friendship_accept(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    agent,
+                    friend,
+                );
+            }
+            if let SceneCall::FriendshipDecline { friend } = call {
+                return ferroan_region::friends::friendship_decline(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    agent,
+                    friend,
+                );
             }
             // Q860: the (261) generic messages join the same routing. The
             // circuit has already lower-cased and trimmed the packet's method

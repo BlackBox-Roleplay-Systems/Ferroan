@@ -18,6 +18,7 @@ mod cross_attachment;
 mod datagram_log;
 mod entity_feed;
 mod estate_owner_message;
+pub mod friends;
 mod group_chat;
 mod map_items;
 mod material;

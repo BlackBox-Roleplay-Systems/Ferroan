@@ -184,6 +184,19 @@ pub struct RegionConfig {
     /// (305) gates the web images the module fetches for a classifieds or a pick
     /// snapshot and nothing on this path fetches one, so it is not read here.
     pub profiles: crate::profiles::ProfilesClient,
+    /// The region's friends connector (Q914): `FriendsModule`'s
+    /// `m_FriendsService`, read from `[Modules] FriendsModule` and
+    /// `[FriendsService] FriendsServerURI` by
+    /// [`FriendsClient::from_config`](crate::friends::FriendsClient::from_config),
+    /// which leaves the connector off when the module's key names another class
+    /// or the section names no URI — the pin's two throws at
+    /// `FriendsServicesConnector.cs` 63-67 and 69-75, which `InitModule`
+    /// (166-192) turns into a `Connector load error` that stops the region. A
+    /// Ferroan region with neither starts and answers the pin's null service on
+    /// every door, which
+    /// [`registered`](crate::friends::FriendsClient::registered) is; the
+    /// narrowing is recorded in `docs/found/Q914.md`.
+    pub friends: crate::friends::FriendsClient,
     /// `Scene.m_generateMaptiles` (P5.59, Q675): `[Map]` then `[Startup]`
     /// `GenerateMaptiles`, `Scene.cs` 1085–1089, default true, and the
     /// condition `RegisterRegionWithGrid` (2401–2426) puts in front of the tile
@@ -1232,6 +1245,7 @@ impl RegionConfig {
             group_chat: crate::group_chat::Gate::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
             profiles: crate::profiles::ProfilesClient::from_config(server)?,
+            friends: crate::friends::FriendsClient::from_config(server)?,
             generate_maptiles,
             map_image: crate::map_upload::MapImageService::from_config(server)?,
             experience: crate::experience::ExperienceClient::off(),

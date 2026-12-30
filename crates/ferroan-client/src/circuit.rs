@@ -106,11 +106,11 @@ use ferroan_diag::{
     UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
-    AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
-    AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
+    AbortXfer, AcceptFriendship, ActivateGroup, AgentAnimation, AgentCachedTexture,
+    AgentDataUpdate, AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit,
+    AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     AvatarInterestsReply, AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromViewer,
-    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
+    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject, DeclineFriendship,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
     GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
@@ -164,6 +164,14 @@ use uuid::Uuid;
 // arm are the whole of this file's edit.
 #[path = "circuit_avatar_properties.rs"]
 mod circuit_avatar_properties;
+
+// Q914's friendship doors: the offer a viewer raises as an instant message and
+// the accept and the decline that answer it, three packets the pin registers
+// async on the same engine Q862's row published a cap for. The same rule as the
+// three below: the declarations, the packet arms in the decode chain and the
+// serve loop's select arm are the whole of this file's edit.
+#[path = "circuit_friends.rs"]
+mod circuit_friends;
 
 // Q758's groups bridge (row P5.24a): the four group requests a viewer posts,
 // the spawns that take them off this loop and the packets their answers become.
@@ -1301,6 +1309,38 @@ pub enum SceneCall {
     /// goes unanswered. One post answers the whole list and the circuit queues
     /// one (322) and one (323).
     RequestOnlineNotification(Vec<String>),
+    /// `ImprovedInstantMessage` (19) whose `MessageBlock.Dialog` is
+    /// `InstantMessageDialog.FriendshipOffered` (38, Q914): the offer a viewer
+    /// raises, which `FriendsModule.OnInstantMessage` (`FriendsModule.cs`
+    /// 667-696 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers
+    /// through the `OnInstantMessage` subscription `OnNewClient` makes at 354.
+    /// One post, no answer: the handler returns `void`, the alert at 684 and the
+    /// message at 966 both go out through the frame, and the caller's circuit
+    /// writes nothing.
+    ///
+    /// Two of the packet's fields are not here because the region overwrites
+    /// both before the message goes out (`ForwardFriendshipOffer` 703-704):
+    /// `MessageBlock.ID` becomes the offerer's own id and `FromAgentName`
+    /// becomes the account's name for them.
+    FriendshipOffer(crate::friends::Packet),
+    /// `AcceptFriendship` (297) (Q914): `HandlerAcceptFriendship`
+    /// (`LLClientView.cs` 9151-9167), registered async at 8547, raising
+    /// `OnApproveFriendRequest` with the packet's `TransactionBlock.TransactionID`
+    /// and the `FolderData` list it collects. One post, and the answer is the
+    /// (322) `AddFriendship` writes at 757.
+    ///
+    /// The list is not here: its only reader is the `ICallingCardModule` a
+    /// Ferroan region does not register, so `ccm?.CreateCallingCard` (745-746)
+    /// is a no-op and the folders have no destination. `docs/found/Q914.md`
+    /// records the count the pin collects with no cap.
+    FriendshipAccept { friend: Uuid },
+    /// `DeclineFriendship` (298) (Q914): `HandlerDeclineFriendship`
+    /// (`LLClientView.cs` 9169-9173), registered async at 8548, raising
+    /// `OnDenyFriendRequest` with the same field and `null` for the folders. One
+    /// post, and the answer is empty: `OnDenyFriendRequest` (775-802) returns
+    /// `void`, sends the caller no packet and the message at 1004 goes out
+    /// through the frame.
+    FriendshipDecline { friend: Uuid },
     /// `EstateOwnerMessage` with the method `setregioninfo`, the nine
     /// arguments converted at the circuit (LLClientView.cs 11030–11038). One
     /// post, no answer. The region gates it, writes the settings, stores the
@@ -5969,7 +6009,55 @@ impl State {
                             bucket: block.binary_bucket.clone(),
                         }),
                     );
+                } else if dialog == crate::friends::DIALOG_FRIENDSHIP_OFFERED {
+                    // Q914: `FriendsModule.OnInstantMessage` (667-696), which
+                    // `OnNewClient` subscribes at 354 — the first of its five —
+                    // and which acts on this one dialog and no other. The pin
+                    // reaches it from the same `HandlerImprovedInstantMessage`
+                    // (9126-9149) the four arms above are reached from, on the
+                    // same async registration (8546), so the post rides this
+                    // circuit's one engine.
+                    //
+                    // `MessageBlock.ID` and `FromAgentName` are not read, and
+                    // the reason is `ForwardFriendshipOffer` (703-704), which
+                    // overwrites both before anything reads them.
+                    self.request_friendship_offer(expect, block)?;
                 }
+            }
+        } else if packet.id == AcceptFriendship::ID {
+            // `HandlerAcceptFriendship` (LLClientView.cs 9151-9167), registered
+            // async at 8547: it reads `TransactionBlock.TransactionID` (9157),
+            // collects `FolderData` into a list with no cap (9160-9163) and
+            // raises `OnApproveFriendRequest`, which `FriendsModule` answers at
+            // 734-738 with `AddFriendship`. `AgentData` carries both ids, so the
+            // same-agent check above ran as it does for every message
+            // `Packet.ValidIDs` covers.
+            //
+            // The list has no reader: `AddFriendship` passes only `client.AgentId`
+            // and `friendID` on, and the calling card it makes (745-746) is
+            // `ccm?.CreateCallingCard(agentID, friendID, UUID.Zero)` — the
+            // folders are not an argument to it — and a Ferroan region registers
+            // no `ICallingCardModule`, so the null-conditional call is a no-op.
+            // The count is the wire format's: `FolderData` is a variable block
+            // list whose count is one byte, so at most 255 fit one packet, and
+            // none of them is read.
+            //
+            // The friend is the transaction field. The delegate that carries it
+            // is declared `FriendActionDelegate(IClientAPI, UUID transactionID,
+            // List<UUID>)` (`IClientAPI.cs` 304-306) and the module's own
+            // parameter is named `friendID` (`FriendsModule.cs` 734); the value
+            // stored is this one, and `docs/found/Q914.md` records the two names.
+            if let Ok(request) = packet.decode::<AcceptFriendship>() {
+                self.request_friendship_accept(expect, request.transaction_block.transaction_id)?;
+            }
+        } else if packet.id == DeclineFriendship::ID {
+            // `HandlerDeclineFriendship` (LLClientView.cs 9169-9173), registered
+            // async at 8548: the same field, and `null` for the folders the
+            // accept's handler collects. `OnDenyFriendRequest` (775-802) deletes
+            // both directions and messages the friend, and sends the caller
+            // nothing.
+            if let Ok(request) = packet.decode::<DeclineFriendship>() {
+                self.request_friendship_decline(expect, request.transaction_block.transaction_id)?;
             }
         } else if packet.id == MoveInventoryItem::ID {
             // `HandleMoveInventoryItem` (LLClientView.cs 10525-10545) reads
