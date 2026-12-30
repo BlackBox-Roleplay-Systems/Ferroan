@@ -194,19 +194,49 @@ mod tests {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use ferroan_scene::inventory_ops::{GestureJob, MoveSlot};
+    use ferroan_services::inventory::{InventoryHttp, InventoryService, InventoryStore};
+    use ferroan_services::login::adapter::item_base;
+    use ferroan_services::login::response::fill_out_active_gestures;
     use uuid::Uuid;
 
     use super::{ACTIVE_GESTURE_FLAG, perform_gesture};
-    use crate::inventory::InventoryClient;
+    use crate::inventory::{InvItem, InventoryClient};
 
     /// The walk's principal, as the circuit's own agent: `client.AgentId` at
     /// `GesturesModule.cs` 86 and 101, and never an id the packet carries —
     /// `ActivateGestures` has no agent field beyond `AgentData.AgentID`, which the
     /// circuit has already compared against the session.
     const ACTOR: Uuid = Uuid::from_u128(0x929_0001);
-    /// The read-back's asset and folder, which the walk posts back unchanged.
-    const ASSET: Uuid = Uuid::from_u128(0x929_0040);
+    /// The read-back's folder, which the walk posts back unchanged. The asset is
+    /// the row's own and not one constant for the whole mock: [`Row`] and
+    /// [`mock_asset`].
     const FOLDER: Uuid = Uuid::from_u128(0x929_0041);
+
+    /// One of the mock's own asset ids. The roads tests name their items in
+    /// `0x929_01xx` and their assets here in `0x929_02xx`, so no row's asset is
+    /// its item's id and a worker that posted one for the other could not pass a
+    /// test that compares the rows the mock holds. The recorded test seeds its
+    /// rows from the recording's own asset ids and not from this.
+    fn mock_asset(row: u128) -> Uuid {
+        Uuid::from_u128(0x929_0200 + row)
+    }
+
+    /// One of the recording's ids, spelled the way the recording spells them.
+    fn uuid(text: &str) -> Uuid {
+        Uuid::parse_str(text).expect("an id the recording spells")
+    }
+
+    /// One mock row: the asset its `GETITEM` names and the flags it holds. The
+    /// asset is the row's own and not one value for the whole mock, because the
+    /// update the walk posts has to carry back the asset the read brought — a
+    /// worker that posted the item's id in its place would hand the viewer the
+    /// inventory item instead of the gesture asset to play, and only a row that
+    /// names its own asset can show it.
+    #[derive(Clone, Copy)]
+    struct Row {
+        asset: Uuid,
+        flags: u32,
+    }
 
     fn lock<T>(cell: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         cell.lock().unwrap_or_else(|poison| poison.into_inner())
@@ -214,8 +244,9 @@ mod tests {
 
     /// One mock inventory service over the two calls the module's two methods make
     /// and nothing else: `GETITEM`, answered from the rows the test holds, and
-    /// `UPDATEITEM`, whose `Flags` the mock stores so a second walk reads what the
-    /// first wrote. Every body is recorded in order.
+    /// `UPDATEITEM`, whose posted `AssetID` and `Flags` the mock stores so a
+    /// second walk reads what the first wrote and a comparison reads what the walk
+    /// actually posted. Every body is recorded in order.
     ///
     /// The knobs are the roads the pin's connector takes to the module's one
     /// `if (item != null)` at 87 and past the discarded answer at 90: an id on
@@ -228,7 +259,7 @@ mod tests {
     /// rows lack is the null a missing row answers.
     #[derive(Clone)]
     struct Rig {
-        rows: Arc<Mutex<HashMap<Uuid, u32>>>,
+        rows: Arc<Mutex<HashMap<Uuid, Row>>>,
         recorded: Arc<Mutex<Vec<String>>>,
         /// The ids whose `GETITEM` answers 500. Per id and not per rig, because the
         /// road this witnesses is one item's read failing and the next one's not.
@@ -243,9 +274,15 @@ mod tests {
     }
 
     impl Rig {
-        fn new(rows: impl IntoIterator<Item = (Uuid, u32)>) -> Self {
+        /// Each row is the item's id, the asset its read-back names and the flags
+        /// it holds.
+        fn new(rows: impl IntoIterator<Item = (Uuid, Uuid, u32)>) -> Self {
             Self {
-                rows: Arc::new(Mutex::new(rows.into_iter().collect())),
+                rows: Arc::new(Mutex::new(
+                    rows.into_iter()
+                        .map(|(item, asset, flags)| (item, Row { asset, flags }))
+                        .collect(),
+                )),
                 recorded: Arc::default(),
                 item_fail: Arc::default(),
                 update_status: Arc::new(Mutex::new(200)),
@@ -259,14 +296,17 @@ mod tests {
             lock(&self.recorded).clone()
         }
 
-        /// The rows as the mock holds them, ordered by id so the assertion reads as
-        /// a set and not as the order the mock's hash happens to iterate in.
-        fn held(&self) -> Vec<(Uuid, u32)> {
-            let mut rows: Vec<(Uuid, u32)> = lock(&self.rows)
+        /// The rows as the mock holds them — the item's id, then the asset and the
+        /// flags of the update that last wrote it — ordered by id so the assertion
+        /// reads as a set and not as the order the mock's hash happens to iterate
+        /// in. What a row holds is what the walk posted and not what the read
+        /// brought, so an asset the worker replaced shows here.
+        fn held(&self) -> Vec<(Uuid, Uuid, u32)> {
+            let mut rows: Vec<(Uuid, Uuid, u32)> = lock(&self.rows)
                 .iter()
-                .map(|(id, flags)| (*id, *flags))
+                .map(|(id, row)| (*id, row.asset, row.flags))
                 .collect();
-            rows.sort_by_key(|(id, _)| *id);
+            rows.sort_by_key(|(id, _, _)| *id);
             rows
         }
     }
@@ -298,7 +338,7 @@ mod tests {
                             let status = if failing { 500 } else { 200 };
                             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
                             let reply = match lock(&rig.rows).get(&id).copied() {
-                                Some(flags) if !failing => item_reply(id, flags),
+                                Some(row) if !failing => item_reply(id, row),
                                 _ => refusal(),
                             };
                             serve_reply(status, reply, false)
@@ -315,8 +355,18 @@ mod tests {
                             // injected document is a reply the pin's reader throws
                             // on rather than one it answers.
                             if injected.is_none() && status == 200 && answer {
+                                // The update's own terms, the asset among them: the
+                                // row the mock holds afterwards is what the worker
+                                // posted and not what the read brought, so a write
+                                // that carried the item's id in place of the asset
+                                // leaves that id in `held()` and in every comparison
+                                // below. A term that will not parse answers the nil
+                                // uuid, which the recorded comparison reddens on
+                                // rather than the mock swallowing.
+                                let asset = Uuid::parse_str(&term(&body, "AssetID"))
+                                    .unwrap_or_else(|_| Uuid::nil());
                                 let flags: u32 = term(&body, "Flags").parse().unwrap_or(0);
-                                lock(&rig.rows).insert(id, flags);
+                                lock(&rig.rows).insert(id, Row { asset, flags });
                             }
                             serve_reply(
                                 StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
@@ -421,26 +471,30 @@ mod tests {
             .to_owned()
     }
 
-    /// The `gesture_toggles` section of `fixtures/viewer-bakes/cases.json`: the
-    /// pin's own run of the two gesture packets over its two seeded rows, which
-    /// Q929 FIX 2 asked for. The document is the oracle's `generate` output and
-    /// `verify` compares it byte for byte, so the ids and flags the tests below
-    /// replay are the pin's and not restated ones.
-    fn gesture_recording() -> serde_json::Value {
+    /// The whole `fixtures/viewer-bakes/cases.json`. The document is the oracle's
+    /// `generate` output and `verify` compares it byte for byte, so everything the
+    /// tests below replay is the pin's and not restated.
+    fn cases() -> serde_json::Value {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/viewer-bakes/cases.json");
         let text = std::fs::read_to_string(&root)
             .unwrap_or_else(|error| panic!("cases.json is committed: {error}"));
-        let value: serde_json::Value = serde_json::from_str(&text)
-            .unwrap_or_else(|error| panic!("cases.json parses: {error}"));
-        value["gesture_toggles"].clone()
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("cases.json parses: {error}"))
+    }
+
+    /// The `gesture_toggles` section of it: the pin's own run of the two gesture
+    /// packets over its two seeded rows, which Q929 FIX 2 asked for.
+    fn gesture_recording() -> serde_json::Value {
+        cases()["gesture_toggles"].clone()
     }
 
     /// A `GETITEM` answer's `item` map, carrying every field [`build_item`] reads
-    /// so the update the walk posts is a row and not a row of defaults. The owner
+    /// so the update the walk posts is a row and not a row of defaults. The asset
+    /// is the row's own, which is what makes the asset the write carries back a
+    /// fact a test can compare and not a constant every read agrees on; the owner
     /// is the principal the mock was asked under, which is what the pin's
     /// read-back hands to `UpdateItem` unchanged.
-    fn item_reply(id: Uuid, flags: u32) -> String {
+    fn item_reply(id: Uuid, row: Row) -> String {
         format!(
             concat!(
                 r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">"#,
@@ -458,11 +512,11 @@ mod tests {
                 r#"<ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID>"#,
                 r#"</item></ServerResponse>"#,
             ),
-            asset = ASSET,
+            asset = row.asset,
             id = id,
             owner = ACTOR,
             folder = FOLDER,
-            flags = flags,
+            flags = row.flags,
         )
     }
 
@@ -505,7 +559,7 @@ mod tests {
         let second = Uuid::from_u128(0x929_0102);
         // The first row carries another bit, so `|=` is witnessed as a set and not
         // as an assignment: 2 | 1 is 3, and a walk that wrote `1` would lose it.
-        let rig = Rig::new([(first, 2), (second, 0)]);
+        let rig = Rig::new([(first, mock_asset(1), 2), (second, mock_asset(2), 0)]);
         let inventory = serve(&rig).await;
 
         perform_gesture(&job(vec![first, second], true), &inventory).await;
@@ -542,7 +596,10 @@ mod tests {
                 "bit 1 set over the read-back's own bits"
             );
         }
-        assert_eq!(rig.held(), vec![(first, 3), (second, 1)]);
+        assert_eq!(
+            rig.held(),
+            vec![(first, mock_asset(1), 3), (second, mock_asset(2), 1)]
+        );
     }
 
     /// `item.Flags &= ~(uint)1;` at 104 is a mask and not an assignment. The bit
@@ -554,7 +611,7 @@ mod tests {
     #[tokio::test]
     async fn the_deactivate_clears_bit_one_and_leaves_the_other_bits_standing() {
         let row = Uuid::from_u128(0x929_0110);
-        let rig = Rig::new([(row, 3)]);
+        let rig = Rig::new([(row, mock_asset(1), 3)]);
         let inventory = serve(&rig).await;
 
         perform_gesture(&job(vec![row], false), &inventory).await;
@@ -568,7 +625,7 @@ mod tests {
             (3 & !ACTIVE_GESTURE_FLAG).to_string(),
             "the read-back's bits less bit 1"
         );
-        assert_eq!(rig.held(), vec![(row, 2)]);
+        assert_eq!(rig.held(), vec![(row, mock_asset(1), 2)]);
     }
 
     /// 87's null arm, and the reason the walk continues: 92-94 log and return out
@@ -580,7 +637,7 @@ mod tests {
     async fn an_item_the_service_does_not_hold_writes_nothing_and_the_walk_goes_on() {
         let held = Uuid::from_u128(0x929_0120);
         let absent = Uuid::from_u128(0x929_0121);
-        let rig = Rig::new([(held, 0)]);
+        let rig = Rig::new([(held, mock_asset(1), 0)]);
         let inventory = serve(&rig).await;
 
         perform_gesture(&job(vec![absent, held], true), &inventory).await;
@@ -596,7 +653,7 @@ mod tests {
         assert_eq!(Uuid::parse_str(&term(&bodies[2], "ID")).unwrap(), held);
         assert_eq!(
             rig.held(),
-            vec![(held, 1)],
+            vec![(held, mock_asset(1), 1)],
             "the absent row was not created by the write the module never made"
         );
     }
@@ -609,7 +666,7 @@ mod tests {
     async fn a_failed_read_is_answered_null_and_the_walk_goes_on() {
         let first = Uuid::from_u128(0x929_0130);
         let second = Uuid::from_u128(0x929_0131);
-        let rig = Rig::new([(first, 0), (second, 0)]);
+        let rig = Rig::new([(first, mock_asset(1), 0), (second, mock_asset(2), 0)]);
         *lock(&rig.item_fail) = vec![first];
         let inventory = serve(&rig).await;
 
@@ -627,7 +684,10 @@ mod tests {
             second,
             "and the second item is the one written, because it is the one the read brought back"
         );
-        assert_eq!(rig.held(), vec![(first, 0), (second, 1)]);
+        assert_eq!(
+            rig.held(),
+            vec![(first, mock_asset(1), 0), (second, mock_asset(2), 1)]
+        );
     }
 
     /// The update's refused road: 200 with `CheckReturn`'s `False`, which the pin
@@ -639,7 +699,7 @@ mod tests {
     async fn a_refused_update_is_discarded_and_the_walk_goes_on() {
         let first = Uuid::from_u128(0x929_0140);
         let second = Uuid::from_u128(0x929_0141);
-        let rig = Rig::new([(first, 0), (second, 0)]);
+        let rig = Rig::new([(first, mock_asset(1), 0), (second, mock_asset(2), 0)]);
         *lock(&rig.update_answer) = false;
         let inventory = serve(&rig).await;
 
@@ -654,7 +714,7 @@ mod tests {
         );
         assert_eq!(
             rig.held(),
-            vec![(first, 0), (second, 0)],
+            vec![(first, mock_asset(1), 0), (second, mock_asset(2), 0)],
             "the refusal moved no row, which is what the pin's discarded answer means"
         );
     }
@@ -671,7 +731,7 @@ mod tests {
     async fn a_failed_update_ends_the_packet_and_the_row_behind_it_goes_unwalked() {
         let first = Uuid::from_u128(0x929_0140);
         let second = Uuid::from_u128(0x929_0141);
-        let rig = Rig::new([(first, 0), (second, 0)]);
+        let rig = Rig::new([(first, mock_asset(1), 0), (second, mock_asset(2), 0)]);
         *lock(&rig.update_status) = 500;
         let inventory = serve(&rig).await;
 
@@ -686,7 +746,7 @@ mod tests {
         );
         assert_eq!(
             rig.held(),
-            vec![(first, 0), (second, 0)],
+            vec![(first, mock_asset(1), 0), (second, mock_asset(2), 0)],
             "the failed update moved no row and the block behind it was never read"
         );
     }
@@ -713,7 +773,7 @@ mod tests {
         );
         let first = Uuid::from_u128(0x929_0140);
         let second = Uuid::from_u128(0x929_0141);
-        let rig = Rig::new([(first, 0), (second, 0)]);
+        let rig = Rig::new([(first, mock_asset(1), 0), (second, mock_asset(2), 0)]);
         *lock(&rig.update_body) = Some(MALFORMED_UPDATE_REPLY.to_owned());
         let inventory = serve(&rig).await;
 
@@ -728,7 +788,7 @@ mod tests {
         );
         assert_eq!(
             rig.held(),
-            vec![(first, 0), (second, 0)],
+            vec![(first, mock_asset(1), 0), (second, mock_asset(2), 0)],
             "the malformed update moved no row and the block behind it was never read"
         );
     }
@@ -752,7 +812,7 @@ mod tests {
         );
         let first = Uuid::from_u128(0x929_0140);
         let second = Uuid::from_u128(0x929_0141);
-        let rig = Rig::new([(first, 0), (second, 0)]);
+        let rig = Rig::new([(first, mock_asset(1), 0), (second, mock_asset(2), 0)]);
         *lock(&rig.update_body) = Some(MALFORMED_UPDATE_REPLY.to_owned());
         *lock(&rig.update_chunked) = true;
         let inventory = serve(&rig).await;
@@ -768,7 +828,7 @@ mod tests {
         );
         assert_eq!(
             rig.held(),
-            vec![(first, 0), (second, 0)],
+            vec![(first, mock_asset(1), 0), (second, mock_asset(2), 0)],
             "the chunked refusal moved no row"
         );
     }
@@ -803,24 +863,28 @@ mod tests {
     /// recording's own ids and the recording's own blocks, and must land on the
     /// recording's own bits.
     ///
-    /// The rows' other fields are the mock's fixed ones — [`Rig`] holds id and
-    /// flags only, and [`item_reply`] answers with its own asset, folder and
-    /// owner — so what this witnesses is the bit and the order, over the ids the
-    /// packets carry. The recording's rows each name an asset id unlike their
-    /// item id, the shape the pin's activate block needs to carry both (the
+    /// The rows carry the recording's own asset ids beside their item ids, and the
+    /// mock holds what each update posted — the asset among them — so what this
+    /// witnesses is the bit, the order and the asset the write carried back, over
+    /// the ids the packets name. The recording's rows each name an asset id unlike
+    /// their item id, the shape the pin's activate block needs to carry both (the
     /// handler passes `data[i].AssetID` before `data[i].ItemID`,
     /// `LLClientView.cs` 11514-11517); the walk reads the item id alone, as the
     /// module does — the asset id arrives at `GesturesModule.cs` 82 and is never
-    /// read.
+    /// read. The row's other fields are the mock's fixed ones — [`item_reply`]
+    /// answers with its own folder, owner and creator — so the bit, the order and
+    /// the asset are this leg's witness, and
+    /// `the_next_login_reads_the_pairs_the_recorded_packets_wrote` below is the leg
+    /// that takes the write into a real store and reads the next login's list out
+    /// of it.
     #[tokio::test]
     async fn the_recorded_pin_toggles_write_the_flags_the_pin_wrote() {
         let recording = gesture_recording();
-        let actor = Uuid::parse_str(
+        let actor = uuid(
             recording["agent"]
                 .as_str()
                 .expect("the recording names its agent"),
-        )
-        .expect("an id the recording spells");
+        );
         let seed = recording["seed"]
             .as_array()
             .expect("the recording seeds two rows");
@@ -831,13 +895,32 @@ mod tests {
         );
         let rows: Vec<Uuid> = seed
             .iter()
-            .map(|row| {
-                Uuid::parse_str(row["item_id"].as_str().expect("the row names its item"))
-                    .expect("an id the recording spells")
-            })
+            .map(|row| uuid(row["item_id"].as_str().expect("the row names its item")))
             .collect();
+        // The two assets the pin's rows name, seeded so the read-back answers each
+        // row's own and not one asset for the whole mock. They are distinct from
+        // one another and from their item ids, which is the shape the review's
+        // substitution collapses; were a recording ever to name an asset equal to
+        // its item, this leg would stop witnessing the asset and would say so here
+        // rather than pass quietly.
+        let assets: Vec<Uuid> = seed
+            .iter()
+            .map(|row| uuid(row["asset_id"].as_str().expect("the row names its asset")))
+            .collect();
+        assert_ne!(
+            assets[0], assets[1],
+            "the pin's two rows name two assets: {seed:?}"
+        );
+        assert!(
+            assets.iter().zip(&rows).all(|(asset, item)| asset != item),
+            "no row's asset is its item's id: {seed:?}"
+        );
 
-        let rig = Rig::new(rows.iter().map(|id| (*id, 0)));
+        let rig = Rig::new(
+            rows.iter()
+                .zip(&assets)
+                .map(|(item, asset)| (*item, *asset, 0)),
+        );
         let inventory = serve(&rig).await;
 
         let activate = recording["activate"]["blocks"]
@@ -850,10 +933,7 @@ mod tests {
         );
         let items: Vec<Uuid> = activate
             .iter()
-            .map(|block| {
-                Uuid::parse_str(block["item_id"].as_str().expect("the block names its item"))
-                    .expect("an id the recording spells")
-            })
+            .map(|block| uuid(block["item_id"].as_str().expect("the block names its item")))
             .collect();
         assert_eq!(
             items, rows,
@@ -892,12 +972,11 @@ mod tests {
             1,
             "the deactivate packet named one row: {deactivate:?}"
         );
-        let target = Uuid::parse_str(
+        let target = uuid(
             deactivate[0]["item_id"]
                 .as_str()
                 .expect("the block names its item"),
-        )
-        .expect("an id the recording spells");
+        );
         assert_eq!(target, rows[0], "the pin deactivated the first seeded row");
 
         perform_gesture(
@@ -932,25 +1011,329 @@ mod tests {
         );
     }
 
-    /// The recorded rows as the mock holds them: id and flags, sorted by id the
-    /// way [`Rig::held`] sorts, so the two read alike.
-    fn held_after(rows: &serde_json::Value) -> Vec<(Uuid, u32)> {
+    /// The recorded rows as the mock holds them: item, asset and flags, sorted by
+    /// id the way [`Rig::held`] sorts, so the two read alike. The asset comes off
+    /// the recording's own row and not off the seed the walk read, which is what
+    /// makes the comparison a witness of the write and not of the read it began
+    /// from.
+    fn held_after(rows: &serde_json::Value) -> Vec<(Uuid, Uuid, u32)> {
         let rows = rows
             .as_array()
             .expect("the recording's rows after the packet");
-        let mut held: Vec<(Uuid, u32)> = rows
+        let mut held: Vec<(Uuid, Uuid, u32)> = rows
             .iter()
             .map(|row| {
                 (
-                    Uuid::parse_str(row["item_id"].as_str().expect("the row names its item"))
-                        .expect("an id the recording spells"),
+                    uuid(row["item_id"].as_str().expect("the row names its item")),
+                    uuid(row["asset_id"].as_str().expect("the row names its asset")),
                     u32::try_from(row["flags"].as_i64().expect("the row names its flags"))
                         .expect("the flags fit"),
                 )
             })
             .collect();
-        held.sort_by_key(|(id, _)| *id);
+        held.sort_by_key(|(id, _, _)| *id);
         held
+    }
+
+    /// The next login's gesture list, read out of the rows the recorded packets
+    /// actually wrote (Q929's third review, whose finding 2 stayed open because
+    /// the comparison in `crates/ferroan-services/src/inventory/tests.rs` seeds a
+    /// fresh store with the recording's rows and so witnesses the selection and
+    /// the mapping but not the write).
+    ///
+    /// Both halves here are the real ones. The two packets walk over
+    /// [`InventoryClient`] against Ferroan's own `POST /xinventory` —
+    /// [`InventoryHttp::into_router`] over an [`InventoryStore`] on a copy of the
+    /// shipped SQLite schema — seeded through that same connector with the
+    /// recording's own rows. After each packet the list comes back through the
+    /// chain the login takes: [`InventoryService::get_active_gestures`] behind the
+    /// pin's `GetActiveGestures` (`XInventoryService.cs` 787), [`item_base`] as
+    /// the connector's `BuildItem` builds it and [`fill_out_active_gestures`]
+    /// (`crates/ferroan-services/src/login/response.rs` 668), compared as
+    /// `(item_id, asset_id)` pairs against the recording's own rows after that
+    /// packet.
+    ///
+    /// The rows at comparison time are therefore the rows the packets wrote, and a
+    /// worker that posted the item's id in place of the asset puts the item id in
+    /// the pair the viewer would be handed to play. The expectation is the
+    /// recording's rows filtered by the pin's own selection criteria, read off the
+    /// pin's statement and the recording's constants and not off `store.rs`:
+    /// `SQLiteXInventoryData.cs` 210 selects `assetType = :type and flags = 1`
+    /// and 213 binds `(int)AssetType.Gesture`, whose number the recording's
+    /// constants block carries.
+    #[tokio::test]
+    async fn the_next_login_reads_the_pairs_the_recorded_packets_wrote() {
+        let cases = cases();
+        let toggles = &cases["gesture_toggles"];
+        let agent = uuid(
+            toggles["agent"]
+                .as_str()
+                .expect("the recording names its agent"),
+        );
+        let gesture_asset_type = cases["saved_item_asset"]["constants"]["asset_type_gesture"]
+            .as_i64()
+            .expect("the recording's constants name the gesture asset type");
+        assert_eq!(
+            gesture_asset_type, 21,
+            "the pin's run records AssetType.Gesture as 21, the number \
+             SQLiteXInventoryData.cs 213 binds"
+        );
+
+        // A copy of the shipped schema, taken the way the services crate's own
+        // inventory fixture takes it. The guard outlives the reader's pool and the
+        // server is stopped and joined before the body ends, so the file is closed
+        // before the folder is removed.
+        let dir = ferroan_testkit::TempDir::new("ferroan-gesture-save");
+        let path = dir.path().join("XInventoryStore.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/XInventoryStore.db"),
+            &path,
+        )
+        .expect("copy the shipped schema");
+        let pool = ferroan_db::open_sqlite_file(&path, &["XInventoryStore"])
+            .await
+            .expect("open the schema copy");
+        let http = InventoryHttp::new(
+            InventoryService::new(
+                Arc::new(InventoryStore::open(pool).expect("the store opens")),
+                false,
+            ),
+            false,
+        );
+        let reader = http.service();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, http.into_router())
+                .with_graceful_shutdown(async move {
+                    let _ = stopped.await;
+                })
+                .await
+                .expect("serve the connector")
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("a client");
+        let inventory = InventoryClient::new(&base, client).expect("the service names an endpoint");
+
+        let seed = toggles["seed"]
+            .as_array()
+            .expect("the recording seeds two rows");
+        assert_eq!(seed.len(), 2, "the pin ran two rows: {seed:?}");
+        for row in seed {
+            assert!(
+                inventory
+                    .add_item(&seeded_item(row))
+                    .await
+                    .expect("the add reaches the service"),
+                "the service took the recording's seeded row"
+            );
+        }
+
+        let activate = toggles["activate"]["blocks"]
+            .as_array()
+            .expect("the recording's activate packet");
+        let items: Vec<Uuid> = activate
+            .iter()
+            .map(|block| uuid(block["item_id"].as_str().expect("the block names its item")))
+            .collect();
+        perform_gesture(
+            &GestureJob {
+                actor: agent,
+                items,
+                active: true,
+                slot: MoveSlot::none(),
+            },
+            &inventory,
+        )
+        .await;
+        assert_pairs(
+            &reader,
+            agent,
+            &toggles["activate"]["rows_after"],
+            gesture_asset_type,
+            "the activate",
+        )
+        .await;
+
+        let deactivate = toggles["deactivate"]["blocks"]
+            .as_array()
+            .expect("the recording's deactivate packet");
+        assert_eq!(
+            deactivate.len(),
+            1,
+            "the deactivate packet named one row: {deactivate:?}"
+        );
+        let target = uuid(
+            deactivate[0]["item_id"]
+                .as_str()
+                .expect("the block names its item"),
+        );
+        perform_gesture(
+            &GestureJob {
+                actor: agent,
+                items: vec![target],
+                active: false,
+                slot: MoveSlot::none(),
+            },
+            &inventory,
+        )
+        .await;
+        assert_pairs(
+            &reader,
+            agent,
+            &toggles["deactivate"]["rows_after"],
+            gesture_asset_type,
+            "the deactivate",
+        )
+        .await;
+
+        // The deactivated row is out of the login list, so its own row comes back
+        // through the connector: the write of it is witnessed here and not only in
+        // the activate step's pair.
+        let recorded = toggles["deactivate"]["rows_after"]
+            .as_array()
+            .expect("the recording's rows after the packet")
+            .iter()
+            .find(|row| uuid(row["item_id"].as_str().expect("the row names its item")) == target)
+            .expect("the deactivated row is among them");
+        let row = inventory
+            .get_item(agent, target)
+            .await
+            .expect("the read reaches the service")
+            .expect("the deactivated row stands");
+        assert_eq!(
+            row.flags, 0,
+            "the row the deactivate named is out of the store's selection"
+        );
+        assert_eq!(
+            row.asset_id,
+            uuid(
+                recorded["asset_id"]
+                    .as_str()
+                    .expect("the row names its asset")
+            ),
+            "and still carries the recording's asset, which the list no longer shows"
+        );
+
+        shutdown.send(()).expect("the server takes the signal");
+        tokio::time::timeout(Duration::from_secs(30), server)
+            .await
+            .expect("the server stops inside the test's own patience")
+            .expect("the server task does not panic");
+    }
+
+    /// The pairs the next login reads, against the pairs the recording's rows leave
+    /// active. Both sides sorted: the store's selection carries no `ORDER BY`
+    /// (`crates/ferroan-services/src/inventory/store.rs` 700-713), so the rows come
+    /// back in the engine's order and the comparison is of a set and not of a
+    /// sequence.
+    async fn assert_pairs(
+        service: &InventoryService,
+        agent: Uuid,
+        rows_after: &serde_json::Value,
+        gesture_asset_type: i64,
+        step: &str,
+    ) {
+        let views = service
+            .get_active_gestures(agent)
+            .await
+            .expect("the selection");
+        let mut read: Vec<(String, String)> =
+            fill_out_active_gestures(Some(&views.into_iter().map(item_base).collect::<Vec<_>>()))
+                .into_iter()
+                .map(|hash| (hash.item_id, hash.asset_id))
+                .collect();
+        read.sort();
+
+        let mut expected: Vec<(String, String)> = rows_after
+            .as_array()
+            .unwrap_or_else(|| panic!("{step} records the rows the packet updated"))
+            .iter()
+            .filter(|row| {
+                row["asset_type"].as_i64() == Some(gesture_asset_type)
+                    && row["flags"].as_i64() == Some(1)
+            })
+            .map(|row| {
+                (
+                    row["item_id"]
+                        .as_str()
+                        .expect("the row names its item id")
+                        .to_string(),
+                    row["asset_id"]
+                        .as_str()
+                        .expect("the row names its asset id")
+                        .to_string(),
+                )
+            })
+            .collect();
+        expected.sort();
+
+        assert_eq!(
+            read, expected,
+            "the next login's gesture list after {step} carries the pairs the \
+             packets left in the store"
+        );
+    }
+
+    /// One recorded seed row as the item [`InventoryClient::add_item`] posts: the
+    /// ten fields the recording names, and the services crate's own filler for the
+    /// rest (`crates/ferroan-services/src/inventory/tests.rs` 81-105), which take
+    /// no part in the selection — `avatarID`, `assetType` and `flags`, per
+    /// `SQLiteXInventoryData.cs` 210 — and none in the pair. No folder row is
+    /// needed for the recording's folder: the pin's plugin stores without
+    /// validating and so does this service
+    /// (`crates/ferroan-services/src/inventory/service.rs` 1255).
+    fn seeded_item(row: &serde_json::Value) -> InvItem {
+        InvItem {
+            id: uuid(row["item_id"].as_str().expect("the row names its item id")),
+            asset_id: uuid(
+                row["asset_id"]
+                    .as_str()
+                    .expect("the row names its asset id"),
+            ),
+            folder: uuid(row["folder"].as_str().expect("the row names its folder")),
+            name: row["name"]
+                .as_str()
+                .expect("the row names its name")
+                .to_string(),
+            description: row["description"]
+                .as_str()
+                .expect("the row names its description")
+                .to_string(),
+            asset_type: row["asset_type"]
+                .as_i64()
+                .expect("the row names its asset type") as i32,
+            inv_type: row["inv_type"]
+                .as_i64()
+                .expect("the row names its inv type") as i32,
+            current_permissions: row["permissions"]
+                .as_i64()
+                .expect("the row names its permissions") as u32,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            base_permissions: 0,
+            group_permissions: 0,
+            flags: row["flags"].as_i64().expect("the row names its flags") as u32,
+            creator_id: "creator".to_string(),
+            creator_data: String::new(),
+            owner: uuid(row["owner"].as_str().expect("the row names its owner")),
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 99,
+            sale_type: 0,
+            creation_date: 2000,
+            experience_id: Uuid::nil(),
+        }
     }
 
     /// A `MakeWriter` collecting everything the subscriber formats, as

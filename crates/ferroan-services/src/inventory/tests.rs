@@ -981,6 +981,15 @@ async fn a_gesture_row_the_toggle_writes_is_the_row_the_login_list_selects() {
 /// `(item_id, asset_id)` pairs, which is what the viewer reads. A chain that
 /// dropped the asset id, mis-ordered, or selected the wrong rows fails here.
 ///
+/// What this leg cannot see is the write. It seeds a store of its own with the
+/// recording's rows below and never runs the toggle's worker, so a worker that
+/// posted the item's id in place of the asset would leave it green — the gap
+/// Q929's third review named. `the_next_login_reads_the_pairs_the_recorded_packets_wrote`
+/// (`crates/ferroan-region/src/gesture_save.rs`) closes it: the recorded packets
+/// walk over `InventoryClient` against this same service behind its own router,
+/// over a copy of the shipped schema, and the pairs come back out of the rows
+/// those packets wrote and not out of the rows this test seeds.
+///
 /// The expectation is the recording's own rows filtered by the pin's selection
 /// criteria, read off the pin's statement and the recording's own constants
 /// rather than off `store.rs`: `SQLiteXInventoryData.cs` 210 selects
