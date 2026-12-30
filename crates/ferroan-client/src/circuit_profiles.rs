@@ -594,9 +594,10 @@ impl State {
 }
 
 /// The one mapping Q860's four methods and Q861's four writes share, and the
-/// only place a [`SceneReply`] is read: the region decides what it answered and
-/// the circuit turns that answer into the packet the serve loop queues. Anything
-/// else — [`SceneReply::Missing`], a refusal, or a reply another row added —
+/// only place a [`SceneReply`] is read for either of those two rows: the region
+/// decides what it answered and the circuit turns that answer into the packet the
+/// serve loop queues. Anything else — [`SceneReply::Missing`], a refusal, or a
+/// reply another row added —
 /// maps to no answer and sends nothing. That is what three of the four writes
 /// reach when the service takes the call — the pin sends them no packet at all
 /// (`UserProfileModule.cs` 1470, 860 and 1507) — and on the read side the same
