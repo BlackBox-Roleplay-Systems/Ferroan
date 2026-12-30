@@ -25,4 +25,22 @@
 # delegate. Q860 is the viewer's profile reads and is the item that closes the
 # door on both sides; the whole determination, with the run's own log witnesses,
 # is in `docs/found/Q922.md`.
+#
+# `instant-message` is the other row and the opposite case: the reference region
+# answers it and Ferroan does not, so it is a Ferroan-only result and not an
+# exception to anything above. The walker sends `MessageFromAgent`, dialog 0, to
+# the second viewer, which is the pin's first accepted case at
+# `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`, wired at
+# 110-113), and the module hands it to `m_TransferModule.SendInstantMessage`
+# (165-189) -- which is what the reference leg recorded, on the *recipient's*
+# circuit, since the walk waits on both. Ferroan relays nothing: the circuit posts
+# only the inventory offer, Q665's four dialogs and Q753's group-chat four
+# (`crates/ferroan-client/src/circuit.rs`, `ImprovedInstantMessage::ID`) and every
+# other dialog falls through as the pin's own `switch` falls through for dialogs no
+# module claims. The item that closes it is P6.52, the viewer IM module, a row of
+# `docs/plans/PHASE6-VOICE-SEARCH-IM.md` 372; phase 6 has no TASKS.md row and no
+# Qid yet, so the column names the plan row rather than inventing an issue. It is
+# not Q847, which is the region's door for a script's `llInstantMessage` and a
+# different packet path, and not Q369, which is that call's binding.
+instant-message	P6.52	Ferroan has no viewer instant-message relay: dialog 0 reaches no module, so nothing is sent to the recipient and neither circuit is answered, while the reference region relays it through InstantMessageModule.OnInstantMessage 141-190 and the reference leg answered on the recipient's circuit
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
