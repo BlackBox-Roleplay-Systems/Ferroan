@@ -563,9 +563,10 @@ pub(super) fn scene_call_with_address(
         // the frame's post and nothing else: the presence's
         // `HandleForceReleaseControls` (6542-6576) drops every registration,
         // sends one `ScriptControlChange` of `int.MaxValue` back, clears the
-        // take-control bit off this presence's own script grants and stands a
-        // sitter up. A full inbound queue refuses the post, which at the pin is
-        // the same silence a refusal produces.
+        // take-control bit off this presence's own script grants, and stands
+        // an object sitter up while a ground sitter keeps its seat. A full
+        // inbound queue refuses the post, which at the pin is the same silence
+        // a refusal produces.
         SceneCall::ForceScriptControlRelease => queued(frame.force_script_control_release(agent)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
@@ -2224,8 +2225,10 @@ mod tests {
     /// post's and no other: `Applied` once the frame took it, `SceneRefused`
     /// when the inbound queue was full — which at the pin is the same silence a
     /// refusal produces, the button simply not having worked. The behavior the
-    /// post reaches is `crates/ferroan-scene`'s, and
-    /// `frame/tests/controls_state.rs` carries it.
+    /// post reaches is `crates/ferroan-scene`'s, and two of its test modules
+    /// carry it: `frame/tests/controls_state.rs` over the recording's driven
+    /// rows, and `frame/tests/force_release_stand_up.rs` over the stand-up at
+    /// 6574-6575, which the recording cannot drive.
     #[test]
     fn the_force_script_control_release_arm_posts_the_frames_door() {
         let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
