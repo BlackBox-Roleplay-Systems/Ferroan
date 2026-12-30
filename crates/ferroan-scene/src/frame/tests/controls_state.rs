@@ -2894,12 +2894,17 @@ fn part_local(frame: &TerrainFrame) -> u32 {
 // is the skipped object's mask and granter — which a group the region no longer
 // holds has nothing left to answer with.
 //
-// Three recorded expectations are named rather than compared. Two have no
-// Ferroan counterpart: `scriptControlsReleased` (6569-6570) and
-// `scriptPermissionsRemoved` (`SceneObjectPartInventory.cs` 967 over 974-983)
-// are the pin's `EventManager` triggers, whose home Q475 has not built, and
-// what the release leaves behind is the observable both describe, which the
-// `items` rows below compare. The third is `isSatOnObject`, false on all
+// Three recorded expectations are named rather than compared. Of the two
+// `EventManager` triggers, `scriptPermissionsRemoved`
+// (`SceneObjectPartInventory.cs` 967 over 974-983) still has no Ferroan
+// counterpart and `scriptControlsReleased` (6569-6570) has had one since Q930's
+// review round — `Scene::controls_released_by_core` runs
+// `PhloxEngine.OnScriptControlsReleased` (1379-1393) over
+// `LSLSystemAPI.ControlsReleasedByCore` (3530-3541) — but neither is compared as
+// a field, so the replay compares what they describe, the dictionary and the
+// grant, which the `items` rows below read. The released leg's own two figures
+// are pinned by the two cases above, which read the mask and the `Control`
+// record it leaves. The third named expectation is `isSatOnObject`, false on all
 // nineteen rows: the oracle cannot seat a presence, so no recorded case drives
 // the stand-up at 6574-6575. The cases here post at a `TerrainFrame` and cannot
 // seat one; `force_release_stand_up.rs` beside this file holds a `&mut Scene`
