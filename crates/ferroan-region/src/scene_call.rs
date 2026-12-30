@@ -318,6 +318,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
         SceneCall::InTransit(transit) => queued(frame.set_in_transit(agent, transit)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
+        SceneCall::ViewerEffect(effects) => queued(frame.viewer_effect(agent, effects)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
@@ -654,6 +655,25 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q860's (261) generic messages take the same routing: the login-scene
+        // closure answers them from the profiles bridge, which is where the pin's
+        // `UserProfileModule` does it too, and the frame holds no profile record
+        // of its own. That closure returns before it falls through to this
+        // match, so on the production route the arm below is never reached and
+        // stands to keep the match exhaustive; reached directly, it answers with
+        // nothing, which is the pin's shape for a module that registered nothing
+        // — no `[UserProfiles] ProfileServiceURL`, or one that is empty: no
+        // packet, no error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 8985-8986).
+        SceneCall::GenericMessage { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q861's four profile writes belong to `UserProfileModule` as much as
+        // the (261) above does — the same connector, the same cache and the same
+        // one subscriber (429-450) — and the frame holds no profile record of
+        // its own for any of them, so the same answer stands for the same reason.
+        SceneCall::AvatarNotesUpdate(_)
+        | SceneCall::ClassifiedDelete(_)
+        | SceneCall::PickDelete(_)
+        | SceneCall::UpdateUserInfo(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q866's five group finance and vote requests take no routing: the
         // circuit posts them and the answer is this arm. The pin's five
         // handlers (`LLClientView.cs` 11815-11844) invoke events that no
@@ -670,17 +690,6 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupAccountTransactions { .. }
         | SceneCall::GroupActiveProposals { .. }
         | SceneCall::GroupVoteHistory { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
-        // Q860's (261) generic messages take the same routing: the login-scene
-        // closure answers them from the profiles bridge, which is where the pin's
-        // `UserProfileModule` does it too, and the frame holds no profile record
-        // of its own. That closure returns before it falls through to this
-        // match, so on the production route the arm below is never reached and
-        // stands to keep the match exhaustive; reached directly, it answers with
-        // nothing, which is the pin's shape for a module that registered nothing
-        // — no `[UserProfiles] ProfileServiceURL`, or one that is empty: no
-        // packet, no error, and the viewer's request simply goes unanswered
-        // (`LLClientView.cs` 8985-8986).
-        SceneCall::GenericMessage { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
         // call the frame does own: it stores the title on the presence and
         // broadcasts when it changed and the presence is not a child. The
@@ -879,6 +888,45 @@ pub(super) fn scene_call_with_address(
         // carries no reply, as Q735's three do.
         SceneCall::RequestTaskInventory { local_id } => {
             queued(frame.request_task_inventory(agent, local_id))
+        }
+        // Q885's viewer profile row (P5.47d): the (169)
+        // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
+        // **not answer** this call, unlike Q758's four group requests and Q860's
+        // four profile reads above, which the closure answers from the groups and
+        // profiles connectors: `UserProfileModule.RequestAvatarProperties`'s NPC
+        // arm (`UserProfileModule.cs` 1647-1655) reads three fields off a
+        // presence this region holds and calls no service, so the frame — which
+        // owns the bot — is the place that answers it. `HandleAvatarPropertiesRequest`
+        // (`LLClientView.cs` 9060-9064) reads the packet's `AgentData.AvatarID`
+        // and nothing else, so `target` is the whole of the post and the agent the
+        // circuit received it on is not read here.
+        //
+        // The closure does hold one thing before this arm, and it is the
+        // module's registration and not the answer: a region whose
+        // `[UserProfiles]` section is missing or whose `ProfileServiceURL` is
+        // empty never subscribed `RequestAvatarProperties` at
+        // `UserProfileModule.cs` 428, so the packet has no handler and the
+        // viewer hears nothing. `circuit_dispatch.rs` refuses the call there on
+        // `ProfilesClient::registered()` — the same state Q860's four gate on —
+        // and this arm is reached only for a registered region.
+        //
+        // The answer is the three `INPC` fields for a root NPC this region holds
+        // and `Missing` for every other id, which is the pin's fall-through past
+        // 1655 to the profile-service cache and the `AsyncPropsRequest` (1657
+        // onward) — Q860's route and not this row's — and Ferroan's nothing on
+        // this one. Main answers the (169) for no id at all before this row, so
+        // every case that is not a root bot keeps sending nothing.
+        SceneCall::AvatarProperties { target } => {
+            answered(frame.avatar_properties(target), move |profile| {
+                Ok(
+                    profile.map_or(SceneReply::Missing, |profile| SceneReply::NpcProfile {
+                        target,
+                        about: profile.about,
+                        born: profile.born,
+                        image: profile.image,
+                    }),
+                )
+            })
         }
     }
 }

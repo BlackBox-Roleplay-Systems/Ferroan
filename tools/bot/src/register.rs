@@ -85,6 +85,9 @@ pub enum Bot {
     Roots,
     Uploads,
     ObjectCross,
+    /// The attachment module's six client packets, then a second login whose
+    /// arrival walk rezzes what the first left worn (Q571g).
+    Attach,
     SeatedCross,
     /// One rider sits on the seeded sit-target prim; no crossing.
     SeatedSit,
@@ -103,6 +106,10 @@ pub enum Bot {
     /// arrival, walked on a fixed input script, and deleted again - with the
     /// watching circuit's pose samples written to one file per side.
     PhysicsCourse,
+    /// Two boxes rezzed, both marked temporary through `ObjectFlagUpdate` and
+    /// the second's flag taken off again, with a second viewer recording its own
+    /// kill of the first: Q892's live half of Q849's sweep.
+    TempObjects,
     Stored(Stored),
     /// Cached probes, then one `RequestMultipleObjects` for those local ids.
     Probes,
@@ -144,6 +151,14 @@ pub enum Compare {
     ParcelTiming,
     ParcelProperties,
     ObjectCross,
+    /// A C# run writes `attach/attach.json` under the run directory. A Ferroan
+    /// run builds the same document from its own capture and requires the two
+    /// to compare equal under `attach_capture`'s own reading: every `12` taken
+    /// apart into its object blocks and compared per object, so the division
+    /// over the messages and their lengths are not compared; the exact repeats
+    /// of the `12` and the `16` left out of both sides, and the `counts`
+    /// readout not part of what it compares.
+    Attach,
     SeatedCross,
     /// A C# run finishes the seeded sit-target capture in
     /// `fixtures/seeded-sit/`. The Ferroan-against-capture comparison is the
@@ -204,6 +219,13 @@ pub enum Compare {
     /// child observation does not inherit the login compare. Store-handoff,
     /// prim-load and the parcel overlays still deny it. Child-view uses it too.
     Finish,
+    /// Q892. A C# run judges its own recording and writes the judgement into
+    /// the run directory, from where it is copied to
+    /// `fixtures/temp-objects-live/`. A Ferroan run judges its own and requires
+    /// the two judgements to agree, so the elapsed milliseconds, the local ids
+    /// and the object uuids are in neither file: a window is a window, not a
+    /// timestamp.
+    TempObjects,
 }
 
 /// Parcel overlay installed on the home region.
@@ -424,6 +446,11 @@ const HELP_OBJECT_CROSS: &str = concat!(
     "       cargo xtask live object-cross-fixtures <capture-dir>\n",
 );
 
+const HELP_ATTACH: &str = concat!(
+    "       cargo xtask live run attach grid --physics basicphysics\n",
+    "       cargo xtask live run attach grid --region ferroan --physics basicphysics\n",
+);
+
 const HELP_SEATED_CROSS: &str = concat!(
     "       cargo xtask live run seated-cross grid --physics basicphysics\n",
     "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
@@ -553,6 +580,11 @@ const HELP_SET_APPEARANCE: &str = concat!(
 const HELP_GROUP_ACTIVATE: &str = concat!(
     "       cargo xtask live run group-activate grid --region ferroan\n",
     "       cargo xtask live run group-activate grid --physics basicphysics\n",
+);
+
+const HELP_TEMP_OBJECTS: &str = concat!(
+    "       cargo xtask live run temp-objects grid\n",
+    "       cargo xtask live run temp-objects grid --region ferroan\n",
 );
 
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics|jolt] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
@@ -934,6 +966,14 @@ pub const SCENARIOS: &[Scenario] = &[
     .settle_second()
     .help(10, HELP_OBJECT_CROSS),
     row(
+        "attach",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(37),
+        Bot::Attach,
+        Compare::Attach,
+    )
+    .help(118, HELP_ATTACH),
+    row(
         "seated-cross",
         Flags::Pin8,
         Ferroan::Deny,
@@ -1077,6 +1117,17 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::Report,
     )
     .standalone(),
+    row(
+        "temp-objects",
+        // `Flags::Any`, not the `Pin8OrFerroan` the two-viewer object rows use:
+        // this one judges a sweep window rather than a Pin8 wire capture, so it
+        // selects no physics engine and both legs run the same shape.
+        Flags::Any,
+        Ferroan::Allow(38),
+        Bot::TempObjects,
+        Compare::TempObjects,
+    )
+    .help(117, HELP_TEMP_OBJECTS),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
@@ -1289,7 +1340,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, group-activate and physics-course scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, attach, group-activate, physics-course and temp-objects scenarios"
         );
     }
 }

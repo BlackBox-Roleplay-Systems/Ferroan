@@ -2138,8 +2138,12 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// `start_parameter`, which the instance keeps for `llGetStartParameter`
 /// (Q508's read; the pin does not persist it, SVC-2251). The agent-inventory
 /// rez door passes `0` and true (`InventoryAccessModule.cs` 1114); a region
-/// start passes false and 0. `run` false is the parcel-paused start: the
-/// source is compiled and the queued events reported, and nothing runs.
+/// start passes false and 0. `run` false is a start that must run nothing,
+/// and two states reach it: the parcel-paused start, and a start the region
+/// let go while its load waited on the queue (Q841's review FIX 3, the pin's
+/// marked item dropped from the run queue before it executes at
+/// `PhloxExecutionScheduler.cs` 1417). Either way the source is compiled and
+/// the queued events are reported, and nothing runs.
 /// `held_fresh` is the loaded-and-held start (Q878, P4.G12.12a1): the item's
 /// stored Running flag was off, and the pin's load branch returns at
 /// `PhloxExecutionScheduler.cs` 405 — before the `on_rez` post (542-549), the

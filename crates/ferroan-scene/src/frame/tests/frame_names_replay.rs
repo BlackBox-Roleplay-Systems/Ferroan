@@ -412,7 +412,7 @@ fn frame_names_link(feed: &Arc<ViewerFeed>, first: &str, last: &str) -> ViewerLi
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     }
@@ -422,9 +422,15 @@ fn frame_names_link(feed: &Arc<ViewerFeed>, first: &str, last: &str) -> ViewerLi
 /// key and the pinned two words. `SceneHelpers.AddScenePresence`'s
 /// `CompleteMovement` (`SceneHelpers.cs` 557-558) is what makes the pin's
 /// presence a root, and `AddChildScenePresence` (591-598) stops short of it, so
-/// the child half of this fixture is the same two calls plus the frame's own
+/// the child half of this fixture is the same calls plus the frame's own
 /// child mark — the state `ScenePresence.IsChildAgent` carries at the pin
 /// (`ScenePresence.cs` 1185, cleared by `MakeRootAgent` at 1484).
+///
+/// The root half has to write the mark too. `post_login` is the stage before
+/// `CompleteMovement`: the constructor sets the flag at 1185 and nothing clears
+/// it until `MakeRootAgent` does at 1484, so a presence the frame holds between
+/// the two is a child, and the login pose alone leaves this fixture's resident
+/// one. Stage 3 is what this helper reaches for.
 fn seat_frame_names_resident(frame: &TerrainFrame, agent: u128, first: &str, last: &str) {
     let agent = Uuid::from_u128(agent);
     let feed = frame.new_feed();
@@ -432,6 +438,8 @@ fn seat_frame_names_resident(frame: &TerrainFrame, agent: u128, first: &str, las
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([14.5, 40.0, 23.0]));
     wait_frames(frame, 1);
+    frame.set_child(agent, false).unwrap();
+    wait_frames(frame, 2);
 }
 
 /// The child mark the frame holds for one agent, or `None` where the region

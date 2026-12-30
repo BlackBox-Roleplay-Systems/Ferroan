@@ -437,7 +437,27 @@ impl Body {
                 target_velocity: [0.0, 0.0, 0.0],
                 angular_velocity: [0.0, 0.0, 0.0],
                 delayed_stop_ms: -1,
-                camera_center: [0.0, 0.0, 0.0],
+                // 1226-1227: the constructor sets
+                // `AbsolutePosition = posLastMove = posLastSignificantMove =
+                // CameraPosition = m_reprioritizationLastPosition =
+                // ControllingClient.StartPos`, so a presence the frame has just
+                // seated already holds its camera where it arrived and a
+                // discardable packet sent before the viewer's first
+                // `AgentUpdate` measures against that point rather than the
+                // origin. The `Filter` below keeps its zero: it mirrors what the
+                // client has *sent*, and a fresh view has sent no camera, so
+                // `camera_significant` (1530) still calls the viewer's first
+                // update significant. `MakeRootAgent`'s 1636 reset is in the
+                // `m_teleportFlags != Default` branch, and the guard 1441 puts
+                // in front of it refuses a presence that is already root; it does
+                // not refuse a fresh one, which the pin's constructor makes a
+                // child agent at 1185. A body from this constructor is not a
+                // child in Ferroan either — `child: false`, `actor: true` — and a
+                // hop that creates its presence goes through here with
+                // `fresh(landed)`, so the arrival at `Request::Arrive` has
+                // nothing to reset, the camera already being the landing
+                // position (Q865).
+                camera_center: pose.position,
                 camera_at: [0.0, 0.0, 0.0],
                 camera_left: [0.0, 0.0, 0.0],
                 camera_up: [0.0, 0.0, 0.0],
@@ -633,15 +653,22 @@ impl Body {
         self.child = child;
     }
 
-    /// The child-agent flag alone. A login or a hop completion holds the
-    /// actor until arrival samples it; that hold is not a neighbour child.
+    /// The pin's one flag, `ScenePresence.IsChildAgent` (`ScenePresence.cs`
+    /// 1001): its one constructor sets it at 1185, `MakeChildAgent` at 1789 and
+    /// `MakeRootAgent` clears it at 1484. A login hold and a view child are
+    /// both children to the pin, and `CompleteMovement` is what promotes the
+    /// first — Q465a's review round, which had this reading a login hold as a
+    /// root and so answering the default mass where the pin answers `0.01`.
     pub(crate) fn child_agent(&self) -> bool {
         self.child
     }
 
-    /// Not root for `ScenePresence.Update`: away in another region, or not
-    /// yet arrived (C# keeps a login or a return a child agent until
-    /// `CompleteMovement` makes it root, which is when the arrival samples).
+    /// Not root for `ScenePresence.Update`: away in another region, or the
+    /// actor held open after `CompleteMovement` has already run. The `!actor`
+    /// half is not the pin's rule — `hold_for_arrival` (`frame.rs` 16376) drops
+    /// the actor with the flag cleared, where the pin counts that presence root
+    /// — so it reads wrong in that one window and `child_agent` is the flag to
+    /// read where the pin's flag is what is being asked.
     pub(crate) fn is_child(&self) -> bool {
         self.child || !self.actor
     }
@@ -988,6 +1015,22 @@ impl Body {
     pub(crate) fn turn_to(&mut self, rotation: [f32; 4], pose: &mut Presence) {
         self.motion.body_rotation = rotation;
         pose.rotation = rotation;
+    }
+
+    /// `MakeRootAgent`'s `CameraPosition = pos` (`ScenePresence.cs` 1636): the
+    /// reset a teleport whose flags are not `TeleportFlags.Default`
+    /// (`Constants.cs` 112) makes when it promotes a child agent to a root one.
+    /// `CameraPosition` is a plain auto-property (638), so only the centre
+    /// moves — `camera_at`, `camera_left`, `camera_up` and `camera_rotation`
+    /// keep what the viewer last sent, as they do at the pin. The packet filter
+    /// keeps its own copy of what the client has sent and is not written here
+    /// either, so `camera_significant` (1530) still calls the viewer's first
+    /// update significant; this is the presence's camera and not the client's.
+    /// The one reader on this path is the discardable-packet distance test
+    /// (`Scene.PacketHandlers.cs` 533), which compares it against the sender's
+    /// `AbsolutePosition`.
+    pub(crate) fn set_camera_center(&mut self, camera: [f32; 3]) {
+        self.motion.camera_center = camera;
     }
 
     /// `UpdateChildAgent(AgentPosition)` stores the shifted pose, the shifted
@@ -1418,7 +1461,10 @@ impl Body {
     /// a later command copies over (field doc above). The stand-in writes it
     /// from `walk::integrate`; Q153c's character owner writes it from the
     /// drained `SceneCharacterState`, so the animator's vertical velocity comes
-    /// from the same source as the pose (Q153c).
+    /// from the same source as the pose (Q153c). Q465a's review round adds a
+    /// third writer, a test-only door that gives a worn rig's wearer the
+    /// velocity the oracle's stand-in actor carries, because the tick integrates
+    /// this field and would otherwise rest a wearer the rig had set moving.
     pub(crate) fn set_step_velocity(&mut self, velocity: [f32; 3]) {
         self.physics_velocity = velocity;
     }

@@ -5,7 +5,10 @@
 // carries them as per-session marks that the script thread publishes and the
 // region frame answers from, because the frame answers a run-time call while
 // the thread that owns the session is blocked inside it. It is not the VM's
-// state.
+// state. Q841 widened it once more: the let-go marks the region frame sets and
+// the script thread reads before a timeslice are kept here too, on the same
+// pattern as the HTTP release hook below, though the pin keeps them in
+// `PhloxEngine.m_LetGo` and they are still not the VM's state.
 //
 // Ported to Rust for Ferroan from
 //   Source/InWorldz.Phlox/VM/RuntimeState.cs 139-151 (ProfilingMemory,
@@ -95,6 +98,18 @@
 //! was kept (3457's insert comes after them), so there is no path that drops
 //! a held session and leaves its mark.
 //!
+//! The list is complete, and Q841's review FIX is what made it so. Every path
+//! that admits a script publishes the item's mark: the region start, the
+//! document start and the restore alike, and the restore with no routing
+//! included, which seats no host but still holds a session. A load the poster
+//! has posted and the thread has not taken yet is recorded by the poster before
+//! the command queue takes it, and a refused or failed load takes the record
+//! back, so the mark is visible before the frame can let the item go rather
+//! than only once the thread has run the load. [`Self::let_go`] reads this
+//! record and keeps an id only when the item is admitted, which is what bounds
+//! the retained set by the sessions the thread holds instead of by the
+//! departures the frame has seen.
+//!
 //! A rezzed (`SessionId::Rez`) mark's whole life is the rez run that
 //! publishes it: it goes in before the `state_entry` drive (3815) and comes
 //! out when that drive returns, whatever it returned (3824), so a rezzed
@@ -106,6 +121,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -118,6 +134,11 @@ use crate::detect::DetectVars;
 #[cfg(test)]
 use crate::detect::DetectRecord;
 use crate::scene::SessionId;
+// The frame's end of the pin's `PhloxUnloadRequest`: one item's end and the
+// marking decision `SharedRuntime::let_go` answered for it, which both carriers
+// of an end read — the batch's `finally` and the sweep's owed figure
+// (`PhloxScriptLoader.cs` 277-279 and 437-441 at Pin10 `7dbaf74dd6`).
+use crate::thread::ScriptUnload;
 
 /// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
 /// the cell's `u64::MAX` as no freeze; a freeze reading of exactly
@@ -331,6 +352,325 @@ pub struct SharedRuntime {
     /// published where a drive hands an `on_damage` or `final_damage` head to
     /// its handler and read by the handler's `llAdjustDamage`.
     damage: Mutex<HashMap<SessionId, DamageHandoff>>,
+    /// The items the region has let go and whose unload has not run yet
+    /// (Q841): the pin's `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874 at
+    /// Pin10 `7dbaf74dd6`), the one cell here the region frame writes and the
+    /// script thread reads, on the `http_release` pattern above. It holds the
+    /// pin's own shape — a count per item and not a set of ids — because a set
+    /// cannot tell two departures of one item apart from one, and the pin's
+    /// count can: `LetGo` raises the item's number by one (881) and
+    /// `LetGoUnloaded` lowers it by one and removes the entry at zero
+    /// (891-893), so an old unload leaves a replacement's departure standing
+    /// where a set loses it. The count is what carries both of Q841's review
+    /// findings, and the fourth round's ruling is that both close with the
+    /// pin's number rather than with a second special case.
+    ///
+    /// [`LetGo::owed`] is the one figure the pin has no counterpart for, and it
+    /// exists because Ferroan's post can be refused where the pin's cannot.
+    /// `PhloxScriptLoader.PostUnloadRequest` never drops one (277 at Pin10), so
+    /// every `LetGo` is answered by the `PerformUnload` that runs and lowers the
+    /// count; Ferroan's frame thread also never waits, but its batch can come
+    /// back `StatsError::Backlog`, and an end whose batch never reached the
+    /// queue is owed to the retirement debt instead. So the count says how many
+    /// ends of this item are outstanding and [`LetGo::owed`] says how many of
+    /// those only a pass that reads the debt can answer, `Command::EndScripts`
+    /// takes one off the count per named item and `retire_owed_scripts` takes off
+    /// exactly the owed number it read — never an end whose batch is still queued,
+    /// which is the over-take that cleared a replacement's departure in the
+    /// fourth round's first finding.
+    ///
+    /// Nothing else touches the count. Not [`Self::forget`], not a failed load,
+    /// not a new admission and not the last posting going: an end's own unload
+    /// is what takes it off, and a failed replacement therefore leaves nothing
+    /// behind because the end it was posted for still has its unload to run.
+    /// That is also the pin's shape — `LetGoUnloaded` has exactly one caller in
+    /// the engine, the `finally` of `PhloxScriptLoader.PerformUnload`
+    /// (`PhloxScriptLoader.cs` 437-441 at Pin10 `7dbaf74dd6`), so a load that
+    /// failed never moved `m_LetGo` on either side, and a reclaim beside it
+    /// would be a third thing touching the count that the pin has no answer
+    /// for.
+    ///
+    /// The map carries one entry per item and no figure bounds it, and the two
+    /// halves of that have to be kept apart (Q841's fifth review's FIX 2).
+    /// [`Self::let_go`] keeps an id only where the item is admitted or posted
+    /// for admission ([`Self::posted`]), so a departure whose item was never
+    /// admitted costs one read here and no entry — which is the growth Q841's
+    /// review FIX A named, and it is a bound on what **raises** an entry. It is
+    /// not a bound on how many **stand**: an entry outlives both the session and
+    /// the posting, because nothing but an unload lowers the count, so a load the
+    /// queue refused leaves its departure standing with neither behind it, and a
+    /// queue that refuses every post grows the map with each distinct item that
+    /// departs with a load still queued. What answers them is the debt the frame
+    /// owes beside this cell (Q841's sixth review), and the ruling is why it is a
+    /// debt and not a carrier: a carrier needs a slot of the command channel the
+    /// frame's batch competes with, so a producer that keeps posting wins against
+    /// it, and the review measured 512 failed loads and 512 refused attempts
+    /// leaving 512 distinct ids standing. The debt costs no slot, the worker
+    /// reads it at the top of every pass of its own and before it takes a
+    /// command, and each pass answers every debt — so the map's standing length
+    /// is bounded by posted loads plus held sessions, which is the bound
+    /// `docs/limits/script.exit-pending.md` states. What no figure here bounds is
+    /// the number standing while a pass cannot run, and no cap on the map can
+    /// bound it either — a refused cap answers `false`, the end travels unmarked,
+    /// and an item whose session is held and whose batch is refused too is then
+    /// owed nothing and unknown to the pass, which is a script left running with
+    /// its timers, its listens and its taken controls. The bound that would hold
+    /// is on admission, and it belongs to the row that owns admission rather than
+    /// to this cell.
+    /// The per-item count is reported against [`MAX_LET_GO_OUTSTANDING`] as
+    /// `script.let-go-queue`, a readout and not a bound: no end is dropped at it,
+    /// it is per item and so says nothing about the number of items, and what its
+    /// rising means is that the region is recording ends of one item faster than
+    /// a pass answers them.
+    retired: Mutex<HashMap<Uuid, LetGo>>,
+    /// How many loads each item has posted and the script thread has not taken
+    /// up yet (Q841's review FIX 1 and FIX 2), keyed by the item's UUID.
+    ///
+    /// [`PostedAdmission`] is the poster's end of this: it counts one in
+    /// [`Self::admit_posted`] before the command queue takes the load and
+    /// counts it out where the load's completion runs, so the count is the
+    /// number of postings whose record is still to be settled. Two readers need
+    /// it. [`Self::let_go`] keeps an item here as well as under
+    /// [`Self::marks`], because a posted load for an item the thread already
+    /// holds takes no mark of its own and would otherwise be let go with
+    /// nothing owed to end it once the held session's cleanup retired the mark
+    /// (FIX 2). And [`Self::un_admit_posted`] reads it on the last count-out to
+    /// decide whether the standing mark is these postings' own placeholder and
+    /// so reclaimable, which is the third and fourth self-review passes'
+    /// question.
+    ///
+    /// It no longer decides anything about the let-go record. Q841's fourth
+    /// round ruled that nothing but an unload touches that count, so
+    /// [`Self::forget`] stopped reading this cell and the reclaim below it
+    /// stopped retiring an entry: a failed replacement leaves nothing behind
+    /// because the end it was posted for still has its unload to run, which is
+    /// the pin's own shape (`PhloxScriptLoader.cs` 437-441 at Pin10
+    /// `7dbaf74dd6`, the one caller of `LetGoUnloaded`). The two flags beside
+    /// the count stay for the run-time marks and for those only.
+    ///
+    /// The count is a count and not a set because two posters can stand behind
+    /// one item — a re-rez racing the previous start's refusal — and the first
+    /// to drop must not read the second's absence as its own. The two flags
+    /// beside it are what the reclaim then reads, and each of the two readings
+    /// that leaves one out is a pass this row recorded: reading *which* poster
+    /// recorded the mark left [`Self::marks`] one entry richer per such event
+    /// with no session and no posting behind it (the third pass), and reading
+    /// the admitted latch alone retired a live session's records for the poster
+    /// that stood behind it and recorded nothing (the fourth).
+    ///
+    /// It carries no bound of its own and adds no limit id: an entry stands
+    /// only between a poster's admission and that load's completion, and a
+    /// completion runs where the worker takes the command up or where the
+    /// queue drops the command and its guard with it, so the map never holds
+    /// more items than the command queue and the mailbox hold commands
+    /// (`COMMAND_QUEUE`, `MAILBOX` — `script.command-queue` and
+    /// `script.thread-mailbox` in docs/LIMITS.md).
+    posted: Mutex<HashMap<Uuid, PostedLoads>>,
+    /// A retirement sweep the worker owes and has not run yet (Q841's sixth
+    /// review): one atomic flag beside the record it is owed for, set by the
+    /// frame thread where a post came back refused and read and cleared by the
+    /// script thread at the top of every pass.
+    ///
+    /// The flag is the debt and the record is what it owes, and keeping them
+    /// beside each other is the whole of the fix. The debt used to travel as a
+    /// command — a public `ScriptThread::retire_marked` posting a
+    /// `Command::RetireMarked`, both now gone rather than left beside this — and
+    /// a command costs a slot of the same channel the frame's departure batch
+    /// competes on, so a producer that keeps posting loads wins every time and
+    /// the sweep is refused for as long as the queue stays full. The review
+    /// measured that: 512 failed loads and 512 refused sweep attempts left 512
+    /// distinct ids standing in `retired`, each with a count of one and no
+    /// session and no posting behind it. A flag the worker reads needs no slot,
+    /// so a full queue guarantees passes and each pass answers every debt.
+    ///
+    /// The one order the command route kept for free is given back here
+    /// explicitly. A sweep posted as a command ran behind the loads already on
+    /// the channel; this one runs ahead of them, and an end of an item whose
+    /// load is still posted would then be taken off before the load installed
+    /// the session it belongs to — the count gone, `has_let_go` false, and the
+    /// object's script running its first slice with the region having let it go.
+    /// So [`Self::take_retirement_sweep`]'s reader skips an item
+    /// [`Self::posted_load_outstanding`] and re-arms this flag for it, and the
+    /// load's own command brings the next pass. No wake is sent on that
+    /// re-arm: the load is on the channel, so the worker is not blocked, and a
+    /// wake here would spin the pass against an item that cannot be answered
+    /// until its load settles.
+    ///
+    /// Bounded by nothing of its own and adding no limit id: one `bool`, raised
+    /// where a post is refused and lowered by the pass that answers it.
+    retire_owed: AtomicBool,
+    /// The coalesced rouse the debt above sends, installed once where the thread
+    /// is built and `None` on a runtime no thread was started for.
+    ///
+    /// A flag alone does not reach a worker blocked waiting for a command, so
+    /// the setter rouses it the way the service lane rouses its loop
+    /// (`LaneCore::rouse`, for the pin's `m_WorkArrived` at
+    /// `PhloxExecutionScheduler.cs` 1116 at Pin10 `7dbaf74dd6`): best effort,
+    /// and coalesced by the flag itself to **one rouse per false-to-true
+    /// transition**. That is what keeps a producer from flooding the channel the
+    /// way the uncoalesced sweep before this one did, and
+    /// `a_deadline_sweep_does_not_crowd_out_a_reserved_command` in `thread.rs`
+    /// goes red on the flood.
+    ///
+    /// The coalescing bounds the rate and **not the number standing**.
+    /// [`Self::take_retirement_sweep`] clears the flag at the top of every pass,
+    /// so a raise that lands while an earlier wake is still queued finds the
+    /// flag false and sends a second, and two wakes can be buffered. The
+    /// residue is a refusal and not a lost end. A wake is refused only on a full
+    /// channel, a full channel means the worker is inside a command and not
+    /// blocked, and the next pass reads the flag whatever brought it; and a
+    /// reserved command that finds the channel one place short takes the
+    /// `ScheduleError::Backlog` every refused post takes, which its caller
+    /// answers. The wake is `Command::RetireWake`, which reserves no
+    /// `script.command-queue` slot and is never refused on one.
+    retire_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+/// The figure `script.let-go-queue` reports one item's outstanding ends
+/// against (Q841). A readout and not a bound: [`SharedRuntime::let_go`] is the
+/// only thing that raises the count, every raise has a carrier that answers it,
+/// and nothing is dropped for crossing this. 64 is the family's figure —
+/// `MAX_PENDING_SCRIPT_ENDS` in `crates/ferroan-scene/src/stored_scene.rs` and
+/// the command queue's own depth are both 64 — so one item's count reaching it
+/// reads as the queue it is owed to being wedged for a frame per end.
+pub(crate) const MAX_LET_GO_OUTSTANDING: u64 = 64;
+
+/// One item's outstanding let-go ends, and the number of those the retirement
+/// sweep alone can answer (Q841). The pin keeps the first half as a bare `int`
+/// in `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874 at Pin10 `7dbaf74dd6`); the
+/// second is Ferroan's, for the one thing the pin's post cannot do — come back
+/// refused.
+struct LetGo {
+    /// Ends of this item recorded and not answered yet: the pin's own number,
+    /// raised by [`SharedRuntime::let_go`] where `LetGo` raises at 881 and
+    /// lowered by [`SharedRuntime::let_go_unloaded`] and
+    /// [`SharedRuntime::let_go_unloaded_n`] where `LetGoUnloaded` lowers at
+    /// 892-893. The entry is removed when it reaches zero, which is the pin's
+    /// `m_LetGo.Remove(itemID)` at 892 and what makes
+    /// [`SharedRuntime::has_let_go`] a question about an entry and not about a
+    /// number. A `u32` raised with `saturating_add`, so the one path that could
+    /// reach a figure has no panic and no wrap; the pin's `int` would overflow
+    /// at 2^31 and cannot be reached from a region either.
+    outstanding: u32,
+    /// Of those, the ends whose itemised batch the command queue refused with a
+    /// backlog and which only the retirement sweep can answer
+    /// ([`SharedRuntime::let_go_unposted`] raises it). The sweep takes off
+    /// exactly this many and no more, so an end whose batch is still queued is
+    /// not taken off by a sweep that runs ahead of it — the over-take the
+    /// fourth round's first finding is. `LetGo` has no counterpart here: the
+    /// pin's post never fails, so every end it recorded is owed to the unload
+    /// it queued and the number alone is the whole answer.
+    ///
+    /// The sweep reads it under the same lock it takes the count off under, so
+    /// the pair it reads and the pair it lowers are one reading and not two. An
+    /// `owed` above `outstanding` cannot be built — every raise is preceded by
+    /// the `let_go` raise of the same end, and both carriers lower the two
+    /// together — and the sweep takes `min(owed, outstanding)` regardless, so a
+    /// miscount costs an end an answer and not an entry that stands forever.
+    owed: u32,
+}
+
+/// One item's outstanding posted loads, and the two things about the mark under
+/// [`SharedRuntime::marks`] that the reclaim has to know (Q841's review FIX 1 and
+/// FIX 2, with the flag the third self-review pass added, the bit the fourth
+/// added, the tenth's rule that a poster joining an existing entry can still
+/// raise it, and the fifteenth's that both are statements about the mark
+/// standing **now**). The three fields answer three questions, and none is
+/// derivable from the others: the count says how many postings are still to be
+/// settled, the placeholder says whether the standing mark is one these postings
+/// put there, and the latch says whether one of them became a session.
+///
+/// The two flags are kept true of the standing mark by the two calls that change
+/// what stands — [`SharedRuntime::mark`] publishing a session's record over it
+/// and [`SharedRuntime::forget`] taking it back — and not by the postings'
+/// history, which is what the count carries. A posting entry outlives the session
+/// it admitted whenever a sibling's count still stands, so a claim read as a
+/// memory of what happened reads one thing about a mark that is gone and another
+/// about the one a replacement put in; [`Self::retire_mark_claims`] names both
+/// halves and the probe
+/// `a_failed_replacement_under_a_remembered_admission_takes_its_own_placeholder_back`
+/// reddens on the latch kept past the session it was raised for.
+struct PostedLoads {
+    /// Loads posted and not yet counted out. Two posters can stand behind one
+    /// item, so the first to leave must not read the second's absence as its
+    /// own, and the entry is removed only where this reaches zero.
+    outstanding: usize,
+    /// A poster for this item found no mark standing under
+    /// [`SharedRuntime::marks`], so the mark there is a placeholder these
+    /// postings put and not a session's own record. Raised by any poster that
+    /// finds the cell vacant and never lowered by another that finds it
+    /// standing: only a poster that finds the cell vacant can tell a session's
+    /// record from a sibling's, which is why the answer is kept on the entry
+    /// rather than read off the poster that leaves last.
+    ///
+    /// It is **not** answered once at creation, which is what the tenth
+    /// self-review pass found and the probe below reddens. The entry can be
+    /// created while a live session's record stands, so the creating poster
+    /// answers false and is right at that moment; the record can then leave
+    /// through [`SharedRuntime::forget`], which takes the mark back and leaves
+    /// the posting's count standing, and a later poster can find the cell vacant
+    /// and put a mark of its own in. A bit answered once at creation then reads
+    /// false of a mark this entry's own posters put, the last count-out
+    /// reclaims nothing, and one entry of growth is left in
+    /// [`SharedRuntime::marks`] per such event.
+    ///
+    /// An admitted load makes the statement false in effect, and
+    /// [`Self::admitted`] is what says so. What lowers the bit outright is the
+    /// mark and not the postings: [`SharedRuntime::mark`] publishes a session's
+    /// record over whatever stood, so the bit is false of that mark from then
+    /// on, and [`SharedRuntime::forget`] takes the mark back, so the bit is
+    /// false of nothing; both hold [`SharedRuntime::marks`]'s guard across the
+    /// call to [`Self::retire_mark_claims`], which also lowers
+    /// [`Self::admitted`] on the second and not on the first. Without the first,
+    /// a session admitted over a placeholder these postings raised reads
+    /// `placeholder` for a live session's record, which is the case the fourth
+    /// pass found and the latch answers too; without the second, a replacement
+    /// posted behind a departed session's entry raises the bit again and the
+    /// last refusal reads the remembered latch instead of it, which is the
+    /// fifteenth pass's finding.
+    placeholder: bool,
+    /// A posting for this item was admitted, so a session stands and the mark
+    /// under [`SharedRuntime::marks`] is that session's own record and not a
+    /// placeholder for one. Latched rather than read off the last count-out,
+    /// because the poster that admits is not always the last to leave: an
+    /// admitted load counts out through [`PostedAdmission::admitted`] and a
+    /// refused one through its guard's drop, and the two run in whichever order
+    /// the worker took the commands up.
+    ///
+    /// The fifth self-review pass asked the question this latch answers, and
+    /// the answer is an enumeration rather than an argument, so it is kept
+    /// here for the pass after: a session admitted *after* a placeholder was
+    /// recorded leaves [`SharedRuntime::mark`] having inserted over the
+    /// standing mark without revising the bit, so does the reclaim still read
+    /// `placeholder` for a live session, and retire its records? No, because
+    /// there is no order in which the two meet. Every production
+    /// `started.insert` of a session that lives is one of the three admission
+    /// arms — the region start, the document start and the restore — and each
+    /// holds only on its `Ok` path and settles its own posting through
+    /// `guard_admission`, which runs `admitted()` before the count leaves; the
+    /// fourth, a kill that keeps a terminated session, re-inserts an item
+    /// whose admission settled long before. The four synchronous starts are no
+    /// fourth route into the count: each hands a reply channel to one of the
+    /// three async posters as the completion and waits on it, so it posts and
+    /// settles exactly as its async form does, and `admit_posted` stands behind
+    /// that one caller and no other. The holder therefore raises the latch on
+    /// the entry it shares with every sibling poster, no count-out takes it down
+    /// while the entry stands, and a count-out reading `placeholder` last reads
+    /// the latch the holder raised.
+    ///
+    /// The enumeration answers the question for a session that stands, and the
+    /// latch is lowered when the record leaves by
+    /// [`SharedRuntime::forget`] and by no count-out (Q841's review FIX at
+    /// `8575615eb1`). That is a different question, and the entry outlives the
+    /// session wherever a sibling poster's count still stands. A latch kept
+    /// past the session it was raised for reads `true` of whatever mark stands
+    /// next — a replacement's placeholder, put in after
+    /// [`SharedRuntime::forget`] took the session's record back — and the last
+    /// refusal skips the reclaim on the strength of it, leaving that
+    /// placeholder in [`SharedRuntime::marks`] with no session and no posting
+    /// behind it and [`SharedRuntime::let_go`] reading the entry as an
+    /// admission for an item the thread never held.
+    admitted: bool,
 }
 
 /// The handoff a running damage event publishes (Q474): which of the two
@@ -359,6 +699,10 @@ impl SharedRuntime {
             detects: Mutex::new(HashMap::new()),
             http_release: Mutex::new(None),
             damage: Mutex::new(HashMap::new()),
+            retired: Mutex::new(HashMap::new()),
+            posted: Mutex::new(HashMap::new()),
+            retire_owed: AtomicBool::new(false),
+            retire_wake: Mutex::new(None),
         })
     }
 
@@ -372,6 +716,55 @@ impl SharedRuntime {
     /// call.
     pub fn now_ms(&self) -> u64 {
         self.clock.now_ms()
+    }
+
+    /// Retire what [`PostedLoads::placeholder`] and [`PostedLoads::admitted`]
+    /// claim about the mark standing under `item`, the two claims the reclaim in
+    /// [`Self::un_admit_posted`] reads (Q841's review FIX at `8575615eb1`).
+    ///
+    /// Both claims are about the mark that stands **now** and not about the
+    /// history of the postings that stood behind it, and these are the two
+    /// calls that change what stands, so they are where the claims are kept
+    /// true:
+    ///
+    /// - `replaced_by_session` — [`Self::mark`] published a session's own
+    ///   record over whatever stood, so the mark is no longer a placeholder a
+    ///   poster put for one and [`PostedLoads::placeholder`] is lowered. The
+    ///   admission's own count-out raises [`PostedLoads::admitted`] beside
+    ///   this, the two together saying the standing mark is a session's record
+    ///   these postings admitted; between the two the mark is claimed by
+    ///   neither, which retires nothing and is the safe direction.
+    /// - otherwise — [`Self::forget`] took the mark back, so no mark stands and
+    ///   neither claim is about anything: both go down. This is the half the
+    ///   review's finding turned on. A posting entry outlives the session it
+    ///   admitted, because a sibling's count keeps it standing, and an entry
+    ///   that remembers a session's admission past that session's end reads
+    ///   `admitted` for a mark that is gone. A replacement posted behind it
+    ///   then finds the cell vacant, puts a placeholder of its own in, and the
+    ///   last refusal reads the remembered admission instead of the placeholder
+    ///   and skips the reclaim — one entry of growth in [`Self::marks`] per
+    ///   departed item, and [`Self::let_go`] reading the standing entry as an
+    ///   admission for an item the thread never held.
+    ///
+    /// The caller holds [`Self::lock_marks`] across this, which is what makes
+    /// each claim atomic with the mark's own change and keeps the one lock
+    /// order this cell reads in: [`Self::marks`] before [`Self::posted`], the
+    /// order [`Self::admit_posted`]'s two separate takes, [`Self::let_go`]'s
+    /// three and [`Self::clear`]'s six already follow and no path inverts. It
+    /// is **not** taken in [`Self::admit_posted`] instead, where a poster that
+    /// finds the cell vacant could answer for the mark it is putting in: that
+    /// call drops the marks guard before it takes this one, so a clearing there
+    /// could land after a sibling admission had raised the latch and retire a
+    /// live session's claim, which is the fourth self-review pass's finding
+    /// wearing a different hat.
+    fn retire_mark_claims(&self, item: Uuid, replaced_by_session: bool) {
+        let mut posted = self.lock_posted();
+        if let Some(loads) = posted.get_mut(&item) {
+            loads.placeholder = false;
+            if !replaced_by_session {
+                loads.admitted = false;
+            }
+        }
     }
 
     /// Publish a session's mark at `start_ms`: the session started its
@@ -395,15 +788,250 @@ impl SharedRuntime {
                 subscription: 0,
             },
         );
+        // The record standing under an item is now a session's own and not a
+        // poster's placeholder, whatever the entry claimed while the
+        // placeholder stood (Q841's review FIX at `8575615eb1`). A `Rez` id
+        // has no posting behind it — the three async posters are the region
+        // start, the document start and the restore, each of which names an
+        // item — so only an item's entry is read.
+        if let SessionId::Item(item) = id {
+            self.retire_mark_claims(item, true);
+        }
+    }
+
+    /// Record an admission the script thread has not taken yet (Q841's review
+    /// FIX A): the poster of a load calls this before it puts the command on
+    /// the queue, and the thread's own publication replaces the record when it
+    /// takes the load up.
+    ///
+    /// It is a record and not [`Self::mark`], and the difference is the whole
+    /// point. [`Self::mark`] replaces whatever is under the id, which is right
+    /// at an admission — the admission that made it stale has ended the old
+    /// session — and wrong for a poster that may find the item already held:
+    /// the replacement would reset a live session's run time, and taking the
+    /// record back on a refusal the hold itself caused would retire that
+    /// session's mark. So this inserts only where no mark stands, and a poster
+    /// that finds one standing leaves it alone: the mark is the held session's
+    /// own record, and this poster stands behind it in [`Self::posted`] instead
+    /// of replacing it.
+    ///
+    /// What a poster owes is therefore the item's posting count and not "the
+    /// record it put", which is why this answers nothing to its caller. The
+    /// answer it does give about the mark is kept on the entry instead, as
+    /// [`PostedLoads::placeholder`]: the reclaim on the last count-out reads it
+    /// beside [`PostedLoads::admitted`], and only a poster that finds this cell
+    /// vacant can tell a session's record from a sibling poster's. The third
+    /// self-review pass settled the latch and the fourth this half, the entry
+    /// below naming what each one alone left standing.
+    ///
+    /// The posting is counted either way, and counted here rather than by the
+    /// caller: a poster whose item the thread already holds still has a load
+    /// the queue has not taken up, and that load is what
+    /// [`Self::let_go`] and [`Self::forget`] have to see across (Q841's review
+    /// FIX 2). The two cells are taken one at a time and not together, in the
+    /// order the rest of the cell here reads them — [`Self::marks`] before
+    /// [`Self::posted`] — so nothing inverts [`Self::forget`]'s; a departure
+    /// landing between the two still finds the mark this call has just put,
+    /// which is the answer the second read would have given.
+    pub(crate) fn admit_posted(&self, item: Uuid, start_ms: u64) {
+        let id = SessionId::Item(item);
+        let mut marks = self.lock_marks();
+        let mut placeholder = false;
+        if let std::collections::hash_map::Entry::Vacant(slot) = marks.entry(id) {
+            slot.insert(RuntimeMark {
+                // The same fresh record [`Self::mark`] publishes, the two Q509b
+                // profiler figures at their fresh-session zero: a posted admission
+                // is a session that has not run, so it neither profiles nor has a
+                // peak, and Q859's subscription mask is zero for the same reason,
+                // no state having advertised one yet. The thread's own publication
+                // replaces all seven fields when it takes the load up.
+                start_ms,
+                other_s: 0.0,
+                exec_ms: 0.0,
+                memory_used: 0,
+                profiling: false,
+                peak_memory: 0,
+                subscription: 0,
+            });
+            // This poster put the mark in, so whatever stands under the id when
+            // it leaves is its own doing and not a session's record.
+            placeholder = true;
+        }
+        drop(marks);
+        let mut posted = self.lock_posted();
+        // The answer belongs to the entry and not to this call, and a poster that
+        // finds the entry already there cannot answer for itself: it finds the
+        // mark standing and cannot tell whose it is, a sibling's placeholder and a
+        // live session's record looking the same from here. So every poster counts
+        // into the entry, and the bit is raised where this call alone can answer —
+        // where it found the cell vacant and put a mark of its own in.
+        //
+        // Raised here and never lowered, because lowering is the latch's work: an
+        // admitted load makes the statement false in effect and `admitted` is what
+        // says so. Raising is not the creating poster's alone, which is the case
+        // the tenth self-review pass found and its probe in this module's tests
+        // reddens: the entry can have been made while a live session's record
+        // stood, so the creating poster answered false and was right at that
+        // moment, and the record can leave through [`Self::forget`] — which takes
+        // the mark back and leaves the count standing — before this poster finds
+        // the cell vacant. The direction is safe for the reason the enumeration
+        // under [`PostedLoads::admitted`] gives, and for one clause of it that the
+        // raising depends on: the poster that raises the bit is a poster in the
+        // entry it raises, so a session admitted after it latches the same entry
+        // and blocks the reclaim.
+        let loads = posted.entry(item).or_insert_with(|| PostedLoads {
+            outstanding: 0,
+            placeholder: false,
+            admitted: false,
+        });
+        loads.placeholder |= placeholder;
+        loads.outstanding += 1;
+        drop(posted);
+    }
+
+    /// Take one posting's count out of [`Self::posted`] (Q841's review FIX 1
+    /// and FIX 2, and the rule the third, fourth and tenth self-review passes
+    /// settled),
+    /// where its load's completion runs or its queued command is dropped.
+    ///
+    /// `admitted` is whether this posting's load ran: [`PostedAdmission::admitted`]
+    /// answers true for a load the thread took up, and the guard's drop answers
+    /// false for one the queue refused or the command was dropped with. It is
+    /// latched into [`PostedLoads::admitted`], and the last count-out runs
+    /// [`Self::forget`] only where the latch is still false **and**
+    /// [`PostedLoads::placeholder`] still says the mark is these postings' own.
+    ///
+    /// Both readings are of the mark standing when this runs and not of the
+    /// postings' history, which is why [`SharedRuntime::mark`] and
+    /// [`SharedRuntime::forget`] keep them true and not the count-outs (Q841's
+    /// review FIX at `8575615eb1`): a session admitted over a placeholder
+    /// lowers the second, and a session's record leaving lowers both, so the
+    /// last refusal of a replacement's two postings reads the placeholder that
+    /// replacement put in and takes it back rather than reading the entry's
+    /// memory of the session that went before it.
+    ///
+    /// Both halves are needed, and each pass that added one is named here
+    /// because reading the other alone is what it found. The latch is the third
+    /// pass's, and reading *which* poster put the mark in instead left the growth
+    /// it names: two refused loads for one item, the first recording the mark and
+    /// the second recording nothing, so the last count-out was the second one's
+    /// and returned without reclaiming while the first poster had already left
+    /// with `last` false. The mark then stood with no session and no posting
+    /// behind it; a sweep could take the retirement entry but not the mark,
+    /// because [`Self::let_go_unloaded`] clears the entry and
+    /// [`Self::forget`] is the only call that removes the mark and nothing was
+    /// left that would make it for this item, so [`Self::marks`] grew by one
+    /// entry per such event — the growth FIX A bounded for [`Self::retired`] by
+    /// keeping an id only where an admission stands, and not bounded here.
+    ///
+    /// The placeholder is the fourth pass's, and the latch alone is what it
+    /// retires. A poster that finds the mark standing for a **live** session
+    /// records nothing and latches nothing, so under the latch alone it is the
+    /// last count-out of an entry whose latch is false and `forget` runs on a
+    /// session the thread still holds — taking back its run-time mark, its sleep
+    /// depth, its detect records and its damage handoff. The shape needs no race
+    /// between two posters: one refused
+    /// or failed load for an item the thread already holds is enough, and the
+    /// hold may be one whose own posting left before the refusal was posted. The
+    /// synchronous starts are no fourth route into the count — each of the four
+    /// hands a reply channel to one of the three async posters as the completion
+    /// and waits on it — so a hold latches the entry it shares with every
+    /// sibling poster, and the mark it leaves standing is what makes a later
+    /// poster's `placeholder` false rather than the absence of a count.
+    ///
+    /// The tenth self-review pass asked what happens when that hold's record
+    /// leaves before the later poster's count-out, and the answer is that the
+    /// later poster finds the cell vacant, puts a mark of its own in and raises
+    /// the bit, so the last count-out takes back a mark its own entry put and
+    /// not a session's. The window is between [`Self::forget`] taking the record
+    /// and the first replacement's count-out, and the probe is
+    /// `a_poster_that_inserts_after_the_record_it_stood_behind_left_takes_its_own_back`
+    /// in this module's tests, which reddens on the bit answered once at
+    /// creation.
+    ///
+    /// Where another posting for the same item still stands, nothing is taken
+    /// back either way: that posting may be the one the mark now belongs to,
+    /// and the id may have been let go behind it while the item was held
+    /// (FIX 2).
+    pub(crate) fn un_admit_posted(&self, item: Uuid, admitted: bool) {
+        let reclaim = {
+            let mut posted = self.lock_posted();
+            let mut last = false;
+            let mut reclaimable = false;
+            // A count that is already gone is not this posting's to take back,
+            // and forgetting on its account would retire an id another posting
+            // still stands behind, so the `None` case runs nothing here and
+            // reclaims nothing below.
+            if let Some(loads) = posted.get_mut(&item) {
+                loads.admitted |= admitted;
+                if loads.outstanding > 1 {
+                    loads.outstanding -= 1;
+                } else {
+                    last = true;
+                    // Both halves are needed and neither implies the other: the
+                    // placeholder says the mark standing is these postings' own
+                    // doing, and the latch says none of them became a session.
+                    // Reading either alone retires a record that stands — the
+                    // placeholder alone takes back an admitted load's session,
+                    // and the latch alone takes back a live session's record
+                    // from the poster that stood behind it and recorded nothing.
+                    reclaimable = loads.placeholder && !loads.admitted;
+                }
+            }
+            if last {
+                posted.remove(&item);
+            }
+            reclaimable
+        };
+        if !reclaim {
+            return;
+        }
+        self.forget(SessionId::Item(item));
     }
 
     /// Retire a session's mark, where the thread retires the session
     /// itself. An id with no mark is not an error: the retire runs beside
     /// the session's own removal, and a refusal that never admitted the
     /// session has nothing to retire.
+    ///
+    /// An item's let-go record does **not** go with it (Q841's fourth round).
+    /// The record is the pin's own (`PhloxEngine.m_LetGo`, `PhloxEngine.cs`
+    /// 874-906 at Pin10 `7dbaf74dd6`) and the pin's one lower is
+    /// `LetGoUnloaded`, whose only caller in the engine is the `finally` of
+    /// `PhloxScriptLoader.PerformUnload` (`PhloxScriptLoader.cs` 437-441 at
+    /// Pin10 `7dbaf74dd6`) — the unload itself. A session going is not an
+    /// unload, so nothing here touches the count, and the posted-load guard
+    /// that used to stand in front of this cell went with it. A failed
+    /// replacement therefore leaves nothing behind on its own account: the end
+    /// it was posted for still has its unload to run, and that unload is what
+    /// takes the last one off. The two guards this used to read — the
+    /// posted-load count here and [`PostedLoads::placeholder`] in
+    /// [`Self::un_admit_posted`] — were both dead in exactly the case they were
+    /// built for, which is what the fourth round's second finding read.
+    ///
+    /// The two claims [`PostedLoads::placeholder`] and
+    /// [`PostedLoads::admitted`] make about the mark **do** go with it (Q841's
+    /// review FIX at `8575615eb1`), and they are not the let-go record: the
+    /// record is the pin's own and nothing but an unload lowers it, while the
+    /// two claims are this crate's reading of what stands under the id and are
+    /// false the moment the mark is taken back. An entry outlives the session
+    /// it admitted whenever a sibling poster's count still stands, and a claim
+    /// kept past the session's end is what makes the last refusal read a
+    /// remembered admission instead of the placeholder a replacement put in —
+    /// [`Self::retire_mark_claims`] names the shape and the probe
+    /// `a_failed_replacement_under_a_remembered_admission_takes_its_own_placeholder_back`
+    /// reddens on it.
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
         marks.remove(&id);
+        // No mark stands under the id, so neither claim is about anything and
+        // both go down. The marks guard is held across this so the retirement
+        // is atomic with the removal: taken after it, a replacement posted in
+        // between would have its own fresh placeholder claimed away and left
+        // standing with no posting behind it.
+        if let SessionId::Item(item) = id {
+            self.retire_mark_claims(item, false);
+        }
         let mut depths = self.lock_depths();
         depths.remove(&id);
         // Q494's published detect array goes with the mark: the two maps
@@ -413,6 +1041,422 @@ impl SharedRuntime {
         // the same reason: the three hold the same session ids.
         self.lock_detects().remove(&id);
         self.lock_damage().remove(&id);
+    }
+
+    /// Record one end of `item`: the region has ended its scripts and the
+    /// unload carrying this end has not run yet (Q841). The region frame calls
+    /// this where the pin's `PhloxEngine.OnRemoveScript` calls `LetGo`
+    /// (`PhloxEngine.cs` 858-863 at Pin10 `7dbaf74dd6`) — under the same
+    /// condition, before the core holds are released and before the unload is
+    /// posted, so that from the count on the instance runs nothing from its
+    /// next timeslice on ([`Self::has_let_go`]) and sets nothing up under the
+    /// item's id.
+    ///
+    /// This is the only thing that raises the count, and it raises it by one
+    /// per end and not by setting a mark: two departures of one item with one
+    /// unload between them leave one standing, which is the pin's own
+    /// arithmetic at 881 and 892-893 and the whole of Q841's fourth round's
+    /// first finding. A set cannot tell that order apart from the one departure
+    /// it looks like, and three rounds of review each found an order it could
+    /// not.
+    ///
+    /// An item with no admission and no posted load is not recorded (Q841's
+    /// review FIX A). The pin marks every row it raises `RemoveScript` for,
+    /// whether or not the engine held an interpreter, and this map is the pin's
+    /// own record; but the record is also what the frame's retirement sweep
+    /// reads, and an id kept for a row that never had a session is an id
+    /// nothing can ever retire except by a sweep that finds no session to end.
+    /// Keeping those made the map grow with every departure a refusing queue
+    /// could not post, which is the growth the review names. A row the thread
+    /// never held has no session to guard and no end to owe, so the frame's two
+    /// releases — the part's own state and its listens — still run for it
+    /// above, and only the record is skipped.
+    ///
+    /// A posted load counts as an admission even where the thread already holds
+    /// the item and the poster therefore recorded no mark (Q841's review FIX
+    /// 2). The pin marks the row before it posts the unload
+    /// (`PhloxEngine.OnRemoveScript` 855 at Pin10 `7dbaf74dd6`), so the row is
+    /// let go whether or not an interpreter stands; here the replacement start
+    /// posted behind that session has no mark of its own to be seen by, and a
+    /// read of the marks alone would let the object go with the start still on
+    /// the queue and then admit it with nothing owed to end it.
+    ///
+    /// **The answer is the marking decision, and the caller carries it into the
+    /// unload (Q841's review FIX 1).** The pin computes the decision once, per
+    /// removal, and passes it into the request it posts:
+    /// `bool letGo = HasOrIsLoading(itemID)` (`PhloxEngine.cs` 855 at Pin10
+    /// `7dbaf74dd6`), `LetGo(itemID)` raised only where it is true (858-863),
+    /// and `m_ScriptLoader.PostUnloadRequest(localID, itemID, letGo)` at 866 —
+    /// the request carries the decision (`PhloxUnloadRequest.LetGo`,
+    /// `PhloxScriptLoader.cs` 277-279 at Pin10 `7dbaf74dd6`) and `PerformUnload`
+    /// checks it in the `finally` before it lowers the count
+    /// (`PhloxScriptLoader.cs` 425-441 at Pin10 `7dbaf74dd6`, `if (req.LetGo)
+    /// m_Engine?.LetGoUnloaded(req.ItemID)`). So an unload answers only a count
+    /// its own departure raised, and an unmarked departure's unload — the one
+    /// the region posts for a row no engine holds — lowers nothing.
+    ///
+    /// This is the same decision as the guard above and not a second one: `true`
+    /// is where the count was raised and `false` where it was not, which is the
+    /// guard's refusal — no admission and no posted load stands for the item.
+    /// The caller puts it beside the item in the
+    /// [`ScriptUnload`](crate::thread::ScriptUnload) it posts, and the unload
+    /// that runs takes the count off only where it is `true`. Without the
+    /// answer the frame's batch names every item that left and the worker takes
+    /// a count off for each, so an unmarked end queued behind a marked one
+    /// clears the marked one's number — the replacement's only mark — and the
+    /// object's script then runs its first slice with the region having let it
+    /// go.
+    pub fn let_go(&self, item: Uuid) -> bool {
+        // The admission record is read first and released before `retired` is
+        // taken, which is the order `clear` takes the two in, so no path here
+        // inverts it and neither guard is held across the other's work.
+        //
+        // The decision is the one this read answers, and not one a later read
+        // would give: an item admitted between the two reads belongs to a later
+        // load and not to the object that left, so a second look — taken after
+        // the `retired` guard, where it would also have to be taken under it to
+        // mean anything — would carry that later load's admission into this
+        // departure's record and shut a door on a session that was never ended.
+        let admitted = self.lock_marks().contains_key(&SessionId::Item(item));
+        let posted = self.lock_posted().contains_key(&item);
+        if !admitted && !posted {
+            // No count was raised, so no unload may take one off. The pin's
+            // `letGo` is false over exactly this row and its request carries the
+            // false (`PhloxEngine.cs` 855 and 866 at Pin10 `7dbaf74dd6`).
+            return false;
+        }
+        let outstanding = {
+            let mut retired = self.lock_retired();
+            let entry = retired.entry(item).or_insert(LetGo {
+                outstanding: 0,
+                owed: 0,
+            });
+            entry.outstanding = entry.outstanding.saturating_add(1);
+            entry.outstanding
+        };
+        // The high water is the per-item count and not the map's length: the
+        // figure names a number of ends of one item outstanding, which is what
+        // a wedged queue holds up, and the map's own bound is the admission
+        // above rather than anything counted here (`script.let-go-queue`).
+        ferroan_diag::observe(
+            ferroan_diag::SCRIPT_LET_GO_QUEUE,
+            MAX_LET_GO_OUTSTANDING,
+            u64::from(outstanding),
+            "script let-go",
+        );
+        true
+    }
+
+    /// Record that the frame's batch for `unloads` was refused, so each end named
+    /// is owed to the retirement sweep rather than to an `EndScripts` that
+    /// never reached the queue (Q841).
+    ///
+    /// The pin has no counterpart and needs none: `PhloxScriptLoader.PostUnloadRequest`
+    /// posts onto `m_PendingUnloads` and never drops one (277-284 at Pin10
+    /// `7dbaf74dd6`), so every `LetGo` is answered by the `PerformUnload` the
+    /// master scheduler drains and [`LetGo::owed`] would always read zero.
+    /// Ferroan's post is a non-blocking send on a bounded channel, so the
+    /// drain's refusal has to be recorded somewhere, and the frame keeps one
+    /// flag on the store for "a sweep is owed" and no list of the ids it is
+    /// owed for. This is the per-item half of that: the flag says a sweep must
+    /// run, and this count says which ends it must answer and which a queued
+    /// batch will answer instead.
+    ///
+    /// **An unmarked end is owed nothing, and the same decision reads it**
+    /// (Q841's review FIX 1). [`Self::let_go`] answered `false` for it — no
+    /// session, no posting — so no count stands behind it and the sweep has
+    /// nothing to take off. Raising `owed` for it anyway would put a figure on
+    /// the record that no end raised, and the sweep reads that figure and
+    /// lowers the count: an unmarked end of an item an earlier marked end of
+    /// the same item is still owed for would take off that earlier end, which
+    /// is the over-take the owed number exists to prevent, arrived at from the
+    /// other side. This is the refusal half of the same rule the batch obeys —
+    /// the pin's request carries `LetGo` and its `finally` reads it
+    /// (`PhloxScriptLoader.cs` 437-441 at Pin10 `7dbaf74dd6`) — so both
+    /// carriers answer only what the departure raised.
+    ///
+    /// An item with no entry still gets nothing even when it is marked. That is
+    /// an `EndScripts` naming the item having run in the window between the two
+    /// calls, in which case the end is answered and owing it again would take
+    /// off a count no end raised.
+    ///
+    /// The sweep clamps its take-off to the count rather than trusting this
+    /// figure, so an owed number that outran the count would end the entry
+    /// instead of leaving it standing with nothing owed to clear it.
+    pub fn let_go_unposted(&self, unloads: &[ScriptUnload]) {
+        let mut retired = self.lock_retired();
+        for unload in unloads {
+            if !unload.marked {
+                continue;
+            }
+            if let Some(entry) = retired.get_mut(&unload.item) {
+                entry.owed = entry.owed.saturating_add(1);
+            }
+        }
+    }
+
+    /// Take one end off `item` where its unload runs (Q841): the pin's
+    /// `PhloxEngine.LetGoUnloaded` (`PhloxEngine.cs` 887-895), which Ferroan's
+    /// `EndScripts` handler reaches through `end_session` — the handler is the
+    /// unload, the instance leaving the run queue, the sleep heap, the lane and
+    /// the run-time mark together. One end comes off per named item, after
+    /// `end_session` and not before, which is the pin's `finally` order at
+    /// `PhloxScriptLoader.cs` 437-441: the work runs whether or not the record
+    /// is still standing.
+    ///
+    /// An item with no entry is not an error, as [`Self::forget`] is not: a
+    /// batch names an item the thread does not hold and the pin's
+    /// `PostScriptEvent` drops it the same way. An entry whose count reaches
+    /// zero is removed, which is the pin's `m_LetGo.Remove(itemID)` at 892 and
+    /// what [`Self::has_let_go`] reads.
+    pub fn let_go_unloaded(&self, item: Uuid) {
+        let mut retired = self.lock_retired();
+        let Some(entry) = retired.get_mut(&item) else {
+            return;
+        };
+        entry.outstanding = entry.outstanding.saturating_sub(1);
+        if entry.outstanding == 0 {
+            retired.remove(&item);
+        }
+    }
+
+    /// Take `owed` ends off `item` in one sweep (Q841), and no more than the
+    /// sweep read.
+    ///
+    /// The pin has no counterpart, because the pin has no refusal to answer
+    /// for: this is [`Self::let_go_unloaded`] for the ends whose batch never
+    /// reached the queue, and the reason it is a separate call is that the two
+    /// must not take off the same ends. A sweep that took every marked item
+    /// would take off the ends a queued `EndScripts` is still owed, and that
+    /// batch's own take-off would then land on a count no end raised — clearing
+    /// a later departure of the same item, which is the fourth round's first
+    /// finding.
+    ///
+    /// Both fields move by the number taken, so an owed figure cannot outlive
+    /// the ends it named, and the take-off is clamped to the count so a sweep
+    /// reading a stale figure ends the entry rather than leaving it standing.
+    pub fn let_go_unloaded_n(&self, item: Uuid, owed: u32) {
+        let mut retired = self.lock_retired();
+        let Some(entry) = retired.get_mut(&item) else {
+            return;
+        };
+        let taken = owed.min(entry.outstanding);
+        entry.outstanding -= taken;
+        entry.owed = entry.owed.saturating_sub(taken);
+        if entry.outstanding == 0 {
+            retired.remove(&item);
+        }
+    }
+
+    /// Whether the region has let `item` go and its unload has not run yet
+    /// (Q841): the pin's `PhloxEngine.HasLetGo` (`PhloxEngine.cs` 903-906),
+    /// which its scheduler reads before every timeslice
+    /// (`PhloxExecutionScheduler.cs` 1417) and before every deferred event
+    /// (1760), and whose `IScriptHostServices` default is `false` (73). It is
+    /// "there is an entry" here exactly as `m_LetGo.ContainsKey(itemID)` is
+    /// there at 906, and the entry stands exactly while an end of the item is
+    /// outstanding, so the question needs no figure: the start's first slice,
+    /// the speech and the take-copy checks and the frame's late-listen door all
+    /// keep asking it and none of them asks how many.
+    ///
+    /// The pin takes the mark under the lock its set-ups take, so each set-up is
+    /// made either before the mark, as by any live instance, or not at all;
+    /// Ferroan's frame owns the scene state a set-up writes (D39) and reads
+    /// this cell from the call it is answering, which is the same ordering.
+    /// The pin reads a volatile count before the lock and takes the lock only
+    /// when it is non-zero (`PhloxEngine.cs` 905), which keeps an idle engine
+    /// off the lock on its hot path; this cell is one uncontended mutex on a
+    /// path that holds no other lock, so the count would buy nothing here.
+    pub fn has_let_go(&self, item: Uuid) -> bool {
+        self.lock_retired().contains_key(&item)
+    }
+
+    /// How many ends the region has recorded for `item` and no carrier has
+    /// answered yet (Q841): the pin's own figure, read out of the same cell.
+    /// `PhloxEngine.m_LetGo` is a `Dictionary<UUID, int>` and `HasLetGo` answers
+    /// `m_LetGo.ContainsKey(itemID)` (`PhloxEngine.cs` 903-906 at Pin10
+    /// `7dbaf74dd6`), so [`Self::has_let_go`] is the pin's question and this is
+    /// the number the pin holds beside it: `None` where `ContainsKey` answers
+    /// false, and otherwise `m_LetGo[itemID]` as `LetGo` raised it (881) and
+    /// `LetGoUnloaded` lowered it (891-893).
+    ///
+    /// No production caller needs the figure, and that is the point of the
+    /// design: the start's first slice, the speech and the take-copy checks, the
+    /// frame's late-listen door and the retirement sweep all ask "is there an
+    /// entry" or "what is owed", and none asks how many. This exists so a
+    /// witness can read the pin's count where the count is the answer —
+    /// `thread.rs`'s order table carries the pin's number per order and reads it
+    /// back after every one — rather than infer it from an entry's presence,
+    /// which cannot tell two departures and one unload from one of each.
+    pub fn let_go_count(&self, item: Uuid) -> Option<u32> {
+        self.lock_retired()
+            .get(&item)
+            .map(|entry| entry.outstanding)
+    }
+
+    /// Every item the region has let go and whose unload has not run yet
+    /// (Q841): a snapshot of the record, taken under the same lock
+    /// [`Self::has_let_go`] takes and returned by value, so the caller holds no
+    /// guard across the work it does with the list. An entry stands exactly
+    /// while [`LetGo::outstanding`] is above zero, because both carriers remove
+    /// it at zero, so the snapshot is of the items with an end outstanding and
+    /// not of the items ever recorded.
+    ///
+    /// The map is the pin's own record of the same thing — `PhloxEngine.m_LetGo`,
+    /// the `Dictionary<UUID, int>` behind `LetGo`, `LetGoUnloaded` and
+    /// `HasLetGo` (`PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) — and the pin
+    /// reads it one item at a time, from the scheduler before each timeslice.
+    /// Ferroan's script thread reads all of it at once for its retirement sweep,
+    /// which is what lets the frame carry an outstanding end in the record alone
+    /// instead of in a second list of its own.
+    ///
+    /// The sweep does not read this: it reads [`Self::let_go_owed_marks`], which
+    /// is this snapshot narrowed to the ends only a sweep can answer. This one
+    /// is the whole record and is what the witnesses read to say the record is
+    /// empty.
+    pub fn let_go_marks(&self) -> Vec<Uuid> {
+        self.lock_retired().keys().copied().collect()
+    }
+
+    /// The items the retirement sweep owes an unload, and how many each (Q841):
+    /// a snapshot of [`LetGo::owed`] for the items whose owed figure is above
+    /// zero, taken under the same lock as [`Self::let_go_marks`] and returned by
+    /// value, so the sweep reads one figure and lowers one figure under no guard
+    /// at all.
+    ///
+    /// The pin has no counterpart: `m_LetGo` holds one number and the unload
+    /// that lowers it is the one the removal queued, so there is no subset of
+    /// the record a sweep could be owed. Ferroan's batch can be refused, and the
+    /// ends whose batch was refused are the only ones this returns — an end
+    /// whose batch is still queued is in [`Self::let_go_marks`] and not here,
+    /// and a sweep that took it would take off an end twice.
+    pub fn let_go_owed_marks(&self) -> Vec<(Uuid, u32)> {
+        self.lock_retired()
+            .iter()
+            .filter(|(_, entry)| entry.owed > 0)
+            .map(|(item, entry)| (*item, entry.owed))
+            .collect()
+    }
+
+    /// Install the rouse [`Self::owe_retirement_sweep`] sends (Q841's sixth
+    /// review). Called once, where the thread is built, with a closure that
+    /// posts the worker's `Command::RetireWake` best effort; a runtime no thread
+    /// was started for keeps `None` and owes its sweep without rousing anything,
+    /// which is correct because no worker reads it.
+    ///
+    /// A second call is refused and logged rather than panicking: the cell is a
+    /// `Mutex<Option<_>>` and not a `OnceLock` so that a runtime built in a test
+    /// needs no installer at all, and the guard below keeps the first rouse the
+    /// one that stands.
+    pub(crate) fn set_retire_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let mut cell = match self.lock_retire_wake().lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        if cell.is_some() {
+            log::debug!(
+                "ferroan-scripting: a second retirement wake was installed and dropped; \
+                 the first stays"
+            );
+            return;
+        }
+        *cell = Some(wake);
+    }
+
+    fn lock_retire_wake(&self) -> &Mutex<Option<Arc<dyn Fn() + Send + Sync>>> {
+        &self.retire_wake
+    }
+
+    /// Owe the script thread a retirement sweep (Q841's sixth review): the debt
+    /// the frame's drain records where an itemised post came back refused, or
+    /// where the batch was past the figure the post is bounded by.
+    ///
+    /// This is the frame's whole act. It costs no slot of the command channel,
+    /// so no producer can win against it the way the post it replaced — a public
+    /// `ScriptThread::retire_marked`, gone rather than left beside this — was won
+    /// against, and the worker reads it at the top of every pass: a full queue
+    /// therefore guarantees passes and each pass answers every debt. Idempotent,
+    /// as the store's flag it replaces was: a sweep already owed covers the ends
+    /// a later refusal records too.
+    ///
+    /// The rouse is best effort and coalesced by the flag itself. A wake that
+    /// the channel refuses is not lost work: the channel being full means the
+    /// worker is inside a command and not blocked, so the next pass — which the
+    /// command's own completion brings — reads the flag anyway.
+    pub fn owe_retirement_sweep(&self) {
+        if !self.retire_owed.swap(true, Ordering::AcqRel) {
+            // The flag went from false to true, so this debt owes a wake of its
+            // own and none has been sent for it. One rouse per transition is the
+            // whole of the coalescing: a wake an earlier cycle left queued is
+            // still queued beside it, and the number standing is bounded by
+            // nothing — the field's note says why that residue is a refusal and
+            // not a lost end. The guard ends with the statement below and not
+            // with the call: the wake posts a command and takes no cell of this
+            // one, so holding the guard across it would only widen the window
+            // the frame thread keeps a lock the worker reads.
+            let wake = self
+                .lock_retire_wake()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_ref()
+                .map(Arc::clone);
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+    }
+
+    /// Read and clear the debt (Q841's sixth review), the worker's own act at
+    /// the top of every pass and before it takes a command. Claiming it here
+    /// rather than reading it is what makes one pass answer every debt and not
+    /// one per reader: the sweep below re-arms the flag for the one item it
+    /// cannot answer, and nothing else clears a debt in between.
+    pub fn take_retirement_sweep(&self) -> bool {
+        self.retire_owed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Put the debt back without rousing the worker (Q841's sixth review), for
+    /// the one case the sweep itself meets: an owed end whose item still has a
+    /// load posted. That item cannot be answered until the load settles, and the
+    /// load is a command on the channel, so the worker is not blocked waiting
+    /// for a rouse and one sent here would spin the pass against an item that
+    /// cannot move. The load's own command brings the next pass.
+    pub(crate) fn rearm_retirement_sweep(&self) {
+        self.retire_owed.store(true, Ordering::Release);
+    }
+
+    /// Whether a retirement sweep is outstanding (Q841's sixth review), without
+    /// claiming it.
+    ///
+    /// A readout for the runs that witness a refusal leaving the debt behind,
+    /// and for the reason the store's own flag was test-only before this one
+    /// replaced it: a read that claims the flag to look at it consumes the very
+    /// thing the run is watching, and the next pass would then find nothing owed
+    /// and answer nothing.
+    pub fn retire_sweep_owed(&self) -> bool {
+        self.retire_owed.load(Ordering::Acquire)
+    }
+
+    /// Whether a load for `item` is posted and the script thread has not taken
+    /// it up yet (Q841's sixth review): the `posted` cell read as one question,
+    /// and the question the sweep puts to every owed item before it answers it.
+    ///
+    /// The answer is what keeps the order the command route gave for free. A
+    /// sweep that ran as a command ran behind the loads already on the channel;
+    /// one that runs at the top of a pass runs ahead of them, and an end of an
+    /// item whose load is still posted would be taken off before that load
+    /// installed the session it belongs to. The count would be gone, so
+    /// [`Self::has_let_go`] would answer false when the load's first slice asks
+    /// it, and the object's script would run with the region having let it go.
+    /// Skipped here, the entry stands, the door stays shut and the load's own
+    /// command brings the pass that answers it.
+    ///
+    /// The reading is taken beside the answer and not before it, so the window
+    /// between the two is the sweep's own work on that item and no more. A load
+    /// posted after it belongs to a life that began after the end was answered,
+    /// and is not the end's to keep.
+    pub fn posted_load_outstanding(&self, item: Uuid) -> bool {
+        self.lock_posted().contains_key(&item)
     }
 
     /// Publish the detect array the session's running event carries (Q494):
@@ -505,6 +1549,15 @@ impl SharedRuntime {
         depths.clear();
         self.lock_detects().clear();
         self.lock_damage().clear();
+        // Q841's let-go record goes with the sessions: a thread that has stopped
+        // runs no timeslice and answers no call, so nothing reads them again,
+        // and the frame's own drain takes `StatsError::Closed` on a post to one.
+        // The posted-load counts go with them for the same reason, and ahead of
+        // the marks they are read behind: a poster whose load the closed queue
+        // dropped has already taken its own count back, and the rest name a
+        // thread that no longer runs.
+        self.lock_posted().clear();
+        self.lock_retired().clear();
     }
 
     /// The session's run time in seconds at the clock's reading now, or
@@ -810,6 +1863,18 @@ impl SharedRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn lock_retired(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, LetGo>> {
+        self.retired
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_posted(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, PostedLoads>> {
+        self.posted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 #[cfg(test)]
@@ -990,6 +2055,185 @@ mod tests {
         assert_eq!(runtime.runtime_s(b), Some(1.0));
         runtime.clear();
         assert_eq!(runtime.runtime_s(b), None);
+    }
+
+    /// A poster that puts the mark in *after* the record it stood behind left
+    /// takes its own mark back on the last count-out (Q841's tenth self-review
+    /// pass).
+    ///
+    /// [`PostedLoads::placeholder`] answers whether the standing mark is one
+    /// these postings put, and the answer is kept on the entry because only a
+    /// poster that finds the cell vacant can tell a session's record from a
+    /// sibling's. One case the answer was not asked about: the entry can be
+    /// created while a **live session's** record stands, so the creating poster
+    /// answers false and is right at that moment, and the record can then leave
+    /// through [`SharedRuntime::forget`] — which takes the mark back and leaves
+    /// the posting's count standing — before a second poster finds the cell
+    /// vacant and puts a mark of its own in. The bit read false of a mark the
+    /// entry's own posters had put, so the last count-out reclaimed nothing and
+    /// one entry of growth was left in [`SharedRuntime::marks`] with no session
+    /// and no posting behind it, which is the growth the third pass's bit and
+    /// the fourth pass's latch were each added to take back and neither could
+    /// take back in this order.
+    ///
+    /// The probe is at this cell and not behind a thread on purpose, and the
+    /// limit of what it witnesses is stated for that reason. The arithmetic is
+    /// the runtime's and the three steps are ordered here rather than left to a
+    /// worker's command order; whether a frame posts the second load inside the
+    /// window between a session's retirement and the first replacement's
+    /// count-out is a question about the queue's ordering and not about this
+    /// cell, and a thread-level probe cannot order it either — parking the
+    /// worker to hold the first replacement's command open also stops the
+    /// retirement that has to run in between. What the probe does witness is
+    /// the reclaim's own reading, and the growth is bounded here whatever the
+    /// window's width: [`SharedRuntime::marks`] mirrors the sessions the thread
+    /// holds, and this is an entry that mirrors none.
+    #[test]
+    fn a_poster_that_inserts_after_the_record_it_stood_behind_left_takes_its_own_back() {
+        let runtime = frozen_runtime(1_000_000);
+        let item = Uuid::from_u128(0x841_0a14);
+        let id = SessionId::Item(item);
+
+        // The record a live session's admission published, and the poster that
+        // stands behind it and puts none of its own in.
+        runtime.mark(id, 1_000_000);
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the session's record is standing before the poster reads it"
+        );
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "the poster's load is counted behind the record"
+        );
+
+        // The session ends. `forget` takes its record, its sleep depth and its
+        // published arrays back, and leaves the posting's count standing — the
+        // two cells are retired by different calls, which is the whole of the
+        // window this probe orders.
+        runtime.forget(id);
+        assert_eq!(runtime.runtime_s(id), None, "the session's record left");
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "the count outlives the record it was posted behind"
+        );
+
+        // A second poster for the same item finds the cell vacant and puts a
+        // mark of its own in, behind the entry the first poster created.
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the second poster's mark is standing"
+        );
+
+        // Both loads are then refused, in the order the worker took them up,
+        // and neither was admitted: the latch is false and the reclaim reads the
+        // bit alone.
+        runtime.un_admit_posted(item, false);
+        runtime.un_admit_posted(item, false);
+        assert!(
+            !runtime.posted_load_outstanding(item),
+            "the entry the two refusals emptied is still in `posted`"
+        );
+        assert_eq!(
+            runtime.runtime_s(id),
+            None,
+            "the second poster's mark stands with no session and no posting \
+             behind it, and nothing is left that would call `forget` for the \
+             item: a sweep clears the retirement entry and `end_session` returns \
+             early with no session to end"
+        );
+    }
+
+    /// The review's overlap with the probe above: a failed replacement under
+    /// an admission the entry still remembers (Q841's review FIX at
+    /// `8575615eb1`).
+    ///
+    /// The probe above leaves the record and the posting's count in the same
+    /// order, and the entry it leaves behind has never been admitted, so its
+    /// latch is false and the reclaim reads the bit alone. This adds the one
+    /// step the review at `8575615eb1` names: an admission **did** run for the
+    /// item and counted out while a sibling poster still stood, so the entry
+    /// keeps standing with the latch raised — and then the session it admitted
+    /// ends, a replacement finds the cell vacant and puts a placeholder of its
+    /// own in, and the sibling's refusal and the replacement's refusal are the
+    /// last two count-outs. The entry then reads `placeholder` for a mark its
+    /// own posters put and `admitted` for a session that is gone, and the
+    /// reclaim takes the second half's word over the first's: the placeholder
+    /// stands with no session and no posting behind it, which is one entry of
+    /// growth in [`SharedRuntime::marks`] per departed item, and
+    /// [`SharedRuntime::let_go`] reads it as an admission and so records an
+    /// end for an item the thread never held.
+    ///
+    /// The four steps are ordered here rather than left to a worker's command
+    /// order, for the reason the probe above gives and for one this adds: the
+    /// overlap needs a posting's count to be raised by the frame thread while
+    /// a *later* command on the worker's one channel is still to be taken up,
+    /// and a post's raise and its command share one submission, so no order of
+    /// the channel puts a sibling's refusal after a replacement's posting. The
+    /// review's own run reached the state through the thread; what it reached
+    /// it in is the reading below, and this cell is where that reading is
+    /// decided.
+    #[test]
+    fn a_failed_replacement_under_a_remembered_admission_takes_its_own_placeholder_back() {
+        let runtime = frozen_runtime(1_000_000);
+        let item = Uuid::from_u128(0x841_0b15);
+        let id = SessionId::Item(item);
+
+        // Two posters stand behind the item before the worker takes either up:
+        // the load that is admitted, and its sibling, whose refusal is the
+        // count-out that keeps the entry standing past the admission.
+        runtime.admit_posted(item, 1_000_000);
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "both posters stand behind the item"
+        );
+
+        // The worker takes the first up and admits it. The session's own record
+        // replaces the placeholder, the latch goes in, and the sibling's count
+        // is what leaves the entry standing.
+        runtime.mark(id, 1_000_000);
+        runtime.un_admit_posted(item, true);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the admitted session's record is standing"
+        );
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "the sibling's count keeps the entry standing past the admission"
+        );
+
+        // The object leaves and its unload runs: `end_session` retires the
+        // session's record and leaves the sibling's count standing, which is
+        // the window the probe above orders and this one adds the admission to.
+        runtime.forget(id);
+        assert_eq!(runtime.runtime_s(id), None, "the session's record left");
+
+        // A replacement is posted while the sibling is still queued. It finds
+        // the cell vacant and puts a placeholder of its own in behind an entry
+        // that remembers the admission above.
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the replacement's placeholder is standing"
+        );
+
+        // The sibling's load and the replacement's are both refused — the
+        // held-session limit in the thread's form — and neither was admitted.
+        runtime.un_admit_posted(item, false);
+        runtime.un_admit_posted(item, false);
+        assert!(
+            !runtime.posted_load_outstanding(item),
+            "the entry the admission and the two refusals emptied is still in `posted`"
+        );
+        assert_eq!(
+            runtime.runtime_s(id),
+            None,
+            "the replacement's placeholder stands with no session and no posting \
+             behind it: the entry still remembers the earlier session's admission, \
+             and the reclaim reads that memory instead of the mark that stands"
+        );
     }
 
     /// The posted-event depths follow the sessions the way the marks do
@@ -1669,6 +2913,143 @@ mod tests {
             runtime.memory_peak(id, 6_000),
             Some(0),
             "the absent session left nothing behind"
+        );
+    }
+
+    /// The gate for the `script.let-go-queue` readout. The counter is
+    /// process-global and monotonic and every test in this binary shares it, so
+    /// a reading is taken as a delta across this run's own raises and never as
+    /// an absolute, and the gate is what makes the delta this run's — as
+    /// `stored_scene.rs`'s own `HIGH_WATER_GATE` does for `script.exit-pending`.
+    static LET_GO_HIGH_WATER_GATE: Mutex<()> = Mutex::new(());
+
+    /// Take the gate. A poisoned lock is the previous holder's panic and not
+    /// this run's defect, so it is taken through the poison.
+    fn hold_let_go_high_water_gate() -> std::sync::MutexGuard<'static, ()> {
+        LET_GO_HIGH_WATER_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The `action="high-water"` counter one limit id has earned, read out of
+    /// the rendered metrics and 0 where no hit stands yet.
+    fn high_water_counter(text: &str, id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"high-water\"}} ");
+        text.lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The readout `script.let-go-queue` carries, witnessed as a delta
+    /// (Q841's fifth review). [`Self::let_go`] is the only thing that raises the
+    /// per-item count and the only thing that reports it, so the row's three
+    /// claims about the readout — a warning once at four fifths of the figure,
+    /// one hit counted for the crossing, and no re-opening until the count falls
+    /// back below — are this run's and not the row's alone. A removed or
+    /// mis-typed `observe` call reddens it here, where before this run the whole
+    /// workspace stayed green on that mutation.
+    ///
+    /// The exposure the gate cannot close is named rather than hidden: another
+    /// test in this binary that raised an item to the figure would open the same
+    /// mark, and one that raised any item at all closes it. None does — every
+    /// other caller of `let_go` here raises one item once, or a loop of
+    /// distinct items once each — so the only crossing this binary can produce
+    /// is this run's, and the direction an outside raise could push a reading is
+    /// a false red and not a false green.
+    #[test]
+    fn the_let_go_high_water_warns_once_at_four_fifths_and_reopens_below() {
+        let _gate = hold_let_go_high_water_gate();
+        let runtime = SharedRuntime::new(Instant::now());
+        let item = Uuid::from_u128(0x841_0411);
+        let closer = Uuid::from_u128(0x841_0412);
+        // `let_go` keeps an item only where an admission record or a posted load
+        // stands, so both need an admission first and the mark is it.
+        runtime.mark(SessionId::Item(item), 0);
+        runtime.mark(SessionId::Item(closer), 0);
+        // One raise of an item at one is not crossed, and it is what closes a
+        // mark another test in this binary may have left open, so the reading
+        // below is of a closed mark and the crossing after it is this run's.
+        assert!(runtime.let_go(closer));
+        let id = ferroan_diag::SCRIPT_LET_GO_QUEUE;
+        let read = || high_water_counter(&ferroan_diag::metrics(), id);
+        let before = read();
+        assert_eq!(runtime.let_go_count(item), None, "nothing stands yet");
+
+        // The last count under four fifths of the figure counts nothing, and the
+        // raise past it counts once.
+        let figure: u32 = MAX_LET_GO_OUTSTANDING
+            .try_into()
+            .expect("the figure is a constant of this crate");
+        let under = figure * 4 / 5;
+        for _ in 0..under {
+            assert!(runtime.let_go(item));
+        }
+        assert_eq!(
+            runtime.let_go_count(item),
+            Some(under),
+            "{under} ends of one item stand, under four fifths of {figure}"
+        );
+        assert_eq!(
+            read(),
+            before,
+            "four fifths of {figure} is not crossed, so no hit is counted"
+        );
+        assert!(runtime.let_go(item));
+        assert_eq!(
+            read(),
+            before + 1,
+            "the raise to {} opens the `{id}` high water exactly once",
+            under + 1
+        );
+
+        // Above the figure the mark stands open, so the run to the top of the
+        // counter reads the same as its first crossing and counts no more.
+        for _ in (under + 1)..figure {
+            assert!(runtime.let_go(item));
+        }
+        assert_eq!(
+            runtime.let_go_count(item),
+            Some(figure),
+            "the count reaches the figure and no further"
+        );
+        assert_eq!(
+            read(),
+            before + 1,
+            "the mark does not re-open while the count stands above the figure"
+        );
+
+        // Below it again the mark closes, and it closes on a **raise** that
+        // lands under the figure and not on the count falling: `let_go` is the
+        // only thing that reports, so an unload lowers the count without being
+        // observed, and the next raise lands above the figure while the count
+        // still stands high. The run therefore takes the count down to the
+        // highest figure a raise of one can still land under, and the first of
+        // the two raises is the one that closes the mark.
+        let below = under - 1;
+        for _ in 0..(figure - below) {
+            runtime.let_go_unloaded(item);
+        }
+        assert_eq!(
+            runtime.let_go_count(item),
+            Some(below),
+            "the unloads take the count under four fifths of the figure"
+        );
+        assert_eq!(
+            read(),
+            before + 1,
+            "an unload that lowers the count is not observed, so the mark stands"
+        );
+        assert!(runtime.let_go(item));
+        assert_eq!(
+            read(),
+            before + 1,
+            "the raise that lands under the figure closes the mark and counts              nothing"
+        );
+        assert!(runtime.let_go(item));
+        assert_eq!(
+            read(),
+            before + 2,
+            "the mark re-opens only after the count fell back below the figure"
         );
     }
 

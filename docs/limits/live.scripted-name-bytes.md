@@ -1,0 +1,5 @@
+# `live.scripted-name-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.scripted-name-bytes` | 128 bytes | `xtask/src/scripted_objects.rs` | hard | no | No C# counterpart. One bound on the four fixed-text fields a set carries: an object's `name`, a script's `name`, a script's `witness` line and the `.lsl` file's name. Each is charged before it is written into a store column, joined onto the set's own folder or compared against the lines the bot listens for, and a field past it is refused through `ferroan_diag` naming the set, the field, the bound and the observed byte count. The same check refuses the control characters below `0x20` and `0x7f`, which no SQL literal and no chat line could carry, so a name cannot smuggle a quote or a newline into either. The witness line is the bound that matters most: it is what the bot matches, so a set whose lines were unbounded could make the wait unmatchable rather than merely long. |

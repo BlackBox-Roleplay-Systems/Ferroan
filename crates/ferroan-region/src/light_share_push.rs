@@ -86,6 +86,8 @@
 //! estate call is pending under P5.13b whatever the caller, and the report's
 //! `estate_pending` counts it.
 
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, atomic::Ordering};
 
 use ferroan_client::{CapsRegistry, windlight_refresh_event};
@@ -678,10 +680,11 @@ mod tests {
     /// an open circuit, and a root presence at the region's middle.
     ///
     /// The seat is `Arrive`, the door the login flow's own arrival runs.
-    /// `Pose` — `post_login` — inserts a presence too, but with the actor
-    /// flag clear until an arrival packet samples it (`frame.rs` 8106-8113),
-    /// and `is_child` is `child || !actor`, so a pose-seated presence is not
-    /// a root the walk reaches.
+    /// `Pose` — `post_login` — inserts a presence too, but flagged a child and
+    /// with the actor clear until an arrival packet samples it (`frame.rs`
+    /// 13944-13945, the two the `ScenePresence` constructor's 1185 leaves
+    /// behind), and `is_child` is `child || !actor`, so a pose-seated presence
+    /// is not a root the walk reaches.
     async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
         let feed = frame.new_feed();
         let link = ViewerLink {
@@ -699,7 +702,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {
