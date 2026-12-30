@@ -516,7 +516,12 @@ impl Scene {
     /// departure is the pin's other route and does not come through here —
     /// [`Scene::scene_script_end`] walks every root presence with a registration
     /// for the item, as `ReleaseCoreHoldsOnRemove` does.
-    fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
+    ///
+    /// `pub(super)` because the viewer's Release Keys reaches it from the sibling
+    /// module `scene_force_release`: `LSLSystemAPI.ControlsReleasedByCore`
+    /// (3530-3541 at Pin10) ends the grant of a script the core let go of, and
+    /// Q930's FIX 1 runs that leg over the ids 6569-6570 released. (Q930)
+    pub(super) fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
         let grant = self.objects.part_item_grant(local_id, item);
         // 3486 and 3499 read `item?.PermsGranter ?? UUID.Zero` and
         // `item.PermsMask`: a gone row reads as the zero grant, the holder scan
