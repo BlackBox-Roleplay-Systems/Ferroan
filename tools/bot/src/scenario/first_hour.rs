@@ -816,10 +816,38 @@ mod tests {
     /// steps only: a step the walk does not do is UNTRIED and belongs to
     /// [`read_untried_reaches_the_shipped_list`]'s list, never to this one. The
     /// list may be empty -- an empty one is a walk where every knocked step was
-    /// answered -- so what is witnessed here is its shape and not its size.
+    /// answered -- so what is witnessed here is its shape and not its size, and
+    /// the shape is held against the **compiled** copy of the same file rather
+    /// than against a non-empty list.
+    ///
+    /// A non-empty assertion would be both a tripwire and no witness. It is a
+    /// tripwire because the list is a ratchet and can legitimately reach empty,
+    /// and it is no witness because [`read_gaps`] turns a failed read into an
+    /// empty one: a path one level short and a list that has emptied are the same
+    /// empty `Vec`, every assertion in a `for` loop over it passes on either, and
+    /// the walk would then print "no gaps line names it" for a step the compare
+    /// beside it has a line for. The compiled read is resolved by the compiler
+    /// against this source file and cannot miss a path, so the two agreeing is
+    /// what says the runtime path reached the file.
     #[test]
     fn read_gaps_reaches_the_shipped_list() {
         let gaps = read_gaps();
+        let compiled =
+            crate::first_hour::parse_gaps(include_str!("../../../../fixtures/first-hour/gaps.txt"))
+                .expect("the shipped gaps list parses");
+        assert_eq!(
+            gaps.len(),
+            compiled.len(),
+            "the runtime read holds {} gaps and the compiled read of the same file holds {}",
+            gaps.len(),
+            compiled.len()
+        );
+        for (runtime, compiled_row) in gaps.iter().zip(&compiled) {
+            assert_eq!(
+                runtime, compiled_row,
+                "the runtime read and the compiled read of the same file disagree"
+            );
+        }
         let untried = read_untried();
         for gap in &gaps {
             assert!(

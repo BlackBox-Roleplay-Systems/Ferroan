@@ -1716,8 +1716,8 @@ mod tests {
         );
 
         let cut = cut_note(&note);
-        // The cut keeps the 239 bytes before the bound and gains the ellipsis, so
-        // no part of the split character reaches the table.
+        // The cut keeps the bytes before the bound and gains the ellipsis, so no
+        // part of the split character reaches the table.
         assert_eq!(cut, format!("{}…", "a".repeat(NOTE_BYTES - 1)));
         assert_eq!(cut.len(), NOTE_BYTES - 1 + '…'.len_utf8());
 
