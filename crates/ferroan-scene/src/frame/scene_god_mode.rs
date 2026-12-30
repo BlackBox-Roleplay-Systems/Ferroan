@@ -101,29 +101,17 @@ impl Scene {
         // 5129-5130 compares to the flag after to decide whether to sweep.
         // Q858 FIX 3 and FIX 4: the mirror the region reads carries both flags,
         // so both are read after the toggle and neither is read before it.
-        let (was_god, now_god, now_is_god, level, user_level) = {
+        let (was_god, now_god, now_is_god, level) = {
             let Some(viewer) = self.viewers.get_mut(&agent) else {
                 return;
             };
             let god = &mut viewer.link.god;
             let was_god = god.viewer_ui_god();
             let level = god.request_god_mode(godlike);
-            // Q759 FIX 3: `m_userLevel` (GodController.cs 53, 66) is not one of
-            // the two flags the toggle moves, so the mirror is written with the
-            // same value here as at attach and the presence keeps one level for
-            // its life, as the pin's does.
-            let user_level = god.user_level();
-            (
-                was_god,
-                god.viewer_ui_god(),
-                god.is_god(),
-                level,
-                user_level,
-            )
+            (was_god, god.viewer_ui_god(), god.is_god(), level)
         };
         // Publish the new flags to the mirror the region reads.
-        self.live_god_flags
-            .set(agent, now_is_god, now_god, user_level);
+        self.live_god_flags.set(agent, now_is_god, now_god);
         // 219: `SendAdminResponse(UUID.Zero, (uint)m_viewergodlevel)`, the
         // client view's own agent and session and a nil token, which the
         // circuit stamps.

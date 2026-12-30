@@ -410,12 +410,13 @@ async fn is_member(groups: &GroupsClient, agent: Uuid, group: Uuid) -> Result<bo
 /// on the controller at construction (`ScenePresence.cs` 1208-1217) and never
 /// reads the cache again.
 ///
-/// The level now comes from the presence's own controller, through the frame's
-/// `LiveGodFlags` mirror, which is written at attach and at every toggle and
-/// removed at departure. `None` is the pin's `avatar == null` and skips the
-/// test, so the divergence above is gone in the direction that matters: the
-/// mirror can only refuse what the presence itself holds, and it holds what the
-/// account said when the viewer arrived. `docs/found/Q759.md` records the change.
+/// The level now comes from the presence's own controller, through
+/// [`ferroan_scene::TerrainFrame::viewer_level`], the frame's one live read of
+/// the `GodController` the viewer's link carries (Q912 FIX 7). `None` is the
+/// pin's `avatar == null` and skips the test, so the divergence above is gone in
+/// the direction that matters: the door can only refuse what the presence
+/// itself holds, and it holds what the account said when the viewer arrived.
+/// `docs/found/Q759.md` records the change.
 pub(super) fn group_create(
     groups: GroupsClient,
     names: Arc<dyn NameSource>,
@@ -490,12 +491,34 @@ async fn create_parts(
         return;
     }
     // 981-988: the level gate, and only for an agent the region holds a
-    // presence for. `LiveGodFlags` is written at attach and removed at
-    // departure, so `None` is the pin's `avatar == null` and the pin skips the
-    // test; `level` is the controller's stored `m_userLevel`
-    // (`GodController.cs` 53, 66), which is the account level the presence was
-    // built with and not a cache read.
-    if let Some(level) = frame.live_god_flags().level(agent) {
+    // presence for. The read is the frame's one door to the presence's
+    // `GodController.UserLevel` — `TerrainFrame::viewer_level`, Q912 FIX 7 —
+    // which answers `None` when no viewer carries the agent. That is the pin's
+    // `avatar == null` at 983, and the pin skips the test rather than reading a
+    // zero through it.
+    //
+    // A read the frame refuses or fails is logged and then read the same way,
+    // which admits. The other direction would refuse a grid god over an internal
+    // error, and the pin has no branch of its own to follow here: 983 tests the
+    // presence and nothing else can fail between the test and the level.
+    let level = match frame.viewer_level(agent) {
+        Ok(pending) => match pending.wait().await {
+            Ok(level) => level,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the presence level for {agent} could not be read: {error}; the create gate skips its test as 983 does for a missing presence"
+                );
+                None
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the presence level read for {agent} was refused: {error}; the create gate skips its test as 983 does for a missing presence"
+            );
+            None
+        }
+    };
+    if let Some(level) = level {
         let required = groups.level_group_create();
         if level < required {
             let _ = parts
@@ -704,9 +727,9 @@ mod tests {
     }
 
     /// A frame with no parcel map and no presence. Q759's third FIX reads the
-    /// create gate off the frame's `LiveGodFlags` mirror and not off the parcel
+    /// create gate off the presence's own controller and not off the parcel
     /// element, so an empty frame is the pin's `avatar == null` (981-983) and
-    /// the gate is skipped; [`attach`] is what puts a level there.
+    /// the gate is skipped; [`attach`] is what puts a presence there.
     fn frame() -> Arc<ferroan_scene::TerrainFrame> {
         Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap())
     }
@@ -715,10 +738,11 @@ mod tests {
     /// viewer arrives in production: `circuit_dispatch.rs` 1098-1099 reads the
     /// account level, `StaffGate::god_controller` builds the controller with it
     /// as `m_userLevel` (`GodController.cs` 66), and the frame's attach arm
-    /// publishes the controller to the `LiveGodFlags` mirror. The pose and the
-    /// look are the ones `main.rs`'s own attach helper uses and nothing here
-    /// reads them; the arrival is left out because the mirror is written at
-    /// attach and not at arrival.
+    /// stores the controller on the viewer's link, which
+    /// [`ferroan_scene::TerrainFrame::viewer_level`] reads back (Q912 FIX 7).
+    /// The pose and the look are the ones `main.rs`'s own attach helper uses and
+    /// nothing here reads them; the arrival is left out because the link is
+    /// written at attach and not at arrival.
     async fn attach(frame: &ferroan_scene::TerrainFrame, agent: Uuid, level: i32) {
         let link = ferroan_scene::ViewerLink {
             feed: frame.new_feed(),
@@ -1116,17 +1140,20 @@ mod tests {
     /// Q759's third FIX removed the divergence this used to record. Ferroan read
     /// the level off the staff cache and applied the gate whatever the frame
     /// held, reading a missing level as the 0 a missing account stores, which
-    /// refused where the pin allows. The frame's mirror is written at attach and
-    /// removed at departure, so `None` is the pin's `avatar == null` and the
-    /// test is skipped with it. `docs/found/Q759.md` records the change.
+    /// refused where the pin allows. The frame answers `None` for an agent no
+    /// viewer carries, which is the pin's `avatar == null`, and the test is
+    /// skipped with it. `docs/found/Q759.md` records the change.
     #[tokio::test]
     async fn the_gate_is_skipped_for_an_agent_the_region_holds_no_presence() {
         let (scratch, groups) = seeded(Some("5")).await;
         assert_eq!(groups.level_group_create(), 5);
         // A frame the region has attached nobody to, and an agent it has never
-        // heard of: the mirror answers `None` for both.
+        // heard of: the level door answers `None` for both.
         let resident = frame();
-        assert_eq!(resident.live_god_flags().level(OWNER), None);
+        assert_eq!(
+            resident.viewer_level(OWNER).unwrap().wait().await.unwrap(),
+            None
+        );
         let parts = parts_of(group_create(
             groups,
             names(),
