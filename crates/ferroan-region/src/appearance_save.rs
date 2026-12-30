@@ -1618,7 +1618,7 @@ mod tests {
     /// (`attachment_save.rs`'s helper, which `buy_drive.rs`'s tests copy too).
     async fn attach(frame: &ferroan_scene::TerrainFrame, agent: uuid::Uuid) {
         use ferroan_scene::{AvatarLook, DeleteRights, ViewerLink};
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, AtomicU32};
 
         let feed = frame.new_feed();
         let link = ViewerLink {
@@ -1634,7 +1634,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
