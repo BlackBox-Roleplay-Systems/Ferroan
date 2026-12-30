@@ -843,7 +843,7 @@ fn the_arrival_puts_one_number_on_the_wire() {
          packet said `26.06` — two numbers on one wire"
     );
 
-    q910_finish(&physics, &mut scene, &mut map);
+    q910_finish(&physics, &mut scene, &map);
     for frame in 0..4u32 {
         q910_frame(&physics, &mut scene, &mut map, frame);
     }
@@ -889,7 +889,7 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
         scene.presences[&agent].pose.position, centre,
         "heartbeat-first: the record at the arrival"
     );
-    q910_finish(&physics, &mut scene, &mut map);
+    q910_finish(&physics, &mut scene, &map);
     for frame in 0..4u32 {
         q910_frame(&physics, &mut scene, &mut map, frame);
     }
@@ -915,7 +915,7 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
         scene.presences[&agent].pose.position, centre,
         "tick-first: the record at the arrival, the same as the first rig's"
     );
-    q910_finish(&physics, &mut scene, &mut map);
+    q910_finish(&physics, &mut scene, &map);
     tick(&mut scene, Some(&mut map), 1);
     // `27.1` is the measured z, not `Q910_TERRAIN + crate::AVATAR_SIZE_Z`: writing
     // the production constant into the expectation would let the assertion follow
@@ -980,7 +980,7 @@ fn a_login_after_a_logout_answers_its_own_centre() {
 
     let first = q910_arrive(&mut scene, agent, &map, [128.0, 128.0, 0.0]);
     assert_eq!(first, centre, "the first session's answer");
-    q910_finish(&physics, &mut scene, &mut map);
+    q910_finish(&physics, &mut scene, &map);
     for frame in 0..12u32 {
         q910_frame(&physics, &mut scene, &mut map, frame);
     }
@@ -1024,7 +1024,7 @@ fn a_login_after_a_logout_answers_its_own_centre() {
          same number the arriving viewer was told"
     );
 
-    q910_finish(&physics, &mut scene, &mut map);
+    q910_finish(&physics, &mut scene, &map);
     for frame in 0..8u32 {
         q910_frame(&physics, &mut scene, &mut map, frame);
     }
