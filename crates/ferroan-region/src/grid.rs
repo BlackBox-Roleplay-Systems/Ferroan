@@ -786,7 +786,7 @@ impl AccountRow {
 /// [`account_principal_by_name`] over the whole reply row, for the caller that
 /// keys a cache on the row's own name and picks an entry's lifetime from its
 /// `LocalToGrid` (`RemoteUserAccountServiceConnector.cs` 145-158 into
-/// `UserAccountCache.Cache` 78-96). Same post, same timeout, same failure shape:
+/// `UserAccountCache.Cache` 76-95). Same post, same timeout, same failure shape:
 /// a failed call is `Err` and a missing service or a reply without a `result` map
 /// is `Ok(None)`.
 pub async fn account_row_by_name(

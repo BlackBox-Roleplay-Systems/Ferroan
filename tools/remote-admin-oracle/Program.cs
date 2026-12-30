@@ -5373,9 +5373,9 @@ static class Program
     /// <c>PrincipalID</c> is what 1435 and the reply's <c>avatar_uuid</c> carry,
     /// and <c>FirstName</c>/<c>LastName</c> are what <c>Name</c> 102-105 spells —
     /// the key <c>UserAccountCache.Cache</c> 86-95 stores a hit under and
-    /// <c>Get(string)</c> 111-121 looks up. A row without them would cache under a
-    /// single space and the second lookup would miss it, which is the one thing this
-    /// fixture exists to witness does not happen.
+    /// <c>Get(string)</c> 112-124 looks up, lowercasing at 116. A row without them
+    /// would cache under a single space and the second lookup would miss it, which is
+    /// the one thing this fixture exists to witness does not happen.
     /// </summary>
     static string UpdateUserAccountRow() => OpenSim.Server.Base.ServerUtils.BuildXmlResponse(
         new Dictionary<string, object>

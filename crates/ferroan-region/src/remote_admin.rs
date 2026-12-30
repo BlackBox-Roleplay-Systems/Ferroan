@@ -634,7 +634,7 @@ impl AccountNameCache {
         Self::default()
     }
 
-    /// `UserAccountCache.Get(string name, out inCache)` (111–124): the principal
+    /// `UserAccountCache.Get(string name, out inCache)` (112–124): the principal
     /// under the name, or none when the entry is gone or has expired.
     pub fn get(&self, name: &str) -> Option<Uuid> {
         let mut entries = self.lock();
@@ -645,7 +645,7 @@ impl AccountNameCache {
             .map(|entry| entry.principal)
     }
 
-    /// `UserAccountCache.Cache(UUID, UserAccount)` (78–96) for its name half: the
+    /// `UserAccountCache.Cache(UUID, UserAccount)` (76–95) for its name half: the
     /// principal under the account's own name, `ttl` long. Past
     /// [`ACCOUNT_CACHE_ENTRIES`] the soonest-to-expire entry goes and this limit is
     /// reported; the evicted name's next read posts again, which is the miss the
