@@ -264,10 +264,13 @@ impl State {
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
     /// ten-second rule is this circuit's own state, read and written here
     /// before the request is queued, as the pin reads and writes it in its
-    /// handler. The two writes sit together with no await between them, so
-    /// unlike the pin's job queue — which can run two of a client's handlers on
-    /// two threads — a second request for the same group inside the window is
-    /// always suppressed.
+    /// handler (11888-11893). Ferroan's read, test and write sit together on
+    /// the serve loop with no await between them, so a second request for the
+    /// same group inside the window is always suppressed. The pin reaches the
+    /// same end by another road and not by a lock: its client engine holds
+    /// concurrency at its default of 1 (`JobEngine.cs` 71, 75-81, 193;
+    /// `LLClientView.cs` 555) and runs one action to completion (246), so two
+    /// requests for one group cannot interleave there either.
     ///
     /// The rule's own shape is the pin's: a request for the group the last one
     /// asked for, inside ten seconds of its stamp, answers nothing; anything
