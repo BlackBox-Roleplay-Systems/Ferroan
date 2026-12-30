@@ -3,7 +3,7 @@
 
 //! The five `InstantMessageDialog` values a viewer's private message rides, and
 //! the one packet the circuit posts for them (Q943, P6.52 taken into Phase 5 as
-//! P5.118).
+//! P5.119).
 //!
 //! A private message is not a separate packet. The viewer packs it as
 //! `ImprovedInstantMessage` (254 on the low channel, 139 on the wire) exactly as

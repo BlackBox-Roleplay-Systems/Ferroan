@@ -33,7 +33,7 @@
 // (c) 2026 Ferroan contributors, SPDX-License-Identifier: MIT
 
 //! A viewer's private instant message, and the one packet the region writes for
-//! it (Q943, P6.52 of the phase 6 plan taken into Phase 5 as P5.118).
+//! it (Q943, P6.52 of the phase 6 plan taken into Phase 5 as P5.119).
 //!
 //! `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`) is
 //! the whole of a viewer's side of this: a `switch` that admits five dialogs and
