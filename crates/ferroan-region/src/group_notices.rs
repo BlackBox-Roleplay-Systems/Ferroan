@@ -338,34 +338,41 @@ fn notice_im(
 ///   mixed-endian layout, which would reverse the first four groups.
 fn notice_bucket(info: &NoticeInfo) -> Vec<u8> {
     let record = &info.record;
-    let name = record.attachment_name.as_bytes();
-    let name = if name.len() > MAX_ATTACHMENT_NAME {
-        let cut = &name[..MAX_ATTACHMENT_NAME];
-        ferroan_diag::hit(&ferroan_diag::Hit {
-            id: ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME,
-            kind: ferroan_diag::Kind::Soft,
-            configured: MAX_ATTACHMENT_NAME as u64,
-            observed: name.len() as u64,
-            action: ferroan_diag::Action::Truncate,
-            route: "group-notices",
-            agent_id: None,
-        });
-        cut
+    // The pin reads the stored name *inside* its `HasAttachment` branch
+    // (1177-1191) and sizes the array there, so a row that does not claim an
+    // attachment answers the nineteen fixed bytes whatever the name column
+    // holds, and a name is never cut for a notice that carries none. Ferroan
+    // takes the length the same way: an empty slice unless the flag is set.
+    let name: &[u8] = if !record.has_attachment {
+        &[]
     } else {
-        name
+        let stored = record.attachment_name.as_bytes();
+        if stored.len() > MAX_ATTACHMENT_NAME {
+            let cut = &stored[..MAX_ATTACHMENT_NAME];
+            ferroan_diag::hit(&ferroan_diag::Hit {
+                id: ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME,
+                kind: ferroan_diag::Kind::Soft,
+                configured: MAX_ATTACHMENT_NAME as u64,
+                observed: stored.len() as u64,
+                action: ferroan_diag::Action::Truncate,
+                route: "group-notices",
+                agent_id: None,
+            });
+            cut
+        } else {
+            stored
+        }
     };
     let mut bucket = vec![0u8; BUCKET_HEAD + name.len()];
     if record.has_attachment {
         bucket[0] = 1;
         bucket[1] = record.attachment_type;
-    }
-    bucket[2..18].copy_from_slice(info.group_id.as_bytes());
-    if record.has_attachment {
         // Offset 18, not 19: the pin's `name.CopyTo(bucket, 18)` (1183) leaves
         // the array's last byte — index `18 + name.len()` — as the NUL the
         // no-attachment branch writes by hand at 1190.
         bucket[18..18 + name.len()].copy_from_slice(name);
     }
+    bucket[2..18].copy_from_slice(info.group_id.as_bytes());
     bucket
 }
 
@@ -457,6 +464,33 @@ mod tests {
             hex(&bucket),
             format!("0000{}00", hex(id.as_bytes())),
             "the two flag bytes, the identifier at offset 2, and the NUL at 18"
+        );
+    }
+
+    /// A row that claims no attachment answers the pin's nineteen bytes even when
+    /// its name column holds text, because the pin sizes the array inside its
+    /// `HasAttachment` branch (1177-1191) and never reads the column on the other
+    /// one. The create path cannot store that pair — it writes the name from the
+    /// item it holds only alongside the flag (503-508) — so what this witnesses is
+    /// the branch rather than a row a viewer can reach, and it is why the bound
+    /// reports a cut only for a notice that carries an attachment.
+    #[test]
+    fn a_row_that_claims_no_attachment_answers_nineteen_bytes_whatever_its_name_holds() {
+        let _diag = diag_lock();
+        ferroan_diag::reset_run();
+        let bucket = notice_bucket(&notice(false, "A name the row should not carry"));
+        assert_eq!(
+            bucket.len(),
+            BUCKET_HEAD,
+            "the pin allocates 19 on this branch"
+        );
+        assert_eq!(bucket[0], 0);
+        assert_eq!(bucket[1], 0, "the type byte stays zero with no attachment");
+        assert_eq!(&bucket[2..18], group().as_bytes());
+        assert_eq!(bucket[18], 0);
+        assert!(
+            !ferroan_diag::render().contains(ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME),
+            "a name the notice does not carry reported a cut"
         );
     }
 
