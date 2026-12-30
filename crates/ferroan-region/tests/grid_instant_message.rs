@@ -1191,18 +1191,22 @@ fn admin_bodies_carrying_the_element() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The shared-server mount stages a body on the name it reads from its opening,
-/// and the pin looks the name up after the parse (1201-1213). A registered admin
-/// method whose body merely *carries* the grid element is therefore not a grid
-/// call: it has to be answered by the admin's own dispatch and not handed to a
-/// handler that answers every other name with the not-found fault.
+/// The shared-server mount reads a body's name off the frames as they arrive and
+/// bounds the rest under the cap that name chose, while the pin looks the name up
+/// only after the parse (1201-1213). A registered admin method whose body merely
+/// *carries* the grid element is therefore not a grid call: it has to be answered
+/// by the admin's own dispatch and not handed to a handler that answers every
+/// other name with the not-found fault.
 ///
-/// The scan's two directions are witnessed by `names_grid_method`'s own test in
-/// `src/remote_admin.rs`, and the order the staging runs in by
-/// [`the_shared_mount_bounds_a_grid_body_before_it_parses_it`], whose 413-against-404
-/// is what tells a staged read from a parsed one. The control at the end is the
-/// grid call itself over this same mount, so a scan that stopped reading the name
-/// altogether would not pass this file either.
+/// The reader's two directions are witnessed in `ferroan-llsd`'s `src/xml.rs` by
+/// `head_takes_the_first_method_name_and_not_a_later_one` and
+/// `head_reads_a_name_behind_another_element`, in `src/remote_admin.rs` by
+/// `the_head_reads_the_name_a_document_carries` for the source's own use of the
+/// reader, and here over the socket; the order the read runs in by
+/// [`the_shared_mount_bounds_a_grid_body_before_it_parses_it`], whose
+/// 413-against-404 is what tells a bounded read from a parsed one. The control at
+/// the end is the grid call itself over this same mount, so a reader that stopped
+/// reading the name altogether would not pass this file either.
 #[tokio::test]
 async fn an_admin_method_carrying_the_grid_element_is_not_handed_to_the_grid_handler() {
     let frame = region().await;
