@@ -628,6 +628,16 @@ pub const REGION_ENVIRONMENT_TRACK_ENTRIES: &str = "region.environment-track-ent
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 /// The entries in one of the two frame dictionaries, counted as they are stored.
 pub const REGION_ENVIRONMENT_FRAME_ENTRIES: &str = "region.environment-frame-entries";
+/// The parts one "Release Keys" press walks for the hosts of its released script
+/// items (Q930's review FIX). The pin's engine resolves a released item by its id
+/// out of its own map of loaded instances and reads no group
+/// (`PhloxExecutionScheduler.cs` 2661 at Pin10), so a part that has left the group
+/// its registration recorded is still the host of its own script; Ferroan keeps no
+/// item-to-part index and walks the region for the ids the recorded group cannot
+/// answer. The cap is the region's own object bound, which every creation path
+/// enforces, so the refusal is unreachable in a region that admits no more parts
+/// than the cap and the readout carries the population past it.
+pub const REGION_RELEASE_HOST_WALKS: &str = "region.release-host-walks";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 /// Root presences one scene may hold before an NPC create is refused:
