@@ -10595,6 +10595,46 @@ mod tests {
         &after[..close + 3]
     }
 
+    /// `text` with its comments and its string literals blanked, so a brace count
+    /// reads code and not prose. Neither strip alone is safe here: `tracing`
+    /// messages carry `{}` placeholders and the startup's log lines carry URLs
+    /// with `//` in them, so a comment strip would eat half a message and a bare
+    /// count would read a placeholder's braces as blocks. What it does not handle
+    /// is a char literal holding a brace, which the stage holds none of; a
+    /// miscount reddens the assertion that reads it rather than passing one that
+    /// should fail.
+    fn code_only(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '/' if chars.peek() == Some(&'/') => {
+                    while let Some(next) = chars.next() {
+                        if next == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                }
+                '"' => {
+                    let mut escaped = false;
+                    while let Some(next) = chars.next() {
+                        if escaped {
+                            escaped = false;
+                        } else if next == '\\' {
+                            escaped = true;
+                        } else if next == '"' {
+                            break;
+                        }
+                    }
+                    out.push_str("\"\"");
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
     /// Q646's two wiring changes live in the stages Q795d split `serve` into,
     /// and no test drives `serve`: the endpoint test builds its own
     /// `CapsRegistry` over the grant set `caps_policy::cap_grants` builds and
@@ -10719,6 +10759,63 @@ mod tests {
             frame < handed,
             "the frame is bound at {frame} and the cap is handed out at {handed}, so a \
              driver holding it earlier would hold one with no frame"
+        );
+    }
+
+    /// FIX 4's startup half (Q897), and the half no behavioural test reaches: the
+    /// stage must spawn the new-script walk whether or not the region has an asset
+    /// endpoint. `stage_workers` is private to this binary and starts twenty-odd
+    /// workers over a `CircuitServer`, a `CapsRegistry` and a `FetchCaps`, so no
+    /// test drives it — the reason the assertions above and below read this
+    /// source. Measured, not argued: wrapping the spawn in `if assets.is_some()`
+    /// built clean and left this crate's suite green, and the FIX 4 region test
+    /// `a_new_script_with_no_asset_service_is_still_written_and_reported` spawns
+    /// the walk itself so it cannot see the decision either. What the client's
+    /// emptiness answers is [`AssetClient::new`]'s own contract, tested in
+    /// `remote_asset.rs`; what is witnessed here is that the emptiness does not
+    /// cost the queue its one receiver.
+    ///
+    /// The witness is the spawn's brace depth inside the `Some(inbox)` arm. One is
+    /// the arm's own body. Two is a condition of the client's standing between the
+    /// missing-endpoint warning and the spawn, which is both that mutation and the
+    /// shape the FIX replaced: a `match` on the built client whose `None` arm
+    /// dropped the inbox, so every later New Script packet was discarded at the
+    /// frame (`scene_rez_new_script.rs` 125-130) and the owner lost the requested
+    /// inventory item even with scripts disabled. The two neighbours that do gate
+    /// a worker on the URI — the appearance and notecard-asset walks at 1605 and
+    /// 1727 — gate because nothing they do works without an endpoint; this walk
+    /// writes the row first and fetches after, which is the pin's own order
+    /// (`Scene.Inventory.cs` 2731 before `SceneObjectPartInventory.cs` 534).
+    #[test]
+    fn the_new_script_walk_spawns_with_or_without_an_asset_client() {
+        let source = include_str!("startup.rs");
+        let stage = startup_stage(source, "stage_workers");
+        let inbox = stage
+            .find("match frame.rez_new_script_inbox() {")
+            .expect("the stage takes the new-script inbox");
+        let arm = stage[inbox..]
+            .find("Some(inbox) => {")
+            .map(|at| inbox + at)
+            .expect("the stage's new-script match holds a `Some` arm");
+        let spawn = stage[arm..]
+            .find("rez_new_script_drive::spawn(")
+            .map(|at| arm + at)
+            .expect("the stage spawns the new-script walk");
+        let head = code_only(&stage[arm..spawn]);
+        let opened = head.matches('{').count();
+        let closed = head.matches('}').count();
+        assert_eq!(
+            opened as i32 - closed as i32,
+            1,
+            "the spawn must sit in the arm's own body and not behind a condition of \
+             the asset client's: {opened} braces open against {closed} close before \
+             it, and the arm opens as `{}`",
+            stage[arm..spawn].lines().next().unwrap_or("")
+        );
+        assert!(
+            head.contains("AssetClient::new(&config.asset_server_uri, http)"),
+            "the stage must build the client from the configured URI and take the \
+             `None` an empty one answers, rather than requiring an endpoint"
         );
     }
 

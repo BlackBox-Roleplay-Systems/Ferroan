@@ -210,4 +210,31 @@ mod tests {
         );
         assert_eq!(xml_string(document.as_bytes()), Some(id));
     }
+
+    /// The `None` the region's workers turn on, and the reason Q897's FIX 4 made
+    /// the asset client optional. An empty `asset_server_uri` is a supported
+    /// configuration — `config.rs` 460-461 documents the field as "Empty when
+    /// this region has no asset service" — and this is the answer that made
+    /// `stage_workers` skip spawning the new-script walk before the FIX, dropping
+    /// the queue's one receiver so every later New Script packet was discarded at
+    /// the frame and the owner lost the requested inventory item even with
+    /// scripts disabled. A blank URI and a bare slash answer the same `None`
+    /// because the base is trimmed of whitespace and trailing slashes before the
+    /// test, and a real one answers `Some`. Nothing else covers this: a `new`
+    /// that answered `Some` for `""` would hand the walk a base with no host and
+    /// send every fetch to a relative URL, and the stage's own text is all that
+    /// witnesses the decision to spawn anyway.
+    #[test]
+    fn an_empty_service_uri_answers_no_client() {
+        let http = reqwest::Client::builder()
+            .build()
+            .expect("a client with no sends made");
+        for uri in ["", "   ", "/"] {
+            assert!(
+                AssetClient::new(uri, http.clone()).is_none(),
+                "`{uri}` configures no asset service, so there is no client"
+            );
+        }
+        assert!(AssetClient::new("http://127.0.0.1:8003/", http).is_some());
+    }
 }
