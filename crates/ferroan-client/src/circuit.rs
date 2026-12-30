@@ -13984,11 +13984,13 @@ mod tests {
     /// the window's 256 carry 512 rows. A list past that is refused whole by the
     /// splitter under `udp.split-datagrams`, and the refusal is the message's and
     /// not the circuit's: `send_group_notices` swallows it beside `TooLarge`, as
-    /// `circuit.rs` already does for the wearables, avatar and estate replies at
-    /// 3401, 3888, 4489 and 4598. Returned instead, it reached the serve loop's
-    /// `?` and ended service over one group's notice list, so this drives two
-    /// requests over one circuit and requires the second to come back — the claim
-    /// the review names, and the one an `is_empty` on the first drain cannot make.
+    /// this file already does in `take_avatar_packets` (3532),
+    /// `release_wearables` (4019), `answer_cached_texture` (4648) and
+    /// `send_agent_data_update` (4757). Returned instead, it reached the serve
+    /// loop's `?` and ended service over one group's notice list, so this drives
+    /// two requests over one circuit and requires the second to come back — the
+    /// claim the review names, and the one an `is_empty` on the first drain cannot
+    /// make.
     #[tokio::test]
     async fn a_notice_list_past_the_split_budget_costs_the_reply_and_not_the_circuit() {
         use ferroan_protocol::msgs::{

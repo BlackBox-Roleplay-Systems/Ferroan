@@ -538,17 +538,22 @@ impl State {
     /// `Util.StringToBytes256` at 12159-12160.
     ///
     /// The reply is list-shaped and its rows are not bounded by this circuit:
-    /// `groups.notice-list-rows` admits 4,096 of them on the region's read, and
-    /// a `Data` block carrying two 255-byte strings needs two datagrams at the
-    /// 1,200-byte budget, so an admitted list can want more datagrams than the
-    /// reliable window's 256 un-acked entries carry. The splitter refuses that
-    /// whole reply and reports it under `udp.split-datagrams` before the circuit
-    /// drops it, and the refusal is swallowed here exactly as
-    /// [`Self::send_group_memberships`] and [`Self::send_group_titles`] swallow
-    /// theirs, and as `circuit.rs` swallows the same two at 3401, 3888, 4489 and
-    /// 4598 for the wearables, avatar and estate replies: the refused message
-    /// costs itself, and the viewer keeps the circuit and its next request. Letting
-    /// it reach the serve loop would end service over one group's notice list.
+    /// `groups.notice-list-rows` admits 4,096 of them on the region's read, and a
+    /// `Data` block carrying two 255-byte strings is 534 bytes — 16 for the notice
+    /// id, 4 for the timestamp, 256 each for `FromName` and `Subject` with their
+    /// length byte, and one each for the flag and the type. Two blocks therefore
+    /// share one datagram at the 1,200-byte budget, whose 41 fixed bytes leave
+    /// 1,159 for the blocks, so the reliable window's 256 un-acked entries carry
+    /// 512 rows and an admitted list can want 2,048 datagrams against a budget of
+    /// 256. The splitter refuses a reply past that budget whole and reports it
+    /// under `udp.split-datagrams` before the circuit drops it, and the refusal is
+    /// swallowed here exactly as [`Self::send_group_memberships`] and
+    /// [`Self::send_group_titles`] swallow theirs, and as `circuit.rs` swallows
+    /// the same refusal in `take_avatar_packets` (3532), `release_wearables`
+    /// (4019), `answer_cached_texture` (4648) and `send_agent_data_update` (4757):
+    /// the refused message costs itself, and the viewer keeps the circuit and its
+    /// next request. Letting it reach the serve loop would end service over one
+    /// group's notice list.
     pub(super) fn send_group_notices(
         &mut self,
         expect: &CircuitExpect,
