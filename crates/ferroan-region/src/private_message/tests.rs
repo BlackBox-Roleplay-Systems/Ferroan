@@ -56,7 +56,7 @@ use ferroan_scene::{
 };
 use uuid::Uuid;
 
-use super::{MAX_UNDER_WAY_PER_VIEWER, MAX_VIEWERS_TRACKED, Outcome, PrivateMessage};
+use super::{MAX_UNDER_WAY_PER_RECIPIENT, MAX_VIEWERS_TRACKED, Outcome, PrivateMessage};
 
 /// The sender. Attached, and the id the circuit would stamp.
 const SENDER: u128 = 0x943_0001;
@@ -608,9 +608,11 @@ async fn an_empty_message_and_one_at_the_length_limit_arrive_whole() {
     }
 }
 
-/// A viewer past [`MAX_UNDER_WAY_PER_VIEWER`] under way is refused with the
+/// A recipient past [`MAX_UNDER_WAY_PER_RECIPIENT`] under way is refused with the
 /// readout and the packet is dropped, and the refusal costs no task because the
-/// place is taken at the gate and not inside the delivery.
+/// place is taken at the gate and not inside the delivery. The slot is keyed on
+/// the recipient and not on the sender, which the last half of this test proves:
+/// a second recipient's first message is still taken.
 #[tokio::test]
 async fn the_ninth_message_for_one_viewer_is_refused_and_reports() {
     let frame = frame();
@@ -619,7 +621,7 @@ async fn the_ninth_message_for_one_viewer_is_refused_and_reports() {
     let before = limit_hits(ferroan_diag::IM_VIEWER_UNDER_WAY, "drop");
 
     let mut held = Vec::new();
-    for _ in 0..MAX_UNDER_WAY_PER_VIEWER {
+    for _ in 0..MAX_UNDER_WAY_PER_RECIPIENT {
         held.push(
             module
                 .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
@@ -638,15 +640,16 @@ async fn the_ninth_message_for_one_viewer_is_refused_and_reports() {
         "the refusal left no readout"
     );
 
-    // Another viewer's budget is untouched: the cap is per recipient and not
-    // region-wide, so one chatty viewer does not spend another's window.
+    // Another recipient's budget is untouched: the cap is keyed on the recipient
+    // and not region-wide, so a flood that fills one recipient's window leaves
+    // another's first message free.
     let other = attached(&frame, BYSTANDER).await;
     let _ = other;
     assert!(
         module
             .accept(packet(BYSTANDER, DIALOG_MESSAGE_FROM_AGENT))
             .is_some(),
-        "one viewer's full budget refused another viewer's first message"
+        "one recipient's full budget refused another recipient's first message"
     );
     drop(held);
 }
@@ -717,14 +720,14 @@ async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
     // place that comes back below came back from a delivery and not from a
     // refusal, and so a place the gate had handed out twice cannot hide here.
     let mut held = Vec::new();
-    for _ in 0..MAX_UNDER_WAY_PER_VIEWER {
+    for _ in 0..MAX_UNDER_WAY_PER_RECIPIENT {
         held.push(
             module
                 .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
                 .expect("a free place is taken"),
         );
     }
-    assert_eq!(places(&module, RECIPIENT), MAX_UNDER_WAY_PER_VIEWER);
+    assert_eq!(places(&module, RECIPIENT), MAX_UNDER_WAY_PER_RECIPIENT);
 
     // One delivered: exactly one place is back and the other seven are still
     // spent, which is what a bound giving its place back when the task ended
@@ -732,8 +735,8 @@ async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
     let one = held.pop().expect("the budget holds a place to deliver");
     assert_eq!(one.deliver().await, Outcome::Delivered { child: false });
     assert_eq!(
-        places_settle(&module, RECIPIENT, MAX_UNDER_WAY_PER_VIEWER - 1).await,
-        MAX_UNDER_WAY_PER_VIEWER - 1,
+        places_settle(&module, RECIPIENT, MAX_UNDER_WAY_PER_RECIPIENT - 1).await,
+        MAX_UNDER_WAY_PER_RECIPIENT - 1,
         "the place did not come back with the packet, or came back twice"
     );
 
@@ -755,8 +758,8 @@ async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
         "a place leaked, so the viewer stays short for the rest of the region"
     );
     assert_eq!(
-        heard(&recipient, MAX_UNDER_WAY_PER_VIEWER).await.len(),
-        MAX_UNDER_WAY_PER_VIEWER,
+        heard(&recipient, MAX_UNDER_WAY_PER_RECIPIENT).await.len(),
+        MAX_UNDER_WAY_PER_RECIPIENT,
         "a delivered packet never reached the feed"
     );
 
@@ -766,14 +769,14 @@ async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
     // given back at the end of its statement leaves the count at zero however
     // many were handed out.
     let mut taken = Vec::new();
-    for _ in 0..MAX_UNDER_WAY_PER_VIEWER {
+    for _ in 0..MAX_UNDER_WAY_PER_RECIPIENT {
         taken.push(
             module
                 .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
                 .expect("the budget did not come back whole"),
         );
     }
-    assert_eq!(places(&module, RECIPIENT), MAX_UNDER_WAY_PER_VIEWER);
+    assert_eq!(places(&module, RECIPIENT), MAX_UNDER_WAY_PER_RECIPIENT);
     drop(taken);
 }
 
@@ -785,7 +788,7 @@ async fn a_group_chat_dialog_spends_nothing_of_a_viewer_s_budget() {
     let frame = frame();
     let _recipient = attached(&frame, RECIPIENT).await;
     let module = module(&frame);
-    for _ in 0..(MAX_UNDER_WAY_PER_VIEWER * 3) {
+    for _ in 0..(MAX_UNDER_WAY_PER_RECIPIENT * 3) {
         assert!(
             module
                 .accept(packet(RECIPIENT, ferroan_client::DIALOG_SESSION_SEND))

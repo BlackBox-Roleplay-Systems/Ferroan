@@ -87,26 +87,34 @@ use ferroan_diag::{Kind, drop_bound};
 use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
 use ferroan_scene::{Seat, TerrainFrame};
 
-/// How many private-message packets one viewer may have under way in the region
-/// (Q943): posted, and not yet on that viewer's feed or dropped. The frame's
-/// request channel refuses nothing while its loop lives, so this is the only
-/// count between a flood and the requests it names. It is per viewer and not
-/// region-wide because one chatty viewer must not spend the window every other
-/// viewer's messages need. Eight is the count `region.group-chat-posts` gives a
-/// group chat session's lines in flight and `parcel.god-marks` gives a region's
-/// god-mark resolutions, and a viewer that sends eight at once and waits for them
-/// is not a flood.
-pub const MAX_UNDER_WAY_PER_VIEWER: usize = 8;
+/// How many private-message packets one recipient may have under way in the
+/// region (Q943): posted, and not yet on that recipient's feed or dropped. The
+/// frame's request channel refuses nothing while its loop lives, so this is the
+/// only count between a flood and the requests it names.
+///
+/// The slot is keyed on `MessageBlock.ToAgentID`, the recipient, and not on the
+/// sender, so what this bounds is how much one viewer's feed can be given: a
+/// flood aimed at one viewer spends that viewer's window and no other's. What it
+/// does **not** bound is one sender's total, which is this many per recipient it
+/// names, across up to [`MAX_VIEWERS_TRACKED`] recipients; the depth of the table
+/// holding those budgets is `im.viewers-tracked`'s bound and not this one's.
+///
+/// Eight is the count `region.group-chat-posts` gives a group chat session's
+/// lines in flight and `parcel.god-marks` gives a region's god-mark resolutions,
+/// and a recipient handed eight at once is not a flood.
+pub const MAX_UNDER_WAY_PER_RECIPIENT: usize = 8;
 
-/// How many viewers a region holds a place budget for at once (Q943). The map's
-/// key comes from outside — it is `MessageBlock.ToAgentID` — so its own depth is
-/// a bound like any other, and a viewer past it is refused the way a viewer past
-/// [`MAX_UNDER_WAY_PER_VIEWER`] is refused: the message is dropped, no task
-/// starts, the post is still answered `Applied` and the readout names the limit.
-/// Sixty-four is the shape `region.agent-caps` and `region.inbound-retry` give a
-/// per-viewer table, and the map empties itself as each viewer's last packet
-/// lands, so the bound is on concurrency and not on how many viewers a region has
-/// served.
+/// How many distinct recipients a region holds a place budget for at once
+/// (Q943). The map's key comes from outside — it is `MessageBlock.ToAgentID` — so
+/// its own depth is a bound like any other, and a sixty-fifth distinct recipient
+/// is refused the way a recipient past [`MAX_UNDER_WAY_PER_RECIPIENT`] is
+/// refused: the message is dropped, no task starts, the post is still answered
+/// `Applied` and the readout names the limit. Sixty-four is the shape
+/// `region.agent-caps` and `region.inbound-retry` give a per-viewer table, and
+/// the map empties itself as each recipient's last packet lands, so the bound is
+/// on concurrency and not on how many viewers a region has served. The constant
+/// keeps the limit id's word — `im.viewers-tracked` is stable and is not renamed
+/// with it — and the id's own file names the recipient.
 pub const MAX_VIEWERS_TRACKED: usize = 64;
 
 const ROUTE_UNDER_WAY: &str = "private-message-under-way";
@@ -339,11 +347,13 @@ impl PrivateMessage {
     /// subscriber is `PermissionsModule.cs` 1520-1522's `return true; // we
     /// still did not define this`, so it refuses nothing.
     ///
-    /// The reply carries no place of its own. It is one packet per failure, the
-    /// failures are the posts the same viewer's places already limited, and what
-    /// one viewer's feed can hold is `region.avatar-packets` (4,096 waiting
-    /// packets per viewer), which is the bound this send reports through and not
-    /// a new one.
+    /// The reply carries no place of its own: the post that caused it already
+    /// took one of the **recipient's** places at the gate, before any task
+    /// started, so a failure spends nothing further. What bounds the reply is a
+    /// different budget, because it runs to the sender and not to the recipient
+    /// it could not reach — `region.avatar-packets` (4,096 waiting packets per
+    /// viewer) on the sender's own feed — which is the bound this send reports
+    /// through and not a new one.
     fn answer(&self, packet: &PrivateMessagePacket) {
         let reply = OutboundMessage {
             // 182: `new UUID(im.fromAgentID)` — the sender's own id, on a packet
@@ -454,7 +464,7 @@ impl PrivateMessage {
                 .entry(agent)
                 .or_insert_with(|| {
                     Arc::new(Slot {
-                        places: Arc::new(Semaphore::new(MAX_UNDER_WAY_PER_VIEWER)),
+                        places: Arc::new(Semaphore::new(MAX_UNDER_WAY_PER_RECIPIENT)),
                         held: AtomicUsize::new(0),
                     })
                 })
@@ -474,8 +484,8 @@ impl PrivateMessage {
                 drop_bound(
                     ferroan_diag::IM_VIEWER_UNDER_WAY,
                     Kind::Hard,
-                    MAX_UNDER_WAY_PER_VIEWER as u64,
-                    (MAX_UNDER_WAY_PER_VIEWER + 1) as u64,
+                    MAX_UNDER_WAY_PER_RECIPIENT as u64,
+                    (MAX_UNDER_WAY_PER_RECIPIENT + 1) as u64,
                     ROUTE_UNDER_WAY,
                 );
                 None
