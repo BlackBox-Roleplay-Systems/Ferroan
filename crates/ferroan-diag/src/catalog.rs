@@ -600,6 +600,10 @@ pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
 pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
+/// The wall time a physics test that witnesses a hang allows before it calls
+/// the run a hang, reports the hit and ends it. The operation it guards cannot
+/// be interrupted from Rust, so the wait needs a deadline of its own.
+pub const PHYSICS_HANG_WITNESS_WALL: &str = "physics.hang-witness-wall";
 pub const REGION_ENVIRONMENT_ALTITUDES: &str = "region.environment-altitudes";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
 /// The keyframes in one of the five track lists, counted as they are pushed.
@@ -1799,6 +1803,12 @@ pub const LIVE_EVIDENCE_LOG_BYTES: &str = "live.evidence-log-bytes";
 /// measured, counted together because the witness concatenates them. Each read
 /// is bounded before it allocates and the refusal names this id.
 pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
+/// The bytes one read of the Q892 temporary-object recording may hold
+/// (`xtask/src/temp_objects.rs`): the comparator reads the file the bot wrote
+/// beside the region's own log, stops at the bound and refuses past it, so an
+/// oversized file costs the bound plus one byte and a refusal rather than an
+/// allocation. The readout names this id, the bound and the observed length.
+pub const LIVE_TEMP_OBJECT_RECORDING_BYTES: &str = "live.temp-object-recording-bytes";
 
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
@@ -2414,6 +2424,70 @@ pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_STAT_DIGITS: &str = "script.stat-digits";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
+/// The script ends waiting for the frame's drain (`script.exit-pending`,
+/// Q841): the groups that left the scene and the script items that left a
+/// prim's contents, recorded by the store and drained by the frame loop in the
+/// iteration they arrived in. The frame never waits for the script thread, and
+/// nothing is retained across the frames a post is refused: a batch past the
+/// figure, and any post the command queue refuses with a backlog, goes as one
+/// retirement debt — a single atomic flag on the shared runtime rather than one
+/// row per end and not one slot of the command queue (Q841's sixth review) —
+/// which the worker reads and clears at the top of every pass of its own and
+/// before it takes a command, and whose ends the thread recovers from the
+/// shared runtime's record of admitted items and not from a second copy. It is
+/// therefore a **soft** readout and not a bound: no end is lost for crossing
+/// the figure, `observe` reports the recorded length
+/// against it as a high water under `action="high-water"`, and what stops the
+/// list growing without end is the store's own contents,
+/// since an end is recorded only for a row that has left. A hit is not proof
+/// that the thread is wedged either. `send_reserved` is a `try_send` on a
+/// 64-slot channel (`crates/ferroan-scripting/src/thread.rs`), so any 64
+/// commands pending refuse the next post, and a thread that is healthy and
+/// takes them a frame later still reports the figure. A length past it says
+/// the departure is bigger than one itemised post, and not that ends pile up
+/// behind a refused one: the list is emptied every frame however long the
+/// thread refuses, and `script.command-queue` is the readout that says a
+/// queue is wedged. The pin bounds nothing here —
+/// `m_PendingUnloads` is unbounded and `PostUnloadRequest` never drops — and
+/// `docs/limits/script.exit-pending.md` carries the row.
+pub const SCRIPT_EXIT_PENDING: &str = "script.exit-pending";
+/// The let-go record the script thread's retirement sweep reads
+/// (`script.let-go-queue`, Q841): `SharedRuntime::retired` in
+/// `crates/ferroan-scripting/src/runtime.rs`, the pin's
+/// `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874-906 at Pin10
+/// `7dbaf74dd6`), one entry per item the region has let go and whose unload has
+/// not run, holding that item's count of outstanding ends and of those the
+/// count whose itemised batch the command queue refused. The pin's own value is
+/// an `int` raised by `LetGo` (881) and lowered by `LetGoUnloaded` (892-893)
+/// with no figure on it, and this is the same record with the same two
+/// operations, so the figure here is a **soft** readout and not a bound: no end
+/// is dropped for crossing it, `observe` reports the largest per-item count
+/// after each raise under `action="high-water"`, and what keeps the map from
+/// growing without end is the pass over the debt (Q841's sixth review). A
+/// refusal raises one atomic flag beside the record rather than a command on the
+/// channel, so no producer that keeps posting can take the slot the sweep needs;
+/// the worker reads and clears that flag at the top of every pass and before it
+/// takes a command, and every pass takes off exactly the owed number it read for
+/// every item whose load is not still posted. The map's standing length is
+/// therefore bounded by posted loads plus held sessions — the thread holds no
+/// more sessions than `script.region-held` reports and has no more loads
+/// outstanding for than `script.command-queue` and `script.thread-mailbox`
+/// report — and an entry with neither behind it stands only until the next pass,
+/// which a full queue still guarantees. The admission bound is the other half
+/// and bounds something else: `let_go` keeps an id only where an admission
+/// record or a posted load stands, so the map never holds an item the region
+/// never admitted. The
+/// per-item count is bounded by the carrier guarantee rather than by a figure:
+/// the frame's drain records every end it takes and then answers it exactly
+/// once, as one `ScriptThread::end_scripts` batch or as the number the pass over
+/// the owed debt takes off, so an entry stands exactly while an end
+/// of that item is outstanding and the count is the number of those ends. A
+/// wedge therefore holds the count up for as long as the region keeps recording
+/// ends of one item, which is the store's own contents and not a size the
+/// script thread allocates; `script.command-queue` is the readout that says a
+/// queue is wedged. The counter is a `u32` raised with `saturating_add`, so no
+/// path panics on it. `docs/limits/script.let-go-queue.md` carries the row.
+pub const SCRIPT_LET_GO_QUEUE: &str = "script.let-go-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
 pub const SCRIPT_REZZED: &str = "script.rezzed";
@@ -3497,3 +3571,12 @@ pub const REGION_PROFILE_REDIRECTS: &str = "region.profile-redirects";
 /// POST — which for a (176) or a (178) read carries the requester's and the
 /// target's ids — would reach the cleartext destination.
 pub const REGION_PROFILE_REDIRECT_SCHEME: &str = "region.profile-redirect-scheme";
+
+/// The distinct ids the attach comparator's token maps register in all three
+/// together (Q571g): a capture read past the bound is refused rather than read
+/// to the end. The capture is already bounded at `capture.file-bytes`, but that
+/// bound is on bytes and the maps are keyed by the ids a datagram carries, so
+/// the smallest datagram the format allows is what would otherwise size them.
+/// The configured count is the bound and the observed count is the ids the
+/// capture registered when the check ran.
+pub const LIVE_ATTACH_TOKENS: &str = "live.attach-tokens";

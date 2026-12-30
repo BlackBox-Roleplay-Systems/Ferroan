@@ -20,6 +20,7 @@
 
 use super::physics_sit::submit_sit_rays;
 use super::scene_state::FrameBridge;
+use super::script_ends::drain_script_ends;
 use super::*;
 use crate::stored_scene::PhysicsDirty;
 use ferroan_diag::SCRIPT_HTTP_RESPONSE_POST;
@@ -601,6 +602,9 @@ pub(super) fn run(
     loop {
         drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
         hand_to_physics(&physics, &mut scene);
+        // Q841: the scripts of whatever left the scene on this pass end here,
+        // on the frame that carried it, before the tick and behind no wait.
+        drain_script_ends(&mut scene);
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
@@ -662,6 +666,10 @@ pub(super) fn run(
         // A call sees every post its caller made before it.
         drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
         hand_to_physics(&physics, &mut scene);
+        // Q841, as above: a delete, a take, a return, a crossing or an
+        // attachment detach answered on this request ends its scripts on this
+        // iteration, and the request below is answered after them.
+        drain_script_ends(&mut scene);
         // A sample goes to the worker even when the heartbeat is skipped.
         #[cfg(test)]
         let request = match request {
