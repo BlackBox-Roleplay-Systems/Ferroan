@@ -514,7 +514,7 @@ fn attach_look(frame: &TerrainFrame, agent: Uuid, look: Arc<AvatarLook>, god: bo
         seeds_sent: Arc::clone(&seeds),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look,
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: if god {
             crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)

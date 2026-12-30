@@ -140,16 +140,15 @@ pub(super) async fn dispatch_circuits(
     // event queues, and neither is the frame's. The gate is
     // `[Groups] MessagingModule` (83-127), which the shipped region leaves
     // unset, so `active()` answers false and the arm below posts nothing. The
-    // caps handle is copied out here because the terrain block below moves it.
-    let group_chat = ferroan_region::group_chat::GroupChat::new(
-        config.group_chat.clone(),
-        groups.clone(),
-        caps.clone(),
-    );
+    // module itself is built inside the terrain block: Q754 gave it three seams,
+    // the presence connector and two off the frame — the delivery 584 makes and
+    // the estate parent 97 stamps per line — and only the first needs no region
+    // with a frame at all.
     // The places a session packet may hold in flight, one region's worth. The
-    // module's two connector calls are async here and the circuit posts the
-    // packet fire-and-forget, so its work rides a spawned task and this is
-    // what bounds those tasks (`group_chat_post`).
+    // module's connector calls are async here and the circuit posts the packet
+    // fire-and-forget, so its work rides a spawned task and this is what bounds
+    // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
+    // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
     // UserProfileModule (P5.107, Q860): the four generic messages the module
     // registers — the (42) classifieds, the (176) notes, the (178) picks and the
@@ -196,6 +195,35 @@ pub(super) async fn dispatch_circuits(
     circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
+        // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
+        // and that neither the circuit nor the module carries, because the
+        // circuit holds the viewer's packet and not the region's `RegionInfo`.
+        // The region id is the configured one: `main.rs` 283-295 proves the
+        // stored row is looked up by it and so carries it, which is what the
+        // frame's own `im_region_id` resolves to. The estate parent 97 stamps is
+        // deliberately not read here. The pin reads it per message — 9135 builds
+        // one message per line — so the module asks the frame per line through
+        // `FrameEstate`, and an estate whose parent changes is followed on the
+        // next line. Reading it once at region start, as an earlier pass of this
+        // row did, left a changed parent to the next start;
+        // `docs/found/Q754.md` records the divergence and its closing.
+        let group_chat = ferroan_region::group_chat::GroupChat::new(
+            config.group_chat.clone(),
+            groups.clone(),
+            caps.clone(),
+            Arc::new(ferroan_region::group_chat::RegionPresence::new(
+                presence.clone(),
+            )),
+            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
+                &frame,
+            ))),
+            Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
+                &frame,
+            ))),
+            ferroan_region::group_chat::Identity {
+                region_id: config.id,
+            },
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -219,6 +247,30 @@ pub(super) async fn dispatch_circuits(
             groups: groups.clone(),
             marks: Arc::new(AtomicUsize::new(0)),
         };
+        // Q861: the four profile writes read two things the connector cannot answer
+        // — the sender's locality, from the account service, and a note target's
+        // root NPC-ness, from the frame — so they take the same copied-out services
+        // the god marks do, and `profiles` rides inside them.
+        //
+        // The third is the sender's own `ProfileServerURI`, which 1922 resolves for a
+        // foreign one and 1464, 1362 and 1501 post to. The region's copy is the
+        // circuit that arrived with the agent: `dispatch_circuits` holds the
+        // simulation state beside this and `SimulationState::circuit_service_url`
+        // reads the service URL the arrival's `serviceurls` carried, so the closure
+        // holds a handle on that state and not on a second book of its own.
+        let arrivals: profile_writes::Arrivals = {
+            let simulation = simulation.clone();
+            Arc::new(move |agent: Uuid| {
+                simulation.circuit_service_url(agent, profile_writes::PROFILE_SERVER_URI)
+            })
+        };
+        let profile_services = profile_writes::Services::new(
+            profiles.clone(),
+            config.user_account_server_uri.clone(),
+            config.scope_id,
+            Arc::clone(&frame),
+            arrivals,
+        );
         // The two wear posts' cap (Q571e1), per region as the god marks' is: the
         // posts are tasks of their own, the frame's request channel refuses for
         // no room, and this count is the only bound a flood of 395s or 396s
@@ -350,6 +402,35 @@ pub(super) async fn dispatch_circuits(
             // one such method here and not in Ferroan at all.
             if let SceneCall::GenericMessage { method, args } = call {
                 return generic_message(profiles.clone(), agent, &method, &args);
+            }
+            // Q861: the four profile writes whose whole handler is one JSON-RPC
+            // call, in packet-name order. They share the (261)'s connector, its
+            // cache and the circuit's one worker, because in the pin all eight
+            // write events are registered `doAsync: true` on the one
+            // `m_asyncPacketProcess` engine (`LLClientView.cs` 8544, 8570, 8713,
+            // 8714, 8723, 8725, 8727 and 8728) and `UserProfileModule` is the
+            // only subscriber any of them has (429-450). Three of the four
+            // answer no packet when the service takes the call, so a
+            // [`SceneReply::Missing`] here is the success and not a failure.
+            if let SceneCall::AvatarNotesUpdate(notes) = call {
+                return profile_writes::avatar_notes_update(
+                    profile_services.clone(),
+                    agent,
+                    notes,
+                );
+            }
+            if let SceneCall::ClassifiedDelete(classified) = call {
+                return profile_writes::classified_delete(
+                    profile_services.clone(),
+                    agent,
+                    classified,
+                );
+            }
+            if let SceneCall::PickDelete(pick) = call {
+                return profile_writes::pick_delete(profile_services.clone(), agent, pick);
+            }
+            if let SceneCall::UpdateUserInfo(info) = call {
+                return profile_writes::update_user_info(profile_services.clone(), agent, info);
             }
             // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
             // answers below. The call reaches the fall-through only while the
@@ -987,7 +1068,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 feed: Arc::clone(&feed),
                 seeds_sent: Arc::clone(&agent.seeds_sent),
                 circuit_open: Arc::clone(&circuit_open),
-                teleport_flags: agent.teleport_flags,
+                teleport_flags: Arc::clone(&agent.teleport_flags_cell),
                 look: Arc::new(ferroan_scene::AvatarLook {
                     first_name: avatar.first_name.clone(),
                     last_name: avatar.last_name.clone(),
