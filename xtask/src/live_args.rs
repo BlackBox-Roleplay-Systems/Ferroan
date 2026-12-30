@@ -2795,6 +2795,8 @@ mod tests {
             "bakes",
             "parcel-hide",
             "set-appearance",
+            // Q571g's row, added here with the row so the sweep reaches it.
+            "attach",
             // Q758 registered `group-activate` on the same two forms as
             // `set-appearance`, and the tie-out below is what caught it.
             "group-activate",
@@ -2928,6 +2930,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "attach"
                 | "group-activate"
         ) && region
             && !grid
@@ -3019,6 +3022,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "attach"
                 | "group-activate"
         ) && !region))
             && (!grid || region || !physics.is_basic())

@@ -1230,6 +1230,55 @@ pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
 /// tasks. A packet past the bound is dropped with this reported: the viewer
 /// gets no answer from the pin either, so nothing it can read changes.
 pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
+/// Members one group chat fan-out walks (Q754). `SendMessageToGroup`
+/// (`GroupsMessagingModule.cs` 289-427) asks the groups connector for every
+/// member of the group (298), asks presence for all of them (311-312) and then
+/// walks the online ones (350-421), sending each a copy of the viewer's own
+/// packet. The pin bounds nothing: `GETGROUPMEMBERS` carries no service cap
+/// (`docs/limits/groups.reply-rows.md`, Q824), so the list is bounded only by
+/// the store's `groups.store-rows` — 100,000 rows in one read — and one viewer
+/// packet could put that many sends on the frame's request channel, which is
+/// unbounded and refuses only when the region is stopping. Ferroan cuts that
+/// answer at 1,024 before the presence ask and walks the cut list, reporting
+/// the count the cut left behind; it is past the region's `MaxAgents` (100 by
+/// default, `RegionInfo.cs` 698) by an order of magnitude, so no group a real
+/// region holds is cut, and a group that is reports rather than amplifying.
+pub const REGION_GROUP_CHAT_FANOUT: &str = "region.group-chat-fanout";
+/// Groups the online-members cache holds (Q754). `m_usersOnlineCache`
+/// (`GroupsMessagingModule.cs` 74-76) keeps each group's `PresenceInfo[]` for
+/// `m_usersOnlineCacheExpirySeconds` — 20 — so a room full of talkers does not
+/// ask presence per line; the pin's cache is unbounded in its keys and Ferroan's
+/// holds 256. A group past the bound is not cached, so its next line asks
+/// presence again, which is what the pin does with an empty cache; the members
+/// reached and the order they are reached in are the same either way.
+pub const REGION_GROUP_CHAT_PRESENCE_CACHE: &str = "region.group-chat-presence-cache";
+/// Bytes one group chat message's bucket holds (Q754). 334-339 fills an empty
+/// or lone-zero-byte bucket with `Util.StringToBytes256` of the group's name,
+/// which is `Utils.StringToBytes(str, 255)` (`Util.cs` 2880-2883) and so holds
+/// 254 bytes of text, cut on a character boundary, with one NUL appended. The
+/// name comes from the groups service and is outside input; the same conversion
+/// already carries `script.instant-message-bucket` for the script's own bucket
+/// text, and this is the group chat's call of it, under its own id.
+pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
+/// Instant-message deliveries one region holds on the frame's channel (Q754).
+/// `SendMessageToGroup`'s local delivery (418) hands every online member of the
+/// group a copy of the sender's own packet, and `TerrainFrame::request`
+/// (`crates/ferroan-scene/src/frame.rs` 12977-12979) writes to a channel that
+/// never refuses while the receiver lives, so nothing bounds those sends and the
+/// request carries no reply a delivery could wait on: 1024 members
+/// (`region.group-chat-fanout`) under eight packets in flight
+/// (`region.group-chat-posts`) is 8192 requests on an unbounded channel.
+/// Ferroan gives the region one budget of four times the fan-out bound and takes
+/// a place per delivery, the place riding the request as an opaque guard the
+/// loop drops once the packet is on the recipient's feed. Every exit gives it
+/// back: the closed channel's `Err` consumes the request, and a stop drops the
+/// requests still queued. A delivery with no free place is refused without
+/// waiting and reported here. The invitation a member who has not opened the
+/// session gets takes no place — it rides the viewer's event queue, which holds
+/// three bounds of its own: `event.bytes` at 256 KiB, the one an oversized
+/// element meets first and the only hard one, then the soft `event.queue` at
+/// 256 elements and `event.queue-bytes` at 4 MiB per agent.
+pub const REGION_GROUP_CHAT_DELIVERIES: &str = "region.group-chat-deliveries";
 /// The age a viewer's group-service copy may reach before the frame reports it
 /// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
 /// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,
@@ -3597,3 +3646,12 @@ pub const REGION_PROFILE_REDIRECTS: &str = "region.profile-redirects";
 /// POST — which for a (176) or a (178) read carries the requester's and the
 /// target's ids — would reach the cleartext destination.
 pub const REGION_PROFILE_REDIRECT_SCHEME: &str = "region.profile-redirect-scheme";
+
+/// The distinct ids the attach comparator's token maps register in all three
+/// together (Q571g): a capture read past the bound is refused rather than read
+/// to the end. The capture is already bounded at `capture.file-bytes`, but that
+/// bound is on bytes and the maps are keyed by the ids a datagram carries, so
+/// the smallest datagram the format allows is what would otherwise size them.
+/// The configured count is the bound and the observed count is the ids the
+/// capture registered when the check ran.
+pub const LIVE_ATTACH_TOKENS: &str = "live.attach-tokens";

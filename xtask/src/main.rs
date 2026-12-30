@@ -2247,6 +2247,8 @@ mod tests {
             "       cargo xtask live run group-activate grid --physics basicphysics\n",
             "       cargo xtask live run temp-objects grid\n",
             "       cargo xtask live run temp-objects grid --region ferroan\n",
+            "       cargo xtask live run attach grid --physics basicphysics\n",
+            "       cargo xtask live run attach grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run first-hour grid\n",
             "       cargo xtask live run first-hour grid --region ferroan\n",
