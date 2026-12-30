@@ -33,6 +33,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
 
 use ferroan_client::friends::{
@@ -126,7 +127,7 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, fi
                     height: 1.8,
                     hover: 0.0,
                 }),
-                teleport_flags: 1 << 7,
+                teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                 rights: DeleteRights::default(),
                 god: GodController::default(),
             },
