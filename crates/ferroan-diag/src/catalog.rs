@@ -226,6 +226,23 @@ pub const UDP_AVATAR_HOLD: &str = "udp.avatar-hold";
 /// queued there (546-580). The observed value is the datagrams the bucket and
 /// the window hold when the message waits (Q884).
 pub const UDP_LAND_ADMISSION: &str = "udp.land-admission";
+/// The region-handle replies one circuit holds while the land bucket has no
+/// room for them (`State::teleport_region_handle_resolved`,
+/// `State::held_land`, `State::take_held_land`). A viewer asks for the handle of
+/// a region before it shows or uses a landmark, and the pin writes that reply on
+/// the Land category (`LLClientView.SendRegionHandle`, `LLClientView.cs` 3833 at
+/// Pin10 `7dbaf74dd6`) and queues it there (`LLUDPClient.EnqueueOutgoing`,
+/// `LLUDPClient.cs` 520), so it waits behind the bucket's ack gate and LAND
+/// budget like every other Land message. `pending_land` is that queue and
+/// [udp.land-admission](udp.land-admission.md) bounds what may join it; a reply
+/// refused there would be lost for good, because the viewer's landmark list
+/// waits on it and no later acknowledgement brings it back, so it waits in here
+/// instead and leaves when the bucket resumes. The bound is the depth of the
+/// seat's own queue (`server_teleport::SERVER_TELEPORT_QUEUE`), which is the
+/// most replies a circuit can be holding at once; the observed value is the
+/// number waiting when the hold is taken, and 1 is reported when it is full and
+/// a reply is dropped (Q916).
+pub const UDP_LAND_REPLY_HOLD: &str = "udp.land-reply-hold";
 /// The map replies one circuit holds while the land bucket has no room for the
 /// rest of that request's set (`State::drain_map_blocks`, `State::held_map`).
 /// One request's reply set and never a queue of sets: the pass takes another
@@ -427,20 +444,20 @@ pub const CLIENT_SERVER_TELEPORT_LANDMARK_READS: &str = "client.server-teleport-
 /// its sixteen landmark asset reads in flight (Q916). The same argument as
 /// [`CLIENT_SERVER_TELEPORT_LANDMARK_READS`] one step earlier along the pin's
 /// path: `HandleTeleportLandmarkRequest` runs `c.m_assetService.Get(lmid)`
-/// synchronously on the viewer's own packet thread (`LLClientView.cs` 10723 at
+/// synchronously on the viewer's own packet thread (`LLClientView.cs` 10717 at
 /// Pin10 `7dbaf74dd6`) and only then invokes the module whose destination read
 /// the sibling bound covers (10754), so the two reads are sequential per viewer
 /// and each needs its own count. Ferroan bounds both because its circuit loop
 /// must not block on HTTP (D6) and its seat queue's bound does not bound a read
 /// drained out of it. A dropped request is silent, where the pin's own null
 /// asset leg is not: the pin answers a grid outage with
-/// `SendTeleportFailed("Could not find the landmark asset data")` (10735) and
+/// `SendTeleportFailed("Could not find the landmark asset data")` (10730) and
 /// Ferroan drops the request.
 pub const CLIENT_SERVER_TELEPORT_ASSET_READS: &str = "client.server-teleport-landmark-asset-reads";
 /// A `RegionHandleRequest` dropped for an agent whose circuit already runs its
 /// sixteen region-handle reads in flight (Q916). The pin has the same shape and
 /// no count: `ServiceThrottleModule.OnRegionHandleRequest` queues the row read
-/// on its processor job engine (`ServiceThrottleModule.cs` 110-121 at Pin10
+/// on its processor job engine (`ServiceThrottleModule.cs` 110-131 at Pin10
 /// `7dbaf74dd6`) rather than running it on the packet thread, so its bound is
 /// that engine's worker count and a request past it waits. Ferroan counts the
 /// reads its own task holds instead, the four teleport siblings' shape, and
@@ -521,6 +538,22 @@ pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
 pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
 /// The member bodies and paths one IAR save's report retains.
 pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
+/// The redirects one asset GET may follow (`ASSET_REDIRECTS` in
+/// `crates/ferroan-region/src/remote_asset.rs`). `WebUtil`'s shared handler sets
+/// `AllowAutoRedirect = true` and `MaxAutomaticRedirections = 10` (`WebUtil.cs`
+/// 213-214 at Pin10 `7dbaf74dd6`), and that is the handler the asset
+/// requester's client runs on (1592), so a configured asset service that answers
+/// a redirect is followed there with the GET — and the redirect is a deployment
+/// the pin supports, not an error: `AssetServerConnector.cs` 69 reads the
+/// configured `RedirectURL` and `AssetServerGetHandler.cs` 152-160 sends it as a
+/// 302 at 158 when the asset is held on another asset server. Ferroan runs the
+/// same ceiling on the landmark door's client
+/// (`GridLandmarkAssetSource::new`); a chain past it is refused, reported here
+/// and answered with the door's own transport failure, which the circuit tells
+/// the viewer as the pin's connector null is told (`LLClientView.cs` 10719 into
+/// 10730). The configured count is the ceiling and the observed count is the hop
+/// the ceiling refused (Q916).
+pub const ASSET_REDIRECT_HOPS: &str = "asset.redirect-hops";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -1417,7 +1450,7 @@ pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// bounds the body before the read answers, and this is the ceiling on the work
 /// the read's own task then does with it. The pin caps nothing on either route,
 /// and its viewer route parses inside `HandleTeleportLandmarkRequest` on the
-/// packet thread (`LLClientView.cs` 10740-10746 at Pin10
+/// packet thread (`LLClientView.cs` 10739-10745 at Pin10
 /// `7dbaf74dd6`), so a body past it is Ferroan's own refusal and is answered
 /// with the pin's own unreadable-asset sentence. A body past it reports here and
 /// the script route's reports under its own id.

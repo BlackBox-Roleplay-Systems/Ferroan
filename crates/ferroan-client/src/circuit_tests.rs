@@ -4215,7 +4215,7 @@ impl HomeSource for StubHome {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .pop_front()
-            .unwrap_or(HomeOutcome::Failed);
+            .unwrap_or(HomeOutcome::Failed(HomeFailedRead::UserInfo));
         Box::pin(std::future::ready(outcome))
     }
 }
@@ -4232,7 +4232,9 @@ impl HomeSource for CountingHome {
         _agent: Uuid,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HomeOutcome> + Send + '_>> {
         self.calls.fetch_add(1, Ordering::AcqRel);
-        Box::pin(std::future::ready(HomeOutcome::Failed))
+        Box::pin(std::future::ready(HomeOutcome::Failed(
+            HomeFailedRead::UserInfo,
+        )))
     }
 }
 
@@ -4284,7 +4286,7 @@ impl HomeSource for HeldHome {
         let mut gate = self.gate.subscribe();
         Box::pin(async move {
             let _ = gate.recv().await;
-            HomeOutcome::Failed
+            HomeOutcome::Failed(HomeFailedRead::UserInfo)
         })
     }
 }
@@ -4702,11 +4704,12 @@ async fn a_server_region_spec_starts_the_hop_with_its_own_flags() {
     assert!(message_ids(&io).is_empty());
 }
 
-/// The home door's four outcomes off the spawned read: the pin's three
-/// refusal sentences (1728, 1738, 1749) go out as `TeleportFailed`, and the
-/// failed read sends nothing, as C#'s exception does. The read runs on the
-/// task the loop spawns and its answer comes back on the seat's queue — the
-/// test drives that push-back for real.
+/// The home door's outcomes off the spawned read: the pin's three refusal
+/// sentences (1728, 1738, 1749) go out as `TeleportFailed`, and so does a
+/// failed read, because the pin's connectors answer a transport failure with
+/// the same null a missing row answers with and the module cannot tell the two
+/// apart. The read runs on the task the loop spawns and its answer comes back
+/// on the seat's queue — the test drives that push-back for real.
 #[tokio::test]
 async fn the_home_door_sends_the_pins_three_refusal_sentences() {
     use ferroan_protocol::msgs::TeleportFailed;
@@ -4715,11 +4718,25 @@ async fn the_home_door_sends_the_pins_three_refusal_sentences() {
     // 1716-1749 at Pin10 and re-verified against the read-only checkout:
     // literals here, so the constants the production sends are checked
     // against them rather than assumed by them.
-    let cases: Vec<(HomeOutcome, Option<&str>)> = vec![
-        (HomeOutcome::NoUser, Some("Your home region not found")),
-        (HomeOutcome::NoHomeSet, Some("Home set not")),
-        (HomeOutcome::NoRegion, Some("Home region not found")),
-        (HomeOutcome::Failed, None),
+    //
+    // The two failed reads take the sentence of the stage they failed at,
+    // which is the sentence the pin's null takes: `GetGridUserInfo` answering
+    // null is 1728's and `GetRegionByUUID` answering null is 1749's. The
+    // connectors are what answer that null — `GridUserServicesConnector.cs`
+    // 240 for the first and `GridServicesConnector.cs` 248 for the second —
+    // so a viewer on an outage is told what a viewer with no row is told.
+    let cases: Vec<(HomeOutcome, &str)> = vec![
+        (HomeOutcome::NoUser, "Your home region not found"),
+        (HomeOutcome::NoHomeSet, "Home set not"),
+        (HomeOutcome::NoRegion, "Home region not found"),
+        (
+            HomeOutcome::Failed(HomeFailedRead::UserInfo),
+            "Your home region not found",
+        ),
+        (
+            HomeOutcome::Failed(HomeFailedRead::Region),
+            "Home region not found",
+        ),
     ];
     for (outcome, reason) in cases {
         let (mut state, expect, io) = seated_teleport(region.clone());
@@ -4755,19 +4772,14 @@ async fn the_home_door_sends_the_pins_three_refusal_sentences() {
             .server_teleport_command(&io, peer(), &expect, command)
             .await
             .unwrap();
-        match reason {
-            Some(reason) => {
-                assert_eq!(message_ids(&io).last(), Some(&TeleportFailed::ID));
-                let bytes = io.sent.lock().unwrap().last().unwrap().clone();
-                let failed = parse_packet(&bytes)
-                    .unwrap()
-                    .decode::<TeleportFailed>()
-                    .unwrap();
-                assert_eq!(failed.info.agent_id, expect.agent_id);
-                assert_eq!(ferroan_protocol::field_str(&failed.info.reason), reason);
-            }
-            None => assert!(message_ids(&io).is_empty(), "the failed read is silent"),
-        }
+        assert_eq!(message_ids(&io).last(), Some(&TeleportFailed::ID));
+        let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+        let failed = parse_packet(&bytes)
+            .unwrap()
+            .decode::<TeleportFailed>()
+            .unwrap();
+        assert_eq!(failed.info.agent_id, expect.agent_id);
+        assert_eq!(ferroan_protocol::field_str(&failed.info.reason), reason);
     }
 }
 
@@ -4896,7 +4908,7 @@ async fn the_home_door_bounds_its_concurrent_reads() {
         .expect("the seat is open");
         assert!(matches!(
             command,
-            ServerTeleportCommand::Resolved(HomeOutcome::Failed)
+            ServerTeleportCommand::Resolved(HomeOutcome::Failed(_))
         ));
     }
     for _ in 0..1000 {
@@ -22914,6 +22926,88 @@ const LANDMARK_HANDLE: u64 = (1088u64 << 32) | 1056;
 /// (1665-1667).
 const LANDMARK_POSITION: [f32; 3] = [30.0, 40.0, 25.0];
 const LANDMARK_LOOK: [f32; 3] = [1.0, 0.0, 0.0];
+
+/// `fixtures/landmark/round.json`, the Pin10 recording `tools/landmark-oracle`
+/// writes and `cargo xtask landmark verify` re-derives. Three of its `sourceText`
+/// rows are read out of the pinned text of the viewer's own handler and of the
+/// handler that delivers packet 310, and the tests below take their sentences and
+/// their category from there rather than restating them: a pin move that rewrites
+/// either sentence changes a recorded byte, `verify` fails on it, and these tests
+/// fail on it too. `landmark_oracle_tests` in ferroan-scene replays the whole file
+/// and asserts its shape; this reads three rows out of it and asserts what a
+/// circuit test needs beside them.
+const LANDMARK_ROUND: &str = include_str!("../../../fixtures/landmark/round.json");
+
+/// One recorded `sourceText` row.
+struct PinRow {
+    /// The recorded `sentence`: a failure's text on a `source-text` row, and the
+    /// name of a `ThrottleOutPacketType` member on a `source-category` one, which
+    /// is the only thing that line has for the sentence half to read.
+    sentence: String,
+    /// The pinned file, slashed as the pin's own tree spells it.
+    file: String,
+    /// Its 1-based line.
+    line: u32,
+    /// The verbatim source line, which the recording also carries so that a row's
+    /// sentence can be checked against the text it was read out of.
+    source: String,
+}
+
+/// [`LANDMARK_ROUND`]'s named row, with the recording's own pin and the row's own
+/// kind asserted beside it. A fixture read is only a witness if it is the fixture
+/// for the revision this row uses and the row its name says, so both are checked
+/// here rather than trusted by the caller.
+fn pin_source_row(name: &str, kind: &str) -> PinRow {
+    let round: serde_json::Value =
+        serde_json::from_str(LANDMARK_ROUND).expect("the landmark recording parses");
+    assert_eq!(
+        round["pin"].as_str().expect("a pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the recording is of the pin this row uses"
+    );
+    let rows = round["sourceText"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the recording carries its sourceText rows"));
+    let row = rows
+        .iter()
+        .find(|row| row["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("the recording carries no {name} row"));
+    assert_eq!(
+        row["kind"].as_str().expect("a kind"),
+        kind,
+        "{name} is recorded as the kind that says what it witnesses"
+    );
+    assert!(
+        row["fileSha256"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a row carries the file's SHA-256"))
+            .len()
+            == 64,
+        "{name} records a lowercase hex SHA-256 of the whole file"
+    );
+    let line = row["line"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{name} records a line"));
+    assert!(
+        line > 0 && line <= u32::MAX as u64,
+        "{name} records a real line"
+    );
+    PinRow {
+        sentence: row["sentence"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} records a sentence"))
+            .to_owned(),
+        file: row["file"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} records a file"))
+            .to_owned(),
+        line: line as u32,
+        source: row["sourceLine"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} records its source line"))
+            .to_owned(),
+    }
+}
 /// The handle the grid's row carries, `Util.UIntsToLong` over the seated
 /// region's own world location (`IGridService.cs` 496-499). It is the
 /// destination, and it is this region's handle, so `teleport_to` takes its
@@ -23335,10 +23429,16 @@ fn region_handle_read_drop_count(metrics: &str) -> u64 {
 
 /// The identifier a `TeleportLandmarkRequest` carries on the asset leg. Not nil:
 /// a nil one is the whole home request and takes the `Home` path, reading no
-/// asset at all (`LLClientView.cs` 10744-10749 at Pin10).
+/// asset at all (`LLClientView.cs` 10747-10752 at Pin10).
 const LANDMARK_ASSET_ID: Uuid = Uuid::from_u128(0x916);
 /// The region a `RegionHandleRequest` asks for the handle of.
 const HANDLE_REGION: Uuid = Uuid::from_u128(0x917);
+/// The `RegionHandle` the stand-in row answers for it. This test's own value and
+/// not one read back off `fixtures/oracle/packet/RegionIDAndHandleReply.bin`,
+/// which would make the comparison circular: that recording witnesses the body's
+/// shape and not which handle a region holds, and the tests below assert the
+/// delivery and the ordering the Land category gives, not the row's content.
+const HANDLE_VALUE: u64 = 0x0102_0304_0506_0708;
 
 async fn send_landmark_asset_request(
     state: &mut State,
@@ -23372,7 +23472,7 @@ async fn seat_read_answer(state: &mut State) -> ServerTeleportCommand {
 
 /// One `RegionHandleRequest` through the door. It takes no socket, peer or
 /// circuit expectation, because the pin's handler raises its event with the
-/// region identifier and nothing else (`LLClientView.cs` 10824 at Pin10).
+/// region identifier and nothing else (`LLClientView.cs` 10825 at Pin10).
 async fn send_region_handle_request(state: &mut State, region_id: Uuid) {
     state.region_handle_request(region_id).await.unwrap();
 }
@@ -23382,7 +23482,7 @@ async fn send_region_handle_request(state: &mut State, region_id: Uuid) {
 /// [`the_landmark_door_bounds_its_concurrent_reads`] makes one step earlier
 /// along the pin's path: `HandleTeleportLandmarkRequest` runs
 /// `c.m_assetService.Get(lmid)` synchronously on the viewer's own packet thread
-/// (`LLClientView.cs` 10723 at Pin10) and only then invokes the module whose
+/// (`LLClientView.cs` 10717 at Pin10) and only then invokes the module whose
 /// destination read the sibling bound covers (10754), so the two reads are
 /// sequential per viewer and each needs its own count. Sixteen reads hold on the
 /// gate; the seventeenth spawns none.
@@ -23463,10 +23563,204 @@ async fn the_landmark_asset_door_bounds_its_concurrent_reads() {
     );
 }
 
+/// The viewer's asset door's failure answers, and the two sentences the pin gives
+/// for them (Q916, the review's finding 2).
+///
+/// `HandleTeleportLandmarkRequest` (`LLClientView.cs` 10709-10755 at Pin10
+/// `7dbaf74dd6`) answers a null asset with
+/// `SendTeleportFailed("Could not find the landmark asset data")`
+/// (10726-10730) and a body `new AssetLandmark(lma)` throws on with
+/// `SendTeleportFailed("Could not read the landmark asset data")`
+/// (10735-10745). Before this fix the circuit sent nothing when the read itself
+/// failed — `viewer_reads.rs` answers `Failed` for a malformed envelope and the
+/// arm dropped it — so the viewer waited for a teleport result the grid had
+/// already refused to start.
+///
+/// `Missing` and `Failed` are asserted on the same sentence on purpose. The pin
+/// has one null test at 10719 and no third answer: `AssetServicesConnector.Get`
+/// (127-140) reaches the asset through `WebUtil.MakeGetRequest` (1578), whose
+/// three catches (1635-1659) leave `deserial` at the `default` 1586 gave it and
+/// return it at 1666, so an outage reaches the viewer as the missing-asset
+/// sentence exactly as an absent row does. `Failed` keeps the two apart for the
+/// region's readout and nowhere else, and a fix that gave the outage its own
+/// sentence would be a wire change the pin does not have.
+///
+/// Neither sentence is written here. Both come out of `fixtures/landmark/round.json`
+/// through [`pin_source_row`], so the expectation is a recorded byte of the pin's
+/// own text and not a literal this file restated; for the reason
+/// [`the_landmark_door_answers_the_in_transit_agent_before_the_read`] gives, what
+/// the circuit sends from is checked and not assumed, and here the recording is
+/// what checks it. `Oversize` carries the read sentence because from the viewer's
+/// side a body too long to read is a body that could not be read.
+#[tokio::test]
+async fn the_viewer_asset_door_answers_the_pins_two_failure_sentences() {
+    use ferroan_protocol::msgs::TeleportFailed;
+
+    let missing = pin_source_row("landmark-no-asset", "source-text");
+    let unreadable = pin_source_row("landmark-unreadable", "source-text");
+    assert_eq!(
+        missing.file, unreadable.file,
+        "one handler gives both sentences, at 10730 and 10743"
+    );
+    assert_ne!(
+        missing.line, unreadable.line,
+        "and the two lines are not the same one"
+    );
+    assert_ne!(
+        missing.sentence, unreadable.sentence,
+        "a door with one sentence"
+    );
+
+    for (outcome, row) in [
+        (LandmarkAssetOutcome::Missing, &missing),
+        (LandmarkAssetOutcome::Failed, &missing),
+        (LandmarkAssetOutcome::Unreadable, &unreadable),
+        (LandmarkAssetOutcome::Oversize, &unreadable),
+    ] {
+        let (mut state, expect, io) =
+            seated_teleport(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]));
+        state
+            .teleport_landmark_asset_resolved(&io, peer(), &expect, outcome)
+            .await
+            .unwrap();
+        assert_eq!(
+            message_ids(&io),
+            vec![TeleportFailed::ID],
+            "this outcome is the pin's {:?}",
+            row.sentence
+        );
+        let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+        let failed = parse_packet(&bytes)
+            .unwrap()
+            .decode::<TeleportFailed>()
+            .unwrap();
+        assert_eq!(failed.info.agent_id, expect.agent_id);
+        assert_eq!(
+            ferroan_protocol::field_str(&failed.info.reason),
+            row.sentence,
+            "the sentence is the pin's own, at {} {}",
+            row.file,
+            row.line
+        );
+    }
+}
+
+/// The viewer's landmark leg is silent for an agent already in transit, while
+/// the script leg beside it keeps its sentence (Q916, the review's finding 1).
+///
+/// The two legs reach two different pin guards. The viewer's
+/// `OnTeleportLandmarkRequest` goes to
+/// `EntityTransferModule.RequestTeleportLandmark` — subscribed at 539, invoked
+/// at `LLClientView.cs` 10754 — which tests `sp.IsInTransit || sp.IsChildAgent
+/// || sp.IsNPC` and **returns silently** at 1649-1650. The script leg reaches
+/// `Scene.RequestTeleportLandmark` behind it, which answers `FAIL_INCOMPLETE`
+/// at `Scene.cs` 5466-5469 before the module runs;
+/// [`the_landmark_door_answers_the_in_transit_agent_before_the_read`] measures
+/// that sentence and is not touched here.
+///
+/// The review's probe delivered a parsed landmark during transit and received
+/// packet 74 (`TeleportFailed`), which told the viewer a refusal the grid never
+/// gave. The guard sits after the decode and before the destination lookup
+/// because that is the pin's order: 10717 reads the asset, 10754 invokes the
+/// module, and 1649 is the module's first act. So this case answers a **parsed**
+/// landmark — the decode has succeeded and the read is spent — and asserts both
+/// halves: no packet, and no destination lookup started.
+#[tokio::test]
+async fn the_viewer_landmark_leg_is_silent_for_an_agent_in_transit() {
+    let (mut state, expect, io) =
+        seated_teleport(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]));
+    state.in_transit = true;
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    let calls = Arc::new(AtomicUsize::new(0));
+    // A counting destination source beside the seat, so a guard that were
+    // dropped would fall through to a lookup that counts and reddens the
+    // assertion below rather than passing on an unread source.
+    state.landmark_source = Some(Arc::new(CountingLandmark {
+        calls: Arc::clone(&calls),
+    }));
+
+    state
+        .teleport_landmark_asset_resolved(
+            &io,
+            peer(),
+            &expect,
+            LandmarkAssetOutcome::Parsed(ferroan_scene::landmark_asset::AssetLandmark {
+                version: 2,
+                region_id: LANDMARK_REGION_ID,
+                position: LANDMARK_POSITION,
+                region_handle: LANDMARK_HANDLE,
+                gatekeeper: String::new().into_boxed_str(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        message_ids(&io).is_empty(),
+        "the module returns silently at 1649 and tells its client nothing"
+    );
+
+    // The lookup leaves on a spawned task, so the count is only a proof once
+    // the runtime has had the chance to run it.
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) > 0 || state.landmark_reads.load(Ordering::Acquire) > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "the guard runs before the destination lookup at 1652"
+    );
+    assert_eq!(
+        state.landmark_reads.load(Ordering::Acquire),
+        0,
+        "the guard takes no slot"
+    );
+
+    // The same agent out of transit is not silent, and this is what keeps the
+    // case above from passing on a leg that never answers anything: the very
+    // same call on a settled agent reads its destination.
+    state.in_transit = false;
+    state
+        .teleport_landmark_asset_resolved(
+            &io,
+            peer(),
+            &expect,
+            LandmarkAssetOutcome::Parsed(ferroan_scene::landmark_asset::AssetLandmark {
+                version: 2,
+                region_id: LANDMARK_REGION_ID,
+                position: LANDMARK_POSITION,
+                region_handle: LANDMARK_HANDLE,
+                gatekeeper: String::new().into_boxed_str(),
+            }),
+        )
+        .await
+        .unwrap();
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        1,
+        "an agent not in transit spends the lookup"
+    );
+    assert!(
+        message_ids(&io).is_empty(),
+        "and no packet leaves before the destination is known"
+    );
+}
+
 /// The region handle door's concurrent-read bound
 /// (`client.region-handle-reads`), and the one of the four whose pin already
 /// counts: `ServiceThrottleModule.OnRegionHandleRequest` queues its row read on
-/// the processor job engine (`ServiceThrottleModule.cs` 110-121 at Pin10) and
+/// the processor job engine (`ServiceThrottleModule.cs` 110-131 at Pin10) and
 /// not on the packet thread, so the pin's bound is that engine's worker count
 /// and a request past it waits. Ferroan counts the reads its own task holds
 /// instead, and a request past the cap takes the silence the pin answers a
@@ -23529,8 +23823,8 @@ async fn the_region_handle_door_bounds_its_concurrent_reads() {
         match seat_read_answer(&mut state).await {
             ServerTeleportCommand::RegionHandleResolved { region_id, outcome } => {
                 // The reply carries the identifier the request named and not one
-                // read back off the row (132), so the answer names the region
-                // this circuit was asked about.
+                // read back off the row (`ServiceThrottleModule.cs` 128), so the
+                // answer names the region this circuit was asked about.
                 assert_eq!(region_id, HANDLE_REGION);
                 assert_eq!(outcome, RegionHandleOutcome::Failed);
             }
@@ -23547,6 +23841,226 @@ async fn the_region_handle_door_bounds_its_concurrent_reads() {
         state.region_handle_reads.load(Ordering::Acquire),
         0,
         "every read freed its slot"
+    );
+}
+
+/// The region-handle reply joins the Land bucket and leaves when the bucket
+/// resumes (Q916, the review's finding 4).
+///
+/// `LLClientView.SendRegionHandle` writes packet 310 on the Land category
+/// (`LLClientView.cs` 3833 at Pin10 `7dbaf74dd6`) and `LLUDPClient.EnqueueOutgoing`
+/// queues it there (`LLUDPClient.cs` 520), so the reply waits behind that
+/// category's ack gate and LAND budget like every other Land message. Sending it
+/// straight out bypasses both, which is what the review's probe measured: the
+/// Land queue held at its acknowledgement stall and packet 310 still arrived at
+/// once. It now joins `pending_land`, and one that does not fit waits in
+/// `held_land` under `udp.land-reply-hold`.
+///
+/// The category is the recording's and not this test's guess. `tools/landmark-oracle`
+/// recorded the send at 3833 as the `region-handle-delivery` row, a
+/// `source-category` whose `sentence` is the `ThrottleOutPacketType` member the
+/// line delivers on, and the assertions below read that member out of
+/// `fixtures/landmark/round.json`. Ferroan's name for the category is
+/// `throttle::LAND`, whose bucket is `pending_land` and whose drain is
+/// `drain_land` — so if a pin move delivered packet 310 on another category this
+/// test would be driving the wrong bucket, and these are the assertions that say
+/// so rather than passing against it.
+///
+/// The bucket is driven past its ack gate and not merely to it: the gate alone
+/// leaves `land_room()` at 205 and a one-datagram reply fits in that, so
+/// `pending_land` is filled to the window the way a stalled drain leaves it.
+/// The hold and the retry are taken directly rather than through `maintain`, as
+/// [`dwell_replies_do_not_grow_the_land_bucket_past_the_window`] takes the
+/// admission and not the frame, so what is asserted is the bucket's own rule;
+/// the release then runs the real drain, because a bound that holds forever is
+/// not the fix and the review asks to see the reply leave.
+#[tokio::test(start_paused = true)]
+async fn the_region_handle_reply_waits_for_the_land_bucket_and_leaves_when_it_resumes() {
+    let delivery = pin_source_row("region-handle-delivery", "source-category");
+    assert_eq!(
+        delivery.file, "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+        "the row is the viewer's own client and not an entity-transfer module's"
+    );
+    assert_eq!(delivery.line, 3833, "the send `SendRegionHandle` makes");
+    assert!(
+        delivery
+            .source
+            .contains(&format!("ThrottleOutPacketType.{}", delivery.sentence)),
+        "the recorded line delivers on the category the recording read off it: {}",
+        delivery.source
+    );
+    assert!(
+        delivery.source.contains("OutPacket(reply,"),
+        "and the anchor names the send itself and not the assignment above it"
+    );
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    // The ack gate: 51 unacknowledged reliable datagrams, past `drain_land`'s
+    // `unacked.len() <= ACK_STALL`, so nothing leaves the bucket while they are
+    // outstanding.
+    for _ in 0..=ACK_STALL {
+        state
+            .send_payload(
+                &io,
+                peer(),
+                Payload {
+                    bytes: vec![0xff, 0xff, 0x00, 0x01, 1, 2, 3],
+                    coding: Coding::Plain,
+                    reliable: true,
+                },
+                true,
+            )
+            .await
+            .expect("a slot is left, as the gate names");
+    }
+    assert_eq!(state.unacked.len(), ACK_STALL + 1);
+    let room = MAX_UNACKED - ACK_STALL - 1;
+    assert_eq!(
+        state.land_room(),
+        room,
+        "the window leaves this much land room with the gate shut"
+    );
+    // The bucket filled the rest of the way, so a reply has nowhere to go.
+    for _ in 0..room {
+        state.pending_land.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1, 2, 3],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+    assert_eq!(
+        state.land_room(),
+        0,
+        "the bucket and the window together hold the whole reliable window"
+    );
+    let backlog: Vec<u32> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|bytes| parse_packet(bytes).ok())
+        .map(|packet| packet.sequence)
+        .collect();
+    assert_eq!(
+        backlog.len(),
+        ACK_STALL + 1,
+        "the fill left one datagram each"
+    );
+    io.sent.lock().unwrap().clear();
+
+    // The reply, answered by the seat while the bucket is full.
+    let expected = one_payload(&crate::teleport::region_handle_reply(
+        HANDLE_REGION,
+        HANDLE_VALUE,
+    ));
+    let before = limit_hits(UDP_LAND_REPLY_HOLD, "delay");
+    state
+        .teleport_region_handle_resolved(HANDLE_REGION, RegionHandleOutcome::Found(HANDLE_VALUE))
+        .expect("the reply is admitted or held, and neither is an error");
+    assert!(
+        io.sent.lock().unwrap().is_empty(),
+        "no datagram left while the bucket is at the window: packet 310 does not \
+         bypass the Land category"
+    );
+    assert_eq!(
+        state.held_land.len(),
+        1,
+        "the reply waits in the hold rather than being refused"
+    );
+    assert_eq!(
+        state.pending_land.len(),
+        room,
+        "and the bucket did not grow past the window to take it"
+    );
+    assert!(
+        limit_hits(UDP_LAND_REPLY_HOLD, "delay") > before,
+        "the hold reported itself as a delay"
+    );
+
+    // The release, the viewer's own: it acknowledges the backlog, which opens
+    // `drain_land`'s gate, and the held reply joins the bucket ahead of nothing
+    // and behind the fillers.
+    state.unacked.acknowledge(backlog);
+    assert_eq!(state.unacked.len(), 0, "the window is empty again");
+    state.take_held_land();
+    assert!(
+        state.held_land.is_empty(),
+        "the hold empties into the bucket once there is room"
+    );
+    assert_eq!(
+        state.pending_land.len(),
+        room + 1,
+        "and the reply is in the bucket, last as the FIFO puts it"
+    );
+    // The body is compared where the comparison is a like-for-like one.
+    // `one_payload` is what `encode_payload` wrote for the message and the
+    // bucket holds that payload, while the socket carries `wire`'s framing of
+    // it — sequence and ack flags included — so the two are checked apart and
+    // not mixed: these bytes against the encoder, and the datagram that leaves
+    // below against the message it decodes to.
+    assert_eq!(
+        state
+            .pending_land
+            .back()
+            .expect("the reply is last in the bucket")
+            .bytes,
+        expected.bytes,
+        "the held reply is the packet `SendRegionHandle` writes and not one the \
+         hold rebuilt on the way through"
+    );
+
+    let mut from = io.sent.lock().unwrap().len();
+    let mut frames = 0;
+    let mut sent_reply = false;
+    for _ in 0..4_096 {
+        if state.pending_land.is_empty() {
+            break;
+        }
+        frames += 1;
+        state.advance_throttle(Duration::from_millis(200));
+        state
+            .drain_land(&io, peer())
+            .await
+            .expect("the drain writes what queued");
+        let log = io.sent.lock().unwrap();
+        let mut sequences = Vec::new();
+        for bytes in &log[from..] {
+            let Ok(packet) = parse_packet(bytes) else {
+                continue;
+            };
+            sequences.push(packet.sequence);
+            if packet.id == ferroan_protocol::msgs::RegionIDAndHandleReply::ID {
+                let reply = ferroan_protocol::msgs::RegionIDAndHandleReply::decode(&packet.body)
+                    .expect("a region-handle reply decodes");
+                assert_eq!(
+                    (reply.reply_block.region_id, reply.reply_block.region_handle),
+                    (HANDLE_REGION, HANDLE_VALUE),
+                    "the reply carries the identifier the request named, passed \
+                     through at 128 and not read back off the row"
+                );
+                sent_reply = true;
+            }
+        }
+        from = log.len();
+        drop(log);
+        state.unacked.acknowledge(sequences);
+        assert!(
+            state.pending_land.len() + state.unacked.len() <= MAX_UNACKED,
+            "frame {frames} put the bucket and the window past the bound while \
+             the reply drained"
+        );
+    }
+    assert!(
+        sent_reply,
+        "packet 310 left on the Land category within {frames} frames of the \
+         bucket resuming, with the body the pin's `SendRegionHandle` writes"
+    );
+    assert!(
+        state.held_land.is_empty(),
+        "and the hold stayed empty on the way out"
     );
 }
 

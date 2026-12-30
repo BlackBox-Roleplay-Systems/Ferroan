@@ -84,9 +84,10 @@ pub struct HomeInfo {
 
 /// What the region's home source answered. The three refusals carry the
 /// pin's own `SendTeleportFailed` sentences (1728, 1738, 1749), and
-/// [`HomeOutcome::Failed`] is the connector throwing: C# lets that exception
-/// kill the script and sends no packet, so the circuit drops the command the
-/// same way.
+/// [`HomeOutcome::Failed`] is a read that never answered: the pin's connectors
+/// catch their own exception and return null, so the null **is** the refusal at
+/// 1728 or 1749 and the viewer hears that stage's sentence. Which stage failed
+/// is the payload, because the two sentences are the pin's and not one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HomeOutcome {
     /// `GetGridUserInfo` and `GetRegionByUUID` both answered (1722-1753).
@@ -99,8 +100,32 @@ pub enum HomeOutcome {
     NoHomeSet,
     /// The home region is not on the grid: "Home region not found" (1749).
     NoRegion,
-    /// The lookup itself failed. No packet, as C#'s exception sends none.
-    Failed,
+    /// A read never answered. The viewer hears the sentence of the stage that
+    /// failed, as it hears the one for that stage's null.
+    Failed(HomeFailedRead),
+}
+
+/// Which of `EntityTransferModule.TeleportHome`'s two reads failed, and
+/// therefore which of the pin's two sentences the viewer hears
+/// (`EntityTransferModule.cs` 1722-1750 at Pin10 `7dbaf74dd6`).
+///
+/// The pin has no variant of this: its connector catches the exception and
+/// returns null, and the null falls into the `uinfo == null` test at 1723 or the
+/// `regionInfo == null` test at 1743 depending on which read threw. Ferroan
+/// keeps the two apart so an outage leaves its own line in the region's log
+/// beside the sentence, and the circuit maps each half to the sentence the
+/// pin's null reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeFailedRead {
+    /// `GridUserServicesConnector.GetGridUserInfo` (1722), whose connector
+    /// answers null at `GridUserServicesConnector.cs` 240 and so reaches
+    /// "Your home region not found" (1728) — the sentence [`HomeOutcome::NoUser`]
+    /// carries.
+    UserInfo,
+    /// `GridServicesConnector.GetRegionByUUID` (1742), whose connector answers
+    /// null at `GridServicesConnector.cs` 248 and so reaches "Home region not
+    /// found" (1749) — the sentence [`HomeOutcome::NoRegion`] carries.
+    Region,
 }
 
 /// The region's read of one agent's stored home: `GridUserServicesConnector`'s
@@ -212,19 +237,18 @@ pub enum LandmarkRegionOutcome {
     /// `regionHandle == 0` at `Scene.cs` 5412). See
     /// `GridLandmarkSource` in `ferroan-region`.
     NotFound,
-    /// The lookup itself failed, and this leg sends nothing — which is *not*
-    /// what the pin does, so the divergence is stated here rather than
-    /// inherited from a sibling. Ferroan's transport failure is the leg the
-    /// pin's connector catches and answers null for
-    /// (`GridServicesConnector.cs` 229-248, the catch at 243), and in the pin
-    /// a null is the miss at 1653: `GetRegionByUUID` never lets an exception
-    /// out, so the pin sends
-    /// `SendTeleportFailed("Landmark region not found")` where this leg drops
-    /// the command and logs the read. [`TeleportNameOutcome::Failed`] and
-    /// [`HomeOutcome::Failed`] carry the same split, and this leg matches them
-    /// so the three doors answer alike; whether the pin's null-equals-miss
-    /// reading should be carried instead is the siblings' question to settle,
-    /// not this leg's to decide alone.
+    /// The lookup itself failed, and the viewer hears the miss's own sentence.
+    /// Ferroan's transport failure is the leg the pin's connector catches and
+    /// answers null for (`GridServicesConnector.cs` 229-248, the catch at 243),
+    /// and in the pin a null is the miss at 1653: `GetRegionByUUID` never lets
+    /// an exception out, so the pin sends
+    /// `SendTeleportFailed("Landmark region not found")` for an outage exactly
+    /// as it does for a grid with no such region. The variant keeps the two
+    /// apart for the region's log, and the circuit sends the one sentence both
+    /// reach. [`HomeOutcome::Failed`] reads the same way for the home leg's two
+    /// reads; [`TeleportNameOutcome::Failed`] is another door's answer and this
+    /// reading does not settle it — the name leg answers a script, not the
+    /// viewer.
     Failed,
 }
 
@@ -306,11 +330,11 @@ pub struct TeleportLandmarkDestination {
 /// What the region's landmark-asset source answered for one `TeleportLandmarkRequest`
 /// (Q916). The pin's viewer route reads the landmark before it reaches the
 /// module: `HandleTeleportLandmarkRequest` (`LLClientView.cs` 10709-10755 at
-/// Pin10 `7dbaf74dd6`) calls `c.m_assetService.Get(lmid.ToString())` at 10723,
-/// falls back to the user's own asset server at 10727, and answers
+/// Pin10 `7dbaf74dd6`) calls `c.m_assetService.Get(lmid.ToString())` at 10717,
+/// falls back to the user's own asset server at 10724, and answers
 /// `SendTeleportFailed("Could not find the landmark asset data")` when both come
-/// back null (10731-10736). The body then goes through
-/// `new AssetLandmark(lma)` in a `try`/`catch` (10740-10750), whose catch sends
+/// back null (10726-10730). The body then goes through
+/// `new AssetLandmark(lma)` in a `try`/`catch` (10735-10745), whose catch sends
 /// `SendTeleportFailed("Could not read the landmark asset data")`. This outcome
 /// is the first of those two answers and nothing else: it carries the asset's
 /// **bytes and no type**, because the pin's viewer route never looks at the
@@ -333,19 +357,19 @@ pub enum LandmarkAssetOutcome {
     Parsed(ferroan_scene::landmark_asset::AssetLandmark),
     /// No such asset — both the region's asset service and the user asset server
     /// answered null, which is the pin's `SendTeleportFailed("Could not find the
-    /// landmark asset data")` (10735), sent as `crate::teleport::LANDMARK_NO_ASSET`.
-    /// The pin's second leg, `FindAssetInUserAssetServer` (10762-10775), reads
+    /// landmark asset data")` (10730), sent as `crate::teleport::LANDMARK_NO_ASSET`.
+    /// The pin's second leg, `FindAssetInUserAssetServer` (10763-10774), reads
     /// the client's own `AssetServerURI` cap and is **not** ported: a landmark
     /// held on another grid's asset server is the foreign-asset-server part the
     /// Q916 brief defers, and the null this leg answers covers it.
     Missing,
     /// The asset was read and its body refused by `AssetLandmark`: the pin's
-    /// `catch` around `new AssetLandmark(lma)` (10740-10746), whose comment
+    /// `catch` around `new AssetLandmark(lma)` (10735-10745), whose comment
     /// names the three bodies it covers — "empty, cut short or of another
     /// format" — and whose sentence is
-    /// `SendTeleportFailed("Could not read the landmark asset data")` (10747),
+    /// `SendTeleportFailed("Could not read the landmark asset data")` (10743),
     /// sent as `crate::teleport::LANDMARK_UNREADABLE`. An empty body is one of
-    /// the three: the pin's null check at 10729 is `lma == null` alone, so an
+    /// the three: the pin's null check at 10719 is `lma is null` alone, so an
     /// empty `Data` reaches `InternData` and throws there, which Ferroan's
     /// `decode_asset_landmark` answers as `LandmarkDecode::NoRegionId`.
     Unreadable,
@@ -357,16 +381,24 @@ pub enum LandmarkAssetOutcome {
     /// told apart in the limit's readout alone: neither arm writes a log line,
     /// and the viewer hears one sentence for both.
     Oversize,
-    /// The read itself failed. This leg sends nothing, matching
-    /// [`LandmarkRegionOutcome::Failed`], [`TeleportNameOutcome::Failed`] and
-    /// [`HomeOutcome::Failed`], and diverging from the pin as they do: the pin's
-    /// `AssetService.Get` answers null on a transport failure, which is
-    /// [`Self::Missing`] there and a dropped command here.
+    /// The read itself failed, and the viewer hears the missing asset's own
+    /// sentence. The pin's `AssetService.Get` answers null on a transport
+    /// failure — `AssetServicesConnector.Get` (127-140) reaches the asset
+    /// through `WebUtil.MakeGetRequest`, which catches `HttpRequestException`,
+    /// `InvalidOperationException` and `Exception` at 1635-1659 and returns the
+    /// `default` 1586 initialised `deserial` to at 1666 — and a null is the
+    /// `lma is null` at 10719, whose sentence is
+    /// `SendTeleportFailed("Could not find the landmark asset data")` (10730),
+    /// sent as `crate::teleport::LANDMARK_NO_ASSET`. The variant keeps the
+    /// outage apart from a null the grid actually answered, for the region's log
+    /// and not for the wire: the viewer hears one sentence for both, as
+    /// [`LandmarkRegionOutcome::Failed`] and [`HomeOutcome::Failed`] do for
+    /// theirs.
     Failed,
 }
 
 /// The region's read of one landmark asset by identifier: the
-/// `m_assetService.Get` of `HandleTeleportLandmarkRequest` (10723).
+/// `m_assetService.Get` of `HandleTeleportLandmarkRequest` (10717).
 ///
 /// The same split as [`LandmarkRegionSource`] and for the same reason. The pin
 /// runs this lookup synchronously on the viewer's own packet thread, and
@@ -387,8 +419,8 @@ pub trait LandmarkAssetSource: Send + Sync {
 /// `ServiceThrottleModule.OnRegionHandleRequest`
 /// (`ServiceThrottleModule.cs` 107-134 at Pin10 `7dbaf74dd6`), which queues a
 /// job on its processor engine and inside it reads
-/// `m_scenes[0].GridService.GetRegionByUUID(UUID.Zero, regionID)` at 124 and
-/// sends `SendRegionHandle(regionID, r.RegionHandle)` at 132 **only** when the
+/// `m_scenes[0].GridService.GetRegionByUUID(UUID.Zero, regionID)` at 125 and
+/// sends `SendRegionHandle(regionID, r.RegionHandle)` at 128 **only** when the
 /// client is still active, the row is not null and its `RegionHandle` is not
 /// zero. Everything else — a missing row, a zero handle, a shutting-down scene,
 /// an inactive client — sends nothing at all, so this outcome's `NotFound` is
@@ -398,7 +430,7 @@ pub enum RegionHandleOutcome {
     /// The row answered with a non-zero `GridRegion.RegionHandle`, which is
     /// what `RegionIDAndHandleReply.ReplyBlock.RegionHandle` carries.
     Found(u64),
-    /// No row, or a row whose handle is zero (124-131): the pin sends nothing.
+    /// No row, or a row whose handle is zero (127): the pin sends nothing.
     NotFound,
     /// The lookup itself failed, and this leg sends nothing, as its three
     /// siblings do. The pin's `GetRegionByUUID` answers null on a connector
@@ -407,7 +439,7 @@ pub enum RegionHandleOutcome {
 }
 
 /// The region's read of one region's handle by identifier: the
-/// `GetRegionByUUID(UUID.Zero, regionID)` of `ServiceThrottleModule` (124).
+/// `GetRegionByUUID(UUID.Zero, regionID)` of `ServiceThrottleModule` (125).
 ///
 /// [`RegionHandleSource`] is the same split as [`LandmarkRegionSource`], with
 /// one difference worth naming: the two read the *same* grid row through the
@@ -462,8 +494,8 @@ pub enum ServerTeleportCommand {
     /// `TeleportLandmarkRequest` (Q916), and the answer.
     ///
     /// No identifier rides back, unlike [`ServerTeleportCommand::NameResolved`]'s
-    /// name: the pin's two asset sentences carry no interpolation (10735, 10747)
-    /// and the name it does send is the identifier's own log line (10734, 10746)
+    /// name: the pin's two asset sentences carry no interpolation (10730, 10743)
+    /// and the name it does send is the identifier's own log line (10729, 10742)
     /// — which this crate has no writer for. A field nothing reads would be
     /// dead weight on every queued command, so it comes back with a logger.
     LandmarkAssetResolved(LandmarkAssetOutcome),
@@ -472,7 +504,7 @@ pub enum ServerTeleportCommand {
     /// the answer. Both ride back for the same reason the landmark's does, and
     /// the identifier is what `RegionIDAndHandleReply.ReplyBlock.RegionID`
     /// echoes — the pin passes its own `regionID` parameter to
-    /// `SendRegionHandle` (`ServiceThrottleModule.cs` 132) rather than reading
+    /// `SendRegionHandle` (`ServiceThrottleModule.cs` 128) rather than reading
     /// it back off the row, because the row may answer null.
     RegionHandleResolved {
         /// `RegionHandleRequest.RequestBlock.RegionID`, the row that was read.

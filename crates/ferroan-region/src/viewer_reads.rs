@@ -26,25 +26,41 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleTeleportLandmarkRequest 10709-10755: the `m_assetService.Get`
-//       read at 10723 and the null asset it answers at 10729-10737)
-//   Source/OpenSim.Region.CoreModules.Framework.ServiceThrottle/ServiceThrottleModule.cs
+//       read at 10717, the `lma is null` test at 10719 and the two failure
+//       sentences at 10730 and 10743)
+//   Source/OpenSim.Region.CoreModules/Framework/ServiceThrottle/ServiceThrottleModule.cs
 //     (OnRegionHandleRequest 107-134: the `GetRegionByUUID(UUID.Zero, regionID)`
-//       read at 124 and the `r.RegionHandle != 0` test at 131)
+//       read at 125, the `r.RegionHandle != 0` test at 127 and the
+//       `SendRegionHandle` at 128)
+//   Source/OpenSim.Server.Handlers/Asset/AssetServerConnector.cs (the configured
+//       `RedirectURL` at 69, passed to the get handler at 88) and
+//       Source/OpenSim.Server.Handlers/Asset/AssetServerGetHandler.cs (the 302
+//       at 158), and Source/OpenSim.Framework/WebUtil.cs (the redirect-enabled
+//       shared handler at 213-214 and the client the requester takes at 1592):
+//       the redirect ceiling [`crate::remote_asset::ASSET_REDIRECTS`] reproduces
 //   Source/OpenSim.Framework/AssetLandmark.cs (InternData 64-113, reached
 //       through ferroan-scene's `decode_asset_landmark` and not re-read here)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The two sources below are the region's half of Q916's two viewer doors, and
 // each keeps the pin's own answer for the case the pin has: a null asset is
-// [`LandmarkAssetOutcome::Missing`] because 10729 tests `lma is null` and nothing
+// [`LandmarkAssetOutcome::Missing`] because 10719 tests `lma is null` and nothing
 // else, a body `AssetLandmark` refuses is [`LandmarkAssetOutcome::Unreadable`]
-// because 10740-10746 catches the `FormatException` that walk throws, and a row
+// because 10735-10745 catches the exception that walk throws, and a row
 // that is absent or whose `RegionHandle` is zero is [`RegionHandleOutcome::NotFound`]
-// because 124-131 sends nothing for either. The two answers the pin has no case
+// because 112-128 sends nothing for either. The two answers the pin has no case
 // for are named on the variants themselves: a transport failure is
 // [`LandmarkAssetOutcome::Failed`] and [`RegionHandleOutcome::Failed`], which
 // the pin's connectors collapse into the null above, and a body past
 // [`LANDMARK_TEXT_BYTES`] is [`LandmarkAssetOutcome::Oversize`], which the pin
 // parses whatever its length.
+//
+// The asset client follows a service's redirects and stops at the tenth hop, the
+// ceiling `WebUtil`'s shared handler sets (`WebUtil.cs` 213-214) and the one the
+// requester's client runs on (1592); a configured asset service answers a 302
+// from `AssetServerGetHandler.cs` 158 to hand the read to the server holding the
+// asset (`AssetServerConnector.cs` 69), so a client with redirects off reads a
+// valid landmark as an absent one. The ceiling, its readout and the reason are
+// [`crate::remote_asset::ASSET_REDIRECTS`].
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -89,10 +105,29 @@ use uuid::Uuid;
 
 use crate::config::RegionConfig;
 use crate::grid::GridClient;
-use crate::remote_asset::AssetClient;
+use crate::remote_asset::{ASSET_REDIRECTS, AssetClient};
+
+/// The HTTP client every landmark asset read goes through, built here and not
+/// inline in [`GridLandmarkAssetSource::new`] so the tests below drive **this**
+/// policy and not a second one written to match it. The redirect half is the
+/// reason it is a function: the source follows the service's redirects and stops
+/// at [`ASSET_REDIRECTS`], the ceiling `WebUtil`'s shared handler sets
+/// (`WebUtil.cs` 213-214 at Pin10) on the handler the requester's client runs on
+/// (1592), because a 302 from `AssetServerGetHandler.cs` 158 is how the pin hands
+/// an asset read to the server holding it (`AssetServerConnector.cs` 69) and
+/// redirects off — as this had until Q916's review — read that hand-off as a
+/// miss. A test with redirects off cannot redden on that, and the two cases
+/// below are what keeps it from going off again.
+fn landmark_asset_http() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(ASSET_REDIRECTS))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .ok()
+}
 
 /// `LLClientView.HandleTeleportLandmarkRequest`'s asset read
-/// (`LLClientView.cs` 10723 at Pin10 `7dbaf74dd6`): the landmark the grid holds
+/// (`LLClientView.cs` 10717 at Pin10 `7dbaf74dd6`): the landmark the grid holds
 /// under one identifier, read and parsed.
 ///
 /// Unlike [`crate::grid::GridLandmarkSource`], nothing blocks here either: the
@@ -106,21 +141,22 @@ pub struct GridLandmarkAssetSource {
 impl GridLandmarkAssetSource {
     /// The source for one region's configuration. An unset `asset_server_uri`
     /// or an unbuildable client leaves [`Self::assets`] `None`, which is the
-    /// pin's null `m_assetService` and answers [`LandmarkAssetOutcome::Failed`]
-    /// rather than [`LandmarkAssetOutcome::Missing`]: the pin's null service
-    /// throws inside `AssetService.Get`, whose connector collapses that into a
-    /// null and the handler reads it as the missing-asset sentence (10729-10736)
-    /// — but a region that configured no asset server has not been asked and
-    /// answered, and telling a viewer its landmark does not exist would be a
-    /// claim this region cannot support. Every other asset site in this crate
-    /// leaves the same `None` unbound and answers its own door's silence.
+    /// pin's null `m_assetService` and answers [`LandmarkAssetOutcome::Failed`].
+    /// The two read the same on the wire, because both are the pin's connector
+    /// null and the circuit sends 10730's sentence for either; what tells them
+    /// apart is the region's log, which names a read that failed and not a
+    /// landmark that is absent. A region that configured no asset server throws
+    /// inside `AssetService.Get` at the pin and sends nothing, so this is a
+    /// divergence and [`docs/found/Q916.md`](../../../docs/found/Q916.md)
+    /// records it: the viewer's own timeout is the pin's answer, and a sentence
+    /// that ends the wait is the one a misconfigured region should give.
+    ///
+    /// The client follows the service's redirects and stops at
+    /// [`ASSET_REDIRECTS`]; [`landmark_asset_http`] is where that policy lives,
+    /// and why it is not written inline here.
     pub fn new(config: &RegionConfig) -> Self {
-        let assets = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .ok()
-            .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+        let assets =
+            landmark_asset_http().and_then(|http| AssetClient::new(&config.asset_server_uri, http));
         Self { assets }
     }
 }
@@ -132,13 +168,21 @@ impl LandmarkAssetSource for GridLandmarkAssetSource {
     ) -> Pin<Box<dyn Future<Output = LandmarkAssetOutcome> + Send + '_>> {
         Box::pin(async move {
             let Some(assets) = self.assets.as_ref() else {
+                // No asset server configured, so no read was made and none can
+                // be. The pin throws here and sends nothing; see
+                // [`GridLandmarkAssetSource::new`] for the divergence and the
+                // line in `docs/found/Q916.md` that records it.
+                tracing::warn!(
+                    landmark_id = %landmark_id,
+                    "grid landmark asset read failed: no asset server configured"
+                );
                 return LandmarkAssetOutcome::Failed;
             };
-            // `c.m_assetService.Get(lmid.ToString())` (10723). `AssetClient::
+            // `c.m_assetService.Get(lmid.ToString())` (10717). `AssetClient::
             // get_asset` keeps the service's null out of the asset's own empty
             // body — `Ok(None)` is the null answer and `Ok(Some(data))` an asset
             // whose `Data` may be null or empty — which is the split this door
-            // needs, because the pin's null test (10729) is `lma is null` alone
+            // needs, because the pin's null test (10719) is `lma is null` alone
             // and an empty body reaches `AssetLandmark` and throws there
             // (`AssetLandmark.cs` 66-68 decodes a null `Data` as the empty text,
             // so the walk finds no `region_id` and throws at 109-110). The
@@ -147,13 +191,32 @@ impl LandmarkAssetSource for GridLandmarkAssetSource {
             // not read here either.
             let data = match assets.get_asset(landmark_id).await {
                 Ok(Some(data)) => data,
-                Ok(None) => return LandmarkAssetOutcome::Missing,
+                // The service answered and the asset is not there. At the pin
+                // this null carries two causes and the wire cannot tell them
+                // apart: `AssetServicesConnector.Get` (127-140) reaches the
+                // asset through `WebUtil.MakeGetRequest`, whose three catches
+                // (1635-1659) leave `deserial` at the `default` 1586 gave it and
+                // return it at 1666, so an outage is the same null as an absent
+                // row. Ferroan splits them — the `Err` arm below is the outage —
+                // and the circuit sends 10730's sentence for both, so what tells
+                // them apart for an operator is this line and that one, and the
+                // pin's own `LogWarning` at 10729 names the identifier the same
+                // way.
+                Ok(None) => {
+                    tracing::warn!(
+                        landmark_id = %landmark_id,
+                        "grid landmark asset not found"
+                    );
+                    return LandmarkAssetOutcome::Missing;
+                }
                 // The connector's own answer for an outage, an invalid document
                 // or a body past `asset.remote-body`, collapsed as
                 // `SynchronousRestObjectRequester.MakeGetRequest` collapses them
                 // (`InventoryAccessModule.cs` 953-975 at Pin10 records the same
-                // reading). [`LandmarkAssetOutcome::Failed`] carries the split
-                // from the pin's null, as its three siblings do.
+                // reading). [`LandmarkAssetOutcome::Failed`] keeps an outage apart
+                // from an absent asset for this log and not for the wire: the pin
+                // collapses both into the null at 10719 and sends 10730's
+                // sentence for either.
                 Err(error) => {
                     tracing::warn!(
                         landmark_id = %landmark_id,
@@ -179,14 +242,30 @@ impl LandmarkAssetSource for GridLandmarkAssetSource {
                 );
                 return LandmarkAssetOutcome::Oversize;
             }
-            // `new AssetLandmark(lma)` (10740) and the `FormatException` its
-            // constructor's walk throws (10741-10746), through the same decode
+            // `new AssetLandmark(lma)` (10737) and the `FormatException` its
+            // constructor's walk throws (10739-10745), through the same decode
             // Q482e's script route uses. Both refusals are the pin's one
             // `catch`, so the viewer hears one sentence for either and the
-            // variant names which for the log the pin writes at 10746.
-            match decode_asset_landmark(&data) {
+            // variant names which for the log the pin writes at 10742.
+            let decoded = decode_asset_landmark(&data);
+            match decoded {
                 LandmarkDecode::Parsed(landmark) => LandmarkAssetOutcome::Parsed(landmark),
                 LandmarkDecode::NoRegionId | LandmarkDecode::NoLocalPos => {
+                    // A body that is an asset and not a landmark: empty, cut
+                    // short or of another format. The pin's `LogWarning` at
+                    // 10742 carries the exception's message; the walk's two
+                    // refusals name which field was missing instead, which is
+                    // what an operator can act on.
+                    tracing::warn!(
+                        landmark_id = %landmark_id,
+                        bytes = data.len(),
+                        reason = if matches!(decoded, LandmarkDecode::NoRegionId) {
+                            "no region id"
+                        } else {
+                            "no local position"
+                        },
+                        "grid landmark asset could not be read"
+                    );
                     LandmarkAssetOutcome::Unreadable
                 }
             }
@@ -195,7 +274,7 @@ impl LandmarkAssetSource for GridLandmarkAssetSource {
 }
 
 /// `ServiceThrottleModule.OnRegionHandleRequest`'s row read
-/// (`ServiceThrottleModule.cs` 124 at Pin10 `7dbaf74dd6`): the handle of one
+/// (`ServiceThrottleModule.cs` 125 at Pin10 `7dbaf74dd6`): the handle of one
 /// region, asked for by a viewer that is about to show or use a landmark.
 ///
 /// A second source over the connector call [`crate::grid::GridLandmarkSource`]
@@ -231,13 +310,13 @@ impl RegionHandleSource for GridRegionHandleSource {
                 }
                 // The connector's null for a region the grid does not know, an
                 // empty reply or a cell that throws (`GridServicesConnector.cs`
-                // 229-248), which the module reads as `r == null` at 124 and
+                // 229-248), which the module reads as `r == null` at 127 and
                 // sends nothing for.
                 Ok(None) => RegionHandleOutcome::NotFound,
-                // The pin's second half of the same test (131):
+                // The pin's second half of the same test (127):
                 // `r.RegionHandle != 0`. A row that answered with a zero handle
-                // is silence too, and
-                // [`GridClient::region_handle_by_uuid`] packs `locX`/`locY` into
+                // is silence too, and [`GridClient::region_handle_by_uuid`]
+                // packs `locX`/`locY` into
                 // it, so a region the grid answers at world location (0, 0) is
                 // this case and not a destination — unlike the landmark leg,
                 // whose module tests the null row and not the handle
@@ -328,7 +407,7 @@ mod tests {
 
     /// The grid's null: `result` is not a map, which
     /// [`GridClient::region_handle_by_uuid`] answers `Ok(None)` for and the pin
-    /// reads as `r == null` (`ServiceThrottleModule.cs` 124).
+    /// reads as `r == null` (`ServiceThrottleModule.cs` 127).
     fn null_row() -> Vec<u8> {
         let mut null = FieldMap::new();
         null.insert("result".to_owned(), Field::Str("null".to_owned()));
@@ -372,6 +451,73 @@ mod tests {
         (base, serving)
     }
 
+    /// A queued `(status, Location, body)` reply and the paths asked for in
+    /// order, named as [`Replies`] and [`Seen`] are: the nested
+    /// `Arc<Mutex<…>>` is past clippy's complexity bound for a parameter type,
+    /// and the bound is right.
+    type Hops = Arc<Mutex<VecDeque<(u16, String, Vec<u8>)>>>;
+    type Paths = Arc<Mutex<Vec<String>>>;
+
+    /// A local asset service answering one queued `(status, Location, body)` per
+    /// request and recording every path it was asked for, in order —
+    /// [`local_service`] with the header this pair of cases turns on, which its
+    /// queued reply has no place to put and which records one path and not the
+    /// chain.
+    ///
+    /// Once the queue runs out the service answers with a redirect to the next
+    /// path and carries on counting, because the ceiling is what bounds an
+    /// endless chain and not the queue: a queue that ran out would answer with a
+    /// dropped connection, which reads as a transport failure and would let the
+    /// ceiling case below pass for the wrong reason.
+    async fn redirect_service(
+        replies: Hops,
+        paths: Paths,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        // The body is the second extractor and unread. axum's handler macro
+        // requires its **last** argument to impl `FromRequest` and the rest
+        // `FromRequestParts`, and `Uri` is only the latter, so a one-argument
+        // handler cannot take one; [`local_service`] carries `body: String` for
+        // the same reason. This takes `Bytes` and reads neither, because a
+        // redirect carries no request body to record.
+        //
+        // The reply is a tuple and not a built `Response`, for the reason the
+        // macro's own body gives: it ends in `.into_response()`, which for a
+        // `Response<T>` yields `Response<T>` and not the `Response<BoxBody>` the
+        // handler's future has to produce. A tuple composes to that body.
+        let app =
+            axum::Router::new().fallback(move |uri: axum::http::Uri, _body: axum::body::Bytes| {
+                let path = uri.path().to_owned();
+                paths
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(path.clone());
+                let (status, location, served) = replies
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .pop_front()
+                    .unwrap_or((302u16, format!("{path}/hop"), Vec::new()));
+                async move {
+                    let mut headers = axum::http::HeaderMap::new();
+                    if !location.is_empty() {
+                        headers.insert(
+                            axum::http::header::LOCATION,
+                            axum::http::HeaderValue::from_str(&location)
+                                .expect("a path this test built"),
+                        );
+                    }
+                    (
+                        axum::http::StatusCode::from_u16(status).expect("a status this test wrote"),
+                        headers,
+                        served,
+                    )
+                }
+            });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (base, serving)
+    }
+
     /// A `MakeWriter` collecting everything the subscriber formats, as `grid.rs`'s
     /// capture does, so the failed read's line is an observed fact rather than a
     /// timing claim.
@@ -400,15 +546,12 @@ mod tests {
         }
     }
 
-    /// The HTTP client [`GridLandmarkAssetSource::new`] builds, the two settings
-    /// it sets and the one this source depends on: no redirect, because the pin's
-    /// `AssetService.Get` follows none either.
+    /// The HTTP client [`GridLandmarkAssetSource::new`] builds, taken from that
+    /// function and not written out here: the redirect policy is the half of the
+    /// client the two cases below turn on, and a second builder in this module
+    /// would test a policy production never runs.
     fn asset_http() -> reqwest::Client {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap()
+        landmark_asset_http().expect("a client reqwest builds from a ceiling and a deadline")
     }
 
     /// The outcome as the word for its variant. [`LandmarkAssetOutcome`] carries
@@ -428,22 +571,23 @@ mod tests {
 
     /// The production [`GridLandmarkAssetSource`] over a local asset service, and
     /// not a stub of the trait: every answer the pin's handler reads off one
-    /// `AssetService.Get` (`LLClientView.cs` 10723-10754 at Pin10) plus the one
+    /// `AssetService.Get` (`LLClientView.cs` 10717-10754 at Pin10) plus the one
     /// ceiling that is Ferroan's own.
     ///
     /// The four the pin has are a document that reads, a status that is not a
-    /// success (its null at 10729, and [`LandmarkAssetOutcome::Missing`]), an
+    /// success (its null at 10719, and [`LandmarkAssetOutcome::Missing`]), an
     /// empty body (which reaches the walk and is refused there, because
     /// `AssetLandmark.cs` 66-68 decodes a null `Data` as the empty text and the
     /// walk finds no `region_id` and throws at 109-110), and a document whose
     /// last `region_id` reads but carries no `local_pos` (111-112) — the two
-    /// refusals are one `catch` at 10741-10746, so both answer
+    /// refusals are one `catch` at 10739-10745, so both answer
     /// [`LandmarkAssetOutcome::Unreadable`]. A reply that is not a document is
     /// [`LandmarkAssetOutcome::Failed`], the arm a transport failure takes too,
-    /// and the two the pin's connector collapses into the null above and this
-    /// crate does not; the difference is recorded on the variant. A source with
-    /// no asset server configured is [`LandmarkAssetOutcome::Failed`] and asks
-    /// nothing.
+    /// and the two are what the pin's connector collapses into the null above.
+    /// They answer the same sentence the null answers (10730), and the variant
+    /// keeps them apart for this crate's log and not for the viewer's. A source
+    /// with no asset server configured is also [`LandmarkAssetOutcome::Failed`]
+    /// and asks nothing.
     ///
     /// The ceiling case is the one that reddens on a wrong implementation: its
     /// body is a **valid** landmark padded past [`LANDMARK_TEXT_BYTES`], so
@@ -491,25 +635,25 @@ mod tests {
             }
             other => panic!("the service's document reads: {other:?}"),
         }
-        // 10723 asks the asset service for the landmark's own identifier.
+        // 10717 asks the asset service for the landmark's own identifier.
         assert_eq!(
             seen.lock().unwrap().clone(),
             format!("/assets/{LANDMARK_ID} "),
             "the read is a GET of the asset the packet named"
         );
 
-        // 10729's null: a status that is not a success.
+        // 10719's null: a status that is not a success.
         assert_eq!(
             outcome_name(source.landmark_asset(LANDMARK_ID).await),
             "Missing",
-            "a 404 is the pin's null asset and the sentence at 10735"
+            "a 404 is the pin's null asset and the sentence at 10730"
         );
 
         // An empty body reaches the walk and the walk throws.
         assert_eq!(
             outcome_name(source.landmark_asset(LANDMARK_ID).await),
             "Unreadable",
-            "an empty body is the pin's FormatException and the sentence at 10747"
+            "an empty body is the pin's FormatException and the sentence at 10743"
         );
         // A region and no local position: the second refusal, the same sentence.
         assert_eq!(
@@ -522,7 +666,8 @@ mod tests {
         assert_eq!(
             outcome_name(source.landmark_asset(LANDMARK_ID).await),
             "Failed",
-            "an undecodable reply sends nothing, as its three siblings do"
+            "an undecodable reply is the connector's null and the circuit sends \
+             10730's sentence for it"
         );
 
         // Ferroan's own ceiling, and the only bound on this leg the pin has no
@@ -533,7 +678,7 @@ mod tests {
             outcome_name(source.landmark_asset(LANDMARK_ID).await),
             "Oversize",
             "a body past the ceiling is refused before the walk, and answers the \
-             pin's 10747 sentence like every other unreadable body"
+             pin's 10743 sentence like every other unreadable body"
         );
         assert_eq!(
             limit_refusals(ferroan_diag::REGION_LANDMARK_ASSET_TEXT_BYTES),
@@ -542,8 +687,11 @@ mod tests {
         );
 
         // A region that configured no asset server asks nothing and answers the
-        // arm an outage takes, not the null: telling a viewer its landmark does
-        // not exist would be a claim this region cannot support.
+        // arm an outage takes, not the null: the grid was never asked, so there
+        // is no answer to tell apart. The circuit sends 10730's sentence for it
+        // as it does for an outage, which is a divergence from the pin — a null
+        // `m_assetService` throws out of the handler there and the viewer gets
+        // nothing — and `docs/found/Q916.md` records it.
         let unconfigured = GridLandmarkAssetSource { assets: None };
         assert_eq!(
             outcome_name(unconfigured.landmark_asset(LANDMARK_ID).await),
@@ -558,18 +706,129 @@ mod tests {
         serving.abort();
     }
 
+    /// A redirect the service answers on its own origin is followed and the asset
+    /// behind it is read (Q916, the review's finding 3).
+    ///
+    /// The pin's asset service hands a read it cannot serve to the server holding
+    /// the asset: `AssetServerGetHandler` answers its own 404 with
+    /// `httpResponse.Redirect(rurl)` (`AssetServerGetHandler.cs` 152-160 at Pin10,
+    /// the redirect at 158) from the `RedirectURL` `AssetServerConnector.cs` 69
+    /// read and passed to that handler at 88, and the requester runs on the
+    /// redirect-enabled shared handler (`WebUtil.cs` 213-214 into 1592). So the
+    /// 302 is not a miss. A client built with redirects off — as this source's was
+    /// until the review — reads it as one, answers [`LandmarkAssetOutcome::Missing`]
+    /// for a landmark that exists, and the circuit sends 10730's "Could not find
+    /// the landmark asset data" for it.
+    ///
+    /// The two paths are this test's own and same-origin, which is the case the
+    /// review names and the one that needs no foreign grid: the first holds nothing
+    /// and points at the second, which holds the document. The assertion that
+    /// reddens on a client with redirects off is the path list, because such a
+    /// client makes one request and never asks for the second.
+    #[tokio::test]
+    async fn a_same_origin_asset_redirect_is_followed_and_the_landmark_is_read() {
+        let moved = format!("/moved/{LANDMARK_ID}");
+        let replies = Arc::new(Mutex::new(VecDeque::from([
+            (302u16, moved.clone(), Vec::new()),
+            (
+                200u16,
+                String::new(),
+                asset_document(LANDMARK_ID, LANDMARK_BODY.as_bytes()),
+            ),
+        ])));
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (base, serving) = redirect_service(Arc::clone(&replies), Arc::clone(&paths)).await;
+        let source = GridLandmarkAssetSource {
+            assets: AssetClient::new(&base, asset_http()),
+        };
+
+        match source.landmark_asset(LANDMARK_ID).await {
+            LandmarkAssetOutcome::Parsed(landmark) => {
+                assert_eq!(landmark.version, 2);
+                assert_eq!(landmark.region_id, LANDMARK_REGION_ID);
+                assert_eq!(landmark.position, [10.0, 20.0, 30.0]);
+                assert_eq!(landmark.region_handle, 1099511628032000);
+            }
+            other => panic!(
+                "a redirect on the service's own origin is the pin's hand-off and \
+                 not its null at 10719: {other:?}"
+            ),
+        }
+        assert_eq!(
+            *paths.lock().unwrap(),
+            vec![format!("/assets/{LANDMARK_ID}"), moved],
+            "the read was handed off and then made at the path the hand-off named"
+        );
+
+        serving.abort();
+    }
+
+    /// An endless chain stops at the pin's tenth hop and says so
+    /// (`asset.redirect-hops`).
+    ///
+    /// The ceiling is the pin's and not Ferroan's: `MaxAutomaticRedirections = 10`
+    /// (`WebUtil.cs` 214 at Pin10) on the shared handler the requester's client is
+    /// taken from (1592), and Q860 measured the same shape on the profile door —
+    /// ten hops followed and the eleventh refused
+    /// (`fixtures/profiles/redirects.json`). Eleven requests are therefore the
+    /// figure, and this case is what keeps the ceiling from being raised or
+    /// lowered without a readout to show for it.
+    ///
+    /// The answer is [`LandmarkAssetOutcome::Failed`] and not
+    /// [`LandmarkAssetOutcome::Missing`]: no asset was absent, the read failed, and
+    /// the distinction is the one [`GridLandmarkAssetSource::landmark_asset`] keeps
+    /// for the region's log. The circuit sends 10730's sentence for either, so the
+    /// viewer sees the same silence — which is also what the pin gives a chain it
+    /// cannot follow, its connector collapsing the error into the null at 10719.
+    #[tokio::test]
+    async fn an_endless_asset_redirect_stops_at_the_pins_ceiling_and_reports_it() {
+        let refusals = limit_refusals(ferroan_diag::ASSET_REDIRECT_HOPS);
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        // An empty queue, so the service redirects every request and the only
+        // thing that ends the chain is the client.
+        let (base, serving) =
+            redirect_service(Arc::new(Mutex::new(VecDeque::new())), Arc::clone(&paths)).await;
+        let source = GridLandmarkAssetSource {
+            assets: AssetClient::new(&base, asset_http()),
+        };
+
+        assert_eq!(
+            outcome_name(source.landmark_asset(LANDMARK_ID).await),
+            "Failed",
+            "a chain past the ceiling is a read that failed and not an asset that \
+             is absent"
+        );
+        let asked = paths.lock().unwrap().len();
+        assert_eq!(
+            asked,
+            ASSET_REDIRECTS + 1,
+            "ten hops followed and the eleventh refused, the pin's own ceiling"
+        );
+        assert!(
+            asked > 1,
+            "the chain was followed at all, and not refused on its first hop"
+        );
+        assert_eq!(
+            limit_refusals(ferroan_diag::ASSET_REDIRECT_HOPS),
+            refusals + 1,
+            "the refused hop reports under its own limit id"
+        );
+
+        serving.abort();
+    }
+
     /// The production [`GridRegionHandleSource`] over a local grid service, and
     /// not a stub of the trait: the pin's two halves of one test and the two
     /// answers that are not the pin's.
     ///
     /// `ServiceThrottleModule.OnRegionHandleRequest` (`ServiceThrottleModule.cs`
     /// 107-134 at Pin10) sends `SendRegionHandle(regionID, r.RegionHandle)`
-    /// (132) only when the client is live, a row answered **and** its handle not
+    /// (128) only when the client is live, a row answered **and** its handle not
     /// zero. So a row that answers carries the handle packed from its world
     /// location (`Util.UIntsToLong`, `IGridService.cs` 496-499), a `result` that
-    /// is not a map is the connector's null (229-248) and `r == null` at 124, a
+    /// is not a map is the connector's null (229-248) and `r == null` at 127, a
     /// row at world location (0, 0) packs to a zero handle and is the second
-    /// half at 131, and a transport failure is [`RegionHandleOutcome::Failed`] —
+    /// half at 127, and a transport failure is [`RegionHandleOutcome::Failed`] —
     /// which the pin's connector collapses into the null above and this crate
     /// does not.
     ///
@@ -581,9 +840,9 @@ mod tests {
     /// Refusing the zero handle here, or accepting it there, would answer a
     /// viewer for a region the pin would teleport to.
     ///
-    /// The scope is `UUID.Zero` on every request because 124 passes it and not a
+    /// The scope is `UUID.Zero` on every request because 125 passes it and not a
     /// scope the caller holds, and the reply carries the **request's** identifier
-    /// through at 132 rather than one read back off the row.
+    /// through at 128 rather than one read back off the row.
     #[tokio::test]
     async fn grid_region_handle_source_keeps_the_pins_two_halves_of_one_test() {
         let replies = Arc::new(Mutex::new(VecDeque::from([
@@ -647,13 +906,13 @@ mod tests {
         assert_eq!(
             source.region_handle(Uuid::nil(), region_id).await,
             RegionHandleOutcome::NotFound,
-            "a result that is not a map is the pin's `r == null` at 124"
+            "a result that is not a map is the pin's `r == null` at 127"
         );
         assert_eq!(
             source.region_handle(Uuid::nil(), region_id).await,
             RegionHandleOutcome::NotFound,
             "a row at world location (0, 0) packs to a zero handle and the pin \
-             tests `r.RegionHandle != 0` at 131 — unlike the landmark leg"
+             tests `r.RegionHandle != 0` at 127 — unlike the landmark leg"
         );
         assert_eq!(
             source.region_handle(Uuid::nil(), region_id).await,

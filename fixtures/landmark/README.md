@@ -13,8 +13,8 @@ The recording is the pin's own code answering, not a description of it: every de
 calls the pin's `AssetLandmark(AssetBase)` constructor, every scalar row calls the pin's
 private `TryParseScalar` by reflection beside a hand-written copy of the same two
 `float.TryParse` calls, and every compare row calls one of the pin's three
-`Util.CompareRegionHandles` overloads. The only rows that are not executed are the three
-under `sourceText`, and they are labelled `kind: "source-text"` for that reason.
+`Util.CompareRegionHandles` overloads. The only rows that are not executed are the six
+under `sourceText`, and each is labelled with the `kind` that says so.
 
 The Rust side replays every section: `crates/ferroan-scene/src/landmark_oracle_tests.rs`,
 declared from `landmark_asset.rs`, runs with the ordinary test suite and needs no reference
@@ -42,7 +42,7 @@ in its patch number.
 | `decode` | 63 | one `AssetLandmark` walk per recorded asset text |
 | `scalars` | 22 | one row per literal text, each carrying the invariant half, the current-culture half and the reflected `TryParseScalar`, under two worlds |
 | `compareRegionHandles` | 3 + 20 + 8 | the three overload signatures, 20 `(handle, position, region, size)` verdicts and 8 handle round trips |
-| `sourceText` | 3 | the two teleport sentences and their hypergrid twin, read out of the pinned text |
+| `sourceText` | 6 | the five teleport sentences — including the two the viewer's own handler gives — and the region handle's delivery category, all read out of the pinned text |
 
 ## decode
 
@@ -168,21 +168,35 @@ teleport leg, goes through the `RegionInfo` overload instead.
 
 ## sourceText
 
-Three rows, all `kind: "source-text"`.
+Six rows: five `kind: "source-text"` and one `kind: "source-category"`.
 
-| row | file | line | sentence |
-| --- | --- | --- | --- |
-| `llTeleportAgent-miss` | `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` | 4630 | `llTeleportAgent: Could not find landmark 'My Landmark' in the object's inventory.` |
-| `landmark-region-not-found` | `Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs` | 1656 | `Landmark region not found` |
-| `landmark-region-not-found-hypergrid` | `Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/HGEntityTransferModule.cs` | 568 | `Landmark region not found` |
+| row | kind | file | line | sentence |
+| --- | --- | --- | --- | --- |
+| `llTeleportAgent-miss` | `source-text` | `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` | 4630 | `llTeleportAgent: Could not find landmark 'My Landmark' in the object's inventory.` |
+| `landmark-region-not-found` | `source-text` | `Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs` | 1656 | `Landmark region not found` |
+| `landmark-region-not-found-hypergrid` | `source-text` | `Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/HGEntityTransferModule.cs` | 568 | `Landmark region not found` |
+| `landmark-no-asset` | `source-text` | `Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` | 10730 | `Could not find the landmark asset data` |
+| `landmark-unreadable` | `source-text` | `Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` | 10743 | `Could not read the landmark asset data` |
+| `region-handle-delivery` | `source-category` | `Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` | 3833 | `Land` |
 
 Each also carries the verbatim `sourceLine`, the `stringLiterals` the line holds, a
 `fileSha256` of the whole file and a `note` saying what the call site needs that an oracle
 cannot stand up. The first row's sentence is composed from its two literals with the
 argument interpolated, which is what the concatenation at that line does; the argument is
-the oracle's own and not the pin's. These are recordings against the reference and not
-behavioural ones: they witness the text and its position, and a pin move that rewrites,
-moves or duplicates a sentence changes a recorded byte and fails `verify`.
+the oracle's own and not the pin's. The last row holds no literal at all —
+`SendRegionHandle`'s line names a `ThrottleOutPacketType` member and not a string — so its
+`sentence` is that member's name and its `stringLiterals` is empty. Its marker spans two
+lines, the `RegionHandle` assignment above the send and the send itself, because the send
+alone is not unique in `LLClientView.cs`: `SendParcelInfo` delivers on the same category at
+3868. An `anchor` names the line the recording is about, and the extractor requires the
+marker to occur exactly once and the anchor to fall inside it.
+
+These are recordings against the reference and not behavioural ones: they witness the text
+and its position, and a pin move that rewrites, moves or duplicates a sentence or a category
+changes a recorded byte and fails `verify`. The three rows for the viewer's own handler and
+for its delivery category are the ones Q916's viewer tests read back out of this file rather
+than restate: the two sentences are what `LandmarkAssetOutcome`'s four failure answers must
+put on the wire, and the category is what the region-handle reply must leave through.
 
 ## Determinism
 

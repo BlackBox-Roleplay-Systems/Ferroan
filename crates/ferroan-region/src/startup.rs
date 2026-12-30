@@ -2321,7 +2321,7 @@ async fn stage_workers(
         // reads its landmark asset through the first and a
         // `RegionHandleRequest` (309) through the second, and neither reaches
         // the frame, because the pin runs both from `LLClientView`'s own packet
-        // handler (`LLClientView.cs` 10723 and `ServiceThrottleModule.cs` 124
+        // handler (`LLClientView.cs` 10717 and `ServiceThrottleModule.cs` 125
         // at Pin10 `7dbaf74dd6`).
         circuit.install_server_teleport(
             teleport_hub.clone(),

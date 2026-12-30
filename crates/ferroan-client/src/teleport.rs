@@ -122,20 +122,20 @@ pub const LANDMARK_NO_REGION: &str = "Landmark region not found";
 
 /// `HandleTeleportLandmarkRequest`'s missing-asset refusal (Q916):
 /// `c.SendTeleportFailed("Could not find the landmark asset data")`
-/// (`LLClientView.cs` 10735 at Pin10 `7dbaf74dd6`), sent when the grid's asset
+/// (`LLClientView.cs` 10730 at Pin10 `7dbaf74dd6`), sent when the grid's asset
 /// service and the viewer's own asset server both answer null for the
 /// `LandmarkID`. The sentence is the pin's own and carries no interpolation —
-/// the log line beside it (10734) names the identifier and the packet does not.
+/// the log line beside it (10729) names the identifier and the packet does not.
 pub const LANDMARK_NO_ASSET: &str = "Could not find the landmark asset data";
 
 /// `HandleTeleportLandmarkRequest`'s unreadable-asset refusal (Q916):
 /// `c.SendTeleportFailed("Could not read the landmark asset data")`
-/// (`LLClientView.cs` 10747 at Pin10 `7dbaf74dd6`), sent from the `catch`
-/// around `new AssetLandmark(lma)` (10740-10746). The pin's comment on that
+/// (`LLClientView.cs` 10743 at Pin10 `7dbaf74dd6`), sent from the `catch`
+/// around `new AssetLandmark(lma)` (10739-10745). The pin's comment on that
 /// catch names the three bodies it covers — "empty, cut short or of another
 /// format" — and Ferroan's decode covers the same three: an empty body has no
 /// `region_id`, a cut-short body has no `local_pos`, and another format's text
-/// fails both legs. The identifier is logged and not sent, as at 10734.
+/// fails both legs. The identifier is logged and not sent, as at 10742.
 pub const LANDMARK_UNREADABLE: &str = "Could not read the landmark asset data";
 
 /// `Scene.RequestTeleportLocation`'s unresolvable-name refusal (Q511):
@@ -791,12 +791,33 @@ mod tests {
             measured("SetLastToTarget"),
             "the landmark leg's SetLastToTarget is not the pin's measured member"
         );
+        // Q916's home leg ORs this one with `SetLastToTarget` at
+        // `EntityTransferModule.cs` 1753-1754, and `circuit_tests.rs`'s two
+        // same-grid hop tests read it back out of the same recording through
+        // `scene_call.rs`'s `pin_flag`. It joins the two above because the home
+        // door now sends it and nothing else in the tree compared its value.
+        assert_eq!(
+            u64::from(VIA_HOME),
+            measured("ViaHome"),
+            "the home leg's ViaHome is not the pin's measured member"
+        );
         // The two members are distinct bits, so the pair the leg ORs is neither
         // one alone and a constant that shadowed the other's bit fails above.
         assert_ne!(
             measured("ViaLandmark"),
             measured("SetLastToTarget"),
             "the pin's two members are no longer distinct bits"
+        );
+        assert_ne!(
+            measured("ViaHome"),
+            measured("SetLastToTarget"),
+            "the pin's home bit is no longer distinct from the pair's other half"
+        );
+        assert_ne!(
+            measured("ViaHome"),
+            measured("ViaLandmark"),
+            "the two legs' Via bits are no longer distinct, so one leg's flag \
+             word could pass for the other's"
         );
     }
 }

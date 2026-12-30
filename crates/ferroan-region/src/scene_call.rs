@@ -1057,10 +1057,11 @@ pub(super) fn grab_surface_of(
 mod tests {
     use super::*;
     use ferroan_client::{
-        ArrivalConfig, CircuitExpect, CircuitServer, HomeInfo, HomeOutcome, HomeSource,
-        LandmarkAssetOutcome, LandmarkAssetSource, LandmarkRegionOutcome, LandmarkRegionSource,
-        RegionHandleOutcome, RegionHandleSource, ServerTeleportHub, TeleportNameOutcome,
-        TeleportNameSource, TeleportRegion, VIA_LOCATION, VIA_LOGIN,
+        ArrivalConfig, CircuitExpect, CircuitServer, HomeFailedRead, HomeInfo, HomeOutcome,
+        HomeSource, LandmarkAssetOutcome, LandmarkAssetSource, LandmarkRegionOutcome,
+        LandmarkRegionSource, RegionHandleOutcome, RegionHandleSource, ServerTeleportHub,
+        SourceHop, TeleportNameOutcome, TeleportNameSource, TeleportRegion, VIA_LOCATION,
+        VIA_LOGIN,
     };
     use ferroan_protocol::msgs::{
         RegionHandleRequest, RegionHandshake, RegionIDAndHandleReply, TeleportFailed,
@@ -1382,7 +1383,14 @@ mod tests {
 
     impl HomeSource for NoGrid {
         fn home(&self, _agent: Uuid) -> Pin<Box<dyn Future<Output = HomeOutcome> + Send + '_>> {
-            Box::pin(std::future::ready(HomeOutcome::Failed))
+            // The first read the home leg makes and the one a stub has no row
+            // for: `GetGridUserInfo` (`EntityTransferModule.cs` 1722), whose
+            // connector answers null on an outage (`GridUserServicesConnector.cs`
+            // 240) and whose null is the pin's "Your home region not found"
+            // (1728).
+            Box::pin(std::future::ready(HomeOutcome::Failed(
+                HomeFailedRead::UserInfo,
+            )))
         }
     }
 
@@ -1453,7 +1461,7 @@ mod tests {
         }
     }
 
-    /// `LLClientView.cs` 10723's `c.m_assetService.Get(lmid.ToString())`,
+    /// `LLClientView.cs` 10717's `c.m_assetService.Get(lmid.ToString())`,
     /// answered from one fixed outcome with the identifier it was asked for
     /// recorded.
     ///
@@ -1482,11 +1490,12 @@ mod tests {
     /// (`ServiceThrottleModule.cs` 107-134 at Pin10 `7dbaf74dd6`): one region the
     /// grid knows, answered with the handle it holds, and every other identifier
     /// answered the way the pin answers a row it does not have — `r == null` at
-    /// 124, and the `r.RegionHandle != 0` test at 131, both of which send nothing.
+    /// 127, whose `r != null` and `r.RegionHandle != 0` are one test, and both of
+    /// which send nothing.
     ///
     /// Both arguments are recorded, because the pin passes `UUID.Zero` as the
     /// scope and not this circuit's own region id, and passes the packet's own
-    /// `RequestBlock.RegionID` through to `SendRegionHandle` at 132 rather than
+    /// `RequestBlock.RegionID` through to `SendRegionHandle` at 128 rather than
     /// one read back off the row. A door that passed either argument wrong would
     /// still answer and still reply; the two recorded arguments are the only
     /// thing that says it did not.
@@ -1519,7 +1528,7 @@ mod tests {
     ///
     /// The agent is the witness here and not the outcome. The pin's home leg is
     /// raised as `c.OnTeleportHomeRequest?.Invoke(c.m_agentId, c)`
-    /// (`LLClientView.cs` 10747), so the read is of the **circuit's own** agent
+    /// (`LLClientView.cs` 10750), so the read is of the **circuit's own** agent
     /// and never of the identifier the packet's `Info` block carries — a viewer
     /// whose packet named another agent would still be sent home to the circuit's
     /// own. A door that read the packet's agent would answer this stub the same
@@ -1587,6 +1596,35 @@ mod tests {
         /// command. The only witness is what arrives on the socket, which is
         /// what the review's third FIX asks for.
         async fn open_with(frame: Arc<TerrainFrame>, agent: Uuid, reads: GridReads) -> Self {
+            Self::open_inner(frame, agent, reads, None).await
+        }
+
+        /// [`Self::open_with`] with a source hop installed, for the two tests
+        /// below whose destination is a **second region on the same grid**.
+        ///
+        /// `teleport_to` answers a handle that is not this region's through
+        /// `begin_hop_for` when one is installed and with `FAIL_PROCESS` when none
+        /// is (`circuit.rs` 8968-8976), and the viewer's own fixture carries none.
+        /// That is the right stance for a rig whose only witness is the socket — a
+        /// hop leaves no packet behind on the departing region — but it left the
+        /// non-local destination untested rather than wrong: every landmark and
+        /// home test here names this region's own handle, so a circuit that
+        /// accepted only local destinations would have passed all of them.
+        async fn open_with_hop(
+            frame: Arc<TerrainFrame>,
+            agent: Uuid,
+            reads: GridReads,
+            hop: SourceHop,
+        ) -> Self {
+            Self::open_inner(frame, agent, reads, Some(hop)).await
+        }
+
+        async fn open_inner(
+            frame: Arc<TerrainFrame>,
+            agent: Uuid,
+            reads: GridReads,
+            source_hop: Option<SourceHop>,
+        ) -> Self {
             let expect = CircuitExpect {
                 agent_id: agent,
                 session_id: Uuid::from_u128(0x863_0002),
@@ -1640,7 +1678,7 @@ mod tests {
                     godlike: false,
                     position: Arc::new(Mutex::new([128.0, 128.0, 25.0])),
                 }),
-                source_hop: None,
+                source_hop,
                 return_slot: None,
                 movement: None,
                 updates: None,
@@ -1970,9 +2008,50 @@ mod tests {
     /// `the_landmark_flag_constants_are_the_pins_measured_members` reads — and
     /// not off a Rust constant, which is the value under test. `VIA_LURE` above
     /// comes from the same file for the same reason.
+    ///
+    /// The two same-grid hop tests below do **not** use these three: they take
+    /// their bits out of the recording through [`pin_flag`], because a constant
+    /// written `1 << 3` cannot witness its own value and the review asks for the
+    /// flags the pin's enum carries. These stay for the tests that predate it.
     const SET_LAST_TO_TARGET: u32 = 1 << 1;
     const VIA_LANDMARK: u32 = 1 << 3;
     const VIA_HOME: u32 = 1 << 5;
+
+    /// `fixtures/estate-handler/teleport-flags.json`, the pin's compiled
+    /// `TeleportFlags` enum, recorded by
+    /// `crates/ferroan-region/tests/estate_handler_fixtures.rs`.
+    const FLAG_FIXTURE: &str = include_str!("../../../fixtures/estate-handler/teleport-flags.json");
+
+    /// One member's value off that recording, with the recording's own pin and
+    /// enum asserted beside it: a fixture read is only a witness if it is the
+    /// fixture for the revision this row uses.
+    fn pin_flag(name: &str) -> u32 {
+        let flags: serde_json::Value =
+            serde_json::from_str(FLAG_FIXTURE).expect("the flag fixture parses");
+        assert_eq!(
+            flags["revision"].as_str().expect("a revision"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is of the pin this row uses"
+        );
+        assert_eq!(
+            flags["enum"].as_str().expect("an enum"),
+            "OpenSim.Framework.Constants+TeleportFlags",
+            "the pin's own enum and not a copy of it"
+        );
+        let value = flags["members"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recording carries its members"))
+            .iter()
+            .find(|member| member["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the pin's enum carries no {name}"))["value"]
+            .as_u64()
+            .expect("a flag value");
+        assert!(
+            value <= u32::MAX as u64,
+            "{name} fits the uint32 the wire carries"
+        );
+        value as u32
+    }
 
     /// `fixtures/oracle/packet/RegionHandleRequest.bin`: the 26 bytes the pinned
     /// libopenmetaverse encoder wrote for a (309), which
@@ -2127,7 +2206,7 @@ mod tests {
     /// does not know goes first, a request it does know goes second, and the
     /// viewer gets exactly one reply — the known one's.
     ///
-    /// `ServiceThrottleModule.cs` 124-131 sends nothing for a null row and
+    /// `ServiceThrottleModule.cs` 125-127 sends nothing for a null row and
     /// nothing for a row whose `RegionHandle` is zero, and the viewer's own
     /// landmark list waits on that silence rather than on a refusal. Counting the
     /// replies after both requests is what proves the first one made none: a door
@@ -2234,11 +2313,256 @@ mod tests {
         size_y: 256.0,
     };
 
+    /// A region **one east of this one on the same grid**: world X 256 256
+    /// against this region's 256 000, the same Y, and the handle those two pack
+    /// to (`RegionInfo.RegionHandle` is `Util.UIntsToLong`, as `OWN_HANDLE`'s note
+    /// records). The 256 m offset is what puts it out of this region's rectangle —
+    /// `teleport::region_offset` compares the handle's high word against the
+    /// region's own world X and the difference has to fall inside
+    /// `[0, size_x)` (`Util.cs` 484-496's own arithmetic, which is also
+    /// `CompareRegionHandles`'s) — so a destination named with it is a hop and
+    /// never a local landing.
+    const FAR_WORLD_X: u32 = OWN_WORLD_X + 256;
+    const FAR_WORLD_Y: u32 = OWN_WORLD_Y;
+    const FAR_HANDLE: u64 = ((FAR_WORLD_X as u64) << 32) | FAR_WORLD_Y as u64;
+    /// The identifier `landmark_far`'s row answers for, and one this region is not.
+    const FAR_REGION: Uuid = Uuid::from_u128(0x916_000b);
+
+    /// The destination row `landmark_far`'s identifier resolves to: the region one
+    /// east, at its own world location and size, so the landmark's own position
+    /// lies inside **that** rectangle and `Util.CompareRegionHandles` reduces it
+    /// rather than taking the `else` at `EntityTransferModule.cs` 1665-1667.
+    const ROW_FAR: LandmarkRegionOutcome = LandmarkRegionOutcome::Found {
+        handle: FAR_HANDLE,
+        world_x: FAR_WORLD_X,
+        world_y: FAR_WORLD_Y,
+        size_x: 256.0,
+        size_y: 256.0,
+    };
+
+    /// A parsed landmark in [`ROW_FAR`]'s region, carrying that region's own handle
+    /// and [`LEG_TARGET`] inside its rectangle.
+    fn landmark_far() -> LandmarkAssetOutcome {
+        LandmarkAssetOutcome::Parsed(ferroan_scene::landmark_asset::AssetLandmark {
+            version: 2,
+            region_id: FAR_REGION,
+            position: LEG_TARGET,
+            region_handle: FAR_HANDLE,
+            gatekeeper: String::new().into_boxed_str(),
+        })
+    }
+
+    /// The four fields of a hop request the review's finding 6 names: the
+    /// destination region, the position the avatar would have moved to, the
+    /// look-at and the flags. `HopRequest` carries a throttle share and the worn
+    /// attachments beside them and neither is this test's subject, so the capture
+    /// keeps the four rather than holding a request the assertions would have to
+    /// pull fields out of.
+    #[derive(Clone, Debug, PartialEq)]
+    struct HopSeen {
+        region_handle: u64,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
+    }
+
+    /// A source hop that records the request and settles at once, the shape
+    /// `circuit_tests.rs`'s own hop doubles take. The recording is the witness and
+    /// not a convenience: a hop leaves no packet on the departing region's socket,
+    /// which is this rig's only other witness, so a door that dropped the request
+    /// whole would look exactly like a door that never started one.
+    fn recording_hop(seen: Arc<Mutex<Option<HopSeen>>>) -> SourceHop {
+        SourceHop::new(move |request, _out| {
+            *seen.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(HopSeen {
+                region_handle: request.region_handle,
+                position: request.position,
+                look_at: request.look_at,
+                flags: request.flags,
+            });
+            Box::pin(async {})
+        })
+    }
+
+    /// Wait for the hop's task to record, the shape `circuit_tests.rs` 4179-4184
+    /// uses: `begin_hop_for` spawns, so the recording lands after this call
+    /// returns and a poll is the only way to see it.
+    async fn await_hop(seen: &Arc<Mutex<Option<HopSeen>>>) -> HopSeen {
+        for _ in 0..200 {
+            if let Some(hop) = seen.lock().unwrap().as_ref() {
+                return hop.clone();
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no hop request was recorded, so the destination never left the circuit")
+    }
+
+    /// A (65) naming a landmark in a **second region on the same grid** leaves the
+    /// source hop with that region's handle, the reduced position and the module's
+    /// own flags, and moves nobody here (Q916, the review's finding 6).
+    ///
+    /// The reduction is the witness that the row was read and not only the asset.
+    /// `EntityTransferModule.RequestTeleportLandmark` 1660 calls
+    /// `Util.CompareRegionHandles` with the landmark's handle, its position and
+    /// the **row's** world location and size, and keeps the reduced offset on
+    /// success or the landmark's own position on the `else` at 1665. The landmark
+    /// below carries `FAR_HANDLE` and a position inside `ROW_FAR`'s rectangle, so
+    /// the two differences are zero, the position reduces to itself and the hop
+    /// carries `[40, 200, 30]`. A door that skipped the compare and passed the
+    /// landmark's position through would carry the same four bytes here and this
+    /// test would not tell — which is why `ROW_HERE`'s own test, whose rectangle
+    /// and handle are this region's, is the one that witnesses the reduction.
+    /// What this test witnesses is the destination.
+    ///
+    /// The flags are `SetLastToTarget | ViaLandmark`, both branches of 1660-1667's
+    /// own pair, and the look-at is zero because the pin's viewer-side caller hands
+    /// the module `Vector3.Zero` at 1640 and the module passes it unchanged to
+    /// both `RequestTeleportLocation` calls.
+    ///
+    /// Nothing arrives on the socket, and that is the second half of the claim.
+    /// `begin_hop_for` sets `in_transit`, records the raise on the frame and
+    /// spawns; it writes no packet and does not move the presence, which is the
+    /// comment at `circuit.rs` 8964-8967's "the source hop does not write the
+    /// local pose". A circuit that accepted only local destinations would answer
+    /// `FAIL_PROCESS` here — a `TeleportFailed` on the socket — and the gather
+    /// below is empty for that reason too, so the assertion that separates the two
+    /// is the recorded hop.
+    #[tokio::test]
+    async fn a_landmark_request_to_a_second_region_on_the_same_grid_hops_there() {
+        let agent = Uuid::from_u128(0x916_000c);
+        let landmark_id = Uuid::from_u128(0x916_000d);
+        let seen = Arc::new(Mutex::new(None));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let reads = GridReads {
+            landmark: Arc::new(FixedLandmarkRegion { answer: ROW_FAR }),
+            landmark_asset: Arc::new(FixedLandmarkAsset {
+                asked: Arc::clone(&asked),
+                answer: landmark_far(),
+            }),
+            ..GridReads::every_leg_silent()
+        };
+        let viewer = Viewer::open_with_hop(
+            posted_frame(agent).await,
+            agent,
+            reads,
+            recording_hop(Arc::clone(&seen)),
+        )
+        .await;
+
+        let mut request = TeleportLandmarkRequest::default();
+        request.info.agent_id = viewer.expect.agent_id;
+        request.info.session_id = viewer.expect.session_id;
+        request.info.landmark_id = landmark_id;
+        viewer.send(&request, 2).await;
+
+        let hop = await_hop(&seen).await;
+        assert_eq!(
+            hop.region_handle, FAR_HANDLE,
+            "the hop is for the region the row named, and not for this one"
+        );
+        assert_eq!(hop.position, LEG_TARGET, "the reduced offset");
+        assert_eq!(hop.look_at, [0.0; 3], "1640's `Vector3.Zero`, passed on");
+        assert_eq!(
+            hop.flags,
+            pin_flag("SetLastToTarget") | pin_flag("ViaLandmark"),
+            "the module's own pair, from both branches of 1660-1667, read off \
+             the pin's compiled enum and not off a Rust constant"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![landmark_id],
+            "the asset read is the packet's own identifier"
+        );
+        assert!(
+            viewer.hits(TeleportFailed::ID).is_empty()
+                && viewer.hits(TeleportStart::ID).is_empty()
+                && viewer.hits(TeleportLocal::ID).is_empty(),
+            "a hop writes no packet on the departing region and moves nobody here"
+        );
+    }
+
+    /// A (65) whose identifier is zero and whose **home is a second region on the
+    /// same grid** hops the same way, with the home leg's own flags
+    /// (Q916, the review's finding 6).
+    ///
+    /// The second form of the packet, and the one the fixture's `source_hop: None`
+    /// hid as well: `TeleportHome` reads `uinfo.HomeRegionID`, resolves it through
+    /// `GetRegionByUUID` and calls `Teleport(sp, regionInfo.RegionHandle,
+    /// uinfo.HomePosition, uinfo.HomeLookAt, SetLastToTarget | ViaHome)`
+    /// (`EntityTransferModule.cs` 1742-1754), which is the same core the landmark
+    /// leg reaches through `RequestTeleportLocation` and takes the same hop when
+    /// the handle is not this region's. The test above names the current region at
+    /// `ROW_HERE` and this one names a neighbour, so together the two forms are
+    /// exercised to a destination a local-only circuit could not serve.
+    ///
+    /// The look-at is the stored home's and not zero, which is the difference from
+    /// the landmark leg and the reason this test carries one: `TeleportHome` passes
+    /// `uinfo.HomeLookAt` through at 1753 and nothing rewrites it on this path.
+    #[tokio::test]
+    async fn a_home_request_to_a_second_region_on_the_same_grid_hops_there() {
+        let agent = Uuid::from_u128(0x916_000e);
+        let seen = Arc::new(Mutex::new(None));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let home_look = [0.4, 0.6, 0.7];
+        let reads = GridReads {
+            home: Arc::new(FixedHome {
+                asked: Arc::clone(&asked),
+                answer: HomeOutcome::Found(HomeInfo {
+                    handle: FAR_HANDLE,
+                    position: LEG_TARGET,
+                    look_at: home_look,
+                }),
+            }),
+            ..GridReads::every_leg_silent()
+        };
+        let viewer = Viewer::open_with_hop(
+            posted_frame(agent).await,
+            agent,
+            reads,
+            recording_hop(Arc::clone(&seen)),
+        )
+        .await;
+
+        let mut request = TeleportLandmarkRequest::default();
+        request.info.agent_id = viewer.expect.agent_id;
+        request.info.session_id = viewer.expect.session_id;
+        request.info.landmark_id = Uuid::nil();
+        viewer.send(&request, 2).await;
+
+        let hop = await_hop(&seen).await;
+        assert_eq!(
+            hop.region_handle, FAR_HANDLE,
+            "the hop is for the home region and not for this one"
+        );
+        assert_eq!(hop.position, LEG_TARGET, "the stored home position");
+        assert_eq!(
+            hop.look_at, home_look,
+            "the stored home look-at, which 1753 passes through and nothing here \
+             rewrites"
+        );
+        assert_eq!(
+            hop.flags,
+            pin_flag("SetLastToTarget") | pin_flag("ViaHome"),
+            "the home leg's own pair, 1753-1754, read off the pin's compiled \
+             enum and not off a Rust constant"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![viewer.expect.agent_id],
+            "one home read, for the circuit's own agent"
+        );
+        assert!(
+            viewer.hits(TeleportFailed::ID).is_empty()
+                && viewer.hits(TeleportStart::ID).is_empty()
+                && viewer.hits(TeleportLocal::ID).is_empty(),
+            "a hop writes no packet on the departing region"
+        );
+    }
+
     /// A (65) whose identifier is zero is the whole home request, and the pin
     /// sends the viewer home without reading any asset:
-    /// `LLClientView.cs` 10747 raises `OnTeleportHomeRequest(c.m_agentId, c)`
-    /// inside the `else` of `if (!lmid.IsZero())` at 10712 and returns, so the
-    /// asset read at 10723 is never reached.
+    /// `LLClientView.cs` 10750 raises `OnTeleportHomeRequest(c.m_agentId, c)`
+    /// inside the `else` of `if (!lmid.IsZero())` at 10714 and returns, so the
+    /// asset read at 10717 is never reached.
     ///
     /// The recording of the agent the home read was asked for is the witness that
     /// branch ran and not the teleport. The pin passes **the circuit's own**
@@ -2324,7 +2648,7 @@ mod tests {
         );
         assert!(
             asset_asked.lock().unwrap().is_empty(),
-            "and no landmark asset read at all: 10712's `else` returns before 10723"
+            "and no landmark asset read at all: 10714's `else` returns before 10717"
         );
     }
 
@@ -2412,8 +2736,8 @@ mod tests {
     }
 
     /// The pin's first asset sentence. `lma is null` at 10729 — after
-    /// `FindAssetInUserAssetServer` (10727) has also answered null — is
-    /// `SendTeleportFailed("Could not find the landmark asset data")` (10735),
+    /// `FindAssetInUserAssetServer` (10724) has also answered null — is
+    /// `SendTeleportFailed("Could not find the landmark asset data")` (10730),
     /// and it is the whole of the grid's answer for a landmark it does not hold.
     ///
     /// The sentence is transcribed here rather than read out of
@@ -2451,7 +2775,7 @@ mod tests {
         assert_eq!(
             ferroan_protocol::field_str(&refusal.info.reason),
             "Could not find the landmark asset data",
-            "`ferroan-client`'s `teleport::LANDMARK_NO_ASSET`, which 10735 sends"
+            "`ferroan-client`'s `teleport::LANDMARK_NO_ASSET`, which 10730 sends"
         );
         assert_eq!(
             asked.lock().unwrap().as_slice(),
@@ -2461,8 +2785,8 @@ mod tests {
     }
 
     /// The pin's second asset sentence, for a body `AssetLandmark` refuses.
-    /// 10740-10746 catches the `FormatException` its constructor's walk throws
-    /// and sends `"Could not read the landmark asset data"` (10747); the two
+    /// 10739-10745 catches the `FormatException` its constructor's walk throws
+    /// and sends `"Could not read the landmark asset data"` (10743); the two
     /// refusals the decode names — no usable `region_id`, no usable `local_pos`
     /// (`AssetLandmark.cs` 109-112) — are one `catch` in the pin and so one
     /// sentence on the wire.
@@ -2491,14 +2815,14 @@ mod tests {
         assert_eq!(
             ferroan_protocol::field_str(&refusal.info.reason),
             "Could not read the landmark asset data",
-            "`ferroan-client`'s `teleport::LANDMARK_UNREADABLE`, which 10747 sends"
+            "`ferroan-client`'s `teleport::LANDMARK_UNREADABLE`, which 10743 sends"
         );
     }
 
     /// Ferroan's own ceiling and the pin's one sentence. A body past
     /// `region.landmark-asset-text-bytes` is not read, and from the viewer's side
     /// a body too long to read is a body that could not be read, so the answer is
-    /// 10747's and not a sentence of Ferroan's own. The two are told apart in the
+    /// 10743's and not a sentence of Ferroan's own. The two are told apart in the
     /// limit's readout and not on the wire, which is what this test holds open:
     /// the pin parses whatever its length (`AssetLandmark.InternData` 64-113
     /// bounds nothing) and a viewer must not be able to tell the two apart.
@@ -2565,7 +2889,7 @@ mod tests {
         assert_eq!(
             asked.lock().unwrap().as_slice(),
             [landmark_id].as_slice(),
-            "the asset was read before the row was, as 10723 precedes 10754"
+            "the asset was read before the row was, as 10717 precedes 10754"
         );
     }
 

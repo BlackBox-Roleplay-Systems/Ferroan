@@ -35,11 +35,37 @@
 
 use std::time::Duration;
 
-use ferroan_diag::{self, ASSET_REMOTE_BODY, Kind};
+use ferroan_diag::{self, ASSET_REDIRECT_HOPS, ASSET_REMOTE_BODY, Kind};
 use ferroan_services::{Asset, decode_asset, encode_asset};
 use uuid::Uuid;
 
 pub const MAX_ASSET_BODY: usize = 16 * 1024 * 1024;
+
+/// `MaxAutomaticRedirections` on the shared handler `GetNewGlobalHttpClient`
+/// builds (`WebUtil.cs` 213-214 at Pin10 `7dbaf74dd6`) with
+/// `AllowAutoRedirect = true`, which is the handler the asset requester's client
+/// runs on (1592): the pin follows an asset service's redirect and stops at the
+/// tenth hop.
+///
+/// The redirect exists because the asset server may hand a request to another
+/// one. `AssetServerConnector.cs` 69 reads the configured `RedirectURL` and
+/// `AssetServerGetHandler.cs` 152-160 sends it as a 302 at 158 when the asset is
+/// held elsewhere, so a region whose asset service answers that way is a
+/// deployment the pin supports and one a client with redirects off answers as a
+/// miss — which is what this crate did until Q916's review, and what made a
+/// same-origin redirect to a valid landmark read as an absent one.
+///
+/// The ceiling is the pin's and not a bound Ferroan added. A chain past it is
+/// the one transport failure that is a bound being hit rather than a service
+/// being unreachable, so it leaves a readout under
+/// [asset.redirect-hops](../../../docs/limits/asset.redirect-hops.md) and
+/// answers the caller's own failure.
+///
+/// Only [`AssetClient::get_asset`]'s client follows them today: the landmark
+/// door builds it (`GridLandmarkAssetSource::new`). A client built with
+/// `Policy::none` never produces the error the readout is on, so the readout
+/// cannot fire where redirects are off.
+pub const ASSET_REDIRECTS: usize = 10;
 
 /// A transport or size failure. The reply body is not kept.
 #[derive(Debug)]
@@ -104,8 +130,32 @@ impl AssetClient {
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(|_| AssetFailure)?;
+            .map_err(|error| {
+                // A chain past [`ASSET_REDIRECTS`] is the one transport failure
+                // that is a bound being hit rather than a service being
+                // unreachable, so it leaves a readout; every other failure is
+                // the connector's null and the caller's own answer. The same
+                // reading `profiles.rs` gives its own ceiling.
+                if error.is_redirect() {
+                    ferroan_diag::refuse(
+                        ASSET_REDIRECT_HOPS,
+                        Kind::Hard,
+                        ASSET_REDIRECTS as u64,
+                        (ASSET_REDIRECTS + 1) as u64,
+                        "asset",
+                    );
+                }
+                AssetFailure
+            })?;
         if !response.status().is_success() {
+            // Not a success is the service's null, and the null is what the
+            // pin's handler tests. A residual 3xx lands here too: a redirect
+            // this client will not follow — one with no `Location`, or one
+            // naming a scheme `reqwest` refuses — reaches the caller the way
+            // the pin's `EnsureSuccessStatusCode` throws into the connector's
+            // catch, and both answer null. With [`ASSET_REDIRECTS`] followed,
+            // the 3xx an asset server sends to hand a request to another
+            // service (`AssetServerGetHandler.cs` 158) is not among them.
             return Ok(None);
         }
         let bytes = read_limited(response).await?;

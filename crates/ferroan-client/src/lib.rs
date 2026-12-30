@@ -86,7 +86,7 @@ pub use names::{
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{
-    HomeInfo, HomeOutcome, HomeSource, LandmarkAssetOutcome, LandmarkAssetSource,
+    HomeFailedRead, HomeInfo, HomeOutcome, HomeSource, LandmarkAssetOutcome, LandmarkAssetSource,
     LandmarkRegionOutcome, LandmarkRegionSource, RegionHandleOutcome, RegionHandleSource,
     SERVER_TELEPORT_QUEUE, ServerTeleportCommand, ServerTeleportHub, TeleportLandmarkDestination,
     TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
