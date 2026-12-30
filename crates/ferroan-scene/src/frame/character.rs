@@ -1044,7 +1044,10 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
     // `scene`. The count advances once per drain that carries a state and not
     // once per call, so a frame whose answer is only a collision plane does not
     // spend a number, and every line of one drain carries the same number, which
-    // is what lets two sides' lines be paired by `step=`.
+    // is what groups one region's own lines by drain. It does not pair the two
+    // servers' logs: [`log_step`] gives the reason the two counts do not start at
+    // the same number, and a reader pairs them by the order of the lines within a
+    // run and not by equality of the numbers.
     let step_log = scene.physics_step_log;
     if !answer.states.is_empty() {
         scene.physics_steps = scene.physics_steps.wrapping_add(1);

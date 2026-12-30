@@ -85,7 +85,7 @@ const SAMPLES_LIMIT: u64 = 1024 * 1024;
 /// this number would call flat ground a ramp.
 const PLANE_DEGREES: f32 = 1.0;
 /// The pitch the course gives its ramp, `tools/bot/src/scenario/physics_course.rs`
-/// 166 (`RAMP_PITCH = -15.0`). It is the only tilt any piece of the course
+/// 172 (`RAMP_PITCH = -15.0`). It is the only tilt any piece of the course
 /// carries: both steps, the platform, the wall and the landing are all rezzed at
 /// `pitch: 0.0`, which is what makes the ramp separable from them at all.
 const RAMP_PITCH_DEGREES: f32 = 15.0;
@@ -172,7 +172,7 @@ const MOMENT_SAMPLES: u64 = 1;
 /// recordings. A clock-alone rule would settle it on the witness the measurement
 /// above shows to be the least reliable of the two.
 const FRAME_MS: u64 = 91;
-/// The thickness `tools/bot/src/scenario/physics_course.rs` 293 rezzes the
+/// The thickness `tools/bot/src/scenario/physics_course.rs` 304 rezzes the
 /// course's climbable step at, in metres, and so its rise above the ground the
 /// step stands on.
 ///
@@ -369,7 +369,7 @@ impl Recording {
     /// watchers armed apart is failed on the difference between two stopwatches.
     ///
     /// The opening block is the reference the two recordings share. Both files open
-    /// on the arrival - `tools/bot/src/scenario/physics_course.rs` 383 samples poses
+    /// on the arrival - `tools/bot/src/scenario/physics_course.rs` 389 samples poses
     /// before the course is placed and the walk starts, so the arrival blocks are in
     /// the file on both circuits - and [`arrival`] already compares the two openings
     /// exactly and fails a pair whose arrival pose differs, so the opening is the one
@@ -401,7 +401,7 @@ fn signed_ms(at_ms: u64) -> i64 {
 /// whether the avatar was *still* up, by taking the lowest flat support after the
 /// climb, and a course that returns to ground level - which is what a walker
 /// leaving the one-metre-long box at `tools/bot/src/scenario/physics_course.rs`
-/// 168 does - vetoed a climb the two samples beside it had already witnessed.
+/// 304 does - vetoed a climb the two samples beside it had already witnessed.
 struct Moment {
     /// The index of the first sample carrying the new state.
     at: usize,
@@ -1273,8 +1273,11 @@ fn planes(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignme
         // with an edge of a face and not with the face, which is what the table's
         // own plane row excludes with its "away from edges": there is no row to
         // judge it against, so the line says so beside the sample's own numbers and
-        // the pair is left. Nothing below reads an edge, and `coverage` counts one,
-        // so a recording that is all edges cannot come out green.
+        // the pair is left. Nothing below reads an edge, and `coverage` counts one
+        // and marks it unjudged and not passed. A run whose samples were all edges
+        // is still **green**: `run` gates the exit code on `failures` alone and a
+        // print never adds one, so the coverage section is where a reader looks and
+        // not the exit code.
         if left.face() == Face::Edge {
             report.push(
                 Verdict::Print,
@@ -2098,7 +2101,7 @@ enum Timing {
 /// 91 ms, which turned that landing's criterion unjudged and, once the sample count
 /// moved too, agreed with the count on a number neither server produced. Both files
 /// open on the arrival - the watcher samples poses at
-/// `tools/bot/src/scenario/physics_course.rs` 383 before the course is placed and
+/// `tools/bot/src/scenario/physics_course.rs` 389 before the course is placed and
 /// walked - so the opening block is the course event the two recordings demonstrably
 /// share, and each stamp read from it is the time that side took from its arrival to
 /// its transition. A skew that is real and drifts - the captured fixture's own
@@ -2186,7 +2189,7 @@ fn interval(landing: u64, takeoff: u64) -> u64 {
 /// each stamp read from it is the time that side took from its arrival to its
 /// transition. What the opening does *not* cancel is everything that happens between
 /// the arrival and the transition. The course is placed and confirmed there
-/// (`tools/bot/src/scenario/physics_course.rs` 387 samples poses before the walk
+/// (`tools/bot/src/scenario/physics_course.rs` 394 samples poses before the walk
 /// starts), and the two recorded C# legs drift from 0 ms to 403 ms across their first
 /// samples over identical positions. A landing read from the opening therefore
 /// carries that pre-existing difference into the row's verdict: two servers whose
@@ -2584,7 +2587,7 @@ impl Readings {
     /// that vetoed a step the two samples beside it had witnessed whenever the
     /// course went back to ground level afterwards - which is what a walker leaving
     /// the top of the one-metre-long box at
-    /// `tools/bot/src/scenario/physics_course.rs` 293 does, and it turned a
+    /// `tools/bot/src/scenario/physics_course.rs` 304 does, and it turned a
     /// witnessed 0.4000 m climb into four reported position differences and no
     /// event at all. A climb the avatar comes back off now reads as a step up and
     /// then a step down, which is what the file says happened.
@@ -4037,7 +4040,7 @@ no later one",
     /// The rule before this one also asked whether the avatar was *still* up, by
     /// taking the lowest flat support anywhere after the climb, and a course that
     /// goes back to ground level - which is what a walker leaving the one-metre-long
-    /// box at `tools/bot/src/scenario/physics_course.rs` 293 does - vetoed a climb
+    /// box at `tools/bot/src/scenario/physics_course.rs` 304 does - vetoed a climb
     /// the two samples beside it had already witnessed. Appending one identical
     /// ground-level sample to both sides of this pair turned exit 1 into exit 0 and
     /// took the step event with it, leaving the four 0.4000 m position differences
@@ -4183,7 +4186,7 @@ no later one",
     /// and this case goes through it too.
     ///
     /// Source of the expectation: the ramp's pitch from
-    /// `tools/bot/src/scenario/physics_course.rs` 166 and its plane bytes from the
+    /// `tools/bot/src/scenario/physics_course.rs` 172 and its plane bytes from the
     /// captured rows, with the landing's from [`CSHARP_ROWS`]' captured C# rows;
     /// the pairing rule is the reviewer's own acceptance criterion, that reversing
     /// the arguments preserves the judgment.
@@ -4574,7 +4577,7 @@ no later one",
     /// The 400 ms is the difference between two stopwatches, and this landing reads
     /// neither of them alone. [`Recording::origin`] anchors each side's stamp at that
     /// recording's own opening block - both files open on the arrival,
-    /// `tools/bot/src/scenario/physics_course.rs` 383 samples poses before the course
+    /// `tools/bot/src/scenario/physics_course.rs` 389 samples poses before the course
     /// is placed and walked - so the two landings read 4,665 ms after their own arrival
     /// on both sides; and a landing reads its clock from the takeoff its own flight
     /// began at, which here is [`approach`] on both sides and the one the pairing
@@ -4795,7 +4798,7 @@ table's own row:\n{}",
     /// The witness the reviewer's second finding leaves behind once the veto is
     /// gone. Both sides climb the 0.40 m step [`FLAT_ABOVE_RAISED`] carries and both
     /// come back off it, which is what a walker leaving the top of the one-metre-long
-    /// box at `tools/bot/src/scenario/physics_course.rs` 293 does. The climb is read off
+    /// box at `tools/bot/src/scenario/physics_course.rs` 304 does. The climb is read off
     /// the two samples beside it and off no later one, so it is witnessed; the way
     /// back off is read the same way and reported, because Q153d's step row is
     /// written "step-up or no-step exact" and reaches a step down on neither side.
@@ -4928,7 +4931,7 @@ phases:\n{text}"
     /// [`CSHARP_ROWS`] and [`CSHARP_OTHER_ROWS`] carry identical positions on five of
     /// the seven samples with the second leg's stamps behind from sample 3 on, because
     /// the course is placed and confirmed between the arrival and the walk
-    /// (`tools/bot/src/scenario/physics_course.rs` 387) - and a clock read from each
+    /// (`tools/bot/src/scenario/physics_course.rs` 394) - and a clock read from each
     /// recording's own opening carried that pre-existing difference into the landing:
     /// two samples on the count and 403 ms on the clock, the two witnesses agreeing on
     /// a number neither server produced, and the landing failed in both argument
