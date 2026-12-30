@@ -408,6 +408,98 @@ mod tests {
         );
     }
 
+    /// The two halves above of this cap's road, held over the production route
+    /// rather than over the two helpers each test calls by hand: the grant comes
+    /// out of `caps_policy::cap_grants` through `RegionConfig::from_configs`
+    /// (`config.rs` 1261), and the request is dispatched by `FetchCaps::handle`
+    /// (`fetch_caps.rs` 479), whose arm at 504-511 is the only caller of
+    /// [`create_category`] a running region has.
+    ///
+    /// Neither half is witnessed elsewhere. [`the_grant_is_the_names_the_pin_registers`]
+    /// calls [`grant`] itself, so dropping
+    /// `crate::inventory_category_caps::grant(&mut grants);` from `caps_policy.rs`
+    /// (97) leaves it green, and every test below calls `create_category`
+    /// directly, so dropping the `fetch_caps.rs` match arm leaves them all green
+    /// too — the exchange would fall to `_ => CapAnswer::miss()` and the viewer
+    /// would get no answer at all for a cap its cap set was told to call.
+    ///
+    /// The inventory client is the one thing here that cannot be hand-built:
+    /// `FetchCaps::new` reads `config.inventory_server_uri` (380-386), so the
+    /// mock's address has to travel through `[InventoryService]`
+    /// `InventoryServerURI` and come back out of the config. The two bodies
+    /// asserted at the end are the proof it did.
+    #[tokio::test]
+    async fn the_grant_and_the_dispatch_are_the_production_caps_route_and_not_the_helpers() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        *mock.found.lock().unwrap() =
+            Some(found_row(FOLDER, PARENT, "Renamed By The Route", 4, VIEWER));
+        let (_client, base) = category_service_and_uri(mock.clone()).await;
+
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\nWorldMapModule=None\n\
+             [InventoryService]\nInventoryServerURI={base}\n"
+        ))
+        .expect("the config the route below is built from parses");
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the region config parses");
+        let config =
+            crate::config::RegionConfig::from_configs(&server, &regions).expect("from_configs");
+
+        // 293-294's registration, through the route that makes it: `from_configs`
+        // builds the set the region serves at `config.rs` 1261, and the viewer's
+        // cap list is that set.
+        assert!(
+            config.cap_grants.contains(CAP),
+            "the region's own cap set carries the name 293 registers"
+        );
+
+        let fetch = Arc::new(crate::fetch_caps::FetchCaps::new(&config));
+        fetch.bind_frame(frame);
+        let answer = fetch.service()(post(
+            VIEWER,
+            "POST",
+            body(FOLDER, PARENT, "Q911Category", 3),
+        ))
+        .await;
+        assert!(
+            answer.handled,
+            "the dispatch arm answered rather than missed"
+        );
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.content_type, DEFAULT_MIME);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            format!(
+                "<llsd><map><key>folder_id</key><uuid>{FOLDER}</uuid><key>name</key>\
+                 <string>Renamed By The Route</string><key>parent_id</key><uuid>{PARENT}</uuid>\
+                 <key>type</key><integer>4</integer></map></llsd>"
+            ),
+            "1261-1270's four elements over the row the service read back"
+        );
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "1253's add and 1257's double check reached the service the config named: {bodies:?}"
+        );
+        assert_eq!(field(&bodies[0], "METHOD"), "ADDFOLDER");
+        assert_eq!(
+            field(&bodies[0], "Owner"),
+            VIEWER.to_string(),
+            "1252's owner, off the exchange's agent and not off the body"
+        );
+        assert_eq!(field(&bodies[1], "METHOD"), "GETFOLDER");
+    }
+
     // -----------------------------------------------------------------------
     // The handler over a real frame and a real client
     // -----------------------------------------------------------------------
@@ -512,6 +604,14 @@ mod tests {
     }
 
     async fn category_service(mock: MockCategory) -> InventoryClient {
+        let (client, _base) = category_service_and_uri(mock).await;
+        client
+    }
+
+    /// [`category_service`] over the base uri as well, for the one test that
+    /// hands the address to a [`crate::fetch_caps::FetchCaps`] and lets the
+    /// production constructor build the client from it.
+    async fn category_service_and_uri(mock: MockCategory) -> (InventoryClient, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -552,7 +652,8 @@ mod tests {
             .timeout(std::time::Duration::from_secs(5))
             .build()
             .unwrap();
-        InventoryClient::new(&base, http).expect("the mock service has a uri")
+        let client = InventoryClient::new(&base, http).expect("the mock service has a uri");
+        (client, base)
     }
 
     /// The LLSD XML body a viewer's `CreateInventoryCategory` POST carries, over

@@ -1030,7 +1030,7 @@ fn created_item(
         base_permissions: PERM_ALL_AND_EXPORT,
         // 1769: `Util.UnixTimeSinceEpoch()` (10426), captured at the decode.
         creation_date: packet.creation_date,
-        // 1770: `experienceID`, `UUID.Zero` from the overload at 1735-1741.
+        // 1770: `experienceID`, `UUID.Zero` from the overload at 1733-1742.
         experience_id: Uuid::nil(),
         // The four the literal does not name.
         group_id: Uuid::nil(),
@@ -4195,6 +4195,55 @@ mod tests {
                 "METHOD=ADDITEM".to_owned(),
             ],
             "629-635's type lookup, 639-650's root lookup, and one add per attempt"
+        );
+    }
+
+    /// The other side of 628: an asset type the pin's `FolderType` has no member
+    /// for skips the type lookup entirely and the fallback goes straight to the
+    /// root folder, so the timeline carries no `GETFOLDERFORTYPE`.
+    ///
+    /// Asset type 4 is the one gap in the low range of `folder_type_defined`'s
+    /// table (`crates/ferroan-scene/src/inventory_transfer.rs` 195-198: 0, 1,
+    /// 2, 3, then 5), and the inv type stays 7 so this and the test above differ
+    /// in the one byte 628 reads. The type folder is seeded anyway: a gate that
+    /// fired would spend a `GETFOLDERFORTYPE` the timeline below does not list
+    /// **and** fold the item into a folder that is not the root, so both
+    /// assertions redden together rather than one carrying the whole witness.
+    ///
+    /// The shared path is the reason this is worth a test of its own.
+    /// `take_drive::add_inventory_item` (483) serves Q625's take and copy roads
+    /// as well as a create's, and those always carry `ASSET_TYPE_OBJECT` (6,
+    /// `crates/ferroan-scene/src/take.rs` 81), which is inside the table, so
+    /// their lookup is unchanged; only a viewer's own byte on a create can reach
+    /// the false branch.
+    #[tokio::test]
+    async fn an_asset_type_outside_the_pins_folder_types_skips_the_lookup_and_takes_the_root() {
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        let root = Uuid::from_u128(0x911_0102);
+        *lock(&mock.root) = Some(folder_row(root, creator(), Uuid::nil(), 0, 1, "Root"));
+        let typed = Uuid::from_u128(0x911_0103);
+        *lock(&mock.typed) = Some(folder_row(typed, creator(), Uuid::nil(), 3, 1, "Typed"));
+        *lock(&mock.answer) = false;
+        let (client, _assets) = create_service(mock.clone()).await;
+        match perform_create(&create(4, 7, 0), facts(), &client, None).await {
+            CreateEnd::Refused(item) => {
+                assert_eq!(
+                    item.folder, root,
+                    "639-650's root fallback, with no type folder between it and the packet's"
+                );
+            }
+            CreateEnd::Made(item) => panic!("the service refused the add: {}", item.id),
+            CreateEnd::Nothing => panic!("a refused add is not a `Nothing`"),
+        }
+        assert_eq!(
+            mock.timeline(),
+            vec![
+                "METHOD=ADDITEM".to_owned(),
+                "METHOD=GETROOTFOLDER".to_owned(),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "628's `Enum.IsDefined` is false for 4, so 629's lookup is never made"
         );
     }
 
