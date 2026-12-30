@@ -5535,10 +5535,15 @@ mod tests {
     fn recorded_user(case: &Value, index: usize) -> (Uuid, String, String) {
         let user = &case["users"][index];
         (
-            Uuid::parse_str(user["id"].as_str().expect("the row's id"))
-                .expect("a recorded id"),
-            user["first"].as_str().expect("the row's first name").to_owned(),
-            user["last"].as_str().expect("the row's last name").to_owned(),
+            Uuid::parse_str(user["id"].as_str().expect("the row's id")).expect("a recorded id"),
+            user["first"]
+                .as_str()
+                .expect("the row's first name")
+                .to_owned(),
+            user["last"]
+                .as_str()
+                .expect("the row's last name")
+                .to_owned(),
         )
     }
 
@@ -5588,9 +5593,7 @@ mod tests {
         let whole = recorded_hex(datagram["hex"].as_str().expect("the recorded hex"));
         assert_eq!(
             whole.len(),
-            datagram["len"]
-                .as_u64()
-                .expect("the recorded length") as usize,
+            datagram["len"].as_u64().expect("the recorded length") as usize,
             "the recorded hex and the recorded length disagree"
         );
         let mut number = Vec::new();
@@ -5603,8 +5606,12 @@ mod tests {
             "the recording's packet number is not the one this leg reads"
         );
         let mut body = whole[HEADER_SIZE + number.len()..].to_vec();
-        let viewer = Uuid::parse_str(recording["viewer"].as_str().expect("the recording's viewer"))
-            .expect("a recorded viewer");
+        let viewer = Uuid::parse_str(
+            recording["viewer"]
+                .as_str()
+                .expect("the recording's viewer"),
+        )
+        .expect("a recorded viewer");
         assert_eq!(
             body[..16],
             wire_uuid(viewer),
@@ -5629,10 +5636,7 @@ mod tests {
         let mut rows = Vec::new();
         let mut at = 33;
         for _ in 0..count {
-            let id = body
-                .get(at..at + 16)
-                .expect("a row holds an id")
-                .to_vec();
+            let id = body.get(at..at + 16).expect("a row holds an id").to_vec();
             at += 16;
             let first = picker_name(body, &mut at);
             let last = picker_name(body, &mut at);
@@ -5661,7 +5665,10 @@ mod tests {
         let (terminator, text) = field
             .split_last()
             .expect("a StringToBytes field is never empty, the terminator included");
-        assert_eq!(*terminator, 0, "the field ends on the NUL StringToBytes left");
+        assert_eq!(
+            *terminator, 0,
+            "the field ends on the NUL StringToBytes left"
+        );
         String::from_utf8(text.to_vec()).expect("a name field is UTF-8")
     }
 
@@ -5785,16 +5792,17 @@ mod tests {
                     let mut answer = FieldMap::new();
                     let searching = matches!(fields.get("METHOD"), Some(Field::Str(method))
                         if method == "getaccounts");
-                    let rows = if searching { rows.lock().expect("the rows").clone() } else { Vec::new() };
+                    let rows = if searching {
+                        rows.lock().expect("the rows").clone()
+                    } else {
+                        Vec::new()
+                    };
                     if rows.is_empty() {
                         answer.insert("result".into(), Field::Str("null".into()));
                     } else {
                         for (index, (principal, first, last)) in rows.iter().enumerate() {
                             let mut account = FieldMap::new();
-                            account.insert(
-                                "PrincipalID".into(),
-                                Field::Str(principal.to_string()),
-                            );
+                            account.insert("PrincipalID".into(), Field::Str(principal.to_string()));
                             account.insert("FirstName".into(), Field::Str(first.clone()));
                             account.insert("LastName".into(), Field::Str(last.clone()));
                             answer.insert(format!("account{index}"), Field::Map(account));
@@ -5868,12 +5876,10 @@ mod tests {
 
         let recording = picker_recording();
         let case = picker_case(&recording, "one-user-ascii");
-        let rows: Vec<(Uuid, String, String)> = (0..case["users"]
-            .as_array()
-            .expect("the case's users")
-            .len())
-            .map(|index| recorded_user(&case, index))
-            .collect();
+        let rows: Vec<(Uuid, String, String)> =
+            (0..case["users"].as_array().expect("the case's users").len())
+                .map(|index| recorded_user(&case, index))
+                .collect();
         let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(rows))).await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness = Harness::with_scene_and_settings(
@@ -6071,9 +6077,8 @@ mod tests {
         // Two: the service answers nothing, which 288 skips, and the cache is the
         // only source left.
         rows.lock().expect("the rows").clear();
-        let second_id =
-            Uuid::parse_str(second["query_id"].as_str().expect("the case's query id"))
-                .expect("a recorded query id");
+        let second_id = Uuid::parse_str(second["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
         picker_request(&socket, &asker, "Fixture", second_id, 4).await;
         let reply = picker_reply(&socket, second_id, Duration::from_secs(10))
             .await

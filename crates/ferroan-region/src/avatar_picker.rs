@@ -191,11 +191,7 @@ pub(super) fn avatar_picker(
         match account_search(&account_uri, scope, &query).await {
             Ok(rows) => {
                 for (id, first, last) in rows {
-                    users.push(ScenePickerUser {
-                        id,
-                        first,
-                        last,
-                    });
+                    users.push(ScenePickerUser { id, first, last });
                     found.insert(id);
                 }
             }
@@ -304,7 +300,10 @@ mod tests {
         }
         let answer = build_xml_response(&reply).expect("the stub answers LLSD the region reads");
         let app = {
-            let (calls, bodies) = (std::sync::Arc::clone(&calls), std::sync::Arc::clone(&bodies));
+            let (calls, bodies) = (
+                std::sync::Arc::clone(&calls),
+                std::sync::Arc::clone(&bodies),
+            );
             Router::new().fallback(move |body: String| {
                 let (calls, bodies, answer) = (
                     std::sync::Arc::clone(&calls),
@@ -520,13 +519,7 @@ mod tests {
         // `add_arrival` and `add_creator` take whatever id the caller hands them,
         // which is how the zero id becomes reachable in the cache at all.
         cache.add_arrival(Uuid::nil(), "Zero", "Id");
-        cache.add_creator(
-            id(2),
-            UserName::new("Unknown", "User"),
-            true,
-            true,
-            false,
-        );
+        cache.add_creator(id(2), UserName::new("Unknown", "User"), true, true, false);
         cache.add_arrival(id(3), "Resident", "Example");
         let users = search(&service.base, id(9), cache, "").await;
         assert_eq!(
@@ -562,7 +555,10 @@ mod tests {
              nothing to `found`, so the second cache row is still answered: {users:?}"
         );
         assert_eq!(users[0].id, principal, "285-307 answers first");
-        assert_eq!(users[0].first, "Resident", "the service's row and not the cache's");
+        assert_eq!(
+            users[0].first, "Resident",
+            "the service's row and not the cache's"
+        );
         assert_eq!(users[0].last, "Example");
         assert_eq!(users[1].id, id(8), "317 matched it and 318 added it");
         service.serving.abort();

@@ -576,7 +576,11 @@ mod tests {
         );
         // The message number the template's own encoder writes, the pin's
         // `0xff, 0xff, 0, 28` at 3093.
-        assert_eq!(hex(&payload.bytes[..4]), dg.type_id_hex, "{what}: the message number");
+        assert_eq!(
+            hex(&payload.bytes[..4]),
+            dg.type_id_hex,
+            "{what}: the message number"
+        );
         // `m_agentId.ToBytes(data, 10)` and `QueryID.ToBytes(data, 26)`
         // (3103-3104), which inside a payload that has no header are at 4 and 20.
         assert_eq!(
@@ -589,7 +593,10 @@ mod tests {
             dg.query_id_hex,
             "{what}: the query id"
         );
-        assert!(dg.agent_id_matches && dg.query_id_matches, "{what}: the ids");
+        assert!(
+            dg.agent_id_matches && dg.query_id_matches,
+            "{what}: the ids"
+        );
         // The fixture's own self-checks, asserted rather than trusted.
         // `prefix42_hex` is the recording's first 42 bytes -- header, literal,
         // agent and query -- and `header_literal_matches` says the literal is the
@@ -629,12 +636,19 @@ mod tests {
         );
         // `Helpers.MSG_RELIABLE` (3090), and `Unencoded` in the template, which
         // is why the fixture carries no zero-coded form for any row.
-        assert_eq!(dg.zerocoded, dg.flags_zerocoded, "{what}: its own two flags");
+        assert_eq!(
+            dg.zerocoded, dg.flags_zerocoded,
+            "{what}: its own two flags"
+        );
         assert!(dg.flags_reliable, "{what}: the pin sent it reliable");
         assert_eq!(payload.reliable, dg.flags_reliable, "{what}: reliability");
         assert_eq!(
             payload.coding,
-            if dg.zerocoded { Coding::Zero } else { Coding::Plain },
+            if dg.zerocoded {
+                Coding::Zero
+            } else {
+                Coding::Plain
+            },
             "{what}: coding"
         );
     }
@@ -670,7 +684,12 @@ mod tests {
             }
             matched += 1;
             let users = rows(case);
-            assert_eq!(users.len(), case.user_count, "{}: the input rows", case.name);
+            assert_eq!(
+                users.len(),
+                case.user_count,
+                "{}: the input rows",
+                case.name
+            );
             let mut state = state(agent);
             state
                 .send_avatar_picker_reply(&expect, id(&case.query_id), users)
@@ -693,7 +712,8 @@ mod tests {
             }
         }
         assert_eq!(
-            matched, 14,
+            matched,
+            14,
             "the fixture stopped carrying cases: {} answered well, {} raised, {} wrapped",
             matched,
             recording
@@ -730,14 +750,22 @@ mod tests {
         state
             .send_avatar_picker_reply(&expect(agent), id(&case.query_id), Vec::new())
             .expect("an empty list is an answer and not an error");
-        assert_eq!(state.pending_task.len(), 1, "the branch at 3106-3112 sends one");
+        assert_eq!(
+            state.pending_task.len(),
+            1,
+            "the branch at 3106-3112 sends one"
+        );
         let payload = &state.pending_task[0];
         assert_eq!(
             payload.bytes.len(),
             case.datagrams[0].len - packet::HEADER_SIZE,
             "the recorded width"
         );
-        assert_eq!(payload.bytes.len(), 37, "43 on the wire, and 37 without the header");
+        assert_eq!(
+            payload.bytes.len(),
+            37,
+            "43 on the wire, and 37 without the header"
+        );
         assert_eq!(payload.bytes[36], 0, "`data[42] = 0` at 3108");
         assert_datagram(payload, &case.datagrams[0], &recording, &case.name);
     }
@@ -831,7 +859,10 @@ mod tests {
         assert_eq!(payload.bytes[36], 1, "the row count still says one");
         // The name field starts at the row's id plus its 16 bytes.
         let name_at = PICKER_ROWS_AT + 16;
-        assert_eq!(payload.bytes[name_at], PICKER_NAME_BYTES as u8, "the length byte says 255");
+        assert_eq!(
+            payload.bytes[name_at], PICKER_NAME_BYTES as u8,
+            "the length byte says 255"
+        );
         assert!(
             payload.bytes[name_at + 1..name_at + 1 + PICKER_NAME_BYTES]
                 .iter()
@@ -928,7 +959,9 @@ mod tests {
             );
             assert_eq!(
                 hex(&got),
-                row.out_hex.clone().expect("a row the pinned encoder answered"),
+                row.out_hex
+                    .clone()
+                    .expect("a row the pinned encoder answered"),
                 "{}: the array",
                 row.name
             );
@@ -940,7 +973,8 @@ mod tests {
             );
         }
         assert_eq!(
-            matched, 10,
+            matched,
+            10,
             "the fixture stopped carrying name-array rows: {} matched, {} cut, {} witness-only",
             matched,
             CUTS.len(),
@@ -1017,7 +1051,8 @@ mod tests {
         assert_eq!(cuts, CUTS.len(), "the cut rows");
         assert_eq!(witnesses, SURROGATES.len(), "the witness-only rows");
         assert_eq!(
-            matched, 10,
+            matched,
+            10,
             "the four rows above are not the whole fixture: {} matched in the other \
              test, {cuts} cut, {witnesses} witness-only, {} rows in all",
             matched,
