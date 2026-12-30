@@ -320,7 +320,7 @@ impl Scene {
     pub(super) fn apply_move_task_item_done(&mut self, local_id: u32, item_id: Uuid) {
         // Read before the walk below: the body handed to
         // `with_task_inventory_source` runs inside the store's lock and must be
-        // pure (`stored_scene.rs` 12700-12706).
+        // pure (`stored_scene.rs` 12729-12734).
         let bypass = self.objects.bypass_permissions();
         // 2030-2036, over the row as the completion finds it. A row the part no
         // longer holds answers false, as the pin's 2030-2032 null does: nothing

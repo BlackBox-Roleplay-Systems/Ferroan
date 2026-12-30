@@ -12729,9 +12729,11 @@ impl StoredScene {
     /// That makes `body` required to be **pure**: it must call nothing that takes
     /// the store's lock again, or it deadlocks against the guard it is running
     /// inside. The rule is not academic — `is_attachment`, which the attachment
-    /// gate runs, takes the same mutex. The two bodies handed to it are
-    /// `request_inventory_file`, a fold over the slice it is given, and
-    /// [`Self::part_uuid`]'s, which takes one word and returns it.
+    /// gate runs, takes the same mutex. Four bodies are handed to it:
+    /// [`Self::part_uuid`]'s, which takes one word and returns it;
+    /// `request_inventory_file`'s, a fold over the slice it is given; and the two
+    /// in `scene_task_inventory_move`, the admission walk and the completion's
+    /// copy decision, each a fold over the same slice.
     ///
     /// This replaces the handler's `self.objects.view(local_id)`, which answered
     /// the same three fields behind `Arc::new(prim.part.clone())` at
