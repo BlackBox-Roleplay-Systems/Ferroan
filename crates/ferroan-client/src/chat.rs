@@ -3756,9 +3756,20 @@ mod tests {
                     .blocking_wait()
                     .map_err(|error| format!("the seat is posted: {error}"))?;
             }
-            for seat in rec.seats.iter().filter(|seat| seat.child) {
+            // The flag is written for every seat and not only for the children.
+            // `post_login` is the stage before `CompleteMovement`
+            // (`SceneHelpers.cs` 546-560), where the constructor's
+            // `IsChildAgent` at `ScenePresence.cs` 1185 still stands and
+            // `MakeRootAgent` has not cleared it at 1484, so the pose alone
+            // leaves all four seats children. The file reads each seat's flag
+            // back after the run and exactly one of the four — `kid` — is a
+            // child, being the one `saytochild` addresses; a root left flagged
+            // would be refused by `llRegionSayTo`'s `!sp.IsChildAgent`
+            // (`LSLSystemAPI.cs` 1653), which the pin's own run answered on the
+            // viewer for `own`.
+            for seat in &rec.seats {
                 frame
-                    .set_child(seat.id, true)
+                    .set_child(seat.id, seat.child)
                     .map_err(|error| format!("the child flag posts: {error}"))?;
             }
             rso_drain(&frame, 2);

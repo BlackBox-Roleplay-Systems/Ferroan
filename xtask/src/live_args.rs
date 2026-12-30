@@ -2796,6 +2796,7 @@ mod tests {
             // `set-appearance`, and the tie-out below is what caught it.
             "group-activate",
             "physics-course",
+            "temp-objects",
             "not-a-scenario",
         ];
         for scenario in KNOWN {
