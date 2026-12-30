@@ -539,6 +539,33 @@ pub(super) async fn dispatch_circuits(
                     update,
                 );
             }
+            // Q921: the (43) `ClassifiedInfoRequest`, the second of the two viewer
+            // paths this row owes and the one whose subject is a classified rather
+            // than an avatar. `LLClientView.HandleClassifiedInfoRequest`
+            // (12289-12295) reads the packet's one field and invokes
+            // `UserProfileModule.ClassifiedInfoRequest` (609-686), which drains the
+            // two books at 57-58, answers from the cache at 631-648 or from
+            // `classifieds_info_query` at 650-684, and raises the (44) at 640-643
+            // or 682-684. The gate is the (169) and (174) arms' `subscribed()` for
+            // the reason they give: 435 subscribes `OnClassifiedInfoRequest` in the
+            // same `OnNewClient` as 428 and 429, so a region that configures a
+            // service and names no user-management module has no subscriber and the
+            // viewer hears nothing whatever the classified is.
+            //
+            // Unlike the (169) and the (174) it needs no `Services`: the handler
+            // reads the connector's books, its cache and its endpoint and nothing
+            // the frame, the account service or the groups module holds, so
+            // `classified_info.rs` takes the connector alone.
+            if let SceneCall::ClassifiedInfoRequest(classified) = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return classified_info::classified_info_request(
+                    profiles.clone(),
+                    agent,
+                    classified,
+                );
+            }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
             }

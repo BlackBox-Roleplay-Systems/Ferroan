@@ -693,6 +693,15 @@ pub(super) fn scene_call_with_address(
         // `HandlerAvatarPropertiesUpdate`'s 9088-9089 null test returns and the
         // viewer hears nothing. `avatar_properties.rs` gives that answer.
         SceneCall::AvatarPropertiesUpdate(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q921's (43), which `circuit_dispatch` answers before the frame is
+        // reached — the books, the cache and the profile service are all the
+        // connector's and the frame holds none of them — so this arm stands only
+        // to keep the match exhaustive, and answers the (169) arm's silence above:
+        // a region with no subscriber has no `OnClassifiedInfoRequest` handler
+        // (435), so `HandleClassifiedInfoRequest` (`LLClientView.cs` 12289-12295)
+        // invokes an empty delegate and the viewer hears nothing.
+        // `classified_info.rs` gives that answer.
+        SceneCall::ClassifiedInfoRequest(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q866's five group finance and vote requests take no routing: the
         // circuit posts them and the answer is this arm. The pin's five
         // handlers (`LLClientView.cs` 11815-11844) invoke events that no

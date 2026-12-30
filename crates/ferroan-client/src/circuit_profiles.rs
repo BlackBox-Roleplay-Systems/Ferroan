@@ -132,9 +132,11 @@ use super::*;
 
 use crate::entity_feed::agent_alert;
 use ferroan_protocol::msgs::{
-    AgentAlertMessage, AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, PickInfoReply,
-    avatar_classified_reply, avatar_picks_reply, pick_info_reply,
+    AgentAlertMessage, AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply,
+    ClassifiedInfoReply, PickInfoReply, avatar_classified_reply, avatar_picks_reply,
+    classified_info_reply, pick_info_reply,
 };
+use ferroan_protocol::string_to_bytes_uncapped_within;
 
 /// `LLUDPServer.MTU` (`LLUDPServer.cs` 238), the number
 /// `SendAvatarPicksReply` divides by when it works out how wide each pick name
@@ -158,8 +160,9 @@ const PICK_NAME_CAP: usize = 128;
 /// UtilsConversions.cs` (1976-1987 and 1990-2001) and TB354 captured the shape at
 /// a second call site — so Ferroan cuts the field to the width the template gives
 /// it, a `Variable 1` one-byte length and its NUL, and reports the cut under
-/// `client.profile-text-bytes`. The two fields that reach it are the (42) `Name`
-/// (4430) and the (184) `SimName` (4537). `string_to_bytes` in
+/// `client.profile-text-bytes`. Five fields reach it: the (42) `Name` (4430),
+/// the (184) `SimName` (4537) and, from Q921, the (44) `Name` (4332), `SimName`
+/// (4337) and `ParcelName` (4339). `string_to_bytes` in
 /// `crates/ferroan-scene/src/region_info.rs` and `sim_name_field` in
 /// `crates/ferroan-scene/src/parcels/info.rs` are the same cut in
 /// the other crates, each under its own id; this one carries the client's
@@ -177,6 +180,21 @@ const PROFILE_TEXT_MAX: usize = 255;
 /// `udp.datagram` refuses it, as every variable-block packet in this crate is —
 /// so the two bounds compose and at most one of them decides what goes out.
 const MAX_CLASSIFIEDS_ROWS: usize = 255;
+/// The (44) `Desc` field's own width, Q921. `ClassifiedInfoReply`'s
+/// `Data.Desc` is `Variable 2` in `message_template.msg` (921-947), so
+/// `Writer::var2` writes a little-endian u16 length and the field carries at
+/// most 65535 bytes whatever the array behind it holds — the same shape as
+/// [`super::circuit_user_info::USER_INFO_EMAIL_MAX`] and for the same reason.
+/// `SendClassifiedInfoReply` writes it through the one-argument
+/// `Utils.StringToBytes(description)` (`LLClientView.cs` 4333 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which caps nothing.
+const CLASSIFIED_DESC_MAX: usize = 65535;
+/// `SendClassifiedInfoReply`'s maturity test (`LLClientView.cs` 4317 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): the bits its `// if none`
+/// comment reads for a classified carrying no maturity bit at all.
+const CLASSIFIED_MATURITY_MASK: u8 = 0x4e;
+/// The bit 4318 adds when the mask above finds none, the pin's own `// pg`.
+const CLASSIFIED_MATURITY_PG: u8 = 0x04;
 
 /// The four methods `UserProfileModule.OnNewClient` registers
 /// (`UserProfileModule.cs` 433, 439, 440 and 445 at Pin10
@@ -254,7 +272,8 @@ fn terminated(mut out: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// The (42) `Name` (4430) and the (184) `SimName` (4537): the one-argument
+/// The (42) `Name` (4430), the (184) `SimName` (4537) and the (44) `Name`
+/// (4332), `SimName` (4337) and `ParcelName` (4339): the one-argument
 /// `Utils.StringToBytes(str)`, which has no cap, cut to the field's own width and
 /// reported.
 ///
@@ -275,6 +294,50 @@ pub(super) fn profile_text(text: &str) -> Vec<u8> {
         report_profile_text(text.len());
     }
     terminated(out)
+}
+
+/// The (44) `Desc` (4333), Q921: the one of `SendClassifiedInfoReply`'s four
+/// texts whose field is not `Variable 1`, and the one that needs a bound of its
+/// own rather than [`profile_text`]'s.
+///
+/// The shape is [`super::circuit_user_info::user_info_email`]'s exactly — a
+/// `Variable 2` field written through the one-argument overload that caps
+/// nothing — and so is the reason for the cut: `Writer::var2` writes
+/// `min(len, 65535)` as the count and then that many bytes, so the array the
+/// pin allocates is as long as the description the profile service answered and
+/// the count cannot hold it past 65535. Ferroan narrows the array to that width
+/// before allocating it and reports the narrowing under
+/// `client.classified-desc-bytes`
+/// ([docs/limits/client.classified-desc-bytes.md](../../../../docs/limits/client.classified-desc-bytes.md)),
+/// and the wire is the same either way, so the bound's observable effect is the
+/// capped allocation and its own readout and not a different packet.
+///
+/// The cut is on a byte boundary and not a character one, as
+/// [`ferroan_protocol::string_to_bytes_uncapped_within`] makes it: a `Variable 2`
+/// count is exact, so no multi-byte sequence is ever split in a way the reader
+/// cannot see, which is not true of the 254-byte `Variable 1` fields
+/// [`profile_text`] cuts on a boundary.
+fn classified_desc(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    // The array the one-argument rule would allocate is `bytes.len() + 1`, and a
+    // text that stops at a leading U+0000 allocates none at all, so neither is a
+    // cut and neither is reported.
+    if content > 0 && bytes.len() + 1 > CLASSIFIED_DESC_MAX {
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::CLIENT_CLASSIFIED_DESC_BYTES,
+            kind: ferroan_diag::Kind::Hard,
+            configured: CLASSIFIED_DESC_MAX as u64,
+            observed: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            action: ferroan_diag::Action::Truncate,
+            route: "profiles",
+            agent_id: None,
+        });
+    }
+    string_to_bytes_uncapped_within(text, CLASSIFIED_DESC_MAX)
 }
 
 /// `SendAvatarProperties`'s `CharterMember` (3389): the one field of the two
@@ -618,6 +681,70 @@ impl State {
         Ok(())
     }
 
+    /// `LLClientView.SendClassifiedInfoReply` (4314-4345), Q921: one (44)
+    /// carrying the viewer's own `AgentID` (4323) and the record's cells in the
+    /// order the pin passes them (4326-4342).
+    ///
+    /// Three of the four texts are `Variable 1` and go through [`profile_text`]
+    /// — `Name` (4332), `SimName` (4337) and `ParcelName` (4339) — and the
+    /// fourth, `Desc` (4333), is `Variable 2` and goes through
+    /// [`classified_desc`]. All four reach the one-argument
+    /// `Utils.StringToBytes`, which caps nothing at the pin.
+    ///
+    /// The maturity rule runs before any field is written (4316-4318) and is
+    /// here and not on the region side because both of the module's sends
+    /// (`UserProfileModule.cs` 640-643 and 682-684) reach this one sender and
+    /// the rule is a property of the packet and not of the record.
+    ///
+    /// The five `int` model fields are the pin's `(uint)` casts, at 642 and
+    /// 683 for four of them and at 4326-4342's own parameter list for the
+    /// fifth: `creationDate`, `expirationDate`, `category` and `parentEstate`
+    /// are parameters the sender already receives as `uint`, and `price` is an
+    /// `int` it writes as one (`PriceForListing` is `S32`). An unchecked
+    /// `int` to `uint` conversion is the same wrap in both languages, so a
+    /// negative date lands on the same large count here as there.
+    ///
+    /// `PosGlobal` is the `double` the region already widened from the `float`
+    /// `Vector3.TryParse` produced (4338's `new Vector3d(globalPos)`), so no
+    /// parse runs here and neither does a refusal: 638 and 681's `if` have
+    /// already answered nothing when the text would not parse.
+    pub(super) fn send_classified_info_reply(
+        &mut self,
+        expect: &CircuitExpect,
+        info: SceneClassifiedInfo,
+    ) -> Result<(), CircuitError> {
+        let flags = if info.classified_flags & CLASSIFIED_MATURITY_MASK == 0 {
+            info.classified_flags | CLASSIFIED_MATURITY_PG
+        } else {
+            info.classified_flags
+        };
+        let mut reply = ClassifiedInfoReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.data = classified_info_reply::Data {
+            classified_id: info.classified_id,
+            creator_id: info.creator_id,
+            creation_date: info.creation_date as u32,
+            expiration_date: info.expiration_date as u32,
+            category: info.category as u32,
+            name: profile_text(&info.name),
+            desc: classified_desc(&info.description),
+            parcel_id: info.parcel_id,
+            parent_estate: info.parent_estate as u32,
+            snapshot_id: info.snapshot_id,
+            sim_name: profile_text(&info.sim_name),
+            pos_global: glam::DVec3::from(info.global_pos),
+            parcel_name: profile_text(&info.parcel_name),
+            classified_flags: flags,
+            price_for_listing: info.price,
+        };
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): the alert the profile
     /// writes raise, on the service's `false` return and on two guards that are
     /// not on one — the note write's root-NPC test at `UserProfileModule.cs`
@@ -660,6 +787,10 @@ impl State {
 /// `[UserProfiles] ProfileServiceURL`, an unparseable argument and a pick whose
 /// position does not parse all send nothing at all.
 ///
+/// Q921 reads two answers this table did not carry before: the (174)'s refreshed
+/// page and the (43)'s one classified record, both of which the region reaches
+/// through [`State::request_profile_write`] and therefore land here.
+///
 /// [`super::spawn_async_engine`] calls it, since the one worker now carries Q862's
 /// presence jobs beside these eight and the mapping is this row's half of that
 /// worker's two arms.
@@ -675,6 +806,7 @@ pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
         Ok(SceneReply::Notes { target, notes }) => Some(ProfileRequest::Notes { target, notes }),
         Ok(SceneReply::Picks { target, picks }) => Some(ProfileRequest::Picks { target, picks }),
         Ok(SceneReply::PickInfo(info)) => Some(ProfileRequest::PickInfo(info)),
+        Ok(SceneReply::ClassifiedInfo(info)) => Some(ProfileRequest::ClassifiedInfo(info)),
         Ok(SceneReply::Alert { message, modal }) => Some(ProfileRequest::Alert { message, modal }),
         Ok(SceneReply::UserInfo {
             im_via_email,
@@ -710,9 +842,10 @@ pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
 // table lookup, [`State::request_profile`]'s and [`State::request_profile_write`]'s
 // shared admission in `enqueue_profile_job`, and [`answer_profile`], which since
 // Q861 maps the eight methods' replies and not the four reads' alone, and which
-// Q921 added a ninth to: the (174) `AvatarPropertiesUpdate`'s job ends with the
+// Q921 added two more to: the (174) `AvatarPropertiesUpdate`'s job ends with the
 // (169) the pin re-enters at 1785, so its answer is a page and not one of the
-// four replies.
+// four replies, and the (43) `ClassifiedInfoRequest` answers one classified's
+// record, which is neither a list nor a page.
 
 #[cfg(test)]
 mod tests {

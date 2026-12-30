@@ -482,10 +482,13 @@ pub(super) fn avatar_notes_update(
 /// text modally too, and is not one of the four.)
 ///
 /// 851-859 flushes the sender's cached classifieds so the next
-/// `avatarclassifiedsrequest` reads the service again; the pin's `uce.classifieds`
-/// field has no counterpart in [`ProfileCache`], which holds the list the (42)
-/// is built from and not the records behind it, so only `classifieds_lists` is
-/// cleared here.
+/// `avatarclassifiedsrequest` reads the service again, and **both** of the pin's
+/// two fields go: 856 nulls `classifiedsLists` and 857 nulls `classifieds`.
+/// [`ProfileCache::clear_classifieds`] clears the same pair, the second of them
+/// the records behind the list that Q921's (43) answers from
+/// (`classified_info.rs` 631-648). Until Q921 carried that field it had no
+/// counterpart and only the list was cleared, which left a deleted classified
+/// still answering its own (44) out of the cache at 635-643.
 pub(super) fn classified_delete(services: Services, agent: Uuid, classified: Uuid) -> SceneAnswer {
     if !services.profiles().registered() {
         return SceneAnswer::Ready(Ok(SceneReply::Missing));

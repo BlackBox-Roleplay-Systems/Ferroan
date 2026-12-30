@@ -105,7 +105,7 @@ use ferroan_diag::{self, Kind};
 use ferroan_services::profiles::wire::{
     JsonError, MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, serialize_json_string,
 };
-use ferroan_services::profiles::{UserProfilePick, UserProfileProperties};
+use ferroan_services::profiles::{UserClassifiedAdd, UserProfilePick, UserProfileProperties};
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
@@ -166,6 +166,28 @@ pub const MAX_PROFILE_REPLY: usize = 1024 * 1024;
 /// that finds its id already in the list is refused exactly as 1687-1688 refuses
 /// it, so the cap costs a repeat ask and nothing else.
 pub const MAX_PROFILE_WAITERS: usize = 8;
+
+/// The classified ids one region's two books hold, Q921.
+///
+/// `m_classifiedCache` and `m_classifiedInterest` (`UserProfileModule.cs` 57-58)
+/// are two plain dictionaries and the pin caps neither, so the count is bounded
+/// only by what viewers ask to see: `ClassifiedsRequest` adds one entry per row
+/// it reads (533-542 over a cached list and 585-594 over a fresh one) and
+/// `ClassifiedInfoRequest` removes one per (43) whose interest reaches zero
+/// (620-626), which means an id a viewer was shown and never clicked stays
+/// forever. `RemoveRegion` (344-352) clears both, and nothing else does.
+///
+/// Ferroan keeps both books and caps them at the profile cache's own thousand.
+/// The two are companion state — the books answer a (43) for a classified a
+/// viewer has just been shown by a (42), and a region holding more distinct
+/// classified ids than avatars is holding ids nobody asked about twice — so one
+/// figure for the pair is the honest one and [`PROFILE_CACHE_CAP`] is already
+/// that figure. The thousand-and-first id is not tracked and is reported under
+/// [region.classified-interest](../../../docs/limits/region.classified-interest.md);
+/// the cost is that a (43) for it finds no book entry and therefore targets the
+/// asker, which is the pin's own answer for an id the books never saw (611), and
+/// not a wrong record.
+pub const MAX_CLASSIFIED_IDS: usize = 1024;
 
 /// `JsonRpcRequest`'s `WebUtil.PostToService(uri, request, 10000, true)`
 /// (`JsonRpcRequestManager.cs` 90 and 158): the ten seconds
@@ -341,16 +363,26 @@ impl std::fmt::Display for ProfileError {
 /// viewers asking about this avatar while no worker has answered (1685-1697,
 /// taken at 168-169).
 ///
-/// Two of the pin's fields are not carried. `classifieds` is the
-/// `Dictionary<UUID, UserClassifiedAdd>` the classifieds management path fills
-/// and no read reaches, and `ClientsWaitingProps` is a `HashSet<IClientAPI>`
-/// here a `Vec<Uuid>`: the pin's iteration order is the set's and Ferroan's is
-/// the order the viewers asked, which a test can name and the pin's cannot.
+/// One of the pin's fields is not carried. `ClientsWaitingProps` is a
+/// `HashSet<IClientAPI>` here a `Vec<Uuid>`: the pin's iteration order is the
+/// set's and Ferroan's is the order the viewers asked, which a test can name and
+/// the pin's cannot. `classifieds` was the second until Q921, and it is carried
+/// now: `ClassifiedInfoRequest` (635-645) reads it by id on the (43) route, so
+/// the field the classifieds management path fills is no longer one no read
+/// reaches.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileCacheEntry {
     pub picks_list: Option<Vec<(Uuid, String)>>,
     pub picks: Option<HashMap<Uuid, UserProfilePick>>,
     pub classifieds_lists: Option<Vec<(Uuid, String)>>,
+    /// `uce.classifieds` (`UserProfiles.cs` 132), the records behind
+    /// `classifieds_lists`, keyed on the record's **own** id: 676 writes
+    /// `uce.classifieds[ad.ClassifiedId]`, and `ad` is the model the service
+    /// replaced at 663, so the key is the answer's id and not the id the (43)
+    /// asked about. `None` until a (43) has answered one, and nulled by both
+    /// flushes — `ClassifiedUpdate` at 813 and `ClassifiedDelete` at 856, beside
+    /// `classifiedsLists` in each.
+    pub classifieds: Option<HashMap<Uuid, UserClassifiedAdd>>,
     /// `UserProfileModule.cs` 164's `uce.props`, `null` until a worker answers.
     pub props: Option<UserProfileProperties>,
     /// `uce.born` (165): `Util.ToDateTime(acc.Created).ToString("M/d/yyyy",
@@ -388,6 +420,14 @@ fn entry_charge(entry: &ProfileCacheEntry) -> u64 {
     if let Some(picks) = &entry.picks {
         total += picks.len() as u64 * 16;
         total += picks.values().map(pick_charge).sum::<u64>();
+    }
+    // Q921: the classified records behind `classifieds_lists`, on the same
+    // measure as `picks`. They are the one part of an entry a (43) writes and
+    // 813 or 856 nulls, so they are also the part [`ProfileCache::clear_classifieds`]
+    // has to give back.
+    if let Some(classifieds) = &entry.classifieds {
+        total += classifieds.len() as u64 * 16;
+        total += classifieds.values().map(classified_charge).sum::<u64>();
     }
     // Q921's six fields, charged on the same measure as the three above: every
     // id sixteen bytes, every string its UTF-8 length, and the waiting list's
@@ -440,6 +480,25 @@ fn pick_charge(pick: &UserProfilePick) -> u64 {
         + pick.sim_name.len() as u64
         + pick.global_pos.len() as u64
         + pick.gatekeeper.len() as u64
+}
+
+/// One classified record's text: the four ids `UserProfiles.cs` 33-49 carries as
+/// UUIDs plus its five strings. The nine numbers — two dates, a category, a
+/// parent estate, a price, a flag byte and the two the model does not hold — carry
+/// nothing and are not counted, as `pick_charge`'s `top_order` and `enabled` are
+/// not.
+///
+/// `description` is the one that decides: it is the (44) `Desc`, a `Variable 2`
+/// field the pin writes through the one-argument `Utils.StringToBytes` at
+/// `LLClientView.cs` 4333, so a record a service answers with a long description
+/// charges a long record and [`PROFILE_CACHE_TEXT_CAP`] is what bounds it.
+fn classified_charge(row: &UserClassifiedAdd) -> u64 {
+    16 * 4
+        + row.name.len() as u64
+        + row.description.len() as u64
+        + row.sim_name.len() as u64
+        + row.global_pos.len() as u64
+        + row.parcel_name.len() as u64
 }
 
 #[derive(Clone)]
@@ -552,7 +611,36 @@ impl ProfileCache {
         self.insert(id, entry, now);
     }
 
-    /// 851-859's flush: the entry's classified list cleared **where it lies**. The
+    /// The write-back `ClassifiedInfoRequest` runs (671-679), Q921: the cached
+    /// entry's classified records with `record` set under **its own** id, or a
+    /// fresh entry holding that one record.
+    ///
+    /// The key is `record.classified_id` and not the id the (43) asked about,
+    /// because 676 is `uce.classifieds[ad.ClassifiedId] = ad` and `ad` at that
+    /// point is the model the service replaced at 663 — `ad = (UserClassifiedAdd)
+    /// Adobject`. A service that answers a different record than the one asked
+    /// for therefore caches it under the id it came back with, and 635's
+    /// `ContainsKey(queryClassifiedID)` will not find it on the next ask. That is
+    /// the pin's behaviour and it is kept; [`merge_pick`] keys the same way for
+    /// the same reason.
+    ///
+    /// The pin's `uce.classifieds ??= new Dictionary<…>()` (675) keeps whatever
+    /// the entry already held beside the record, and so does this. The
+    /// `AddOrUpdate(target, uce, PROFILECACHEEXPIRE)` at 678 is
+    /// [`ProfileCache::insert`], so the entry's expiry is refreshed here exactly
+    /// as it is at 603 and 952 — which is the divergence [`ProfileCache::insert`]
+    /// records for the classifieds-list flush and not a new one.
+    pub fn merge_classified(&mut self, id: Uuid, record: UserClassifiedAdd, now: Instant) {
+        let mut entry = self.get(id, now).unwrap_or_default();
+        entry
+            .classifieds
+            .get_or_insert_with(HashMap::new)
+            .insert(record.classified_id, record);
+        self.insert(id, entry, now);
+    }
+
+    /// 851-859's flush: both of the entry's classified fields cleared **where they
+    /// lie**, `classifieds` and `classifiedsLists` as 856-857 nulls them. The
     /// pin's `UserProfileCacheEntry` is a class, so its two-argument `TryGetValue`
     /// (`ExpiringCacheOS.cs` 286-294, no purge and no expiry test) hands back a
     /// reference into the cache and nulling two fields there moves nothing but the
@@ -562,8 +650,9 @@ impl ProfileCache {
     /// the entry holds alive for five minutes past its own deadline.
     ///
     /// The charge is committed here rather than left to the next insert. The text
-    /// the list held is gone, and a bound that counts bytes it no longer holds
-    /// would refuse a later insert the cap could have taken; [`entry_charge`]
+    /// the list held is gone, and with it the record behind each row and the
+    /// strings that record holds; a bound that counts bytes it no longer holds
+    /// would refuse a later insert the cap could have taken, and [`entry_charge`]
     /// measures both sides so the commit and the measure cannot disagree.
     /// [`PROFILE_CACHE_TEXT_CAP`] is the bound this lowers and it can only go down,
     /// so no refusal changes and nothing new is reported.
@@ -579,6 +668,7 @@ impl ProfileCache {
         };
         let before = entry_charge(&entry.value);
         entry.value.classifieds_lists = None;
+        entry.value.classifieds = None;
         let after = entry_charge(&entry.value);
         if before != after {
             self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
@@ -837,11 +927,106 @@ impl ProfileCache {
     }
 }
 
+/// The pin's pair of classifieds dictionaries, [`UserProfileModule.cs` 57-58],
+/// held as one map of classified id to `(owner, interest)`.
+///
+/// One map and not two because the pin's two are never apart: 535-539 adds an id
+/// to `m_classifiedCache` and to `m_classifiedInterest` inside the same
+/// `if (!ContainsKey)`, 541 and 593 then increment the count unconditionally, and
+/// 624-625 removes both inside the same `if`. A state where one holds an id the
+/// other does not is unreachable, so the pair is one key and one value.
+///
+/// The two are companion state and neither has an expiry of its own — see
+/// [`MAX_CLASSIFIED_IDS`] for the bound Ferroan adds and what it costs. They are
+/// also **not** part of [`ProfileCache`]: the books outlive an entry the cache
+/// swept, so a (43) for an id whose avatar's entry expired still finds its owner
+/// at 611-614 and re-fetches from the service, which is the pin's behaviour and
+/// would not survive a shared map.
+#[derive(Clone, Default)]
+pub struct ClassifiedBooks {
+    books: HashMap<Uuid, (Uuid, i32)>,
+}
+
+impl ClassifiedBooks {
+    /// 535-541 and 587-593, the two writers, which are one body over two sources:
+    /// `ClassifiedsRequest`'s cached-list loop and its service-row loop. An id
+    /// the books do not hold enters with the avatar it was listed for and a
+    /// count of zero, and
+    /// the count is then incremented whatever happened before — so the first note
+    /// leaves one and the second two.
+    ///
+    /// `false` when the bound refused the note and the id is not tracked, which is
+    /// [`MAX_CLASSIFIED_IDS`]'s only consequence: the (43) for that id finds no
+    /// book entry and 611's `target` stays the asker.
+    pub fn note_listed(&mut self, classified: Uuid, owner: Uuid) -> bool {
+        if !self.books.contains_key(&classified) {
+            if self.books.len() >= MAX_CLASSIFIED_IDS {
+                ferroan_diag::refuse(
+                    ferroan_diag::REGION_CLASSIFIED_INTEREST,
+                    Kind::Hard,
+                    MAX_CLASSIFIED_IDS as u64,
+                    u64::try_from(self.books.len() + 1).unwrap_or(u64::MAX),
+                    "profiles",
+                );
+                return false;
+            }
+            self.books.insert(classified, (owner, 0));
+        }
+        // 541 and 593's `m_classifiedInterest[kvpkey]++`. Saturating and not
+        // wrapping: a count that left `i32::MAX` would come back negative, never
+        // satisfy 622's `== 0`, and leave the id in the books forever, which is
+        // the leak the cap is already standing against. The pin's `++` in an
+        // unchecked context wraps, and no reachable viewer reaches 2^31 reads of
+        // one avatar's classifieds.
+        if let Some(held) = self.books.get_mut(&classified) {
+            held.1 = held.1.saturating_add(1);
+        }
+        true
+    }
+
+    /// 614-628, the (43)'s drain and the only reader of both dictionaries.
+    /// `Some(owner)` when the id was held: the count comes down one and, at zero,
+    /// the id leaves the books. `None` when it was not, which leaves the caller's
+    /// `target` the asker as 610 set it.
+    ///
+    /// The pin decrements and *then* tests `== 0`, so a count already at zero
+    /// would come back at −1 and the id would never be removed. No reachable
+    /// state holds zero — every writer ends at one or more (541 and 593) and
+    /// every drain removes at zero (622-626) — so the two agree on every state
+    /// the pin can reach, and [`i32::saturating_sub`] is what Ferroan does on the
+    /// one it cannot.
+    pub fn take_owner(&mut self, classified: Uuid) -> Option<Uuid> {
+        let (owner, interest) = *self.books.get(&classified)?;
+        let interest = interest.saturating_sub(1);
+        if interest == 0 {
+            self.books.remove(&classified);
+        } else if let Some(held) = self.books.get_mut(&classified) {
+            held.1 = interest;
+        }
+        Some(owner)
+    }
+
+    /// The ids held, for a test's count and for the connector's own status.
+    pub fn len(&self) -> usize {
+        self.books.len()
+    }
+
+    /// [`ClassifiedBooks::len`] is zero.
+    pub fn is_empty(&self) -> bool {
+        self.books.len() == 0
+    }
+}
+
 /// No `Debug`: the endpoint is a configured service address.
 #[derive(Clone, Default)]
 pub struct ProfilesClient {
     source: Option<Source>,
     cache: Arc<Mutex<ProfileCache>>,
+    /// The pin's `m_classifiedCache` and `m_classifiedInterest` (57-58), as
+    /// [`ClassifiedBooks`]. Its own mutex and not the cache's, because the (43)
+    /// takes the two in separate critical sections (613-629 and 631-649) and
+    /// because the books have no expiry to share.
+    books: Arc<Mutex<ClassifiedBooks>>,
     /// [`user_management_seeded`] for the config this client was built from, read
     /// once here because [`UserProfileModule.RegionLoaded`] reads it once too
     /// (`UserProfileModule.cs` 370). [`Self::subscribed`] is the pair.
@@ -1041,6 +1226,7 @@ impl ProfilesClient {
                 http,
             }),
             cache: Arc::new(Mutex::new(ProfileCache::default())),
+            books: Arc::new(Mutex::new(ClassifiedBooks::default())),
             user_management,
             allow_web_urls,
         })
@@ -1161,6 +1347,13 @@ impl ProfilesClient {
     /// The shared cache, as a handle every request bridge can hold.
     pub fn cache(&self) -> Arc<Mutex<ProfileCache>> {
         Arc::clone(&self.cache)
+    }
+
+    /// The classifieds books, as a handle every request bridge can hold.
+    /// `ClassifiedsRequest` writes them where its two loops write a cache entry
+    /// (533-542 and 585-594) and the (43) drains them (614-628).
+    pub fn books(&self) -> Arc<Mutex<ClassifiedBooks>> {
+        Arc::clone(&self.books)
     }
 
     /// `JsonRpcRequest(ref OSD data, method, uri, jsonId)`
@@ -2287,6 +2480,242 @@ mod tests {
                 .map(|rows| rows.len()),
             Some(3),
             "and it replaced the entry the key held"
+        );
+    }
+
+    /// 535-541 and 614-628, the writer and the drainer, in the pin's own order:
+    /// a new id enters with the owner it was listed for and a count of zero, the
+    /// count is then incremented, and a drain takes one off and removes the id at
+    /// zero — so an id listed twice survives one (43) and leaves on the second.
+    ///
+    /// The owner is the avatar the (42) was *about*, not the asker, and 535-539's
+    /// `ContainsKey` test is why: a second avatar's list naming the same classified
+    /// keeps the first owner and only raises the count, which is the pin's answer
+    /// for a classified two residents both sell.
+    #[test]
+    fn the_two_loops_note_every_listed_classified_and_the_43_drains_it() {
+        let mut books = ClassifiedBooks::default();
+        let owner = Uuid::from_u128(0x4242);
+        let classified = Uuid::from_u128(0x4343);
+        let other = Uuid::from_u128(0x9999);
+
+        // The id is noted three times — twice for the avatar it was listed for and
+        // once for a second avatar whose list also names it — so the count is
+        // three and it takes three drains to reach 622's zero.
+        assert!(
+            books.note_listed(classified, owner),
+            "the first note is admitted"
+        );
+        assert_eq!(books.len(), 1);
+        assert!(books.note_listed(classified, owner), "541: a second read");
+        assert!(
+            books.note_listed(classified, other),
+            "535-539: a second avatar"
+        );
+        assert_eq!(books.len(), 1, "one id, whatever named it");
+
+        assert_eq!(
+            books.take_owner(classified),
+            Some(owner),
+            "535-539 adds the owner only when the id is new, so the first avatar keeps it"
+        );
+        assert_eq!(
+            books.len(),
+            1,
+            "620 took one off three and 622 has not fired"
+        );
+        assert_eq!(
+            books.take_owner(classified),
+            Some(owner),
+            "the second drain"
+        );
+        assert_eq!(books.len(), 1, "two off three, and still not zero");
+        assert_eq!(
+            books.take_owner(classified),
+            Some(owner),
+            "the third reaches zero"
+        );
+        assert!(
+            books.is_empty(),
+            "so 624-625 removed the id from both dictionaries"
+        );
+        assert_eq!(
+            books.take_owner(classified),
+            None,
+            "and a fourth finds nothing"
+        );
+    }
+
+    /// 611 and 616's `ContainsKey` that misses: an id the books never saw leaves
+    /// the caller's `target` the asker, which is the pin's own answer for such an
+    /// id and not an error. It is also what the thousand-and-first id gets, and
+    /// the two are the same branch, which is why the cap's cost is small.
+    #[test]
+    fn an_id_the_books_never_saw_drains_to_nothing_and_the_cap_says_so() {
+        let mut books = ClassifiedBooks::default();
+        let owner = Uuid::from_u128(7);
+        assert_eq!(
+            books.take_owner(Uuid::from_u128(1)),
+            None,
+            "616's test fails and 611's target stays the asker"
+        );
+
+        for index in 0..MAX_CLASSIFIED_IDS {
+            assert!(
+                books.note_listed(Uuid::from_u128(index as u128 + 1), owner),
+                "the {}th distinct id is admitted",
+                index + 1
+            );
+        }
+        assert_eq!(books.len(), MAX_CLASSIFIED_IDS, "the cap is reached");
+
+        let overflow = Uuid::from_u128(MAX_CLASSIFIED_IDS as u128 + 1);
+        let before = limit_hits(ferroan_diag::REGION_CLASSIFIED_INTEREST);
+        assert!(
+            !books.note_listed(overflow, owner),
+            "and the next is refused"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_CLASSIFIED_INTEREST) > before,
+            "with the readout [region.classified-interest] states"
+        );
+        assert_eq!(
+            books.len(),
+            MAX_CLASSIFIED_IDS,
+            "and nothing was tracked for it"
+        );
+        assert_eq!(
+            books.take_owner(overflow),
+            None,
+            "so a (43) for it answers about the asker, as 611 leaves it"
+        );
+
+        // An id the books already hold is not refused at the cap: 535-539's
+        // `ContainsKey` decides, and the count still goes up. `last` was noted once
+        // in the loop above, so this is its second note and it takes two drains to
+        // reach 622's zero — the drain that removes it still answers the owner.
+        let last = Uuid::from_u128(MAX_CLASSIFIED_IDS as u128);
+        assert!(books.note_listed(last, owner), "the last id is noted again");
+        assert_eq!(books.len(), MAX_CLASSIFIED_IDS, "and no new key was made");
+        assert_eq!(
+            books.take_owner(last),
+            Some(owner),
+            "the first drain leaves one"
+        );
+        assert_eq!(
+            books.take_owner(last),
+            Some(owner),
+            "the second reaches zero, answers the owner and removes the id"
+        );
+        assert_eq!(
+            books.len(),
+            MAX_CLASSIFIED_IDS - 1,
+            "so the books are now below their own cap"
+        );
+        assert_eq!(books.take_owner(last), None, "and a third finds nothing");
+    }
+
+    /// 663 and 675-676: the service **replaced** the instance at 612 and the cache
+    /// is keyed on `ad.ClassifiedId`, the answer's own id and not the id the (43)
+    /// asked about. An entry an earlier request cached beside this one is kept, as
+    /// 673-674's `TryGetValue` and 675's `??=` both do, and the (42)'s list is
+    /// untouched — the two fields are flushed together at 856-857 and written
+    /// separately everywhere else.
+    #[test]
+    fn a_classified_record_is_cached_under_its_own_id_and_keeps_the_list_beside_it() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let target = Uuid::from_u128(11);
+        let asked = Uuid::from_u128(12);
+        let answered = Uuid::from_u128(13);
+        let listed = Uuid::from_u128(14);
+
+        cache.merge_classified(
+            target,
+            UserClassifiedAdd {
+                classified_id: answered,
+                creator_id: Uuid::from_u128(99),
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+        let mut entry = cache.get(target, now).expect("the entry the merge made");
+        entry.classifieds_lists = Some(vec![(listed, "a name".to_owned())]);
+        cache.insert(target, entry, now);
+
+        cache.merge_classified(
+            target,
+            UserClassifiedAdd {
+                classified_id: answered,
+                creator_id: Uuid::from_u128(99),
+                name: "renamed".to_owned(),
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+
+        let held = cache.get(target, now).expect("the entry");
+        let records = held.classifieds.expect("the records");
+        assert_eq!(
+            records.keys().copied().collect::<Vec<_>>(),
+            vec![answered],
+            "keyed on the answer's id and not on the id the (43) asked about"
+        );
+        assert_eq!(
+            records[&answered].name, "renamed",
+            "and a second answer for one id replaces the record the first put there"
+        );
+        assert_eq!(
+            held.classifieds_lists,
+            Some(vec![(listed, "a name".to_owned())]),
+            "the (42)'s list survives a (43), which is the pair 856-857 flushes together"
+        );
+        assert!(
+            cache.get(asked, now).is_none(),
+            "and no entry was made for the id the (43) asked about"
+        );
+    }
+
+    /// 851-859's flush, both fields: 856 nulls `classifiedsLists` and 857 nulls
+    /// `classifieds`. The second is Q921's — until the (43) had a route the field
+    /// had no counterpart and only the list was cleared, which left a deleted
+    /// classified still answering its own (44) out of the cache at 635-643.
+    #[test]
+    fn a_classified_delete_nulls_both_of_the_entry_s_fields() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let target = Uuid::from_u128(21);
+        let classified = Uuid::from_u128(22);
+        cache.merge_classified(
+            target,
+            UserClassifiedAdd {
+                classified_id: classified,
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+        let mut entry = cache.get(target, now).expect("the entry");
+        entry.classifieds_lists = Some(vec![(classified, "a name".to_owned())]);
+        cache.insert(target, entry, now);
+
+        let before = cache.get(target, now).expect("the entry");
+        assert!(before.classifieds.is_some(), "both fields hold");
+        assert!(before.classifieds_lists.is_some());
+
+        assert!(
+            cache.clear_classifieds(target, now),
+            "854's `TryGetValue` succeeded"
+        );
+        let after = cache.get(target, now).expect("the entry still lies there");
+        assert!(after.classifieds.is_none(), "857");
+        assert!(after.classifieds_lists.is_none(), "856");
+        assert!(
+            cache.clear_classifieds(target, now),
+            "the key still holds an entry, and a second flush reports it"
+        );
+        assert!(
+            !cache.clear_classifieds(Uuid::from_u128(999), now),
+            "854's failed `TryGetValue` answers false and its `if` skips"
         );
     }
 

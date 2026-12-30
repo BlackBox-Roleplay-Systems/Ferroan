@@ -110,20 +110,21 @@ use ferroan_protocol::msgs::{
     AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     AvatarInterestsReply, AvatarNotesUpdate, AvatarPropertiesReply, AvatarPropertiesRequest,
-    AvatarPropertiesUpdate, ChatFromViewer, ClassifiedDelete, CompleteAgentMovement,
-    CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, DeRezObject, DetachAttachmentIntoInv,
-    DisableSimulator, EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage,
-    ForceObjectSelect, FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
-    GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
-    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
-    GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem,
-    LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand,
-    MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
-    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
-    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
-    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop,
-    ObjectSpinUpdate, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    AvatarPropertiesUpdate, ChatFromViewer, ClassifiedDelete, ClassifiedInfoRequest,
+    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, DeRezObject,
+    DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
+    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
+    GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
+    GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupProfileReply,
+    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
+    ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest,
+    MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
+    MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
+    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
     ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
     ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
     ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
@@ -1305,6 +1306,17 @@ pub enum SceneCall {
     /// `ClassifiedDelete` (46): the classified id the packet carries, through
     /// `HandleClassifiedDelete` (12323-12329) into `ClassifiedDelete` (828-860).
     ClassifiedDelete(Uuid),
+    /// `ClassifiedInfoRequest` (43), Q921: the one classified id the packet
+    /// carries, through `HandleClassifiedInfoRequest` (12289-12295) into
+    /// `UserProfileModule.ClassifiedInfoRequest` (609-686). A **read**, and the
+    /// one of the two viewer paths this row owes that is not a generic message:
+    /// `OnNewClient` subscribes `OnClassifiedInfoRequest` at 435 in the same
+    /// method as 428 and 429, so its gate is `ProfilesClient::subscribed()` and
+    /// not `registered()`. Registered `doAsync: true` at 8712 on the same
+    /// `m_asyncPacketProcess` engine, so it takes the same admission as the four
+    /// writes above and the (261) reads, and [`SceneReply::ClassifiedInfo`] is
+    /// its answer.
+    ClassifiedInfoRequest(Uuid),
     /// `PickDelete` (186): the pick id the packet carries, through
     /// `HandlePickDelete` (12371-12375) into `PickDelete` (1352-1383). The one
     /// of the four whose success answers a packet — a (178) — so it is
@@ -2040,6 +2052,59 @@ pub struct ScenePickInfo {
     pub enabled: bool,
 }
 
+/// One classified's details as `UserProfileModule.ClassifiedInfoRequest`
+/// (`UserProfileModule.cs` 609-686 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) hands
+/// `LLClientView.SendClassifiedInfoReply` (4314-4345): the fifteen arguments in
+/// the order the pin passes them, and the fifteen fields of
+/// [`ferroan_services::profiles::UserClassifiedAdd`] (`UserProfiles.cs` 33-49)
+/// that they come from — the record the module reads at 637 off the cache or the
+/// service replaces at 663.
+///
+/// Five of them are `int` at the pin and are cast `(uint)` at both call sites,
+/// 642 and 683, so they are held as [`i32`] here and cast where the pin casts:
+/// [`crate::State::send_classified_info_reply`]. The cast is the pin's unchecked
+/// `int` to `uint`, so a negative `CreationDate` wraps to the same large `u32`
+/// here as there and the wire is identical either way.
+///
+/// `global_pos` is the **only** field whose type the two sides disagree on, and
+/// the disagreement is the pin's own. The model holds it as text
+/// (`GlobalPos`, `"<0,0,0>"` by default) and the module parses it twice over:
+/// `Vector3.TryParse` at 638 and 681 — OpenMetaverse's `Single` components — and
+/// then `new Vector3d(globalPos)` at 4338, which widens each `float` to a
+/// `double`. That is **not** `ferroan_region::global_pos::parse_global_pos`, which
+/// reproduces `Vector3d.TryParse` and belongs to the (184)'s route; the two
+/// part company on precision past 2^24, on overflow to infinity and on
+/// underflow to zero, and `ferroan_region::global_pos::parse_global_pos_single`
+/// is the second parse, which this row adds. The pin's `if(Vector3.TryParse(...))` guards both sends (638
+/// and 681), so a record whose text does not parse answers **nothing** and
+/// reaches neither the cache write at 676 nor the packet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneClassifiedInfo {
+    pub classified_id: Uuid,
+    pub creator_id: Uuid,
+    pub creation_date: i32,
+    pub expiration_date: i32,
+    pub category: i32,
+    pub name: String,
+    pub description: String,
+    pub parcel_id: Uuid,
+    pub parent_estate: i32,
+    pub snapshot_id: Uuid,
+    pub sim_name: String,
+    pub global_pos: [f64; 3],
+    pub parcel_name: String,
+    /// `ad.Flags`, the model's own `byte`. `SendClassifiedInfoReply` raises it
+    /// before it writes (4317-4319): `(classifiedFlags & 0x4e) == 0` adds `0x4`,
+    /// the pin's "if none" test for any maturity bit, and the service's own
+    /// handler answers the same rule (`crates/ferroan-services/src/profiles/
+    /// handlers.rs` 307-310), so a record that came from the service usually
+    /// already carries it. The rule is applied in the sender and not here
+    /// because both of the module's sends go through that one sender.
+    pub classified_flags: u8,
+    pub price: i32,
+}
+
 /// `AvatarNotesUpdate` (177) as `LLClientView.HandleAvatarNotesUpdate`
 /// (`LLClientView.cs` 12408-12414 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
 /// hands `OnAvatarNotesUpdate`: the packet's `Data.TargetID` and its `Notes`
@@ -2223,6 +2288,24 @@ pub enum SceneReply {
     /// alert rather than a reply (1061), which Q860's answer could not carry —
     /// [docs/found/Q860.md](../../../docs/found/Q860.md) records it.
     PickInfo(ScenePickInfo),
+    /// `UserProfileModule.ClassifiedInfoRequest` (609-686) answered (Q921): one
+    /// classified's fifteen cells, position already parsed by the second
+    /// `ferroan_region::global_pos::parse_global_pos_single` route.
+    ///
+    /// [`SceneReply::Missing`] is every way the pin answers nothing, and there
+    /// are three: the cache hit whose record's `GlobalPos` does not parse (638's
+    /// `if` falls through to the unconditional `return` at 645), a blank service
+    /// URI (651-654), and past the service a reply whose `CreatorId` is the zero
+    /// UUID (665-666). The service's `false` return differs from all three and
+    /// from the list methods', and it raises an alert — 659-660's
+    /// `"Error getting classified info"`, non-modal — so it is
+    /// [`SceneReply::Alert`] and not [`SceneReply::Missing`], which is
+    /// [`SceneReply::PickInfo`]'s shape at 1061-1063 and not
+    /// [`SceneReply::Classifieds`]'s.
+    ///
+    /// Boxed for the reason [`SceneReply::AvatarProfile`] gives: this variant is
+    /// the second widest in the enum and [`SceneAnswer::Ready`] carries it whole.
+    ClassifiedInfo(Box<SceneClassifiedInfo>),
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): one alert packet, the
     /// text the region raised and whether it is modal. Q861's four profile
     /// writes raise one from three sources and no packet at all when the call
@@ -2557,6 +2640,14 @@ enum ProfileRequest {
     },
     /// `pickinforequest`: one pick record, position already parsed.
     PickInfo(ScenePickInfo),
+    /// Q921: `classifieds_info_query`, one classified's fifteen cells. No target
+    /// rides it, for the reason [`ProfileRequest::UserInfo`] gives: the (44)
+    /// carries the circuit's own `AgentID` (`LLClientView.cs` 4323) and the
+    /// classified the request asked about is a field of the record, not of the
+    /// packet's envelope.
+    ///
+    /// Boxed for the reason [`ProfileRequest::AvatarProfile`] gives.
+    ClassifiedInfo(Box<SceneClassifiedInfo>),
     /// Q921: `user_preferences_request`, the asker's own three preferences. No
     /// target rides it, because packet 400 carries the circuit's own agent and
     /// not one the request asked about.
@@ -7380,6 +7471,26 @@ impl State {
                     request.data.classified_id,
                 ))?;
             }
+        } else if packet.id == ClassifiedInfoRequest::ID {
+            // `HandleClassifiedInfoRequest` (`LLClientView.cs` 12289-12295):
+            // registered async at 8712, so the handler runs on the client's
+            // `m_asyncPacketProcess` job queue and the bridge does the same. The
+            // handler casts the packet and reads one cell — `Data.ClassifiedID`
+            // — and raises `OnClassifiedInfoRequest`, which
+            // `UserProfileModule.ClassifiedInfoRequest` (609-686) answers. The
+            // packet's own `AgentData.AgentID` is left to the same-agent check
+            // above, as for the (46), and its `SessionID` to no one.
+            //
+            // `request_profile_write` and not a post of its own: the module's
+            // handler does work off the frame thread — the two cache locks at
+            // 614-628 and 631-648 and the service call at 657 — so this is the
+            // (399)'s route and not the (169)'s, and it shares the Q861 four's
+            // queue and bound.
+            if let Ok(request) = packet.decode::<ClassifiedInfoRequest>() {
+                self.request_profile_write(SceneCall::ClassifiedInfoRequest(
+                    request.data.classified_id,
+                ))?;
+            }
         } else if packet.id == PickDelete::ID {
             // `HandlePickDelete` (12371-12375): the pick id off `Data`. The
             // module's `PickDelete` (1352-1383) is the one of the four that
@@ -11741,6 +11852,9 @@ async fn serve_socket_reporting(
                     Some(AsyncAnswer::Profile(ProfileRequest::PickInfo(info))) => {
                         state.send_pick_info_reply(&expect, info)?;
                     }
+                    Some(AsyncAnswer::Profile(ProfileRequest::ClassifiedInfo(info))) => {
+                        state.send_classified_info_reply(&expect, *info)?;
+                    }
                     Some(AsyncAnswer::Profile(ProfileRequest::UserInfo {
                         im_via_email,
                         visible,
@@ -12530,6 +12644,10 @@ mod tests {
                 // profile service for. `Missing` stands for the region's own answer, which
                 // `avatar_properties.rs` gives past its `subscribed()` gate.
                 SceneCall::AvatarPropertiesUpdate(_) => Ok(SceneReply::Missing),
+                // Q921: the (43) `ClassifiedInfoRequest`, which a test scene has no
+                // profile service for. `Missing` stands for the region's own answer,
+                // which `classified_info.rs` gives past its `subscribed()` gate.
+                SceneCall::ClassifiedInfoRequest(_) => Ok(SceneReply::Missing),
                 SceneCall::Teleport(request) => {
                     poses.insert(agent, request.position);
                     Ok(SceneReply::Moved(SceneMove {

@@ -148,6 +148,17 @@ mod user_preferences;
 // `IsFriendOnline` asks.
 mod avatar_properties;
 
+// Q921: the (43) `ClassifiedInfoRequest` —
+// `UserProfileModule.ClassifiedInfoRequest` (609-686), the second of the two
+// viewer paths this row owes and the one that is not a resident's page. It is a
+// fifth packet handler and not an entry in `profile_bridge::HANDLERS`, for the
+// same reason `avatar_properties` is not: its own id, its own decoded shape, and
+// a `Vector3.TryParse` of its own that the classifieds list never reaches. It
+// shares the connector and the cache with all four above, and adds the two books
+// at `UserProfileModule.cs` 57-58, which `profile_bridge.rs` writes where its two
+// loops write a cache entry and this file drains at 614-628.
+mod classified_info;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -4407,6 +4418,53 @@ mod tests {
                 })
                 .to_string()
             }
+            // Q921's (43): the fifteen keys `OsdMembers for UserClassifiedAdd`
+            // writes (`crates/ferroan-services/src/profiles/wire/members.rs`
+            // 238-258), which is what the pinned service answers —
+            // `UserProfilesHandlers.cs` 155-184 sets `response.Result` to
+            // `OSD.SerializeMembers(ad)` at 177 and applies the maturity
+            // workaround at 175-176 on the way out, which `handlers.rs` 306-312
+            // ports — and the names `UserProfiles.cs` 33-49 declares.
+            // `ClassifiedId` is echoed, so the (44) on the socket witnesses that
+            // the packet's own id travelled into the call and back; `CreatorId`
+            // is non-nil or 665-666 returns without sending, and `GlobalPos`
+            // parseable or 681 sends nothing.
+            //
+            // `Price` is negative and stays negative: `SendClassifiedInfoReply`
+            // takes it as `int` (`LLClientView.cs` 4314) and assigns it to
+            // `PriceForListing S32` at 4341, so unlike the four arguments 682-684
+            // cast to `uint` it is not narrowed, and the sign is witnessed
+            // surviving rather than being cast away twice. `Flags` is zero, which
+            // is the one value the pin's workaround acts on: 4317-4318 adds
+            // `0x04` when no bit of `0x4e` is set, so the (44) witnesses that
+            // workaround and not a flags value passing through untouched. The
+            // stub is a listener and not `handlers.rs`, so the 175-176 pass is
+            // not made here and the zero reaches the client as it stands.
+            "classifieds_info_query" => {
+                let asked = id("ClassifiedId");
+                let tag = last_two(asked);
+                let n = u32::from_str_radix(&tag, 16).unwrap_or(0);
+                json!({
+                    "result": {
+                        "ClassifiedId": asked.to_string(),
+                        "CreatorId": "00000000-0000-4000-8000-000000000000",
+                        "CreationDate": 1700000000i64 + i64::from(n),
+                        "ExpirationDate": 1800000000i64 + i64::from(n),
+                        "Category": 7,
+                        "Name": format!("ad-{tag}"),
+                        "Description": format!("desc-{tag}"),
+                        "ParcelId": "00000000-0000-4000-8000-0000000000c3",
+                        "ParentEstate": 9,
+                        "SnapshotId": "00000000-0000-4000-8000-0000000000d4",
+                        "SimName": format!("sim-{tag}"),
+                        "GlobalPos": format!("<{n},{n},{n}>"),
+                        "ParcelName": format!("parcel-{tag}"),
+                        "Flags": 0,
+                        "Price": -5,
+                    }
+                })
+                .to_string()
+            }
             "avatarnotesrequest" => {
                 let target = id("TargetId");
                 let tag = last_two(target);
@@ -5239,6 +5297,35 @@ mod tests {
             "one packet type, one header, and none of the eleven coded"
         );
         first
+    }
+
+    /// The flags byte the OpenMetaverse oracle recorded for the (44)
+    /// `ClassifiedInfoReply`, read out of
+    /// `fixtures/oracle/packet/ClassifiedInfoReply.bin` rather than assumed
+    /// (Q921).
+    ///
+    /// The capture is the generator's at the revision
+    /// `fixtures/oracle/manifest.json` names, and that manifest's own `decoded`
+    /// entry for the packet records the same figure beside a length of 152, which
+    /// this checks as it reads — a capture regenerated at another revision would
+    /// fail here and not further down as a mismatch against the region's own
+    /// framing. The byte is `0x40`, `RELIABLE` alone: the (44) is unencoded, as
+    /// `ClassifiedInfoReply`'s `ZEROCODED = false` in the template says. The
+    /// sequence the capture carries is the generator's zero and occupies bytes
+    /// 1-5, which is why the leg below compares the four defined bits and not the
+    /// whole byte.
+    fn classified_reply_recorded_flags() -> u8 {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/packet/ClassifiedInfoReply.bin");
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|error| panic!("the (44) capture at {path:?}: {error}"));
+        assert_eq!(
+            bytes.len(),
+            152,
+            "the manifest records 152 bytes for ClassifiedInfoReply, and this is \
+             not the capture it names"
+        );
+        bytes[0]
     }
 
     /// One recorded packet's plain body: the six-byte wire header and the message
@@ -20364,6 +20451,230 @@ mod tests {
         );
 
         profiles.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q921's (43) `ClassifiedInfoRequest` over a real circuit, end to end, and
+    /// then a second one of the same classified: the packet the circuit decodes,
+    /// this binary's own `dispatch_circuits` and its `subscribed()` gate,
+    /// `classified_info.rs`'s two routes, the connector's own call to a profile
+    /// service standing on a local listener, and the client's own
+    /// `SendClassifiedInfoReply` (682-684) framing the (44) onto the viewer's
+    /// socket. Only the service's address is the test's.
+    ///
+    /// # The header, before the body
+    ///
+    /// Each (44) is compared against `fixtures/oracle/packet/
+    /// ClassifiedInfoReply.bin` — the OpenMetaverse oracle's own datagram for the
+    /// packet at the revision `fixtures/oracle/manifest.json` names — and the
+    /// comparison runs **before** the body is decoded, for the reason
+    /// `a_user_info_request_over_a_real_circuit_is_answered_by_the_profile_service`
+    /// gives at its own header check: `parse_packet` zero-decodes on the way in,
+    /// so a (44) framed coded or unreliable decodes to the same fifteen fields
+    /// and every assertion after the comparison stays green. The recorded byte is
+    /// `0x40`, `RELIABLE` alone, and the live sequence varies, so only the four
+    /// defined bits are compared.
+    ///
+    /// # Two requests, and why the count is two
+    ///
+    /// The second (43) is the cache route (631-648) witnessed on the wire: the
+    /// first answer was cached at 671-679 under the asker, so the second is read
+    /// from there and makes **no** call, which the stub's own log states. The two
+    /// (44)s are also compared to each other for equality, which is the claim
+    /// that 640-643 and 682-684 — two call sites, one sender — frame the same
+    /// bytes. A region that answered both from the service would send two packets
+    /// and two calls, and a region that answered the first and nothing for the
+    /// second would fail the count.
+    ///
+    /// The chain this covers is the one nothing else in the repository reaches:
+    /// `classified_info.rs`'s own tests enter the handler directly and never read
+    /// a packet, and the client's tests install a canned `SceneReply` and never
+    /// run a region. A dispatch arm answering `SceneReply::Missing` — which is
+    /// what `scene_call.rs`'s exhaustiveness arm does, and what the packet did
+    /// before Q921 — leaves both green and sends nothing here.
+    #[tokio::test]
+    async fn a_classified_info_request_over_a_real_circuit_is_answered_by_the_profile_service() {
+        use ferroan_protocol::msgs::{
+            ClassifiedInfoReply, ClassifiedInfoRequest, PacketAck, packet_ack,
+        };
+
+        let classified = Uuid::from_u128(0xa1);
+        // The stub answers `classifieds_info_query` by echoing the id it was asked
+        // about and building every text from its last two hex digits, so the (44)
+        // below carries `a1` and `161` only if the packet's id travelled into the
+        // call and back. `n` is that number: 0xa1.
+        let n = 161;
+        let (addr, calls, serve) = profile_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        let mut request = ClassifiedInfoRequest::default();
+        request.agent_data.agent_id = owner.agent_id;
+        request.agent_data.session_id = owner.session_id;
+        request.data.classified_id = classified;
+        send(&socket, &request, 3).await;
+
+        // A window and not a bare wait, and an ack for every reliable packet
+        // read, for the reason the (400) leg gives at 20261-20265: the (44) is
+        // reliable, the region resends an unacked one on `RESEND_AFTER`'s cadence,
+        // and a collector that stopped at the first without acknowledging would
+        // leave it resending into a socket the test is done with.
+        let mut replies: Vec<ClassifiedInfoReply> = Vec::new();
+        let mut asked_again = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut sequence = 100;
+        let mut bytes = [0; 4096];
+        let recorded_flags = classified_reply_recorded_flags();
+        let header_bits = ferroan_protocol::PacketFlags::ZEROCODED
+            | ferroan_protocol::PacketFlags::RELIABLE
+            | ferroan_protocol::PacketFlags::RESENT
+            | ferroan_protocol::PacketFlags::ACK;
+        while replies.len() < 2 {
+            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                break;
+            };
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.reliable() && packet.sequence != 0 {
+                        sequence += 1;
+                        let ack = PacketAck {
+                            omitted_trailing_blocks: 0,
+                            packets: vec![packet_ack::Packets {
+                                id: packet.sequence,
+                            }],
+                        };
+                        send(&socket, &ack, sequence).await;
+                    }
+                    if packet.id == ClassifiedInfoReply::ID {
+                        // The header first and before the decode below.
+                        assert_eq!(
+                            packet.flags & header_bits,
+                            recorded_flags & header_bits,
+                            "the (44) went out with different flags than the oracle's \
+                             capture: reliable and unencoded at \
+                             `fixtures/oracle/packet/ClassifiedInfoReply.bin`"
+                        );
+                        replies.push(packet.decode::<ClassifiedInfoReply>().unwrap());
+                        // The second request, and only now. Two reasons it waits
+                        // for the first answer: the circuit drops a repeat of a
+                        // reliable packet's sequence as a replay (`circuit.rs`
+                        // 3436-3443), so the second needs a sequence of its own,
+                        // and 631-648 reads a cache the first request's 671-679
+                        // fills, so a second sent before that answer landed would
+                        // miss and call the service twice.
+                        if replies.len() == 1 && !asked_again {
+                            asked_again = true;
+                            send(&socket, &request, 4).await;
+                        }
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+
+        assert_eq!(
+            replies.len(),
+            2,
+            "the two (43)s earned two (44)s and nothing else: the first from the \
+             service and the second from the cache at 635-643. Got {:?}",
+            replies.len()
+        );
+        assert_eq!(
+            replies[0], replies[1],
+            "640-643 and 682-684 are two call sites on one sender, so the cache \
+             route and the service route frame the same bytes"
+        );
+
+        let reply = &replies[0];
+        let data = &reply.data;
+        assert_eq!(
+            data.classified_id, classified,
+            "the stub echoed the id it was asked about, so the packet's own id \
+             reached `classifieds_info_query` and came back through 663's merge"
+        );
+        assert_eq!(
+            data.creator_id,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000000").unwrap(),
+            "665-666's test: non-nil or the handler returns without sending"
+        );
+        assert_eq!(
+            data.creation_date,
+            1700000000 + n,
+            "the service's date through 683's `(uint)CreationDate`"
+        );
+        assert_eq!(data.expiration_date, 1800000000 + n);
+        assert_eq!(data.category, 7);
+        assert_eq!(data.name, b"ad-a1\0".to_vec(), "683's `Variable 1` name");
+        assert_eq!(
+            data.desc,
+            b"desc-a1\0".to_vec(),
+            "the one `Variable 2` field of the four, and the one with a bound of \
+             its own (`client.classified-desc-bytes`)"
+        );
+        assert_eq!(
+            data.parcel_id,
+            Uuid::parse_str("00000000-0000-4000-8000-0000000000c3").unwrap()
+        );
+        assert_eq!(data.parent_estate, 9);
+        assert_eq!(
+            data.snapshot_id,
+            Uuid::parse_str("00000000-0000-4000-8000-0000000000d4").unwrap()
+        );
+        assert_eq!(data.sim_name, b"sim-a1\0".to_vec());
+        assert_eq!(
+            data.pos_global.to_array(),
+            [n as f64, n as f64, n as f64],
+            "681's `Vector3.TryParse` of the service's `GlobalPos`, and the reason \
+             this handler parses a single vector and not three"
+        );
+        assert_eq!(data.parcel_name, b"parcel-a1\0".to_vec());
+        assert_eq!(
+            data.classified_flags, 0x04,
+            "the stub answered `Flags: 0`, so this is `SendClassifiedInfoReply`'s \
+             workaround at `LLClientView.cs` 4317-4318 adding `0x04` because no \
+             bit of `0x4e` is set. The pin's own comment at 172-174 of \
+             `UserProfilesHandlers.cs` calls it a viewer workaround, and 683's \
+             `ad.Flags` is its input; nothing else in the chain touches the byte"
+        );
+        assert_eq!(
+            data.price_for_listing, -5,
+            "684's `ad.Price` on a negative price: `SendClassifiedInfoReply` takes \
+             it as `int` (4314) and assigns it to `PriceForListing S32` (4341), so \
+             the sign survives and only the four arguments 682-684 cast to `uint` \
+             narrow"
+        );
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "682's `remoteClient.AgentId`: the asker, and the (44) carries no \
+             target of its own"
+        );
+
+        let seen = calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            seen,
+            vec!["classifieds_info_query".to_string()],
+            "one call to the service, as 657 makes it, and no second: the second \
+             (43) was answered from the cache at 635-643"
+        );
+
+        serve.abort();
         harness.finish().await.unwrap();
     }
 

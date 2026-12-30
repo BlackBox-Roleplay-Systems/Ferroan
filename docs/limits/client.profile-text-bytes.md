@@ -20,3 +20,16 @@ puts the terminator back, so an array of 255 bytes or fewer leaves byte for byte
 literal is 25 bytes, so neither cut reaches a recording; both are reported under
 this id when they do, and the observed count is the array's length in bytes before
 the cut.
+
+Q921 added three more fields to this bound and no new one, for the reason the
+paragraph above gives: `LLClientView.SendClassifiedInfoReply`'s `Name` (4332),
+`SimName` (4337) and `ParcelName` (4339) at Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a` are three `Variable 1` fields the pin
+writes through the same one-argument overload, and all three are strings from
+outside — the classified's own name, the region's name and the parcel's name,
+read off the profile service's `classifieds_info_query` answer at
+`UserProfileModule.cs` 663 and passed through at 682-684. They go through
+`profile_text` like the (42) `Name` and the (184) `SimName` already do. The
+packet's fourth text, `Desc` (4333), is `Variable 2` and is **not** here: it has
+its own id, [`client.classified-desc-bytes`](client.classified-desc-bytes.md),
+because its width is 65535 and not 255.

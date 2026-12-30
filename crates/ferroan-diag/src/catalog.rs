@@ -343,6 +343,18 @@ pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
 /// reports the narrowing. The configured count is the bound and the observed
 /// count is the text's length in bytes before the cut.
 pub const CLIENT_USER_INFO_EMAIL_BYTES: &str = "client.user-info-email-bytes";
+/// The one description the (44) `ClassifiedInfoReply` carries
+/// (`client.classified-desc-bytes`, Q921). `SendClassifiedInfoReply` writes it
+/// through the one-argument `Utils.StringToBytes` (`LLClientView.cs` 4333 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which caps nothing, over a
+/// `Variable 2` template field, so the array the pin allocates is as long as the
+/// description the profile service answered and the count it writes cannot hold
+/// it past 65535. The packet's other three texts are `Variable 1` and are
+/// bounded under [`CLIENT_PROFILE_TEXT_BYTES`] instead; this id is the one field
+/// of the (44) whose width is not 255. Ferroan narrows the array to 65535 before
+/// allocating it and reports the narrowing. The configured count is the bound and
+/// the observed count is the text's length in bytes before the cut.
+pub const CLIENT_CLASSIFIED_DESC_BYTES: &str = "client.classified-desc-bytes";
 /// The bridges one circuit has running for the viewer's (169)
 /// (`client.avatar-properties`, Q885, row P5.47d). `LLClientView.cs` 8542
 /// registers `PacketType.AvatarPropertiesRequest` async
@@ -3649,6 +3661,30 @@ pub const REGION_AVATAR_PROFILE_WAITERS: &str = "region.avatar-profile-waiters";
 /// is one and a region that asks it for more is a divergence recorded in
 /// `docs/found/Q921.md`.
 pub const REGION_AVATAR_PROFILE_FETCHES: &str = "region.avatar-profile-fetches";
+
+/// Distinct classified ids one region may hold in the classifieds books
+/// (`region.classified-interest`, Q921).
+/// `UserProfileModule` carries a pair of dictionaries for the classified ads
+/// (`UserProfileModule.cs` 57-58 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`,
+/// commented 54-56): `m_classifiedCache`, a classified id to the avatar it was
+/// listed for, and `m_classifiedInterest`, a classified id to how many times
+/// that avatar's classifieds list has been read since. The classifieds-list
+/// handler writes both — `ClassifiedsRequest`, registered at 433 as the generic
+/// `avatarclassifiedsrequest` handler and answering with the (42), at 533-542
+/// from a cached list and 585-594 from a service answer — and the (43) drains
+/// one id at 614-628: the interest comes down one and the id leaves both
+/// dictionaries at zero. Nothing else removes an id and nothing caps either
+/// dictionary, so an id a viewer was shown and never clicked stays for the life
+/// of the region. Ferroan caps the pair at 1024, the profile cache's own entry
+/// cap (`MAX_CLASSIFIED_IDS` in `crates/ferroan-region/src/profiles.rs`), and
+/// the thousand-and-first id is not tracked: a (43) for it finds no book entry,
+/// so 611's `target` stays the asker and the reply is the asker's own
+/// classified, or none — which is the pin's own answer for an id the books never
+/// saw, and not a wrong record. The configured count is the bound and the
+/// observed count is the book length the note would have made. A region holding
+/// more distinct classified ids than avatars is holding ids nobody asked about
+/// twice, so the cache's figure is the honest one for the pair.
+pub const REGION_CLASSIFIED_INTEREST: &str = "region.classified-interest";
 
 /// The largest one profile service reply Ferroan reads
 /// (`region.profile-reply-bytes`, Q860, row P5.107).
