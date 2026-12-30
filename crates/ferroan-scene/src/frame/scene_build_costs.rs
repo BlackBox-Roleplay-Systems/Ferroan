@@ -58,12 +58,15 @@
 //!
 //! Ferroan reaches the same number through the engine's own record. A part's
 //! cook is stored beside its body, and
-//! [`Physics::scene_prim_body_state`](../../../ferroan_physics/src/thread.rs)
+//! [`Physics::scene_prim_hull_count`](../../../ferroan_physics/src/thread.rs)
 //! answers it by local id with `hulls` — `HullCount`, `JoltPrim.cs` 266 — for
 //! every placed part, physical or not, because the engine builds a body for
-//! both. `None` is the pin's null `PhysActor`: the part is not placed, the
-//! region runs no physics module, or the engine's thread refused the read, and
-//! the cost then falls to the 0.1 the pin's own `else` at 1897-1898 stores.
+//! both, and for a part its root has **welded**, whose entry the weld has taken
+//! out of the part table while the pin keeps the part's actor
+//! (`JoltPrim.cs` 2395-2405). `None` is the pin's null `PhysActor`: the part is
+//! not placed, the region runs no physics module, or the engine's thread
+//! refused the read, and the cost then falls to the 0.1 the pin's own `else` at
+//! 1897-1898 stores.
 //! This is a different read from [`ObjectPart::physics_cost`], which takes a
 //! stored-prim index and answers `Physics::shape_count` ("shapes a stored prim
 //! adds"), the door Q181's recreate tests drive; nothing in the frame holds a
@@ -284,8 +287,20 @@ fn physics_cost(part: &ObjectPart, hulls: Option<u32>) -> f32 {
     cost
 }
 
-/// The engine's actor count for one placed part, or `None` when the part has no
-/// actor: not placed, no physics module, or a refused read (the module note).
+/// The engine's actor count for one placed part **or one its root has welded**,
+/// or `None` when the part has no actor: not placed, no physics module, or a
+/// refused read (the module note).
+///
+/// The read is [`Physics::scene_prim_hull_count`] and not
+/// [`Physics::scene_prim_body_state`]: a weld takes the child out of the scene's
+/// part table, so the body read answers `None` for it and the cost fell to the
+/// scale-dependent default, which Q919's first finding measured against the pin.
+/// The pin keeps the welded child's actor (`JoltPrim.cs` 2395-2405) and answers
+/// its `ComplexityCount` (`JoltPrim.cs` 273), and the recording of that state is
+/// `fixtures/jolt-record/resize-cells.txt` 199-200. The `none` zero at 273 is
+/// **not** in this read: [`physics_cost`] applies it from the stored part ahead
+/// of the actor, as 1886-1887 does.
+///
 /// `cache` keeps one answer per local id for the request, so a linkset walked
 /// twice for two requested ids costs one hop.
 fn actor_hulls(
@@ -297,9 +312,8 @@ fn actor_hulls(
         return *hulls;
     }
     let hulls = physics
-        .and_then(|engine| engine.scene_prim_body_state(local).ok())
-        .flatten()
-        .map(|state| state.hulls);
+        .and_then(|engine| engine.scene_prim_hull_count(local).ok())
+        .flatten();
     cache.insert(local, hulls);
     hulls
 }

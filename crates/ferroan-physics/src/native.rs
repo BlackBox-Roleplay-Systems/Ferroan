@@ -8007,6 +8007,34 @@ impl RegionScene {
         }
     }
 
+    /// `JoltPrim.HullCount` (`JoltPrim.cs` 264–267) for one placed part **or a
+    /// welded child of one**, and `None` for an id the scene does not hold.
+    ///
+    /// Welding takes a child out of `prims` and retains its [`CookFacts`] under
+    /// its root's `children` (`WeldedChild.cook`), which is where the pin keeps
+    /// the child's actor too: `RebuildCompoundNow` welds it into the root's
+    /// compound at `JoltPrim.cs` 2395–2405 without releasing the child's
+    /// `JoltPrim`, so `ComplexityCount` (273) still answers the child's own
+    /// `_hullCount` and `PhysicsCost` (276) reports it — `SceneObjectPart.cs`
+    /// 1893 reads that actor for a part of a welded linkset exactly as it reads
+    /// one for a lone part. [`Self::prim_body_state`] cannot answer this read:
+    /// it reads a **body**, and a welded child has none.
+    ///
+    /// The count is raw. The `none` zero at 273 is not applied here, because the
+    /// shape type that zero reads is the part's own and a caller that has the
+    /// local id has the part beside it; [`Self::object_complexity`] applies it.
+    pub(crate) fn prim_hull_count(&self, local: u32) -> Option<u32> {
+        if let Some(held) = self.prims.get(&local) {
+            return Some(held.cook.hulls);
+        }
+        let root = self.linked_to.get(&local)?;
+        let held = self.prims.get(root)?;
+        held.children
+            .iter()
+            .find(|child| child.local == local)
+            .map(|child| child.cook.hulls)
+    }
+
     /// The mass one placed part's built body holds, read back from the backend
     /// ([`body_mass`]), or `None` for an id that is not placed and for a body
     /// that is not dynamic. This is the live-body counterpart of the pin's

@@ -43088,6 +43088,10 @@ mod tests {
     mod bot_create_remove_identity_replay;
     mod bot_give_anim_profile_replay;
     mod bot_outfits_tags_replay;
+    // Q919's build-window costs on a welded linkset: the two selection lists
+    // over a child the worker has taken out of the part table, whose figures
+    // `fixtures/jolt-record/resize-cells.txt` records off the pin's own harness.
+    mod build_costs_worker;
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
