@@ -1081,11 +1081,12 @@ const HELD: Duration = Duration::from_secs(2);
 /// what protects the document on this host.
 ///
 /// That measurement is of Linux and does not reach the host Q926 first failed on.
-/// The `checks (windows-latest)` log at the tip of this branch has the fetch
-/// answering on Windows with the wait in place and only the end figure wrong, so
-/// nothing here clears the wait on that host and it stays: the server writes the
-/// answer, waits for the client's end within [`HELD`], and only then lets go, so
-/// its close follows an end it has seen rather than preceding one it has not.
+/// The `checks (windows-latest)` log Q926 started from ran on the tip of the
+/// branch this one was cut from, and has the fetch answering on Windows with the
+/// wait in place and only the end figure wrong, so nothing here clears the wait on
+/// that host and it stays: the server writes the answer, waits for the client's
+/// end within [`HELD`], and only then lets go, so its close follows an end it
+/// has seen rather than preceding one it has not.
 /// [`Loopback::into_record`] counts those connections and the writes the kernel
 /// accepted, and the end figure is the only one in that record which tells a
 /// server which waits from one which closes at once — so it is what the two tests
