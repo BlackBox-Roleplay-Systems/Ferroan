@@ -289,6 +289,11 @@ pub(super) async fn dispatch_circuits(
                 );
             }
         }
+        // The frame's live outfit map (Q917 FIX 1), so a viewer's wearables
+        // reply names the outfit its `AgentIsNowWearing` folded into and not
+        // the one it arrived in. The pin reads the presence's own list when the
+        // four second delay expires (`AvatarFactoryModule.cs` 1282-1284).
+        circuit.set_outfit_window(frame.outfit_window());
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(

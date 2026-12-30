@@ -6098,6 +6098,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 stop: Some(stop_rx),
                 chat: None,
                 login_scene: None,
+                outfit: ferroan_scene::outfit_window::OutfitWindow::default(),
                 names: None,
                 world_map: None,
                 groups_module: false,
@@ -9573,6 +9574,7 @@ async fn serve_until_datagram(
                 stop: Some(stop_rx),
                 chat: None,
                 login_scene: None,
+                outfit: ferroan_scene::outfit_window::OutfitWindow::default(),
                 names: None,
                 world_map: None,
                 groups_module: false,
@@ -20923,10 +20925,12 @@ fn wearing(rows: &[(Uuid, u8)]) -> AgentIsNowWearing {
     let mut message = AgentIsNowWearing::default();
     message.wearable_data = rows
         .iter()
-        .map(|(item, slot)| ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
-            item_id: *item,
-            wearable_type: *slot,
-        })
+        .map(
+            |(item, slot)| ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
+                item_id: *item,
+                wearable_type: *slot,
+            },
+        )
         .collect();
     message
 }
@@ -21090,6 +21094,78 @@ async fn the_held_outfit_stays_within_the_slot_space_and_the_layer_cap() {
         .as_ref()
         .map_or(0, |(_, rows)| rows.len());
     assert_eq!(held, 255 * 5 + 2, "the named slot's layer was replaced");
+}
+
+/// Q917 FIX 1. A reply four seconds after a request has to name the outfit the
+/// viewer is wearing *now*, not the one it arrived in. The pin's
+/// `Client_OnRequestWearables` reads `sp.Appearance.Wearables` when the delay
+/// expires (`AvatarFactoryModule.cs` 1275-1288, the send at 1284) — the same
+/// presence `Client_OnAvatarNowWearing` 1344 folded the change into, and which
+/// `SetAppearanceAssets` 940-1002 then updates in place.
+///
+/// The scene closure here stands in for the frame and folds with the real
+/// `merge_now_wearing` into the real [`OutfitWindow`] the circuit reads, so the
+/// stored outfit the assertion compares against is the pin's own fold rather
+/// than one computed in this test.
+#[tokio::test(start_paused = true)]
+async fn the_wearables_reply_names_the_shirt_the_viewer_changed_to() {
+    use ferroan_scene::outfit_window::OutfitWindow;
+    use ferroan_services::avatar::AvatarAppearance;
+
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // The frame's side: the window it holds the outfit in, seeded with the
+    // constructor appearance the pin's presence starts from, and the fold every
+    // post is applied to.
+    let outfit = OutfitWindow::new();
+    outfit.set(expect.agent_id, AvatarAppearance::default().wearables);
+    state.outfit = outfit.clone();
+    let fold = outfit.clone();
+    state.login_scene = Some(Arc::new(move |agent: Uuid, call: SceneCall| {
+        if let SceneCall::NowWearing(rows) = call {
+            let existing = fold.get(agent).unwrap_or_default();
+            let (merged, _) = ferroan_scene::now_wearing::merge_now_wearing(&existing, &rows);
+            fold.set(agent, merged);
+        }
+        SceneAnswer::Ready(Ok(SceneReply::Applied))
+    }) as LoginScene);
+    open_viewer(&mut state, &io, expect).await;
+    assert!(
+        state.bake.is_some(),
+        "the seated snapshot is what a reply sends"
+    );
+
+    // The viewer changes its shirt, which is slot 4 of the constructor set.
+    let shirt = Uuid::from_u128(0x517);
+    state.forward_now_wearing(&expect, &wearing(&[(shirt, 4)]));
+    let held = outfit
+        .get(expect.agent_id)
+        .expect("the frame holds the outfit");
+    assert!(
+        held.iter()
+            .any(|layer| layer.items().iter().any(|item| item.item == shirt)),
+        "the frame never folded the change"
+    );
+
+    // The request arrives, the delay passes, and the reply names the new shirt.
+    handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
+    tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
+    hold_task(&mut state);
+    state.maintain(&io).await.unwrap();
+    let update = decode_wearables(&state.pending_task[0]);
+    let named: Vec<Uuid> = update
+        .wearable_data
+        .iter()
+        .filter(|row| row.wearable_type == 4)
+        .map(|row| row.item_id)
+        .collect();
+    assert_eq!(
+        named,
+        vec![shirt],
+        "the reply lists the shirt the viewer changed to, not the one it arrived in"
+    );
 }
 
 /// Every `SoundTriggerPacket` the sound oracle recorded, each with all seven

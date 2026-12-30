@@ -9295,6 +9295,10 @@ mod tests {
         }
         let circuit = CircuitServer::bind().await.unwrap();
         let scene_frame = Arc::clone(&frame);
+        // The frame's live outfit map, as the region's dispatch installs it
+        // (Q917 FIX 1): a real circuit here reads the same window the frame
+        // folds into.
+        circuit.set_outfit_window(frame.outfit_window());
         circuit.set_login_scene(Arc::new(move |agent, call| {
             scene_call(&scene_frame, agent, call)
         }));

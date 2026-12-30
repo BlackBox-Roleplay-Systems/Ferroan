@@ -6404,6 +6404,11 @@ pub struct TerrainFrame {
     /// this at attach, toggle and departure. [`Self::live_god_flags`] hands it
     /// out.
     live_god_flags: LiveGodFlags,
+    /// The live outfit map the region's circuits read for the wearables reply
+    /// (Q917 FIX 1). The frame thread's scene holds the same map, so the reply
+    /// and the save queue read one set of rows. [`Self::outfit_window`] hands it
+    /// out.
+    outfit_window: crate::outfit_window::OutfitWindow,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
@@ -15083,7 +15088,7 @@ fn answer(
             // row from it. A later attach starts from the stored rows the region
             // posts again, so a re-login does not inherit what the last session
             // was wearing before the service had it.
-            scene.now_wearing.remove(&agent);
+            scene.now_wearing.remove(agent);
             // The departure releases the sitter's claim with the presence, as
             // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
             // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
@@ -15950,7 +15955,7 @@ fn answer(
             // folds into them, and the deferred save writes them back. One
             // posted for an agent that never arrives leaves with its departure,
             // which takes the viewer and the presence beside it.
-            scene.now_wearing.insert(agent, rows);
+            scene.now_wearing.set(agent, rows);
         }
         Request::SwapEstate {
             estate,
@@ -21282,9 +21287,9 @@ impl Scene {
             tracing::warn!("now_wearing: no viewer for {agent}");
             return;
         }
-        let existing = self.now_wearing.get(&agent).cloned().unwrap_or_default();
+        let existing = self.now_wearing.get(agent).unwrap_or_default();
         let (merged, changed) = crate::now_wearing::merge_now_wearing(&existing, &rows);
-        self.now_wearing.insert(agent, merged);
+        self.now_wearing.set(agent, merged);
         if !changed {
             return;
         }
@@ -21820,7 +21825,7 @@ impl Scene {
             // `SetAppearanceAssets`. An agent with no entry — an
             // `AgentSetAppearance`-only change — carries none, and the worker
             // writes the stored rows back untouched.
-            wearables: self.now_wearing.get(&agent).cloned().unwrap_or_default(),
+            wearables: self.now_wearing.get(agent).unwrap_or_default(),
         };
         match tx.try_send(job) {
             Ok(()) => {}
@@ -42980,7 +42985,7 @@ mod tests {
             presences: HashMap::new(),
             viewers: HashMap::new(),
             pending_attachments: HashMap::new(),
-            now_wearing: HashMap::new(),
+            now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),
@@ -68327,7 +68332,7 @@ mod tests {
             presences: HashMap::new(),
             viewers: HashMap::new(),
             pending_attachments: HashMap::new(),
-            now_wearing: HashMap::new(),
+            now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),
@@ -94101,6 +94106,16 @@ mod tests {
         layer
     }
 
+    /// The outfit the frame holds for `agent`, read back the way a circuit reads
+    /// it: the window is the scene's own map, not a copy of it (Q917 FIX 1), so
+    /// a test that reads it here is reading what the wearables reply sends.
+    fn held_outfit(scene: &Scene, agent: Uuid) -> Vec<ferroan_services::avatar::WearableLayers> {
+        scene
+            .now_wearing
+            .get(agent)
+            .expect("the frame holds an outfit for the agent")
+    }
+
     /// `AgentIsNowWearing` through the frame's own door (Q917): the rows the
     /// circuit forwards fold into the outfit the login seeded, the merged set is
     /// held for the next list, the save deadline is armed and **no send is** —
@@ -94152,14 +94167,14 @@ mod tests {
             t0,
         );
         assert_eq!(
-            scene.now_wearing.get(&root),
-            Some(&vec![
+            held_outfit(&scene, root),
+            vec![
                 worn_layer(&[(1, 11)]),
                 ferroan_services::avatar::WearableLayers::default(),
                 ferroan_services::avatar::WearableLayers::default(),
                 ferroan_services::avatar::WearableLayers::default(),
                 worn_layer(&[(4, 0)]),
-            ]),
+            ],
             "the merged outfit is held for the next list"
         );
 
@@ -94183,7 +94198,8 @@ mod tests {
         assert_eq!(job.visual_params, vec![1, 2, 3]);
         assert_eq!(job.height, 1.9);
         assert_eq!(
-            job.wearables, scene.now_wearing[&root],
+            job.wearables,
+            held_outfit(&scene, root),
             "the job carries the merged outfit"
         );
     }
@@ -94236,7 +94252,7 @@ mod tests {
             scene.appearance.is_empty(),
             "a list that changes nothing arms no deadline"
         );
-        assert_eq!(scene.now_wearing.get(&root), Some(&stored));
+        assert_eq!(scene.now_wearing.get(root), Some(stored));
         scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
         assert!(save_rx.try_recv().is_err(), "nothing was queued");
 
@@ -94253,7 +94269,7 @@ mod tests {
             t1,
         );
         assert_eq!(
-            scene.now_wearing[&root][1].items()[0].item,
+            held_outfit(&scene, root)[1].items()[0].item,
             Uuid::from_u128(3),
             "a child's fold is kept"
         );
@@ -94378,13 +94394,10 @@ mod tests {
             }],
             Instant::now(),
         );
+        let held = held_outfit(&scene, root);
+        assert_eq!(held.len(), 5, "the set grew to the slot");
         assert_eq!(
-            scene.now_wearing[&root].len(),
-            5,
-            "the set grew to the slot"
-        );
-        assert_eq!(
-            scene.now_wearing[&root][4].items()[0].item,
+            held[4].items()[0].item,
             Uuid::from_u128(6),
             "the viewer's own list still folds"
         );

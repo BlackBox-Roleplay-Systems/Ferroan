@@ -339,6 +339,15 @@ impl TerrainFrame {
         // either crate would see it, since the scene's own tests read the scene
         // and the region's read the handle.
         let live_god_flags = crate::frame::LiveGodFlags::new();
+        // The live outfit map (Q917 FIX 1), for exactly the reason `health` and
+        // `live_god_flags` are: the frame thread folds every viewer's
+        // `AgentIsNowWearing` into it and the region's circuits read it back for
+        // the four-second wearables reply, which their own serve task sends and
+        // which never sees the `Scene`. One value, built here and cloned into
+        // both; two `OutfitWindow::new()` calls would be two maps that never
+        // meet, and the circuit would reply with the list its viewer arrived in
+        // for the rest of the session.
+        let outfit_window = crate::outfit_window::OutfitWindow::new();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -419,7 +428,7 @@ impl TerrainFrame {
             presences: HashMap::new(),
             viewers: HashMap::new(),
             pending_attachments: HashMap::new(),
-            now_wearing: HashMap::new(),
+            now_wearing: outfit_window.clone(),
             board: board.clone(),
             local_ids: Arc::clone(&local_ids),
             watch: Arc::clone(&watch),
@@ -709,6 +718,7 @@ impl TerrainFrame {
             time_dilation,
             health,
             live_god_flags,
+            outfit_window,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
@@ -795,6 +805,16 @@ impl TerrainFrame {
     #[must_use]
     pub fn live_god_flags(&self) -> crate::frame::LiveGodFlags {
         self.live_god_flags.clone()
+    }
+
+    /// The live outfit map the region's circuits read for the four-second
+    /// wearables reply (Q917 FIX 1). The frame thread folds every
+    /// `AgentIsNowWearing` into it; this hands out the same map the scene holds,
+    /// so a reply names the outfit the viewer is wearing now and not the one it
+    /// arrived in.
+    #[must_use]
+    pub fn outfit_window(&self) -> crate::outfit_window::OutfitWindow {
+        self.outfit_window.clone()
     }
 
     /// The region task takes this once and writes each queued batch.

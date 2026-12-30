@@ -107,10 +107,19 @@ pub(super) struct Scene {
     /// `Arc<AvatarLook>` that `set_appearance` replaces whole and that carries
     /// no wearable rows, so the outfit has its own entry per agent, taken with
     /// the viewer and the presence on a departure exactly as
-    /// [`Self::pending_attachments`] is. One entry per attached agent, so no
-    /// bound of its own; a slot is a `u8` and a layer holds five items, so one
-    /// entry is bounded by the template's 256 slots rather than by the packet.
-    pub(super) now_wearing: HashMap<Uuid, Vec<ferroan_services::avatar::WearableLayers>>,
+    /// [`Self::pending_attachments`] is.
+    ///
+    /// It is an [`OutfitWindow`](crate::outfit_window::OutfitWindow) rather than
+    /// a `HashMap` of its own because the wearables reply is sent by the
+    /// circuit's serve task and that task never sees this `Scene`
+    /// (Q917 FIX 1): the window is the one map both threads reach, so the
+    /// circuit's reply and this thread's save queue read the same rows. One
+    /// entry per attached agent, and each entry the stored rows `avatar.rows`
+    /// bounds at 4,096 slots folded with the viewer's own lists, so no bound of
+    /// its own — a slot is a `u8` and a layer holds five items, but the stored
+    /// width the fold copies through is wider than the packet's reach
+    /// (`now_wearing::merge_now_wearing`, Q917 FIX 5).
+    pub(super) now_wearing: crate::outfit_window::OutfitWindow,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,

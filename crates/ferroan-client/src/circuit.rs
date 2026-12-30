@@ -92,7 +92,7 @@ use crate::throttle::{
     CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
 };
 use crate::viewer_bakes::{
-    MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
+    MAX_PENDING_WEARABLES, WEARABLES_DELAY, WornLayer, cached_texture_response, wearables_update,
 };
 use crate::world_map::{
     CircuitWorldMap, MapBlockRequestData, MapSearchAlert, NO_MATCHES_ALERT, Replies,
@@ -142,6 +142,8 @@ use ferroan_protocol::reliability::{
     MAX_UNACKED, RecentSequences, ReliableWindow, SequenceCounter,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, field_to_string, split};
+use ferroan_scene::outfit_window::OutfitWindow;
+use ferroan_services::avatar::WearableLayers;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
@@ -2768,6 +2770,14 @@ struct State {
     return_slot: Option<crate::return_hop::ReturnSlot>,
     /// Login pose owner. Absent in tests and on a circuit the region has not armed.
     login_scene: Option<LoginScene>,
+    /// The frame thread's live outfit map (Q917 FIX 1), the same map the scene
+    /// holds and the region's `TerrainFrame` hands out. The four-second
+    /// wearables reply reads it, because the pin reads the presence's current
+    /// wearables when the delay expires (`AvatarFactoryModule.cs` 1275-1288) and
+    /// this circuit never sees the `Scene`. The default window is empty, which
+    /// is a circuit the region has not armed: the reply then sends the seated
+    /// snapshot, as it does today.
+    outfit: OutfitWindow,
     /// Whether the region has a groups module registered: the 207 deed packet
     /// is dropped without one (`LLClientView.cs` 12126-12133). False on a
     /// circuit the region has not armed, as the shipped unregistered module
@@ -2986,6 +2996,7 @@ impl State {
             hop_rx,
             return_slot,
             login_scene: None,
+            outfit: OutfitWindow::default(),
             groups_module: false,
             presence_module: true,
             caps: None,
@@ -3709,14 +3720,29 @@ impl State {
             .push_back(Instant::now() + WEARABLES_DELAY);
     }
 
-    /// Send the seated wearables once the four second delay has passed.
+    /// Send the wearables once the four second delay has passed.
     /// A missing snapshot, including a far hop, sends nothing.
+    ///
+    /// The list is the outfit the viewer is wearing **now**, not the one it
+    /// arrived in. `Client_OnRequestWearables` (`AvatarFactoryModule.cs`
+    /// 1275-1288) sends `sp.Appearance.Wearables` when the delay expires, and
+    /// that is the same list `Client_OnAvatarNowWearing` 1344 replaced and
+    /// `SetAppearanceAssets` 940-1002 updates in place; the frame holds it in
+    /// [`OutfitWindow`], which the region hands this circuit (Q917 FIX 1). A
+    /// circuit the region has not armed, or a viewer the frame holds no outfit
+    /// for, sends the seated snapshot: that is the pin's null-presence leg
+    /// (1286-1287) and the constructor appearance `LLLoginService.cs` 1069-1073
+    /// gives a login the avatar service answered nothing for. The serial is the
+    /// seated one, because nothing on this path writes `Appearance.Serial`.
     fn release_wearables(&mut self, now: Instant) -> Result<(), CircuitError> {
         while self.wearables_due.front().is_some_and(|due| *due <= now) {
             self.wearables_due.pop_front();
-            let Some(snapshot) = self.bake.clone() else {
+            let Some(mut snapshot) = self.bake.clone() else {
                 continue;
             };
+            if let Some(rows) = self.outfit.get(self.viewer_agent) {
+                snapshot.slots = current_slots(&rows);
+            }
             // The login list is still unbounded across slots, and the reply
             // now leaves as one datagram per split the pin makes for it. A
             // reply that does not become datagrams is refused and the circuit
@@ -8938,6 +8964,32 @@ impl Drop for SettleOnDrop {
     }
 }
 
+/// The reply's slot list, read off the rows the frame holds (Q917 FIX 1).
+/// Slot order, then layer order, exactly as `SendWearables` sends them.
+///
+/// Every writer of those rows puts each layer through
+/// [`WearableLayers::add`] — the port of `AvatarWearable.Add`
+/// (`AvatarWearable.cs` 151-165), which drops a zero item, keeps a repeated
+/// item's first place and takes the last asset, and refuses a sixth — so a
+/// stored row read through `avatar.rs` and a fold the frame made are both
+/// already in that shape, and the rows are copied rather than folded a second
+/// time. A slot the frame holds empty sends no row, which is how "clear this
+/// slot" reaches the viewer.
+fn current_slots(rows: &[WearableLayers]) -> Vec<Vec<WornLayer>> {
+    rows.iter()
+        .map(|layers| {
+            layers
+                .items()
+                .iter()
+                .map(|item| WornLayer {
+                    item: item.item,
+                    asset: item.asset,
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn wire(payload: &Payload, sequence: u32, reliable: bool, resent: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     packet::build_raw(
@@ -9502,6 +9554,7 @@ struct CircuitInner {
     waiting_chat: Mutex<HashMap<Uuid, (RegionChat, String)>>,
     /// Login posts its landed pose here and reads that record back.
     login_scene: Mutex<Option<LoginScene>>,
+    outfit: Mutex<OutfitWindow>,
     /// Name lookups for `UUIDNameRequest`. Empty until the region installs its cache.
     names: Mutex<Option<RegionNames>>,
     /// World-map blocks for `MapBlockRequest`. Empty until the region installs it.
@@ -9926,6 +9979,7 @@ impl CircuitServer {
                 chat: Mutex::new(None),
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
+                outfit: Mutex::new(OutfitWindow::new()),
                 names: Mutex::new(None),
                 world_map: Mutex::new(None),
                 groups_module: AtomicBool::new(false),
@@ -9946,6 +10000,18 @@ impl CircuitServer {
             .login_scene
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(scene);
+    }
+
+    /// Hand this server the frame's live outfit map (Q917 FIX 1), the region's
+    /// `TerrainFrame::outfit_window`. Later serves read it for the wearables
+    /// reply; the region installs it beside [`Self::set_login_scene`], before
+    /// the first serve.
+    pub fn set_outfit_window(&self, outfit: OutfitWindow) {
+        *self
+            .inner
+            .outfit
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = outfit;
     }
 
     /// Whether the region has a groups module registered.
@@ -10512,6 +10578,12 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let outfit = self
+            .inner
+            .outfit
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         let scene = Arc::clone(
             &self
                 .inner
@@ -10580,6 +10652,7 @@ impl CircuitServer {
                 stop,
                 chat,
                 login_scene,
+                outfit,
                 names,
                 world_map,
                 groups_module,
@@ -10607,6 +10680,10 @@ struct ServeExtra<'a> {
     stop: Option<oneshot::Receiver<CircuitStop>>,
     chat: Option<(RegionChat, String)>,
     login_scene: Option<LoginScene>,
+    /// The frame's live outfit map (Q917 FIX 1). The default is an empty window,
+    /// which answers `None` for every agent and leaves the reply on the seated
+    /// snapshot.
+    outfit: OutfitWindow,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
     world_map: Option<WorldMap>,
     /// Whether the region has a groups module registered: the 207 deed
@@ -10669,6 +10746,7 @@ async fn serve_socket(
             stop: None,
             chat: None,
             login_scene: None,
+            outfit: OutfitWindow::default(),
             names: None,
             world_map: None,
             groups_module: false,
@@ -10725,6 +10803,7 @@ async fn serve_socket_reporting(
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;
     state.login_scene = extra.login_scene;
+    state.outfit = extra.outfit;
     state.peers = extra.peers;
     state.groups_module = extra.groups_module;
     state.presence_module = extra.presence_module;
@@ -11460,6 +11539,7 @@ impl SeatedSend {
                     stop: None,
                     chat: None,
                     login_scene: None,
+                    outfit: OutfitWindow::default(),
                     names: None,
                     world_map: None,
                     groups_module: false,
