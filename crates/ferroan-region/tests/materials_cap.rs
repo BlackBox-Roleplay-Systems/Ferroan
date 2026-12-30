@@ -44,14 +44,26 @@
 //! miniz_oxide is not .NET's `DeflateStream`, and the empty array's twelve bytes
 //! are the one place the two coincide — which is the whole of
 //! `GetPutEmptyResponseBytes`'s (68) claim, and why the `empty-get` row answers
-//! byte for byte. On the other three the envelope is the same 41 bytes, the
+//! byte for byte. On the other four the envelope is the same 41 bytes, the
 //! inflated document is the same bytes and Ferroan's stream is the longer one — by
-//! three bytes of stream on the one-row reply and fifteen on each of the two larger
-//! ones, which is four and twenty bytes of XML once the stream is base64 (382
-//! against 378, 494 against 474, 522 against 502), so [`SAME_ROWS`] compares the
-//! document and [`ALIKE`] the whole body. The split is measured and not assumed:
-//! a row that moved group fails the assertion that says where it belongs, and so
-//! does a row whose margin moved ([`STREAM_DELTA`]).
+//! three bytes of stream on each of the two one-row replies and fifteen on each of
+//! the two larger ones, which is four and twenty bytes of XML once the stream is
+//! base64 (382 against 378 on both `held-get-one` and `post-uuid-id`, 494 against
+//! 474, 522 against 502), so [`SAME_ROWS`] compares the document and [`ALIKE`] the
+//! whole body. The split is measured and not assumed: a row that moved group fails
+//! the assertion that says where it belongs, and so does a row whose margin moved
+//! ([`STREAM_DELTA`]).
+//!
+//! `post-uuid-id` is in that group because the pin answers it identically to
+//! `held-get-one` — the recording carries the same body bytes, the same length and
+//! the same inflated digest for both — and it is the row FIX 2 turns on. 502 reads
+//! every element of the request's array through `elem.AsBinary()` and not through a
+//! test for a binary element, and the `zipped_element` probe measures what that
+//! call answers for each element type: sixteen bytes for a `<uuid>`, twenty for the
+//! twenty-character string, and four, five, zero and three for the integer, string,
+//! array and short binary that `new(UUID, byte[], 0)` then throws on. Ferroan read
+//! the element type instead of the bytes and dropped the uuid, answering 200 with an
+//! empty array.
 //!
 //! The recording's `encodings` group is witnessed rather than replayed: it
 //! measures the pin's two encodings of one record disagreeing on three keys, and
@@ -104,19 +116,26 @@ const ALIKE: &[&str] = &[
 /// The rows whose **inflated** document is the pin's byte for byte and whose
 /// deflate stream is not, because the two compressors are different programs.
 /// `held-get-two` is not among them for the same reason as above.
-const SAME_ROWS: &[&str] = &["held-get-one", "post-ordered", "post-repeat"];
+const SAME_ROWS: &[&str] = &[
+    "held-get-one",
+    "post-ordered",
+    "post-repeat",
+    "post-uuid-id",
+];
 
 /// How many bytes longer Ferroan's whole body is than the pin's on each
 /// [`SAME_ROWS`] row, measured over the door and not read off a comment. The
-/// envelope is the same [`ENVELOPE_BYTES`] bytes on all three and the
-/// inflated document is the same bytes, so the whole of the difference is the
-/// deflate stream: three bytes of it on the one-row reply and fifteen on each of
-/// the two larger ones, which base64 writes as four and twenty characters. A row
-/// whose margin moved fails here rather than in the prose that names it.
+/// envelope is the same [`ENVELOPE_BYTES`] bytes on all four and the inflated
+/// document is the same bytes, so the whole of the difference is the deflate
+/// stream: three bytes of it on each of the two one-row replies and fifteen on
+/// each of the two larger ones, which base64 writes as four and twenty
+/// characters. A row whose margin moved fails here rather than in the prose that
+/// names it.
 const STREAM_DELTA: &[(&str, u64)] = &[
     ("held-get-one", 4),
     ("post-ordered", 20),
     ("post-repeat", 20),
+    ("post-uuid-id", 4),
 ];
 
 /// The envelope [`envelope`] returns: the reply with the binary element and its
@@ -1056,6 +1075,109 @@ fn the_zip_helpers_agree_with_the_pin_s_over_the_same_documents() {
             .any(|entry| entry["name"] == Value::String("empty-array".to_owned())),
         "the zip group carries no empty-array row, so the constant's own compression \
          is not witnessed"
+    );
+}
+
+/// Q923 FIX 2: an id the viewer spells as an LLSD `<uuid>` element is read the way
+/// the pin reads one, as bytes and not as an element type.
+///
+/// `RenderMaterialsPostCap` (473-551 at Pin10 `7dbaf74dd6`) walks the request's
+/// array at 498 and reads each element at 502 with `new(elem.AsBinary(), 0)`. No
+/// test for a binary element sits anywhere in that loop, and the `zipped_element`
+/// probe measures what the call answers for all eight element types: sixteen bytes
+/// for a `<uuid>` and twenty for the twenty-character string, against four, five,
+/// zero and three for the integer, the string, the array and the short binary,
+/// which `new(UUID, byte[], 0)` then throws on and 526-530 skips.
+///
+/// The recorded `post-uuid-id` row is `held-get-one`'s store with the held id
+/// spelled as a uuid instead of a binary, and the pin answers the two identically:
+/// the recording carries the same body bytes, the same length and the same
+/// inflated digest for both. Ferroan tested the element's type instead of its bytes
+/// and dropped it, answering 200 with an empty array, so the row is driven here
+/// over the door and compared with the recording and with the binary row alike.
+#[tokio::test]
+async fn a_uuid_element_is_read_as_bytes_and_answers_the_held_material() {
+    // The probe's whole group, so an element type the pin's call answers cannot
+    // join the recording without this test naming it.
+    assert_eq!(
+        recording()["zipped_element"]
+            .as_array()
+            .expect("group")
+            .len(),
+        8,
+        "the zipped_element probe moved, so the element conversion this test names is \
+         not the one it measures"
+    );
+    for (type_name, length, threw) in [
+        ("integer", 4, None),
+        ("string", 5, None),
+        ("array", 0, None),
+        ("binary", 3, None),
+        ("uuid", 16, None),
+        ("long-string", 20, None),
+        ("map", 0, Some("InvalidCastException")),
+        ("absent", 0, None),
+    ] {
+        let row = zipped_element(type_name);
+        assert_eq!(
+            row["as_binary_length"].as_u64(),
+            Some(length),
+            "{type_name}: AsBinary answered a different length from the pin's"
+        );
+        assert_eq!(
+            row["threw"].as_str(),
+            threw,
+            "{type_name}: AsBinary threw a different exception from the pin's"
+        );
+    }
+
+    // The recording answers the two spellings of one id with one reply.
+    let row = verb("post-uuid-id");
+    assert_eq!(row["status"].as_i64(), Some(200));
+    assert_eq!(
+        row["body_bytes"],
+        verb("held-get-one")["body_bytes"],
+        "the pin does not answer the uuid element as it answers the binary one, so \
+         this row is not the evidence FIX 2 rests on"
+    );
+
+    let (base, caps, _ticker, http) = door(0.0).await;
+    let url = seed_url(&base, &http, RENDER_MATERIALS_CAP).await;
+    let ids = seed_recorded(&caps, &names_of(&row));
+    assert_eq!(ids.len(), 1, "the row holds one material");
+
+    let answered = http
+        .post(&url)
+        .header(CONTENT_TYPE, "application/llsd+xml")
+        .body(recorded_request("post-uuid-id"))
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("post-uuid-id: {error}"));
+    assert_eq!(answered.status(), StatusCode::OK);
+    let body = answered.bytes().await.expect("body");
+    let rows = rows_of(&body);
+    assert_eq!(
+        rows.len(),
+        1,
+        "the uuid element was dropped, so the reply carries no row for the id the \
+         store holds and the viewer is told the material is absent"
+    );
+    assert_eq!(
+        inflated_sha(&body),
+        row["inflated_sha256"].as_str().expect("digest"),
+        "the document Ferroan compressed is not the document the pin compressed"
+    );
+    assert_eq!(
+        inflated(&body),
+        inflated(&recorded_body("post-uuid-id")),
+        "the inflated document is not the one the pinned code wrote"
+    );
+    // 508-513 names the row with the id the element carried, which is the whole of
+    // what the two spellings have to agree on.
+    assert_eq!(
+        rows[0].get("ID").as_binary(),
+        ids[0].as_bytes(),
+        "the answered row is not for the id the uuid element named"
     );
 }
 

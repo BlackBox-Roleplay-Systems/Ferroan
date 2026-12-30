@@ -356,6 +356,14 @@ public static class Program
         rows.Add(Dispatch("post-repeat", "POST", ["plain", "two"], ZippedBody([two, plain, two]),
             "A repeat of one id twice appends twice (511-521): the order is the viewer's."));
 
+        rows.Add(Dispatch("post-uuid-id", "POST", ["plain"], ZippedBodyUuids([plain]),
+            "The same request with the held id spelled as an LLSD <uuid> element instead of a "
+            + "binary. 502 reads every element through elem.AsBinary() and not through a binary "
+            + "test, and AsBinary answers the uuid's sixteen bytes (zipped_element), so the pin "
+            + "appends one row here exactly as it does for post-ordered's binary element. "
+            + "Ferroan dropped this element before the uuid arm was ported, which answered 200 "
+            + "with an empty array."));
+
         rows.Add(Dispatch("post-unknown", "POST", ["plain"], ZippedBody([Stranger]),
             "An id the store does not hold is logged and skipped (515-523), so the reply goes out "
             + "empty and the status is still 200."));
@@ -501,6 +509,16 @@ public static class Program
     /// at 534 as a 400. The absent row is the key <c>TryGetValue</c> at 488 does not
     /// find, which never reaches 491 at all. The map is the one type that throws, so
     /// the <c>post-zipped-is-a-map</c> verb row carries the 500 it reaches.
+    /// <para>
+    /// The same call reads the elements of the array 502 walks, and the two rows
+    /// that name an element type rather than the <c>Zipped</c> element itself are
+    /// for that loop: <c>uuid</c> is the spelling the <c>post-uuid-id</c> verb row
+    /// posts, and <c>long-string</c> is a string past the sixteen bytes
+    /// <c>new(UUID, byte[], 0)</c> needs, which is the only other element type that
+    /// can reach 502's read at all. Both answer bytes and neither throws, so both
+    /// reach the read; what a reader makes of the bytes is the port's own question
+    /// and not this probe's.
+    /// </para>
     /// </summary>
     static JsonArray ZippedElementRows()
     {
@@ -512,6 +530,8 @@ public static class Program
             ("array", new OSDArray()),
             ("map", new OSDMap()),
             ("binary", OSD.FromBinary([1, 2, 3])),
+            ("uuid", OSD.FromUUID(new("92392392-3923-9239-2392-392392392393"))),
+            ("long-string", OSD.FromString("0123456789abcdefghij")),
             ("absent", null),
         })
         {
@@ -857,6 +877,21 @@ public static class Program
         var array = new OSDArray();
         foreach (UUID id in ids)
             array.Add(OSD.FromBinary(id.GetBytes()));
+        return Encapsulate(MaterialsModule.ZCompressOSD(array, false));
+    }
+
+    /// <summary>
+    /// The same request with each id spelled as an LLSD <c>&lt;uuid&gt;</c> element
+    /// rather than as a binary. 502 reads every element through
+    /// <c>elem.AsBinary()</c> and not through a binary test, so the two spellings
+    /// reach the same <c>new(UUID, byte[], 0)</c>; <c>zipped_element</c> measures
+    /// what that call answers for the uuid type.
+    /// </summary>
+    static byte[] ZippedBodyUuids(UUID[] ids)
+    {
+        var array = new OSDArray();
+        foreach (UUID id in ids)
+            array.Add(OSD.FromUUID(id));
         return Encapsulate(MaterialsModule.ZCompressOSD(array, false));
     }
 

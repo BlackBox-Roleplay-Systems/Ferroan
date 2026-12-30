@@ -382,19 +382,32 @@ impl MaterialsCaps {
 
 /// `new(elem.AsBinary(), 0)` (502), for one element of the request's array.
 ///
-/// `AsBinary` does **not** throw on an element that is not a binary. The
-/// `zipped_element` probe in `fixtures/materials-cap/cases.json` measures it on
-/// the pin: four bytes for an integer, five for a string, zero for an array,
-/// three for a short binary and a null for an absent key, with a **map** the one
-/// kind that throws, and it throws `InvalidCastException`. What skips those
-/// elements is the sixteen-byte read that follows: `new(UUID, byte[], 0)` throws
-/// on fewer than sixteen bytes and the `catch` at 526-530 logs and carries on.
-/// An element therefore contributes an id only when `AsBinary` answers at least
-/// sixteen bytes, and the request carries on past all the rest.
+/// `AsBinary` does **not** throw on an element that is not a binary, and it does
+/// **not** answer only for one. The `zipped_element` probe in
+/// `fixtures/materials-cap/cases.json` measures it on the pin: four bytes for an
+/// integer, five for a string, zero for an array, three for a short binary, a
+/// null for an absent key, and a **map** the one kind that throws, with an
+/// `InvalidCastException`. What skips those elements is the sixteen-byte read
+/// that follows: `new(UUID, byte[], 0)` throws on fewer than sixteen bytes and
+/// the `catch` at 526-530 logs and carries on. An element therefore contributes
+/// an id only when its binary form reaches sixteen bytes, and the request
+/// carries on past all the rest.
 ///
-/// A binary longer than sixteen is read from its first sixteen, as the offset
-/// argument says; Ferroan's `Uuid::from_slice` would refuse it, so the slice is
-/// taken here instead.
+/// Two kinds reach sixteen bytes, and the probe measures both. A **binary** of
+/// sixteen or more is read from its first sixteen, as the offset argument says;
+/// Ferroan's `Uuid::from_slice` would refuse a longer slice, so the slice is
+/// taken here instead. A **`<uuid>`** element answers its own sixteen bytes —
+/// the `uuid` row — and so names the id it carries, which is what the
+/// `post-uuid-id` verb row posts and what this arm exists for: reading the
+/// element as a binary alone dropped it, and a viewer that spells an id as a
+/// uuid was answered with an empty array and a 200. [`Llsd::as_binary`] is the
+/// port's model of the call and already answers a string's bytes, so a string of
+/// sixteen or more reaches the same read and the pin makes the same id of it;
+/// the probe's `long-string` row measures that the call answers the whole
+/// string and not a prefix of it. The two fixed-width kinds the probe does not
+/// name — a real and a date — get no bytes from [`Llsd::as_binary`], so the same
+/// read skips them here; what the pin's own call answers for those two is not
+/// measured and not claimed.
 ///
 /// This is called once per element and its results are handed to
 /// [`MaterialsStore::reply_array`], which appends one row per id the store
@@ -402,15 +415,17 @@ impl MaterialsCaps {
 /// nothing, which is 517's `LogWarning` and its commented-out asset-service
 /// fallback.
 pub fn to_osd_row_ids(array: &[Llsd]) -> Vec<Uuid> {
-    array
-        .iter()
-        .filter_map(|element| {
-            let Llsd::Binary(bytes) = element else {
-                return None;
-            };
-            Uuid::from_slice(bytes.get(..16)?).ok()
-        })
-        .collect()
+    array.iter().filter_map(row_id).collect()
+}
+
+/// One element of the request's array, as `new(elem.AsBinary(), 0)` (502) reads
+/// it: the uuid's own sixteen bytes, or the binary form's first sixteen and
+/// nothing at all where there are not sixteen to read.
+fn row_id(element: &Llsd) -> Option<Uuid> {
+    if let Llsd::Uuid(id) = element {
+        return Some(*id);
+    }
+    Uuid::from_slice(element.as_binary().get(..16)?).ok()
 }
 
 fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {

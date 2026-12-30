@@ -163,6 +163,26 @@
       "note": "A repeat of one id twice appends twice (511-521): the order is the viewer\u0027s."
     },
     {
+      "name": "post-uuid-id",
+      "verb": "POST",
+      "cap": "RenderMaterials",
+      "store": [
+        "plain"
+      ],
+      "request": "PGxsc2Q\u002BPG1hcD48a2V5PlppcHBlZDwva2V5PjxiaW5hcnk\u002BZU5xTFptQmdZQ3lkMnkxZ1VWUDB0b1A3NHNHR0hMNXJGMk1CV05nSlFBPT08L2JpbmFyeT48L21hcD48L2xsc2Q\u002B",
+      "request_sha256": "ced240579966d39ecdc51a948581e731a77405907d358e3111485888870d8e44",
+      "status": 200,
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EZipped\u003C/key\u003E\u003Cbinary\u003EeNqLZmBgYKwGEkzZIMLTJQlICcztFrCoKXrbwX3xYEMO37WLIDkO38SS1KLMxByQakGQCLtfflGub2JBqSAYOAo2QhhgSW6QpH9aWnFqSUQmkM\u002BAJhiJKhiUWpCaCFapLoAmGAkX5AEL5pcklmTm58H1swcXpCaDnKEEBk5KTRCGEtgckCSGMxCCkaiCGM5ACCI5AyyI7gxOkKhzfk5\u002BUTSQxwIS/49GxMKd61pRABIxBhvnmlfmmVeSmlecWVIJN07AJTMtrbQ41TGnICPRNz8lFSTDCJLhhwglFmc7l5bkp6WBtdTWxgIA1O5y\u002Bg==\u003C/binary\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_bytes": "PGxsc2Q\u002BPG1hcD48a2V5PlppcHBlZDwva2V5PjxiaW5hcnk\u002BZU5xTFptQmdZS3dHRWt6WklNTFRKUWxJQ2N6dEZyQ29LWHJid1gzeFlFTU8zN1dMSURrTzM4U1MxS0xNeEJ5UWFrR1FDTHRmZmxHdWIySkJxU0FZT0FvMlFoaGdTVzZRcEg5YVduRnFTVVFta00rQUpoaUpLaGlVV3BDYUNGYXBMb0FtR0FrWDVBRUw1cGNrbG1UbTU4SDFzd2NYcENhRG5LRUVCazVLVFJDR0V0Z2NrQ1NHTXhDQ2thaUNHTTVBQ0NJNUF5eUk3Z3hPa0toemZrNStVVFNReHdJUy80OUd4TUtkNjFwUkFCSXhCaHZubWxmbW1WZVNtbGVjV1ZJSk4wN0FKVE10cmJRNDFUR25JQ1BSTno4bEZTVERDSkxoaHdnbEZtYzdsNWJrcDZXQnRkVFd4Z0lBMU81eStnPT08L2JpbmFyeT48L21hcD48L2xsc2Q\u002B",
+      "body_sha256": "8a6fa32356e7a7a56c5177a717e7d6ad046fe632bffb60979735547da07b9099",
+      "body_length": 378,
+      "inflated_sha256": "02aefc49779b557d310a8f23a4fb5ce959c4794b441bdfacbc111ab818a7cdec",
+      "inflated_length": 459,
+      "content_type_set": false,
+      "content_type_default": "text/html;charset=UTF-8",
+      "note": "The same request with the held id spelled as an LLSD \u003Cuuid\u003E element instead of a binary. 502 reads every element through elem.AsBinary() and not through a binary test, and AsBinary answers the uuid\u0027s sixteen bytes (zipped_element), so the pin appends one row here exactly as it does for post-ordered\u0027s binary element. Ferroan dropped this element before the uuid arm was ported, which answered 200 with an empty array."
+    },
+    {
       "name": "post-unknown",
       "verb": "POST",
       "cap": "RenderMaterials",
@@ -864,6 +884,18 @@
       "type": "binary",
       "as_binary_is_null": false,
       "as_binary_length": 3,
+      "threw": null
+    },
+    {
+      "type": "uuid",
+      "as_binary_is_null": false,
+      "as_binary_length": 16,
+      "threw": null
+    },
+    {
+      "type": "long-string",
+      "as_binary_is_null": false,
+      "as_binary_length": 20,
       "threw": null
     },
     {
