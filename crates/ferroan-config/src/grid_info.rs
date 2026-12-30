@@ -491,9 +491,20 @@ const INVARIANT_TABLE_GAPS: &[char] = &[
 /// sigma decided where an avatar's writes went. `docs/found/Q861.md` carries the
 /// measurement and the fixture the twenty-one rows are in.
 ///
+/// The same mapping keys the remote admin's account-name cache: `UserAccountCache`
+/// stores and reads its entries under `name.ToLowerInvariant()` (86, 91, read back
+/// at 116) and the name is `FirstName + " " + LastName`
+/// (`RemoteUserAccountServiceConnector.cs` 149). Rust's `str::to_lowercase` there
+/// answers the final sigma for a name ending in one, so `Νίκος Avatar` and
+/// `ΝΊΚΟΣ Avatar` — different keys at the pin, which answers `σ` for both — arrive
+/// at one entry and the second `admin_update_user` is answered from the cache
+/// instead of posting again. `crates/ferroan-region/src/remote_admin.rs`'s
+/// `AccountNameCache` and `crates/ferroan-region/src/grid.rs`'s `AccountRow::name_key`
+/// are that consumer, and `docs/found/Q694d.md` carries the two requests.
+///
 /// The answer borrows the input when no character of it changes, which is the
 /// runtime's own short cut and keeps an ASCII URI free of an allocation.
-fn to_lower_invariant(text: &str) -> Cow<'_, str> {
+pub fn to_lower_invariant(text: &str) -> Cow<'_, str> {
     if !text.chars().any(lowering_differs) {
         return Cow::Borrowed(text);
     }

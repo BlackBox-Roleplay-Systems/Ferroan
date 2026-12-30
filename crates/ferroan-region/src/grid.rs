@@ -772,14 +772,14 @@ pub struct AccountRow {
 }
 
 impl AccountRow {
-    /// The key `UserAccountCache` reads and writes: `UserAccount.Name`
-    /// (`IUserAccountService.cs` 102-105) lowercased
-    /// (`UserAccountCache.cs` 86, 91 and 116). A row carrying no name cells spells
-    /// the one space the pin's `FirstName + " " + LastName` answers when both are
-    /// null, and no request ever asks that, so the entry sits under a key nothing
-    /// reads and costs the post the pin would have cost.
+    /// The name `UserAccountCache` keys on: `UserAccount.Name`
+    /// (`IUserAccountService.cs` 102-105), the reply's two cells joined with a
+    /// space and left unmapped: `Cache` maps the spelling into the key (86, 91)
+    /// and `AccountNameCache` maps it with the invariant mapping, not
+    /// `str::to_lowercase`, whose final-sigma rule merges two names the pin keeps
+    /// apart. A row with no name cells spells the one space, a key nothing reads.
     pub fn name_key(&self) -> String {
-        format!("{} {}", self.first, self.last).to_lowercase()
+        format!("{} {}", self.first, self.last)
     }
 }
 

@@ -635,23 +635,23 @@ impl AccountNameCache {
     }
 
     /// `UserAccountCache.Get(string name, out inCache)` (112–124): the principal
-    /// under the name, or none when the entry is gone or has expired.
+    /// under the name, mapped with `ToLowerInvariant` (116), or none when expired.
     pub fn get(&self, name: &str) -> Option<Uuid> {
         let mut entries = self.lock();
         let now = Instant::now();
         entries.retain(|_, entry| now < entry.expires_at);
         entries
-            .get(&name.to_lowercase())
+            .get(ferroan_config::grid_info::to_lower_invariant(name).as_ref())
             .map(|entry| entry.principal)
     }
 
     /// `UserAccountCache.Cache(UUID, UserAccount)` (76–95) for its name half: the
-    /// principal under the account's own name, `ttl` long. Past
-    /// [`ACCOUNT_CACHE_ENTRIES`] the soonest-to-expire entry goes and this limit is
-    /// reported; the evicted name's next read posts again, which is the miss the
-    /// pin answers once its own entry has expired.
+    /// principal under the account's own name, `ttl` long, keyed with the same
+    /// `ToLowerInvariant` (86, 91) [`get`] reads with. Past [`ACCOUNT_CACHE_ENTRIES`]
+    /// the soonest-to-expire entry goes and this limit is reported; the evicted
+    /// name's next read posts again, the miss the pin answers once its own expired.
     pub fn put(&self, name: &str, principal: Uuid, ttl: Duration) {
-        let key = name.to_lowercase();
+        let key = ferroan_config::grid_info::to_lower_invariant(name).into_owned();
         let mut entries = self.lock();
         let now = Instant::now();
         entries.retain(|_, entry| now < entry.expires_at);
@@ -729,7 +729,7 @@ impl AdminServices {
         first: &str,
         last: &str,
     ) -> Result<Option<Uuid>, crate::grid::GridError> {
-        let asked = format!("{first} {last}").to_lowercase();
+        let asked = format!("{first} {last}"); // 149: raw, and `get` maps it as 116
         // 149–151: the hit answers the interface call and the base is never called.
         if let Some(principal) = self.accounts_cache.get(&asked) {
             return Ok(Some(principal));
@@ -10583,14 +10583,14 @@ mod p576a4_rules {
     }
 
     /// The instant the entry under one name expires, read off the private field
-    /// the way [`held`] reads the count.
+    /// the way [`held`] reads the count, and keyed as [`put`] keys it.
     fn expiry(cache: &AccountNameCache, name: &str) -> Option<Instant> {
-        cache
+        let entries = cache
             .entries
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&name.to_lowercase())
-            .map(|entry| entry.expires_at)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key: &str = &ferroan_config::grid_info::to_lower_invariant(name);
+        entries.get(key).map(|entry| entry.expires_at)
     }
 
     /// A `getaccount` row carrying one `LocalToGrid` cell beside the three cells

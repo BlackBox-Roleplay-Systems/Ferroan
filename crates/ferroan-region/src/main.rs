@@ -26652,4 +26652,309 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         );
         harness.finish().await.unwrap();
     }
+
+    /// One production mount over the fixture's region with `requests` posted to
+    /// the listener the stage bound, in order, and the three stubs' recorded
+    /// traffic beside the replies the mount answered. The stage and every stub
+    /// are torn down before the return: a caller runs a second scenario over a
+    /// fresh mount and a fresh cache, and the traffic `Arc`s outlive the tasks
+    /// that filled them.
+    ///
+    /// The mount is the previous test's — the same `stage_listeners` stage, the
+    /// same ini over the same fixture values, the same four loopback services
+    /// and the same first-then-503 accounts stub, so a scenario's post count is
+    /// the whole traffic the account service took and not only the part it
+    /// answered. The configured region is the recording's, so a request carrying
+    /// case 8's position resolves the home from the region-info cache and posts
+    /// no grid form.
+    async fn mount_fixture_and_post(
+        accounts_row: String,
+        requests: &[String],
+    ) -> (StubTraffic, StubTraffic, StubTraffic, Vec<String>) {
+        let recorded = update_user_fixture();
+        let scene_region = recorded["scene"]["region_id"]
+            .as_str()
+            .expect("the scene's region id")
+            .to_owned();
+        let handle: u64 = recorded["scene"]["region_handle"]
+            .as_str()
+            .expect("the scene's handle")
+            .parse()
+            .expect("the handle as a number");
+        let location_x = (handle >> 32) / 256;
+        let location_y = (handle & 0xffff_ff00) / 256;
+        let scope = recorded["scope_id"]
+            .as_str()
+            .expect("the recording's scope")
+            .to_owned();
+
+        let (accounts_base, accounts_posts, accounts_serving) =
+            service_stub_first_then_unavailable(accounts_row).await;
+        let (grid_base, grid_posts, grid_serving) = service_stub(
+            "<ServerResponse><result type=\"List\"><uuid>00000000-0000-0000-0000-000000000000</uuid></result></ServerResponse>"
+                .to_owned(),
+        )
+        .await;
+        let (grid_user_base, grid_user_posts, grid_user_serving) =
+            service_stub("<ServerResponse><result>Success</result></ServerResponse>".to_owned())
+                .await;
+        let (auth_base, _auth_posts, auth_serving) =
+            service_stub("<ServerResponse/>".to_owned()).await;
+
+        let admin_port = free_port().await;
+        let http_port = free_port().await;
+        let udp_port = free_udp_port();
+        let presence_port = free_port().await;
+
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port={http_port}\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI={grid_base}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{presence_port}\n\
+             [GridUserService]\nGridUserServerURI={grid_user_base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI={accounts_base}\n\
+             [AuthenticationService]\nAuthenticationServerURI={auth_base}\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             enabled_methods=all\nbind_ip_address=127.0.0.1\nport={admin_port}\n"
+        ))
+        .expect("the server ini parses");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[UpdateUserFixture]\nRegionUUID={scene_region}\n\
+             Location={location_x},{location_y}\nInternalAddress=127.0.0.1\n\
+             InternalPort={udp_port}\nExternalHostName=update.example.test\n\
+             ScopeID={scope}\n"
+        ))
+        .expect("the regions ini parses");
+        let config = RegionConfig::from_configs(&server, &regions)
+            .expect("the region config builds from the two inis");
+        assert_eq!(
+            config.handle(),
+            handle,
+            "the configured region packs the recording's handle, which is the \
+             home's local branch"
+        );
+
+        let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
+        let (shutdown, _meters, _circuit, _http_listener, _metrics_listener, _shared, dedicated) =
+            stage_listeners(&config, &None, &None, &stop_slot)
+                .await
+                .expect("the configured region's listener stage");
+        let (listener, service) = dedicated.expect("the dedicated listener the policy chose");
+        let bound = listener.local_addr().expect("the bound address");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        let mut replies = Vec::new();
+        for request in requests {
+            let posted = client
+                .post(format!("http://{bound}/"))
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(request.clone())
+                .send()
+                .await
+                .expect("the mount answers");
+            assert_eq!(
+                posted.status().as_u16(),
+                200,
+                "the mount carried the root to the dispatch"
+            );
+            replies.push(
+                String::from_utf8_lossy(&posted.bytes().await.expect("the reply")).into_owned(),
+            );
+        }
+
+        serving.abort();
+        // The stage's shutdown watch, released the way the previous test releases
+        // it: it selects on SIGINT and SIGTERM and would otherwise hold a signal
+        // handler for the rest of the process.
+        shutdown.abort();
+        accounts_serving.abort();
+        grid_serving.abort();
+        grid_user_serving.abort();
+        auth_serving.abort();
+
+        (accounts_posts, grid_user_posts, grid_posts, replies)
+    }
+
+    /// The review's Greek pair and an exact repeat, both through the production
+    /// mount and the connector's cross-request name cache (Q694d's third FIX).
+    ///
+    /// `UserAccountCache` keys its name half on `ToLowerInvariant` (86, 91, read
+    /// back at 116), and that mapping is the per-character one
+    /// `crates/ferroan-config/src/grid_info.rs` measures over the whole code
+    /// point range: it carries no contextual rule, so a final-position `Σ`
+    /// answers `σ` (U+03C3) where Rust's `str::to_lowercase` answers the final
+    /// sigma `ς` (U+03C2). The recording's own sigma rows in
+    /// `fixtures/grid/host-uri.txt` carry the pin's answer for exactly that
+    /// position. Under Rust's mapping the pair below keys **one** entry and the
+    /// second request answers from the cache; under the pin's it keys **two** and
+    /// the second request posts again, meets the 503 and exits at the lookup's
+    /// throw before its home write.
+    ///
+    /// * The pair — `Νίκος Avatar` cached by the first update, `ΝΊΚΟΣ Avatar`
+    ///   asked by the second — posts two forms and writes one home.
+    /// * The exact repeat hits the entry the first request stored: one form and
+    ///   both homes.
+    ///
+    /// The requests are the recording's case 8 body — the position the configured
+    /// region hosts itself, so no grid form is posted and the home is the region
+    /// the ini names — with its `user_firstname` cell re-spelled, and the success
+    /// reply is the recording's own case 8 bytes. The refusal is case 17's
+    /// recorded throw with the name the second request asked in it.
+    #[tokio::test]
+    async fn the_cache_key_mapping_separates_the_greek_pair_and_an_exact_repeat_hits() {
+        let recorded = update_user_fixture();
+        let cases = recorded["cases"].as_array().expect("the recorded cases");
+        let local = recorded_case(cases, "the destination the region hosts itself");
+        let alpha = recorded["avatar"]["first"]
+            .as_str()
+            .expect("the recording's avatar first name");
+        let last = recorded["avatar"]["last"]
+            .as_str()
+            .expect("the recording's avatar last name");
+        let avatar = recorded["avatar"]["principal"]
+            .as_str()
+            .expect("the recording's avatar")
+            .to_owned();
+
+        // The pair as the review spelled it: the two first names differ in the
+        // iota's accent and in the sigma's case, and the last name is one and the
+        // same. The body is the recording's own with its first-name cell
+        // re-spelled, so the request shape, the plugin password and the position
+        // are all the fixture's and nothing here is invented.
+        let cached_first = "Νίκος";
+        let asked_first = "ΝΊΚΟΣ";
+        let body = local["request"]
+            .as_str()
+            .expect("the recorded request")
+            .to_owned();
+        let from_cell = format!("<name>user_firstname</name><value><string>{alpha}</string>");
+        let request = |first: &str| {
+            let to_cell = format!("<name>user_firstname</name><value><string>{first}</string>");
+            let request = body.replace(&from_cell, &to_cell);
+            assert_ne!(
+                request, body,
+                "the recorded body carries the {from_cell} cell to re-spell"
+            );
+            request
+        };
+
+        // The row the accounts stub answers the first form with carries the
+        // first request's own name, so the entry the pin stores is keyed under
+        // the `ς` spelling and the pair's second key is the `σ` one beside it.
+        let accounts_row = format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID>\
+             <FirstName>{cached_first}</FirstName><LastName>{last}</LastName></result></ServerResponse>"
+        );
+        let success = fixture_unhex(local["reply_hex"].as_str().expect("the recorded reply"));
+        let refusal = fixture_unhex(
+            recorded_case(cases, "the account the name lookup does not find")["reply_hex"]
+                .as_str()
+                .expect("the recorded reply"),
+        );
+        let asked_refusal: Vec<u8> = String::from_utf8(refusal)
+            .expect("the recorded refusal is text")
+            .replace(
+                &format!("avatar {alpha} {last}"),
+                &format!("avatar {asked_first} {last}"),
+            )
+            .into_bytes();
+
+        // The pair: two forms, one home, and the second request answering the
+        // pin's throw for the name it asked.
+        let (accounts, grid_user, grid, pair_replies) = mount_fixture_and_post(
+            accounts_row.clone(),
+            &[request(cached_first), request(asked_first)],
+        )
+        .await;
+        let lookups = posted_method(&accounts, "/accounts", "getaccount");
+        let homes = posted_method(&grid_user, "/griduser", "sethome");
+        assert_eq!(
+            lookups.len(),
+            2,
+            "the pin's invariant key separates the pair — the cached name's final \
+             sigma is U+03C2 and the asked name's capital sigma answers U+03C3 — so \
+             the second request misses and posts again: {lookups:?}"
+        );
+        assert_eq!(
+            homes.len(),
+            1,
+            "the refused second lookup exits before its home write: {homes:?}"
+        );
+        // The two posts carry the two spellings, so the pair the mapping separates
+        // is the pair the wire saw and not one name posted twice.
+        assert_eq!(field_of(&lookups[0], "FirstName"), cached_first);
+        assert_eq!(field_of(&lookups[1], "FirstName"), asked_first);
+        assert_eq!(field_of(&lookups[0], "LastName"), last);
+        assert_eq!(field_of(&lookups[1], "LastName"), last);
+        // The one home is the first request's, and it is the recording's own local
+        // call: the region the ini names, at the position case 8 asked.
+        assert_sethome(
+            &homes[0],
+            &recorded_call(local, "SetHome "),
+            "the pair's written home",
+        );
+        assert!(
+            posted_method(&grid, "/grid", "get_region_by_position").is_empty(),
+            "the pair's positions are the configured region's own and post no grid form"
+        );
+        assert_eq!(
+            pair_replies[0].as_bytes(),
+            success.as_slice(),
+            "the first request answers the recording's success bytes"
+        );
+        assert_eq!(
+            pair_replies[1].as_bytes(),
+            asked_refusal.as_slice(),
+            "the second request answers the pin's throw for the name it asked"
+        );
+
+        // The exact repeat: the second request reads the entry the first stored,
+        // so one form carries both home writes.
+        let (accounts, grid_user, grid, repeat_replies) = mount_fixture_and_post(
+            accounts_row,
+            &[request(cached_first), request(cached_first)],
+        )
+        .await;
+        let lookups = posted_method(&accounts, "/accounts", "getaccount");
+        let homes = posted_method(&grid_user, "/griduser", "sethome");
+        assert_eq!(
+            lookups.len(),
+            1,
+            "the exact repeat hits the entry the first request stored: {lookups:?}"
+        );
+        assert_eq!(
+            homes.len(),
+            2,
+            "both home writes are reached after the one post: {homes:?}"
+        );
+        assert_sethome(
+            &homes[0],
+            &recorded_call(local, "SetHome "),
+            "the repeat's first home",
+        );
+        assert_sethome(
+            &homes[1],
+            &recorded_call(local, "SetHome "),
+            "the repeat's second home",
+        );
+        assert!(
+            posted_method(&grid, "/grid", "get_region_by_position").is_empty(),
+            "the repeat's positions are the configured region's own too"
+        );
+        assert_eq!(
+            repeat_replies[0].as_bytes(),
+            success.as_slice(),
+            "the repeat's first request answers the recording's success bytes"
+        );
+        assert_eq!(
+            repeat_replies[1].as_bytes(),
+            success.as_slice(),
+            "the repeat's second request answers from the cache and writes its home"
+        );
+    }
 }
