@@ -10858,6 +10858,54 @@ mod tests {
             "the stage must build the client from the configured URI and take the \
              `None` an empty one answers, rather than requiring an endpoint"
         );
+        // The notice the configuration owes the operator, and the half of FIX 4
+        // no run captures. The no-asset-service run at 21141 spawns the worker
+        // itself (21159) because `stage_workers` is private to this binary, so it
+        // waits for the worker's two per-job lines and can never see the stage's;
+        // this is the only place the line exists. Pinned in the stage's order --
+        // the test, the warning, the message -- and pinned as nested by the depth
+        // of the slice between the test and the warning: one is the guard's own
+        // `{`, so a notice hoisted out of `assets.is_none()`, where a region that
+        // *does* have an endpoint would hear it too, answers zero and reddens
+        // here rather than going unread. The message is the warning's own and not
+        // a later line that happens to say it, which is the slice between them
+        // holding no brace.
+        let raw = &stage[arm..spawn];
+        let guard = raw
+            .find("if assets.is_none() {")
+            .expect("the stage tests the client's absence before it spawns");
+        let warning = raw[guard..]
+            .find("tracing::warn!(")
+            .map(|at| guard + at)
+            .expect(
+                "the missing endpoint is reported as a warning and not a debug \
+                     line, because it is a region's configuration and not one job's",
+            );
+        let notice = raw[warning..]
+            .find("new scripts will not start")
+            .map(|at| warning + at)
+            .expect(
+                "the warning names what the operator loses and what still \
+                     happens, which is the inventory write",
+            );
+        let between = code_only(&raw[guard..warning]);
+        let open = between.matches('{').count();
+        let close = between.matches('}').count();
+        assert_eq!(
+            open as i32 - close as i32,
+            1,
+            "the notice must sit inside the guard and not beside it: {open} braces \
+             open against {close} close between `if assets.is_none() {{` at {guard} \
+             and the warning at {warning}, and a region with an endpoint must not \
+             hear it"
+        );
+        let argument = code_only(&raw[warning..notice]);
+        assert!(
+            !argument.contains('{') && !argument.contains('}'),
+            "the message must be the warning's own and not a later line that \
+             happens to say it: `{}` stands between the call and the words",
+            &raw[warning..notice]
+        );
     }
 
     /// The attachments wiring (Q571b), both halves: `load_terrain` installs
