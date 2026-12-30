@@ -109,11 +109,11 @@ use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
     AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
-    AvatarInterestsReply, AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromViewer,
-    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, CreateInventoryFolder,
-    CreateInventoryItem, DeRezObject, DetachAttachmentIntoInv, DisableSimulator,
-    EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect,
-    FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
+    AvatarInterestsReply, AvatarNotesUpdate, AvatarPropertiesReply, AvatarPropertiesRequest,
+    ChatFromViewer, ClassifiedDelete, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket,
+    CreateInventoryFolder, CreateInventoryItem, DeRezObject, DetachAttachmentIntoInv,
+    DisableSimulator, EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage,
+    ForceObjectSelect, FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
     GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
     GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
     GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData, LogoutReply,
@@ -128,17 +128,17 @@ use ferroan_protocol::msgs::{
     ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
     ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, PurgeInventoryDescendents, RegionHandshakeReply,
+    ParcelSetOtherCleanTime, PickDelete, PurgeInventoryDescendents, RegionHandshakeReply,
     RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UpdateInventoryFolder, UseCircuitCode,
-    agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
-    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
-    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    UUIDGroupNameRequest, UUIDNameRequest, UpdateInventoryFolder, UpdateUserInfo, UseCircuitCode,
+    ViewerEffect, agent_group_data_update, avatar_interests_reply, avatar_properties_reply,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -369,8 +369,11 @@ const MAX_AVATAR_PROPERTIES: usize = 4;
 /// to the groups' two. It is not added to [`MAX_GENERIC_REQUESTS`] either, which
 /// counts the pin's other half of the same dictionary: since Q860's fix the two
 /// rows share one queue and one worker, because that is what the pin's one engine
-/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps. The bound and its
-/// readout are `client.profile-requests`
+/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps. Q861's four profile
+/// writes count in the same eight as the four reads beside them, and not in a
+/// ninth, because the pin registers all eight write events `doAsync: true` on
+/// that same engine (`LLClientView.cs` 8544, 8570, 8713, 8714, 8723, 8725, 8727
+/// and 8728). The bound and its readout are `client.profile-requests`
 /// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md));
 /// the answers this row's jobs finish come back on the one channel [`ASYNC_QUEUE`]
 /// sizes, and that channel's own bound is `client.async-answers`.
@@ -379,12 +382,13 @@ const MAX_PROFILE_REQUESTS: usize = 8;
 /// (Q860): the queue the two bridges post jobs on, and the channel their finished
 /// answers come back on. [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`]
 /// each cap the jobs of their own row that a circuit may have admitted and not
-/// finished, and the two added is what one channel has to carry, so the **job**
+/// finished, and the two added is what one channel has to carry — Q861's four
+/// writes count inside the profile cap rather than beside it — so the **job**
 /// queue's `try_send` past its end cannot happen: an admitted job occupies a slot
 /// of the same depth until the worker finishes it, and the count is raised before
 /// the send and lowered after it.
 ///
-/// The **answer** channel's can, and that is the bound the review's fix had to
+/// The **answer** channel's can, and that is the bound Q860's review fix had to
 /// give an id of its own rather than report under the two rows above. The worker
 /// lowers a row's count when it sends an answer and not when the serve loop drains
 /// it, so a loop that is slow or stopped lets finished answers pile up while the
@@ -712,6 +716,19 @@ pub enum SceneCall {
     /// waits on the circuit (the latest only) and is posted again, because a
     /// viewer sends its bake once and does not resend.
     SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
+    /// `ViewerEffect` (packet 17, Q865): the sender's effect blocks, in packet
+    /// order, which the frame walks the presences to decide who sees.
+    /// `HandleViewerEffect` (`LLClientView.cs` 9026-9048) copies each block's
+    /// six fields into a `ViewerEffectEventHandlerArg` and fires
+    /// `OnViewerEffect`; `Scene.ProcessViewerEffect`
+    /// (`Scene.PacketHandlers.cs` 493-529) is the walk, subscribed at
+    /// `Scene.cs` 3720. One post, no answer, as the handler returns void — a
+    /// full inbound queue drops it, the shape [`Self::PropertiesFamily`] takes,
+    /// not the animation family's retry: an effect the viewer meant once is not
+    /// owed again. The packet's `AgentData` carries both ids, so the general id
+    /// check already covered the agent and the session, and the sender the frame
+    /// excludes from its own walk is the circuit's authenticated one.
+    ViewerEffect(Vec<ferroan_protocol::msgs::viewer_effect::Effect>),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
     /// The `u32` is `RegionInfo.Flags`.
@@ -1243,6 +1260,30 @@ pub enum SceneCall {
     /// the pin's `foreach` (8997) allocates a list of the same length from the
     /// same packet.
     GenericMessage { method: String, args: Vec<String> },
+    // Q861: the four profile writes whose whole handler is one JSON-RPC call to
+    // the same `[UserProfiles] ProfileServiceURL` the four (261) reads above
+    // already ride. `UserProfileModule.OnNewClient` subscribes all eight write
+    // events (429-450) and the other four need the region's scene beside the
+    // connector, so they are the proposed rest of the row. All eight are
+    // registered `doAsync: true` on the one `m_asyncPacketProcess` engine
+    // (`LLClientView.cs` 8544, 8570, 8713, 8714, 8723, 8725, 8727, 8728), so
+    // these four go through the same worker and the same bound as the (261).
+    /// `AvatarNotesUpdate` (177): the target and the notes the packet carries,
+    /// through `HandleAvatarNotesUpdate` (12408-12414) into
+    /// `UserProfileModule.NotesUpdate` (1440-1470).
+    AvatarNotesUpdate(SceneAvatarNotes),
+    /// `ClassifiedDelete` (46): the classified id the packet carries, through
+    /// `HandleClassifiedDelete` (12323-12329) into `ClassifiedDelete` (828-860).
+    ClassifiedDelete(Uuid),
+    /// `PickDelete` (186): the pick id the packet carries, through
+    /// `HandlePickDelete` (12371-12375) into `PickDelete` (1352-1383). The one
+    /// of the four whose success answers a packet — a (178) — so it is
+    /// [`SceneReply::Picks`] and not [`SceneReply::Missing`].
+    PickDelete(Uuid),
+    /// `UpdateUserInfo` (401): the two preferences the packet carries, already
+    /// reduced to a bool pair by `HandleUpdateUserInfo` (9556-9568), into
+    /// `UserProfileModule.UpdateUserPreferences` (1487-1507).
+    UpdateUserInfo(SceneUserInfo),
     /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
     /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
     /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
@@ -1944,6 +1985,31 @@ pub struct ScenePickInfo {
     pub enabled: bool,
 }
 
+/// `AvatarNotesUpdate` (177) as `LLClientView.HandleAvatarNotesUpdate`
+/// (`LLClientView.cs` 12408-12414 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
+/// hands `OnAvatarNotesUpdate`: the packet's `Data.TargetID` and its `Notes`
+/// field through `Utils.BytesToString`. The author is **not** here, because the
+/// pin does not take it from the packet — `UserProfileModule.NotesUpdate` (1454)
+/// writes `UserId = remoteClient.AgentId`, the circuit's own agent, and the
+/// packet's `AgentData.AgentID` never reaches the module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneAvatarNotes {
+    pub target: Uuid,
+    pub notes: String,
+}
+
+/// `UpdateUserInfo` (401) as `LLClientView.HandleUpdateUserInfo`
+/// (`LLClientView.cs` 9556-9568) hands `OnUpdateUserInfo`: `IMViaEMail` straight
+/// from the packet and `DirectoryVisibility` through `Utils.BytesToString`,
+/// compared with the literal `"hidden"` (9564) — any other text is visible, so
+/// the pair is a bool and not the packet's own string. The subject is again the
+/// circuit's agent (`UserProfileModule.cs` 1491) and not the packet's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneUserInfo {
+    pub im_via_email: bool,
+    pub visible: bool,
+}
+
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
 #[derive(Clone, Debug)]
 pub enum SceneReply {
@@ -2016,9 +2082,26 @@ pub enum SceneReply {
     /// argument, a blank service URI and a position that does not parse all
     /// answer [`SceneReply::Missing`] and send nothing; only a call that
     /// answered `false` differs from the three list methods, and it raises an
-    /// alert rather than a reply (1061), which this answer cannot carry —
+    /// alert rather than a reply (1061), which Q860's answer could not carry —
     /// [docs/found/Q860.md](../../../docs/found/Q860.md) records it.
     PickInfo(ScenePickInfo),
+    /// `LLClientView.SendAgentAlertMessage` (3232-3244): one alert packet, the
+    /// text the region raised and whether it is modal. Q861's four profile
+    /// writes raise one from three sources and no packet at all when the call
+    /// lands — the service's `false` return (`UserProfileModule.cs`
+    /// 1466-1467, 846-847, 1364-1365 and 1504) and two guards that are not on a
+    /// `false` return, the note write's root-NPC test at 1445-1450 whose alert
+    /// is 1448 and the classified delete's foreign branch at 834-838 whose alert
+    /// is 836. Those six alerts pass false at five and true at 836, so this is
+    /// the whole of three of their answers and the first half of the fourth's.
+    /// It carries the text and not a packet, because the "/" a non-modal message
+    /// gets, the receiving viewer's agent id and the 255-byte field are all the
+    /// client stack's ([`crate::entity_feed::agent_alert`]), and the region holds
+    /// none of the three.
+    Alert {
+        message: String,
+        modal: bool,
+    },
     /// `UserProfileModule.RequestAvatarProperties`'s NPC arm (1647-1655)
     /// answered (Q885, row P5.47d): the three `INPC` fields the arm reads off the
     /// presence it found, and the id it asked about.
@@ -2219,15 +2302,15 @@ enum AvatarPropertiesAnswer {
 struct AsyncEngine {
     /// The one queue, bounded by [`ASYNC_QUEUE`]. One sender and not one per
     /// bridge: both reach it by cloning the engine, so a job is on the queue
-    /// whether Q862's method or Q860's read raised it. The worker holds the
-    /// receiver and the answer sender, and the serve loop holds the answer receiver
-    /// and, inside [`State`], the engine's only job sender — which is what ends the
-    /// worker when the circuit does.
+    /// whether Q862's method, Q860's read or Q861's write raised it. The worker
+    /// holds the receiver and the answer sender, and the serve loop holds the
+    /// answer receiver and, inside [`State`], the engine's only job sender — which
+    /// is what ends the worker when the circuit does.
     jobs: mpsc::Sender<AsyncJob>,
     /// Q862's presence jobs admitted and not finished, against
     /// [`MAX_GENERIC_REQUESTS`] and `client.generic-requests`.
     presence: Arc<AtomicUsize>,
-    /// Q860's profile jobs admitted and not finished, against
+    /// Q860's four reads and Q861's four writes admitted and not finished, against
     /// [`MAX_PROFILE_REQUESTS`] and `client.profile-requests`.
     profile: Arc<AtomicUsize>,
 }
@@ -2235,15 +2318,20 @@ struct AsyncEngine {
 /// One generic-message job on the circuit's one queue, and which row raised it:
 /// the worker lowers that row's count as its last instruction and reports a
 /// refusal of that row's queue under that row's id.
-/// The presence job is boxed and not inlined: `SceneCall` is the region's whole
-/// call union and makes the variant 312 bytes against the profile row's 48, and a
-/// queue of [`ASYNC_QUEUE`] of them would carry 312 bytes per admitted job to hold
-/// a 48-byte one.
+/// Both variants are boxed and not inlined. Each carries a [`SceneCall`], the
+/// region's whole call union, so neither variant is the small one and the queue
+/// would carry the union per admitted job either way; boxing keeps the queue
+/// itself at a pointer per job and leaves `clippy::large_enum_variant` nothing to
+/// say about the pair. Q860 boxed the presence variant alone because the profile
+/// row then held a method name and its arguments beside it, and Q861's four writes
+/// put a [`SceneCall`] in that row too, so the box is no longer what makes the two
+/// differ and both carry one.
 enum AsyncJob {
     /// Q862's presence method (`circuit_presence.rs`).
     Presence(Box<GenericJob>),
-    /// Q860's four profile reads (`circuit_profiles.rs`).
-    Profile(ProfileJob),
+    /// Q860's four profile reads and Q861's four profile writes
+    /// (`circuit_profiles.rs`).
+    Profile(Box<ProfileJob>),
 }
 
 /// One queued presence lookup (Q862): the call the worker makes and the way its
@@ -2276,17 +2364,20 @@ enum GenericAnswer {
 enum AsyncAnswer {
     /// Q862's presence method answered.
     Presence(GenericAnswer),
-    /// Q860's four profile reads answered.
+    /// Q860's four profile reads and Q861's four profile writes answered.
     Profile(ProfileRequest),
 }
 
-/// One (261) generic message the worker has to take to the region: the method name
-/// and its arguments, both already through the pin's `ToLower().Trim()` and
-/// `Util.FieldToString` in `State::request_profile_message` (`circuit_profiles.rs`),
-/// which the decode arm calls.
+/// One job the worker has to take to the region, Q860's read and Q861's write
+/// alike: the scene call it makes. Q860's four reads arrive as a
+/// `SceneCall::GenericMessage` whose method name and arguments have already been
+/// through the pin's `ToLower().Trim()` and `Util.FieldToString` in
+/// `State::request_profile_message` (`circuit_profiles.rs`), which the decode arm
+/// calls; Q861's four writes carry the scene call their own packet decoded to.
+/// Both are on the one engine in the pin, so both are one job here and one bound
+/// between them.
 struct ProfileJob {
-    method: String,
-    args: Vec<String>,
+    call: SceneCall,
 }
 
 /// One finished profile request's answer, on the channel the serve loop reads.
@@ -2311,6 +2402,16 @@ enum ProfileRequest {
     },
     /// `pickinforequest`: one pick record, position already parsed.
     PickInfo(ScenePickInfo),
+    /// Q861: `LLClientView.SendAgentAlertMessage` (3232-3244), which the module
+    /// raises on the service's `false` return (`UserProfileModule.cs`
+    /// 1466-1467, 846-847, 1364-1365 and 1504) and from two guards that are not
+    /// on a `false` return — the note write's root-NPC test at 1445-1450, whose
+    /// alert is 1448, and the classified delete's foreign branch at 834-838,
+    /// whose alert at 836 is the one of those six that passes `modal` true. The
+    /// text is the pin's own and the region holds none of the client stack's
+    /// rules — the "/" a non-modal message gets, the receiving viewer's agent id,
+    /// the 255-byte field — so those stay here.
+    Alert { message: String, modal: bool },
 }
 
 /// Start one circuit's `m_asyncPacketProcess` engine and hand back its queue's
@@ -2323,9 +2424,9 @@ enum ProfileRequest {
 /// action to completion (246) before it takes the next, and `HandleGenericMessage`
 /// invokes whichever handler the one dictionary named (9006) inside that job. So
 /// the order the viewer posted is the order the lookups finish in, across Q862's
-/// presence method and Q860's four reads alike, and an older answer cannot land
-/// after a newer one — nor can a later presence notification reach the viewer
-/// ahead of a classifieds reply that was asked for first.
+/// presence method, Q860's four reads and Q861's four writes alike, and an older
+/// answer cannot land after a newer one — nor can a later presence notification
+/// reach the viewer ahead of a classifieds reply that was asked for first.
 ///
 /// The worker leaves with the circuit. The engine's only job sender rides in
 /// [`State`], which the serve loop owns, so when the loop returns that sender goes
@@ -2359,7 +2460,7 @@ fn spawn_async_engine(
                 None
             } else {
                 match job {
-                    // The box is opened here and not in the pattern: a struct
+                    // Each box is opened here and not in the pattern: a struct
                     // pattern does not deref through `Box` on its own.
                     AsyncJob::Presence(job) => {
                         let GenericJob {
@@ -2369,13 +2470,10 @@ fn spawn_async_engine(
                         } = *job;
                         (answer)(scene(agent, call).reply().await).map(AsyncAnswer::Presence)
                     }
-                    AsyncJob::Profile(ProfileJob { method, args }) => {
-                        circuit_profiles::answer_profile(
-                            scene(agent, SceneCall::GenericMessage { method, args })
-                                .reply()
-                                .await,
-                        )
-                        .map(AsyncAnswer::Profile)
+                    AsyncJob::Profile(job) => {
+                        let ProfileJob { call } = *job;
+                        circuit_profiles::answer_profile(scene(agent, call).reply().await)
+                            .map(AsyncAnswer::Profile)
                     }
                 }
             };
@@ -2919,9 +3017,10 @@ struct State {
     /// The circuit's `m_asyncPacketProcess` engine (Q860, over Q862's bridge):
     /// the one queue every generic-message method goes on, with the one worker
     /// that drains it started beside it when the login scene arms the circuit.
-    /// Q862's presence method and Q860's four reads are one queue here as they
-    /// are one dictionary and one engine at the pin, so a later presence request
-    /// cannot overtake an earlier profile read. Created with the login scene in
+    /// Q862's presence method, Q860's four reads and Q861's four writes are one
+    /// queue here as they are one dictionary and one engine at the pin, so a later
+    /// presence request cannot overtake an earlier profile read and a profile
+    /// write cannot overtake one either. Created with the login scene in
     /// the serve loop, beside [`Self::group_requests`], and absent in the unit
     /// tests that do not drive them.
     async_engine: Option<AsyncEngine>,
@@ -4391,6 +4490,34 @@ impl State {
             AvatarPacket::ScriptTeleportRequest(packet) => {
                 encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
             }
+            // `SendViewerEffect` (Q865, `LLClientView.cs` 3367-3378) ends
+            // with `OutPacket(packet, ThrottleOutPacketType.Task)` (3377)
+            // and sets no header field, and the template marks 17
+            // `NotTrusted Zerocoded` (`message_template.msg` 8488), which
+            // the generated packet carries — so `encode_payload`'s two rules
+            // both apply as written and the task outbox carries it. The
+            // packet's `AgentData` is the one field the pin does not fill:
+            // both assignments are commented out (3371-3372), the frame
+            // builds the packet fresh and this side stamps no session, so
+            // the two UUIDs go out zero.
+            //
+            // A long effect list leaves the pin as several datagrams: the
+            // `Effect` block is the packet's variable block, the two-argument
+            // `OutPacket` asks for automatic splitting (`LLClientView.cs`
+            // 12901) and `LLUDPServer.SendPacket` (691-694) writes one whose
+            // `HasVariableBlocks` length plus 20 passes the 1400 MTU as
+            // several datagrams of at most `Packet.MTU` 1200. The shared
+            // splitter gives the same now: 17 carries one Variable section
+            // and nothing after it, so it is split-capable and
+            // `encode_payload` answers a payload per datagram, each
+            // datagram's section under its own 255 count byte. Q865 recorded
+            // this crate's refusal of a long list as a divergence and Q884
+            // closes it, as it does for the `AccessListReply` arm above;
+            // what still refuses is what no split carries — a fixed part at
+            // the split size, a section or a message past the split budget —
+            // and that refusal is the serve loop's central `continue`, with
+            // `encode_payload`'s readout and the batch behind it kept.
+            AvatarPacket::ViewerEffect(packet) => encode_payload(packet.as_ref())?,
             // `SendTaskInventory` (Q856, P5.103): the prim's task inventory.
             // C# does not build a packet class for it. It copies a
             // hand-written ten-byte header whose first byte is
@@ -5693,6 +5820,16 @@ impl State {
         } else if packet.id == AgentAnimation::ID {
             if let Ok(animation) = packet.decode::<AgentAnimation>() {
                 self.forward_agent_animation(expect, &animation);
+            }
+        } else if packet.id == ViewerEffect::ID {
+            // `HandleViewerEffect` (`LLClientView.cs` 9026-9048) reads the
+            // blocks and nothing else: the sender is the client's own
+            // authenticated agent, which the general id check already matched
+            // against the packet's `AgentData`, and `Scene.ProcessViewerEffect`
+            // is the walk the event reaches (`Scene.PacketHandlers.cs`
+            // 493-529, subscribed at `Scene.cs` 3720).
+            if let Ok(effect) = packet.decode::<ViewerEffect>() {
+                self.post_scene(expect.agent_id, SceneCall::ViewerEffect(effect.effect));
             }
         } else if packet.id == SetAlwaysRun::ID {
             if let Ok(update) = packet.decode::<SetAlwaysRun>() {
@@ -7017,6 +7154,76 @@ impl State {
             if let Ok(message) = packet.decode::<GenericMessage>() {
                 self.request_generic(expect, &message)?;
                 self.request_profile_message(&message)?;
+            }
+            // Q861: the four profile writes whose whole handler is one
+            // JSON-RPC call to the same endpoint. They ride the same worker and
+            // the same bound as the (261) above, because in the pin they are on
+            // the same engine: all eight write events are registered
+            // `doAsync: true` on `m_asyncPacketProcess` (`LLClientView.cs`
+            // 8544, 8570, 8713, 8714, 8723, 8725, 8727 and 8728) and that engine
+            // runs one job at a time (`JobEngine.cs` 71, 75-81). The packet's
+            // ids already matched this circuit — `valid_packet_ids` ran first, as
+            // the pin's `NeedValidateIDs` check (`LLUDPServer.cs` 1327-1331) runs
+            // it before the handler — and every one of the four carries both ids
+            // in its `AgentData` block.
+            //
+            // The subject of each write is the circuit's agent and not the
+            // packet's `AgentData.AgentID`: the pin takes it from
+            // `remoteClient.AgentId` in the module (`UserProfileModule.cs`
+            // 854, 1354, 1454 and 1491) and never reads the packet's copy, which
+            // `valid_packet_ids` has already proved is this circuit's.
+            //
+            // The three of the four whose handler has no null-guard on its event
+            // (`HandleClassifiedDelete` 12323, `HandlePickDelete` 12371 and
+            // `HandleAvatarNotesUpdate` 12408) parse the packet and invoke
+            // nothing when no module is subscribed; `HandleUpdateUserInfo`
+            // (9556-9560) returns first. Both reach the same answer, and the
+            // region's `registered()` test is where that answer is made here.
+        } else if packet.id == AvatarNotesUpdate::ID {
+            // `HandleAvatarNotesUpdate` (`LLClientView.cs` 12408-12414): the
+            // target and the notes off `Data`, the notes through
+            // `Utils.BytesToString`, which keeps an embedded NUL and drops one
+            // trailing one ([`message_str`]) and cuts nothing. The pin's handler
+            // raises no alert of its own; the module's `NotesUpdate` (1440-1470)
+            // does, from two sources — the service's `false` at 1466-1467 and,
+            // for a root NPC and on no `false` at all, the guard at 1445-1450
+            // whose alert is 1448.
+            if let Ok(request) = packet.decode::<AvatarNotesUpdate>() {
+                self.request_profile_write(SceneCall::AvatarNotesUpdate(SceneAvatarNotes {
+                    target: request.data.target_id,
+                    notes: message_str(&request.data.notes),
+                }))?;
+            }
+        } else if packet.id == ClassifiedDelete::ID {
+            // `HandleClassifiedDelete` (12323-12329): the classified id off
+            // `Data`, and nothing else — the pin passes no owner with it, and the
+            // module's `ClassifiedDelete` (828-860) sends the id to the service
+            // as it stands.
+            if let Ok(request) = packet.decode::<ClassifiedDelete>() {
+                self.request_profile_write(SceneCall::ClassifiedDelete(
+                    request.data.classified_id,
+                ))?;
+            }
+        } else if packet.id == PickDelete::ID {
+            // `HandlePickDelete` (12371-12375): the pick id off `Data`. The
+            // module's `PickDelete` (1352-1383) is the one of the four that
+            // answers a packet when the call lands.
+            if let Ok(request) = packet.decode::<PickDelete>() {
+                self.request_profile_write(SceneCall::PickDelete(request.data.pick_id))?;
+            }
+        } else if packet.id == UpdateUserInfo::ID {
+            // `HandleUpdateUserInfo` (9556-9568): `IMViaEMail` straight off
+            // `UserData`, and `DirectoryVisibility` through `Utils.BytesToString`
+            // and compared with the literal `"hidden"` (9564), so the bool the
+            // module receives is `true` for every text but that one. The
+            // comparison runs here and not on the region side because the pin
+            // runs it in the client stack, before the event.
+            if let Ok(request) = packet.decode::<UpdateUserInfo>() {
+                let visibility = message_str(&request.user_data.directory_visibility);
+                self.request_profile_write(SceneCall::UpdateUserInfo(SceneUserInfo {
+                    im_via_email: request.user_data.im_via_e_mail,
+                    visible: visibility != "hidden",
+                }))?;
             }
         } else if packet.id == AvatarPropertiesRequest::ID {
             // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064):
@@ -11321,6 +11528,9 @@ async fn serve_socket_reporting(
                     Some(AsyncAnswer::Profile(ProfileRequest::PickInfo(info))) => {
                         state.send_pick_info_reply(&expect, info)?;
                     }
+                    Some(AsyncAnswer::Profile(ProfileRequest::Alert { message, modal })) => {
+                        state.send_agent_alert(&expect, &message, modal)?;
+                    }
                     None => async_rx = None,
                 }
                 continue;
@@ -12217,6 +12427,17 @@ mod tests {
                 | SceneCall::GroupNames(_)
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_) => Ok(SceneReply::Missing),
+                // Q860's (261) generic messages are answered by the profiles
+                // module, not by a scene, so this pose stub answers them the way
+                // the region's bridge answers with the connector unregistered.
+                SceneCall::GenericMessage { .. } => Ok(SceneReply::Missing),
+                // Q861's four profile writes belong to the same module and the
+                // same connector, and the stub holds no profile record for any
+                // of them, so the same answer stands.
+                SceneCall::AvatarNotesUpdate(_)
+                | SceneCall::ClassifiedDelete(_)
+                | SceneCall::PickDelete(_)
+                | SceneCall::UpdateUserInfo(_) => Ok(SceneReply::Missing),
                 // Q866's five group finance and vote requests answer Missing
                 // too: the pin's five handlers invoke events no module
                 // subscribes at Pin10, and this stub answers them the way the
@@ -12226,10 +12447,6 @@ mod tests {
                 | SceneCall::GroupAccountTransactions { .. }
                 | SceneCall::GroupActiveProposals { .. }
                 | SceneCall::GroupVoteHistory { .. } => Ok(SceneReply::Missing),
-                // Q860's (261) generic messages are answered by the profiles
-                // module, not by a scene, so this pose stub answers them the way
-                // the region's bridge answers with the connector unregistered.
-                SceneCall::GenericMessage { .. } => Ok(SceneReply::Missing),
                 // A post like the five above, and one the circuit makes on the
                 // frame between the two packets an activate answers with.
                 SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
@@ -12276,6 +12493,10 @@ mod tests {
                 // presences: it answers the way a region whose scene holds no such
                 // bot answers, and the arm sends nothing.
                 SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+                // Q865's `ViewerEffect` is the frame's walk and not this
+                // stub's poses: the pin's `ProcessViewerEffect`
+                // (`Scene.PacketHandlers.cs` 493-529) returns void.
+                SceneCall::ViewerEffect(_) => Ok(SceneReply::Applied),
             };
             result.into()
         }));
