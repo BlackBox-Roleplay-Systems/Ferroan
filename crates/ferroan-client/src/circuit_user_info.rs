@@ -46,7 +46,7 @@
 
 use super::*;
 
-use ferroan_protocol::string_to_bytes_uncapped;
+use ferroan_protocol::{string_to_bytes_uncapped, string_to_bytes_utils_within};
 
 /// The `EMail` field's own width. `UserInfoReply`'s `UserData.EMail` is
 /// `Variable 2` in `message_template.msg` (8630-8633), so `Writer::var2` writes a
@@ -132,7 +132,10 @@ fn user_info_reply(
 /// The `EMail` of 4463: the one-argument `Utils.StringToBytes`, narrowed to the
 /// width `Variable 2` gives the field and reported when the narrowing bites.
 ///
-/// The rule is read out of the pinned source and not fitted to the recording.
+/// The rule is read out of the pinned source and not fitted to the recording,
+/// and it lives in [`string_to_bytes_utils_within`] and
+/// [`ferroan_protocol::string_to_bytes_count`] beside the two older ports of the
+/// same overload, which state an earlier reading of it.
 /// [docs/REFERENCES.md](../../../docs/REFERENCES.md) line 14 names
 /// `OpenSim-NGC/libopenmetaverse` at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`,
 /// and there `OpenMetaverse.Types/UtilsConversions.cs` states it whole:
@@ -143,10 +146,7 @@ fn user_info_reply(
 /// and writes one zero at `[count]` (1986). The count itself is the whole
 /// text's UTF-8 length **less one when the text's last code unit is a NUL**
 /// (2439-2443) — so `"trailing\0"` counts 8 and allocates 9, and `"\0"` counts
-/// zero and allocates nothing. A NUL is the only byte that can stop the copy:
-/// every UTF-8 continuation byte is at or above `0x80`, so the last code unit is
-/// a NUL if and only if the last byte is, which is what lets the count be read
-/// off `ends_with('\0')` rather than off a character walk.
+/// zero and allocates nothing.
 ///
 /// The narrowing changes the allocation, and what it allocates never reaches the
 /// wire. Below the width the bytes are the pin's bytes and the cut never fires.
@@ -164,45 +164,24 @@ fn user_info_reply(
 /// it, which is the decision AGENTS.md §1 asks to be recorded, and no account's
 /// email is measured in tens of kilobytes.
 fn user_info_email(email: &str) -> Vec<u8> {
-    let bytes = email.as_bytes();
-    // 2439-2443: the count the pin allocates from, one less than the text's whole
-    // UTF-8 length when the text ends with a NUL.
-    let count = bytes.len() - usize::from(email.ends_with('\0'));
-    // 1982-1983: a count of zero allocates nothing, and an empty text and a
-    // text of one NUL both land here.
-    if count == 0 {
-        return Vec::new();
-    }
-    // The array the pin would allocate is `count + 1` (1984). A text whose first
-    // code unit is a NUL allocates that array too — seven zero bytes for
-    // `"\0after"` — so it is not the empty answer 1982-1983 gives and it is cut
-    // and reported like any other text past the width.
+    // The array the pin would allocate is `count + 1` (1984), and the report
+    // fires when that is wider than the field's width. A text whose first code
+    // unit is a NUL allocates that array too — seven zero bytes for `"\0after"`
+    // — so it is not the empty answer 1982-1983 gives and it is cut and reported
+    // like any other text past the width.
+    let count = ferroan_protocol::string_to_bytes_count(email);
     if count + 1 > USER_INFO_EMAIL_MAX {
         ferroan_diag::hit(&ferroan_diag::Hit {
             id: ferroan_diag::CLIENT_USER_INFO_EMAIL_BYTES,
             kind: ferroan_diag::Kind::Hard,
             configured: USER_INFO_EMAIL_MAX as u64,
-            observed: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            observed: u64::try_from(email.len()).unwrap_or(u64::MAX),
             action: ferroan_diag::Action::Truncate,
             route: "profiles",
             agent_id: None,
         });
     }
-    // 2050-2052 stops the copy at the first NUL and 1986 puts one zero at
-    // `[count]`, so the array is the text up to its first NUL and then zeros.
-    // `stop` never passes `count`: a text with no NUL counts its whole length and
-    // one that ends with a NUL counts one less than the index of that NUL.
-    let stop = bytes
-        .iter()
-        .position(|&byte| byte == 0)
-        .unwrap_or(count)
-        .min(count);
-    // The narrowing cuts the array's tail, the terminator at `[count]` included.
-    let length = (count + 1).min(USER_INFO_EMAIL_MAX);
-    let copy = stop.min(length);
-    let mut out = vec![0u8; length];
-    out[..copy].copy_from_slice(&bytes[..copy]);
-    out
+    string_to_bytes_utils_within(email, USER_INFO_EMAIL_MAX)
 }
 
 #[cfg(test)]

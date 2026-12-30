@@ -136,7 +136,7 @@ use ferroan_protocol::msgs::{
     ClassifiedInfoReply, PickInfoReply, avatar_classified_reply, avatar_picks_reply,
     classified_info_reply, pick_info_reply,
 };
-use ferroan_protocol::string_to_bytes_uncapped_within;
+use ferroan_protocol::string_to_bytes_utils_within;
 
 /// `LLUDPServer.MTU` (`LLUDPServer.cs` 238), the number
 /// `SendAvatarPicksReply` divides by when it works out how wide each pick name
@@ -300,44 +300,43 @@ pub(super) fn profile_text(text: &str) -> Vec<u8> {
 /// texts whose field is not `Variable 1`, and the one that needs a bound of its
 /// own rather than [`profile_text`]'s.
 ///
-/// The shape is [`super::circuit_user_info::user_info_email`]'s exactly — a
-/// `Variable 2` field written through the one-argument overload that caps
-/// nothing — and so is the reason for the cut: `Writer::var2` writes
-/// `min(len, 65535)` as the count and then that many bytes, so the array the
-/// pin allocates is as long as the description the profile service answered and
-/// the count cannot hold it past 65535. Ferroan narrows the array to that width
-/// before allocating it and reports the narrowing under
-/// `client.classified-desc-bytes`
+/// The rule is [`ferroan_protocol::string_to_bytes_utils_within`]'s, the same one
+/// [`super::circuit_user_info::user_info_email`] states for the (400)'s `EMail`:
+/// both are `Variable 2` fields written through the one-argument overload that
+/// caps nothing, and both take their text from a profile service. So is the
+/// reason for the cut — `Writer::var2` writes `min(len, 65535)` as the count and
+/// then that many bytes, so the array the pin allocates is as long as the
+/// description the profile service answered and the count cannot hold it past
+/// 65535. Ferroan narrows the array to that width before allocating it and
+/// reports the narrowing under `client.classified-desc-bytes`
 /// ([docs/limits/client.classified-desc-bytes.md](../../../../docs/limits/client.classified-desc-bytes.md)),
 /// and the wire is the same either way, so the bound's observable effect is the
 /// capped allocation and its own readout and not a different packet.
 ///
 /// The cut is on a byte boundary and not a character one, as
-/// [`ferroan_protocol::string_to_bytes_uncapped_within`] makes it: a `Variable 2`
+/// [`ferroan_protocol::string_to_bytes_utils_within`] makes it: a `Variable 2`
 /// count is exact, so no multi-byte sequence is ever split in a way the reader
 /// cannot see, which is not true of the 254-byte `Variable 1` fields
 /// [`profile_text`] cuts on a boundary.
 fn classified_desc(text: &str) -> Vec<u8> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let bytes = text.as_bytes();
-    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    // The array the one-argument rule would allocate is `bytes.len() + 1`, and a
-    // text that stops at a leading U+0000 allocates none at all, so neither is a
-    // cut and neither is reported.
-    if content > 0 && bytes.len() + 1 > CLASSIFIED_DESC_MAX {
+    // The array the pin would allocate is `count + 1` (1984), and a text whose
+    // count is zero allocates nothing at all (1982-1983) — an empty description
+    // and one of a single U+0000 — so neither is a cut and neither is reported.
+    // A description whose first code unit is a U+0000 *does* allocate that array,
+    // seven zero bytes for `"\0after"`, and is cut and reported like any other.
+    let count = ferroan_protocol::string_to_bytes_count(text);
+    if count + 1 > CLASSIFIED_DESC_MAX {
         ferroan_diag::hit(&ferroan_diag::Hit {
             id: ferroan_diag::CLIENT_CLASSIFIED_DESC_BYTES,
             kind: ferroan_diag::Kind::Hard,
             configured: CLASSIFIED_DESC_MAX as u64,
-            observed: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
             action: ferroan_diag::Action::Truncate,
             route: "profiles",
             agent_id: None,
         });
     }
-    string_to_bytes_uncapped_within(text, CLASSIFIED_DESC_MAX)
+    string_to_bytes_utils_within(text, CLASSIFIED_DESC_MAX)
 }
 
 /// `SendAvatarProperties`'s `CharterMember` (3389): the one field of the two
@@ -1510,6 +1509,133 @@ mod tests {
             limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
             before,
             "a field the pin writes whole reports nothing"
+        );
+    }
+
+    /// [`ferroan_diag::CLIENT_CLASSIFIED_DESC_BYTES`] is the one bound this item
+    /// adds with no recording behind it — the (44) has no oracle command of its
+    /// own at this pin and the byte-level `SendClassifiedInfoReply` row is
+    /// pending — so the cut, the fill and the readout are witnessed here and
+    /// nowhere else, and without this probe the row would be a claim.
+    ///
+    /// The two U+0000 rows below are the ones the rule turned on. The (44)'s
+    /// `Desc` and the (400)'s `EMail` go through the same
+    /// [`ferroan_protocol::string_to_bytes_utils_within`], and
+    /// `circuit_user_info.rs`'s fifteen recorded rows bind that function for the
+    /// `EMail`; these two shapes are what binds it for the `Desc`, where no
+    /// recording reaches.
+    #[test]
+    fn the_classified_description_is_cut_at_the_width_and_reported() {
+        let _serial = lock_bounds();
+        let id = ferroan_diag::CLIENT_CLASSIFIED_DESC_BYTES;
+
+        // Nothing below the width is a cut, and the pin's own bytes come back:
+        // an empty description and one of a single U+0000 both allocate nothing
+        // (1982-1983), and `"short"` is the text with the terminator 1986 puts at
+        // `[count]`.
+        let before = limit_hits(id, "truncate");
+        assert_eq!(classified_desc(""), Vec::<u8>::new(), "an empty text");
+        assert_eq!(
+            classified_desc("\0"),
+            Vec::<u8>::new(),
+            "one NUL counts zero"
+        );
+        assert_eq!(classified_desc("short"), b"short\0", "the text and its NUL");
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before,
+            "a description the pin writes whole reports nothing"
+        );
+
+        // The two shapes the two rules part on. `"\0after"` counts six and
+        // allocates seven — all of them zeros, since the copy 2050-2052 stops at
+        // the text's first NUL and 1986's terminator is the seventh byte — where
+        // the earlier reading answered the empty array. `"abc\0"` counts three
+        // and allocates four, where the earlier reading sized from the whole
+        // length and put down a fifth zero.
+        assert_eq!(
+            classified_desc("\0after"),
+            vec![0u8; 7],
+            "a leading U+0000 allocates the array and fills it with zeros"
+        );
+        assert_eq!(
+            classified_desc("abc\0"),
+            b"abc\0",
+            "a trailing U+0000 is counted one less than the text's length"
+        );
+        assert_eq!(
+            classified_desc("ab\0cd"),
+            b"ab\0\0\0\0",
+            "an embedded U+0000 ends the copy and the rest is the array's zeros"
+        );
+
+        // Above the width: the array is cut to the width the declaration gives,
+        // the cut is the fill and not a garbled tail, and the readout carries the
+        // text's whole length and not the array's. The ring is read here and not
+        // at the end of the test because `ferroan-diag` logs one line per id per
+        // minute and counts the rest, so this first hit is the one whose line is
+        // guaranteed to be there.
+        let long = "d".repeat(CLASSIFIED_DESC_MAX + 1);
+        let before = limit_hits(id, "truncate");
+        let cut = classified_desc(&long);
+        assert_eq!(
+            cut.len(),
+            CLASSIFIED_DESC_MAX,
+            "cut at the width the field's declaration gives it"
+        );
+        assert!(
+            cut.iter().all(|&byte| byte == b'd'),
+            "and the cut is the fill and not a garbled tail"
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "the cut reports once"
+        );
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(&format!(
+                "limit {id} hard truncate configured={CLASSIFIED_DESC_MAX} \
+                 observed={} route=profiles",
+                long.len()
+            )),
+            "the readout did not carry the text's whole length against the \
+             bound: {report}"
+        );
+
+        // The boundary, which is where the trailing U+0000 earns its place: 65535
+        // bytes carrying none allocate 65536 and are reported, the same length
+        // whose last byte is a U+0000 counts 65534, allocates exactly the width
+        // and reports nothing, and 65536 bytes ending in one are reported.
+        let before = limit_hits(id, "truncate");
+        assert_eq!(
+            classified_desc(&"x".repeat(CLASSIFIED_DESC_MAX)).len(),
+            CLASSIFIED_DESC_MAX
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "a text of the width and no U+0000 allocates one byte more"
+        );
+        let before = limit_hits(id, "truncate");
+        let whole = classified_desc(&format!("{}\0", "e".repeat(CLASSIFIED_DESC_MAX - 1)));
+        assert_eq!(whole.len(), CLASSIFIED_DESC_MAX, "count + 1 is the width");
+        assert_eq!(
+            whole[CLASSIFIED_DESC_MAX - 1],
+            0,
+            "and the terminator is the array's last byte"
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before,
+            "the trailing U+0000 is what keeps it under the bound"
+        );
+        let before = limit_hits(id, "truncate");
+        classified_desc(&format!("{}\0", "e".repeat(CLASSIFIED_DESC_MAX)));
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "one byte more, ending in a U+0000, is over it"
         );
     }
 

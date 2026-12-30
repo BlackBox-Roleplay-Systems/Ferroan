@@ -713,6 +713,79 @@ pub fn string_to_bytes_uncapped_within(text: &str, max: usize) -> Vec<u8> {
     out
 }
 
+/// The count `OpenMetaverse.Utils.StringToBytes(text)` sizes its array from,
+/// read out of the pinned source and not fitted to a recording.
+/// `docs/REFERENCES.md` line 14 names `OpenSim-NGC/libopenmetaverse` at
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, and there
+/// `OpenMetaverse.Types/UtilsConversions.cs` states it: the one-argument
+/// overload at 1976-1988 takes its count from `osUTF8GetBytesCount` 2398-2446,
+/// which is the text's whole UTF-8 length **less one when the text's last code
+/// unit is a NUL** (2439-2443).
+///
+/// A NUL is the only byte a code unit can end with and every UTF-8 continuation
+/// byte is at or above `0x80`, so the last code unit is a NUL if and only if the
+/// last byte is, and the count reads off `ends_with('\0')` and not off a
+/// character walk.
+///
+/// [`string_to_bytes_uncapped`] and [`string_to_bytes_uncapped_within`] answer
+/// the empty array for an input whose **first** character is a NUL and size their
+/// array from the input's whole length, which is this count plus one when the
+/// text carries no trailing NUL and one more than it otherwise. The two rules
+/// part on a leading NUL — `"\0after"` allocates seven zero bytes at the pin and
+/// nothing in those two — and on a trailing one, where `"abc\0"` allocates five
+/// here and four at the pin. Both fixtures that witness the uncapped form,
+/// `fixtures/dialog-bytes` and `fixtures/alert-bytes`, record no leading- and no
+/// trailing-NUL row, so the difference is unmeasured there and those two helpers
+/// are left as they are. The fields whose text a profile service answers go
+/// through [`string_to_bytes_utils_within`], which is this rule.
+pub fn string_to_bytes_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    bytes.len() - usize::from(text.ends_with('\0'))
+}
+
+/// `OpenMetaverse.Utils.StringToBytes(text)` at the pin, cut to `max` bytes
+/// **before** it is allocated: [`string_to_bytes_count`]'s rule with a width a
+/// caller has decided to enforce, in the shape
+/// [`string_to_bytes_uncapped_within`] takes.
+///
+/// A count of zero allocates nothing (1982-1983), which an empty text and a text
+/// of one NUL both reach; the array is `count + 1` (1984); the copy stops at the
+/// text's first NUL (`osUTF8Getbytes` 2050-2052) and one zero goes at `[count]`
+/// (1986). A text whose first code unit is a NUL is **not** the empty answer
+/// 1982-1983 gives — it allocates that array too, all zeros — so it is cut and
+/// reported like any other text past the width.
+///
+/// The cut takes the array's tail and that terminator with it, on a byte
+/// boundary: a `Variable 2` count is exact, so no multi-byte sequence is ever
+/// split in a way the reader cannot see, which is not true of a `Variable 1`
+/// field's 254 bytes.
+///
+/// The bound is the caller's and not the reference's — the reference caps
+/// nothing — and a caller that enforces it reports the cut under its own limit
+/// id; this function reports nothing. The two callers are `ferroan-client`'s
+/// `EMail` of the (400) and the `Desc` of the (44), both `Variable 2` fields
+/// whose text a profile service answers and both past no width a viewer can
+/// hold.
+pub fn string_to_bytes_utils_within(text: &str, max: usize) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let count = string_to_bytes_count(text);
+    if count == 0 {
+        return Vec::new();
+    }
+    // `stop` never passes `count`: a text with no NUL counts its whole length
+    // and one that ends with a NUL counts one less than the index of that NUL.
+    let stop = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(count)
+        .min(count);
+    let length = (count + 1).min(max);
+    let copy = stop.min(length);
+    let mut out = vec![0u8; length];
+    out[..copy].copy_from_slice(&bytes[..copy]);
+    out
+}
+
 /// Helper: decode a (possibly NUL-terminated) string field. Bytes after the
 /// first NUL are dropped; invalid UTF-8 is replaced.
 pub fn field_str(b: &[u8]) -> String {
