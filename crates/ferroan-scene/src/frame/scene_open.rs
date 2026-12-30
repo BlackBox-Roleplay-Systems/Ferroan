@@ -374,11 +374,13 @@ impl TerrainFrame {
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
-        // The `region.inventory-op-jobs` count (Q854, extended by Q855): moves
-        // and removals admitted and not yet answered, reserved by
-        // `inventory_move_items` and `inventory_remove_items` and freed when
-        // the frame applies a job's last delivery, or by the worker where the
-        // job has no delivery to apply.
+        // The `region.inventory-op-jobs` count (Q854, extended by Q855 and by
+        // Q912): moves, removals and the three viewer edits admitted and not yet
+        // answered, reserved by the five doors — `inventory_move_items`,
+        // `inventory_remove_items`, `inventory_update_items`,
+        // `inventory_copy_items` and `inventory_link_items` — each on the thread
+        // that posted it, and freed when the frame applies a job's last
+        // delivery, or by the worker where the job has no delivery to apply.
         let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
@@ -617,6 +619,12 @@ impl TerrainFrame {
             set_home_tx,
             _set_home_hold: None,
             set_home_waiting: Arc::clone(&set_home_waiting),
+            // Q912's three admissions run on this thread and not on the circuit
+            // task's, so the scene holds the worker's sender beside the take's
+            // and the buy's. It is a clone of what `TerrainFrame` holds below;
+            // the bound's counter is not, because the three doors reserve a
+            // place on the posting thread and not here.
+            inventory_op_tx: inventory_op_tx.clone(),
             notecard_tx: notecard_tx.clone(),
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
