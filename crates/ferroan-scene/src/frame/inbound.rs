@@ -841,7 +841,8 @@ pub(super) enum Inbound {
     /// contents into the folder the packet named.
     /// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) reads
     /// `AgentData.FolderID` — 288 carries it inside `AgentData` and not in
-    /// `InventoryData`, unlike the 286 and 287 blocks beside it —
+    /// `InventoryData`, where of the siblings only 286 carries a folder and
+    /// carries one in its own `InventoryData`, while 287 and 289 carry none —
     /// `InventoryData.LocalID` and `InventoryData.ItemID`, and invokes
     /// `OnMoveTaskItem`; `Scene.cs` 3689 wires that to
     /// `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs` 2082-2114).
