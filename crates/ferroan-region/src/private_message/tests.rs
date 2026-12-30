@@ -64,7 +64,7 @@ const SENDER: u128 = 0x943_0001;
 const RECIPIENT: u128 = 0x943_0002;
 /// The recipient who is not: no presence in the frame at all.
 const ABSENT: u128 = 0x943_0003;
-/// A third viewer, for the test that holds one viewer's places and spends
+/// A third recipient, for the test that holds one recipient's places and spends
 /// another's.
 const BYSTANDER: u128 = 0x943_0004;
 /// The region the module is built with, which is `config.id` in a shipped

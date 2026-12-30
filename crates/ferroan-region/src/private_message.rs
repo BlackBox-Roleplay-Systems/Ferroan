@@ -58,7 +58,7 @@
 //! [`ferroan_scene::instant_message::viewer_message`], the port of
 //! `LLClientView.SendInstantMessage` (1167-1256) that Q847's script door already
 //! writes, and it rides [`TerrainFrame::send_instant_message`] with a place
-//! taken from this module's per-viewer budget — the same permit Q754's group
+//! taken from this module's per-recipient budget — the same permit Q754's group
 //! chat fan-out rides, and the frame never waits for it.
 //!
 //! Two divergences from the pin are deliberate and are recorded in
@@ -173,7 +173,7 @@ struct Viewers {
     slots: HashMap<Uuid, Arc<Slot>>,
 }
 
-/// One viewer's places, and how many of them are held.
+/// One recipient's places, and how many of them are held.
 ///
 /// `places` is an `Arc` and not the semaphore itself because
 /// [`Semaphore::try_acquire_owned`] takes the permit out of an `Arc<Semaphore>`,
@@ -197,8 +197,8 @@ impl PrivateMessage {
     }
 
     /// The gate in front of [`Self::deliver`]: one of the recipient viewer's
-    /// places for this message, or `None` when that viewer already holds every
-    /// place it may hold or the region holds no place for one more viewer.
+    /// places for this message, or `None` when that recipient already holds every
+    /// place it may hold or the region holds no place for one more recipient.
     ///
     /// Taking the place here and not inside [`Self::deliver`] is what bounds the
     /// spawned task: a message that cannot get a place never starts one, so a
@@ -520,11 +520,11 @@ impl Accepted {
     }
 }
 
-/// One viewer's place for a private message under way (Q943).
+/// One recipient's place for a private message under way (Q943).
 ///
 /// It is the permit [`PrivateMessage::accept`] takes and the guard
-/// [`PrivateMessage::deliver`] rides, and it gives the viewer's slot back to the
-/// map when the last one goes. The slot's key is `MessageBlock.ToAgentID`, an id
+/// [`PrivateMessage::deliver`] rides, and it gives the recipient's slot back to
+/// the map when the last one goes. The slot's key is `MessageBlock.ToAgentID`, an id
 /// from outside, so a region that kept one slot per id it had ever seen would
 /// hold an unbounded map, and [`MAX_VIEWERS_TRACKED`] bounds what it may hold at
 /// once only if empty slots leave.

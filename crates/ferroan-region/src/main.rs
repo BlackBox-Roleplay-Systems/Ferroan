@@ -1598,7 +1598,7 @@ fn group_chat_post(
 /// The pin raises this from `HandlerImprovedInstantMessage`
 /// (`LLClientView.cs` 9126-9149) on the client's own task and
 /// `MessageTransferModule.SendInstantMessage` (140-184) runs to completion
-/// there, so a viewer's flood is only what `LLUDPServer`'s read loop lets
+/// there, so one sender's flood is only what `LLUDPServer`'s read loop lets
 /// through. Ferroan's delivery is async — the frame's request channel refuses
 /// nothing while its loop lives — and the circuit posts this fire-and-forget, so
 /// the work rides a spawned task exactly as a group chat line's does
