@@ -362,9 +362,13 @@ fn envelope(body: &[u8]) -> Vec<u8> {
     const CLOSE: &str = "</binary>";
     let open = text.find(OPEN).expect("the reply carries a binary element");
     let close = text.find(CLOSE).expect("the binary element is closed");
-    let mut out = Vec::with_capacity(text.len());
-    out.extend_from_slice(text[..open].as_bytes());
-    out.extend_from_slice(text[close + CLOSE.len()..].as_bytes());
+    // The two offsets are byte offsets: `str::find` answers them as such, so
+    // slicing the bytes and slicing the string agree and the former is the one
+    // `sliced_string_as_bytes` asks for.
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..open]);
+    out.extend_from_slice(&bytes[close + CLOSE.len()..]);
     out
 }
 

@@ -466,8 +466,10 @@ mod tests {
     /// the face names an `osmaterial` asset by its content hash and the store
     /// decodes those bytes (`GetStoredMaterialInFace` 377-435).
     fn store_material(store: &mut MaterialsStore, byte: u8) -> Uuid {
-        let mut face = FaceMaterial::default();
-        face.normal_map_id = Uuid::from_bytes([byte; 16]);
+        let mut face = FaceMaterial {
+            normal_map_id: Uuid::from_bytes([byte; 16]),
+            ..FaceMaterial::default()
+        };
         face.gen_id();
         let id = face.id;
         let data = face.to_asset_bytes();
@@ -712,14 +714,7 @@ mod tests {
         );
         // One under the bound answers, and answers empty because the store
         // holds none of them.
-        let asked: Vec<Llsd> = ids
-            .iter()
-            .take(MAX_REQUEST_IDS)
-            .cloned()
-            .collect::<Vec<_>>()
-            .iter()
-            .map(|element| element.clone())
-            .collect();
+        let asked: Vec<Llsd> = ids.iter().take(MAX_REQUEST_IDS).cloned().collect();
         let answer = caps
             .handle(exchange(RENDER_MATERIALS_CAP, "POST", request(&asked)))
             .await;

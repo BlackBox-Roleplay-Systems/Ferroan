@@ -229,8 +229,7 @@ impl MaterialsStore {
     ///    sets the record's id to the nil UUID and returns it, so a caller that
     ///    keeps the record sees the nil and knows no asset exists.
     /// 2. Otherwise the id is generated **before** the lock is taken (837, the
-    /// lock at 839), and
-    ///    it mutates the caller's record.
+    ///    lock at 839), and it mutates the caller's record.
     /// 3. On a content-hash collision the incoming record is discarded and only
     ///    the refcount rises (841-842): the stored record keeps its identity and
     ///    `m_changed` is not re-stamped. A first sighting stores the record at
@@ -611,9 +610,10 @@ mod tests {
     use super::*;
 
     fn material(normal: [u8; 16]) -> FaceMaterial {
-        let mut face = FaceMaterial::default();
-        face.normal_map_id = Uuid::from_bytes(normal);
-        face
+        FaceMaterial {
+            normal_map_id: Uuid::from_bytes(normal),
+            ..FaceMaterial::default()
+        }
     }
 
     #[test]
@@ -809,9 +809,10 @@ mod tests {
         assert_eq!(store.len(), 1);
         assert_eq!(store.refcount(id), 0, "323 starts the count at zero");
         assert!(store.backup(false, 0.0).to_write.is_empty(), "321-323");
-        // A no-op element is skipped too (315-319), and an empty input is a no-op.
-        let mut plain = FaceMaterial::default();
-        plain.diffuse_alpha_mode = 1;
+        // A no-op element is skipped too (315-319), and an empty input is a
+        // no-op. `FaceMaterial::default()` is itself that shape — alpha mode 1
+        // with neither map — so the element to skip needs no field set.
+        let plain = FaceMaterial::default();
         let mut skipped = vec![(
             Uuid::from_bytes([6; 16]),
             plain.to_osd().as_map().unwrap().clone(),

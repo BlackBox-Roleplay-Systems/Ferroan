@@ -271,20 +271,6 @@ impl FaceMaterial {
     /// and returns false, while `RenderMaterialsPutCap` (615, 646-650) reads
     /// `as OSDMap` and takes the null as "the viewer is removing this material".
     pub fn from_osd_map(mat: &Map) -> FaceMaterial {
-        let mut face = FaceMaterial::default();
-        face.normal_map_id = mat.get("NormMap").map_or(Uuid::nil(), Llsd::as_uuid);
-        face.normal_offset_x = scaled(mat, "NormOffsetX");
-        face.normal_offset_y = scaled(mat, "NormOffsetY");
-        face.normal_repeat_x = scaled(mat, "NormRepeatX");
-        face.normal_repeat_y = scaled(mat, "NormRepeatY");
-        face.normal_rotation = scaled(mat, "NormRotation");
-        face.specular_map_id = mat.get("SpecMap").map_or(Uuid::nil(), Llsd::as_uuid);
-        face.specular_offset_x = scaled(mat, "SpecOffsetX");
-        face.specular_offset_y = scaled(mat, "SpecOffsetY");
-        face.specular_repeat_x = scaled(mat, "SpecRepeatX");
-        face.specular_repeat_y = scaled(mat, "SpecRepeatY");
-        face.specular_rotation = scaled(mat, "SpecRotation");
-
         // `mat["SpecColor"].AsColor4()` (184): an array of four reals, or
         // `Color4.Black`. A length other than four is Black, so the three
         // bytes this stores are 0 and not the 255 defaults.
@@ -297,15 +283,37 @@ impl FaceMaterial {
             ],
             _ => [0.0; 4],
         };
-        face.specular_light_color_r = byte_of(colour[0]);
-        face.specular_light_color_g = byte_of(colour[1]);
-        face.specular_light_color_b = byte_of(colour[2]);
 
-        face.specular_light_exponent = byte_of_uint(mat.get("SpecExp"));
-        face.environment_intensity = byte_of_uint(mat.get("EnvIntensity"));
-        face.diffuse_alpha_mode = byte_of_uint(mat.get("DiffuseAlphaMode"));
-        face.alpha_mask_cutoff = byte_of_uint(mat.get("AlphaMaskCutoff"));
-        face
+        // One literal and not a default-then-assign, which
+        // `field_reassign_with_default` refuses; the pin's own constructor
+        // (165-193) assigns field by field and this says the same nineteen.
+        // Two are **deliberately absent** and take their initialiser:
+        // `specular_light_color_a`, which no method at the pin reads or writes
+        // and which stays 255 exactly as it does there, and `id`, which the
+        // document does not carry and which `GetStoredMaterialInFace` assigns
+        // from the asset's own uuid at 422 and not from the map.
+        FaceMaterial {
+            normal_map_id: mat.get("NormMap").map_or(Uuid::nil(), Llsd::as_uuid),
+            normal_offset_x: scaled(mat, "NormOffsetX"),
+            normal_offset_y: scaled(mat, "NormOffsetY"),
+            normal_repeat_x: scaled(mat, "NormRepeatX"),
+            normal_repeat_y: scaled(mat, "NormRepeatY"),
+            normal_rotation: scaled(mat, "NormRotation"),
+            specular_map_id: mat.get("SpecMap").map_or(Uuid::nil(), Llsd::as_uuid),
+            specular_offset_x: scaled(mat, "SpecOffsetX"),
+            specular_offset_y: scaled(mat, "SpecOffsetY"),
+            specular_repeat_x: scaled(mat, "SpecRepeatX"),
+            specular_repeat_y: scaled(mat, "SpecRepeatY"),
+            specular_rotation: scaled(mat, "SpecRotation"),
+            specular_light_color_r: byte_of(colour[0]),
+            specular_light_color_g: byte_of(colour[1]),
+            specular_light_color_b: byte_of(colour[2]),
+            specular_light_exponent: byte_of_uint(mat.get("SpecExp")),
+            environment_intensity: byte_of_uint(mat.get("EnvIntensity")),
+            diffuse_alpha_mode: byte_of_uint(mat.get("DiffuseAlphaMode")),
+            alpha_mask_cutoff: byte_of_uint(mat.get("AlphaMaskCutoff")),
+            ..FaceMaterial::default()
+        }
     }
 
     /// The no-op test, at its three sites: `AddNewMaterial` (831),
@@ -718,8 +726,10 @@ mod tests {
         // `AddNewMaterial` 831, `GetStoredMaterialInFace` 414 and
         // `GetLegacyStoredMaterialsInPart` 316 all short-circuit this shape.
         assert!(FaceMaterial::default().is_noop());
-        let mut face = FaceMaterial::default();
-        face.normal_map_id = Uuid::from_bytes([3; 16]);
+        let mut face = FaceMaterial {
+            normal_map_id: Uuid::from_bytes([3; 16]),
+            ..FaceMaterial::default()
+        };
         assert!(!face.is_noop());
         face.specular_map_id = Uuid::from_bytes([4; 16]);
         face.diffuse_alpha_mode = 2;
@@ -730,12 +740,14 @@ mod tests {
 
     #[test]
     fn the_id_is_the_md5_of_the_asset_bytes() {
-        let mut face = FaceMaterial::default();
-        face.normal_map_id = Uuid::from_bytes([1; 16]);
-        face.specular_map_id = Uuid::from_bytes([2; 16]);
-        face.normal_repeat_x = 2.5;
-        face.specular_light_color_r = 12;
-        face.specular_light_exponent = 7;
+        let mut face = FaceMaterial {
+            normal_map_id: Uuid::from_bytes([1; 16]),
+            specular_map_id: Uuid::from_bytes([2; 16]),
+            normal_repeat_x: 2.5,
+            specular_light_color_r: 12,
+            specular_light_exponent: 7,
+            ..FaceMaterial::default()
+        };
         face.gen_id();
         // The same bytes hashed a second time, and the same sixteen bytes read
         // back as the UUID: `new UUID(md5.ComputeHash(data), 0)` is byte
@@ -751,8 +763,10 @@ mod tests {
         // The two encodings' one disagreement, at a negative value: `toOSD`
         // (260) casts `(int)(10000f * -1.2)` to -12000 and `toLLSDxml` (300)
         // casts `(int)(10000f * -1.2 + 0.5f)` to -11999.
-        let mut face = FaceMaterial::default();
-        face.normal_offset_x = -1.2;
+        let face = FaceMaterial {
+            normal_offset_x: -1.2,
+            ..FaceMaterial::default()
+        };
         let wire = face.to_osd();
         let asset = ferroan_llsd::from_xml(&face.to_llsd_xml()).unwrap();
         assert_eq!(wire.get("NormOffsetX").as_i32(), -12000);
@@ -761,16 +775,18 @@ mod tests {
 
     #[test]
     fn a_record_survives_the_wire_map() {
-        let mut face = FaceMaterial::default();
-        face.normal_map_id = Uuid::from_bytes([1; 16]);
-        face.specular_map_id = Uuid::from_bytes([2; 16]);
-        face.normal_repeat_x = 3.0;
-        face.specular_offset_y = 0.25;
-        face.specular_light_color_g = 200;
-        face.specular_light_exponent = 30;
-        face.environment_intensity = 9;
-        face.diffuse_alpha_mode = 2;
-        face.alpha_mask_cutoff = 128;
+        let face = FaceMaterial {
+            normal_map_id: Uuid::from_bytes([1; 16]),
+            specular_map_id: Uuid::from_bytes([2; 16]),
+            normal_repeat_x: 3.0,
+            specular_offset_y: 0.25,
+            specular_light_color_g: 200,
+            specular_light_exponent: 30,
+            environment_intensity: 9,
+            diffuse_alpha_mode: 2,
+            alpha_mask_cutoff: 128,
+            ..FaceMaterial::default()
+        };
 
         let back = FaceMaterial::from_osd_map(face.to_osd().as_map().unwrap());
         // The round trip is lossy by construction: `toOSD` scaled by 10000 and
@@ -818,9 +834,11 @@ mod tests {
 
     #[test]
     fn the_copy_constructor_drops_the_id_and_the_alpha() {
-        let mut face = FaceMaterial::default();
-        face.id = Uuid::from_bytes([9; 16]);
-        face.specular_light_color_r = 40;
+        let face = FaceMaterial {
+            id: Uuid::from_bytes([9; 16]),
+            specular_light_color_r: 40,
+            ..FaceMaterial::default()
+        };
         let copy = FaceMaterial::from_copy(&face);
         // 139-163 copies nineteen fields and omits `SpecularLightColorA` and
         // `ID`, so a copy always answers the nil UUID and keeps alpha at 255.
