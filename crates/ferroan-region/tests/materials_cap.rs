@@ -28,7 +28,7 @@
 //! Nothing here is retyped from the reading. The store is filled from the
 //! `osmaterial` asset bytes the pin's own `toLLSDxml` wrote, every request is the
 //! recorded request bytes, and every reply is compared with the recorded reply.
-//! Of the thirteen recorded rows, four answer byte for byte alike, three answer
+//! Of the fourteen recorded rows, four answer byte for byte alike, four answer
 //! the same rows through a different deflate stream, one holds the same rows in a
 //! different order because Ferroan sorts the whole store where the pin enumerates
 //! a dictionary, and five answer a different status. Each of those five is named
@@ -653,7 +653,7 @@ async fn the_seed_answers_the_url_and_a_get_over_it_is_the_pinned_bytes() {
     );
 }
 
-/// The seven rows the pin and Ferroan answer alike, replayed over the door: the
+/// The eight rows the pin and Ferroan answer alike, replayed over the door: the
 /// recorded request bytes out with the recorded verb, the recorded reply back, and
 /// the recorded status between them. Each row gets its own door and its own store,
 /// because the rows are independent observations of the pin and not a sequence.
