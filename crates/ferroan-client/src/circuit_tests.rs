@@ -27526,7 +27526,7 @@ async fn a_fed_transfer_packet_is_the_pinned_datagram() {
 /// per chunk (3769, 3802) and so does this.
 ///
 /// The run itself is twenty chunks, because a circuit with no peer to
-/// acknowledge stalls at `ACK_STALL` (207, 50) by design and twenty is what
+/// acknowledge stalls at `ACK_STALL` (206, 50) by design and twenty is what
 /// drains; the admission arithmetic after it is the part that would not.
 #[tokio::test(start_paused = true)]
 async fn one_transfer_chunk_is_one_datagram_and_a_run_is_admitted_one_at_a_time() {

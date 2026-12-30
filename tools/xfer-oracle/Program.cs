@@ -1077,7 +1077,7 @@ public static class Program
         /// all, which is what the first run of this drain did.
         ///
         /// So each recorded packet is run through the pin's own public
-        /// `SendPacketData` (763-834), the step `SendPacket` would have called:
+        /// `SendPacketData` (763-835), the step `SendPacket` would have called:
         /// the zero encoding, the zerocode bit cleared when the encoding grows
         /// the packet or the encoder runs off the end, and the enqueue into
         /// `m_packetOutboxes` at `(int)category` (LLUDPClient.cs 156, 513-519).
@@ -1255,9 +1255,9 @@ public static class Program
             return record;
         }
 
-        /// `SendPacketData`'s zerocode step (766-791) applied to bytes
+        /// `SendPacketData`'s zerocode step (766-792) applied to bytes
         /// OpenMetaverse already serialised: encode with the pin's own
-        /// `ZeroEncode` (711-745) into a buffer the size the server hands it,
+        /// `ZeroEncode` (711-750) into a buffer the size the server hands it,
         /// keep the result only while it does not grow, and clear the header's
         /// zerocode bit when it does or when the encoder runs off the end. The
         /// rule is transcribed because the viewer's side of the wire has no

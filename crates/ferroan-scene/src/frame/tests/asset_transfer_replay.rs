@@ -727,7 +727,7 @@ fn recorded_group(case: &Case, prim: &Prim) -> crate::ObjectGroup {
     // PERM_ALL_EFFECTIVE) | PERM_MOVE` at 170, so a zero `base_mask` would leave
     // the part with no Modify bit and every granting case below would refuse at
     // 10280-10286 instead of reaching the gate it means to test.
-    // `task_inventory_replay.rs`'s `worn_gate` at 1400-1404 sets the same pair.
+    // `task_inventory_replay.rs`'s `worn_gate` at 1408-1409 sets the same pair.
     part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
     if let Some(item) = &case.setup.item {
         part.items = vec![recorded_item(item)];
@@ -1747,7 +1747,7 @@ fn the_inflight_bound_refuses_with_silence_and_releases_its_slot() {
         rig.bytes(),
         TRANSFER_INFLIGHT * 130,
         "while the byte tally keeps its eight arrivals, which is why the entry survives \
-         `release_transfer`'s removal at 641-648: it takes the entry only when both figures are zero"
+         `release_transfer`'s removal at 674-676: it takes the entry only when both figures are zero"
     );
 
     rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
@@ -1904,7 +1904,7 @@ fn the_queue_bound_refuses_with_silence_and_the_workers_inbox_frees_a_slot() {
 ///
 /// The bound is reachable only by pre-charging the tally by hand, because a
 /// 1 MiB asset at 600 bytes a chunk is 1748 feed entries and no test should carry
-/// that. The scene's own tally is the figure `charge_transfer_bytes` reads at 658,
+/// that. The scene's own tally is the figure `charge_transfer_bytes` reads at 693,
 /// so writing it is writing the state a region that had already served this viewer
 /// would be in. The two phases below then carry the whole witness: the first is
 /// charged **exactly** the bound and is answered, and its delta is the asset's own
@@ -1959,7 +1959,7 @@ fn the_byte_bound_is_charged_at_the_answer_before_the_asset_is_cut() {
         rig.bytes(),
         TRANSFER_BYTES,
         "and the tally is unchanged at exactly the bound, which is the witness that a refusal charges \
-         nothing — `charge_transfer_bytes` reports and returns false at 664-671 without writing"
+         nothing — `charge_transfer_bytes` reports and returns false at 695-704 without writing"
     );
     assert_eq!(
         refuse_count(&ferroan_diag::metrics(), ferroan_diag::TRANSFER_BYTES) - before,
@@ -2030,8 +2030,8 @@ fn an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone() {
     assert_eq!(
         rig.inflight(),
         1,
-        "and its slot is still held, because only `transfer_fetched`'s `release_transfer` at 679-684 \
-         frees one"
+        "and its slot is still held, because `release_transfer` (671-678) has four callers and only \
+         744 is `transfer_fetched`'s, which runs when the worker answers"
     );
     assert_eq!(
         rig.bytes(),

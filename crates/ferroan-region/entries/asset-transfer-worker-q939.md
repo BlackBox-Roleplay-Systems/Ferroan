@@ -10,8 +10,9 @@ gate's item read is the `GetItem` at `InventoryAccessModule.cs` 1345,
 inside the `Util.FireAndForget` the spawn at `LLClientView.cs`
 10203–10207 makes under the comment that the permissions check can
 block this thread, and `MakeAssetRequest`'s `m_assetService.Get`
-(13307) runs on the arrival thread under the comment at 13306 that
-"this is non-blocking". Ferroan's frame thread does no I/O (D6, D39),
+(13307) runs on the arrival thread under the comment at 10219 that
+"This is non-blocking"; the note at 13306 says only that the bool it
+returns is always false. Ferroan's frame thread does no I/O (D6, D39),
 so one job is one read and the worker's inbox carries it. `fetch_item`
 (160) is `InventoryClient::get_item` and posts `METHOD=GETITEM` with
 `ID` and `PRINCIPAL`, the principal being the circuit's agent and
@@ -72,7 +73,7 @@ aborts the task in `startup.rs`'s two paths (3307–3313 and
 figure is not released here: `release_transfer`
 (`crates/ferroan-scene/src/frame/scene_asset_transfer.rs` 671) runs on
 the frame thread, from `admit_transfer`'s three refusals (610, 630 and
-641) and from `transfer_fetched` (720), so a worker that dies with a
+641) and from `transfer_fetched` (744), so a worker that dies with a
 job in flight leaves the viewer's figure charged until departure,
 where `crates/ferroan-scene/src/frame.rs` 15338 removes the tally.
 
