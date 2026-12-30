@@ -2429,8 +2429,9 @@ mod tests {
         // The same step, sent and unanswered, is a MISSING and does read the gaps
         // list -- so the assertion above is about the verdict and not about the
         // note's shape. Sent and answered is a PASS: that is the shape
-        // `link-objects` records on both servers, and the one the 027 entry's
-        // caveat says witnesses the window and not the link.
+        // `link-objects` records on both servers, and the question that row
+        // asks -- the child's `ParentID` set to the root -- is what makes the
+        // PASS a witness of the link and not of the window it landed in.
         let sent = row_of(
             step,
             Knock::Sent(Seek::Linked { root: 4, child: 5 }),
