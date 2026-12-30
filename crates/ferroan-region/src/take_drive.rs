@@ -52,8 +52,11 @@
 //! dies with the process.
 
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ferroan_scene::inventory_transfer::folder_type_defined;
 use ferroan_scene::{
     ASSET_TYPE_OBJECT, BackupBatch, CreateUpdateItem, DerezAction, FolderSpec, QueuedBackup,
     TakeBundle, TakeInbox, TakeJob, TerrainFrame, to_coalesced_xml, to_original_xml,
@@ -61,7 +64,7 @@ use ferroan_scene::{
 use ferroan_services::Asset;
 use uuid::Uuid;
 
-use crate::inventory::{InvItem, InventoryClient};
+use crate::inventory::{InvItem, InventoryClient, InventoryError};
 use crate::remote_asset::AssetClient;
 
 /// `InventoryType.Object`, the item's `InvType` (`Enums.cs`).
@@ -337,7 +340,15 @@ async fn copy_bundle(
         creation_date: created,
         experience_id: Uuid::nil(),
     };
-    add_inventory_item(inventory, &mut item).await;
+    // C# ignores the add result (623–640), and the fold keeps ignoring the
+    // exception too: the take is not one of Q912 FIX 2's three handlers, so the
+    // log line is what the fold costs and the reply rides as it always did.
+    if let Err(error) = add_inventory_item(inventory, &mut item).await {
+        tracing::error!(
+            "ferroan-region: the add of taken item {} failed: {error}; the take ignores it, as C# ignores the `bool`",
+            item.id
+        );
+    }
     // `CopyBundleToInventory` 623–640: the reply describes the added item —
     // the folder `AddInventoryItem` left it in when a fallback moved it — and
     // the frame resolves the recipient: the deleter when the item owner is
@@ -470,43 +481,63 @@ async fn folder_lookup(
     }
 }
 
-/// `Scene.AddInventoryItem` (614–670): the item goes to its folder when the
+/// `Scene.AddInventoryItem` (614–672): the item goes to its folder when the
 /// service accepts it; a zero folder or a refusal falls back to the type
-/// folder (`Enum.IsDefined(typeof(FolderType), item.AssetType)` holds for the
-/// object type 6 this module creates), then the root folder. The answer is
+/// folder — asked for only when 628's `Enum.IsDefined(typeof(FolderType),
+/// (sbyte)item.AssetType)` holds, which it does for the object type 6 this
+/// module creates and not for a link's 24 — then the root folder. The answer is
 /// the method's `bool`: the take's copy ignores it, as C# does (605–615), and
 /// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The
-/// `ChangePlacement` packets (672–685) have no Ferroan path yet, so an item
+/// `ChangePlacement` packets (674–688) have no Ferroan path yet, so an item
 /// moved off its folder is logged instead.
-pub(crate) async fn add_inventory_item(inventory: &InventoryClient, item: &mut InvItem) -> bool {
+///
+/// `Err` is a service exception and not a refusal, and the two stay apart
+/// because the pin keeps them apart (Q912 FIX 2). `AddItem` (413–445),
+/// `GetFolderForType` (190–199) and `GetRootFolder` (180–188) each catch
+/// nothing, `MakePostDicRequest` logs and rethrows at 847, and the pin's own
+/// `AddInventoryItem` has no `try` — so a throw from 616's add ends the method
+/// before 625's fallback and ends the packet behind it, and it does **not** fall
+/// through to a second add in another folder. Folding the `Err` into the `false`
+/// wrote an item twice where the pin wrote it never, and it let the copy's and
+/// the link's blocks behind a failed add run.
+pub(crate) async fn add_inventory_item(
+    inventory: &InventoryClient,
+    item: &mut InvItem,
+) -> Result<bool, InventoryError> {
     let original = item.folder;
-    if !original.is_nil() && inventory.add_item(item).await.unwrap_or(false) {
-        return true;
+    if !original.is_nil() && inventory.add_item(item).await? {
+        return Ok(true);
     }
-    // The type folder first (`Enum.IsDefined(typeof(FolderType), item.AssetType)`
-    // holds for the object type this module creates); the root folder when the
-    // service has no folder of that type.
-    let typed = inventory
-        .folder_for_type(item.owner, item.asset_type)
-        .await
-        .ok()
-        .flatten();
+    // 628: `if (Enum.IsDefined(typeof(FolderType), (sbyte)item.AssetType))` and
+    // only then `GetFolderForType`. A link is asset type 24 and 24 is not a
+    // folder type, so the pin asks for no type folder at all and falls straight
+    // to the root; the cast is the pin's own unchecked `(sbyte)` truncation,
+    // which is why this is `as i8` and not a conversion that can fail. The
+    // object type 6 this module's own items carry is defined, so a take and a
+    // buy ask exactly as they asked before.
+    let typed = if folder_type_defined(item.asset_type as i8) {
+        inventory
+            .folder_for_type(item.owner, item.asset_type)
+            .await?
+    } else {
+        None
+    };
     let folder = match typed {
         Some(folder) => folder,
-        None => match inventory.root_folder(item.owner).await {
-            Ok(Some(folder)) => folder,
-            Ok(None) | Err(_) => {
+        None => match inventory.root_folder(item.owner).await? {
+            Some(folder) => folder,
+            None => {
                 tracing::error!(
                     "ferroan-region: could not find a root folder for {} adding item {}",
                     item.owner,
                     item.id
                 );
-                return false;
+                return Ok(false);
             }
         },
     };
     item.folder = folder.id;
-    if inventory.add_item(item).await.unwrap_or(false) {
+    if inventory.add_item(item).await? {
         if !original.is_nil() {
             tracing::warn!(
                 "ferroan-region: item {} was placed in {} instead of {}; the placement alert is not sent yet",
@@ -515,7 +546,7 @@ pub(crate) async fn add_inventory_item(inventory: &InventoryClient, item: &mut I
                 original
             );
         }
-        return true;
+        return Ok(true);
     }
     tracing::error!(
         "ferroan-region: agent {} could not add item {} {}",
@@ -523,7 +554,7 @@ pub(crate) async fn add_inventory_item(inventory: &InventoryClient, item: &mut I
         item.name,
         item.id
     );
-    false
+    Ok(false)
 }
 
 /// `DeleteSceneObject`'s `RemoveObject` (131–135) through the frame's backup
@@ -2059,7 +2090,7 @@ mod tests {
                         height: 1.9,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -2479,7 +2510,7 @@ mod tests {
                         height: 1.9,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },

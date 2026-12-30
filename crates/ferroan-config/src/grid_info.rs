@@ -44,7 +44,13 @@
 // (`fixtures/grid-port/measurements.txt`, written by
 // `tools/grid-port-oracle`), while `names.rs`'s full-Unicode `trim()`
 // over-accepts an NBSP-prefixed port and under-accepts a NUL-tailed one
-// against it — the divergence `docs/found/Q544.md` records.
+// against it — the divergence `docs/found/Q544.md` records. The lower-casing
+// at `GridInfo.cs` 202 is the runtime's `ToLowerInvariant` and not Rust's
+// `str::to_lowercase`, which carries a contextual final-sigma rule the
+// invariant mapping does not and twenty-one case pairs .NET 10.0.15's table
+// does not; `to_lower_invariant` below is the port's mapping, and
+// `fixtures/grid/host-uri.txt` records the pinned constructor's own answers on
+// that runtime (`docs/found/Q861.md`).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -75,6 +81,8 @@
 //! URI names this grid or another one. They live here rather than beside the
 //! linker because `ferroan-services`, where the linker is, sits below
 //! `ferroan-scene` and both read the config parser.
+
+use std::borrow::Cow;
 
 use crate::Config;
 
@@ -242,11 +250,46 @@ impl HostUri {
     /// — and keeping the scheme. `names.rs`'s `HttpHost::parse` diverges
     /// from this parse's port rule (its full-Unicode `trim()`), as
     /// `docs/found/Q544.md` records.
+    ///
+    /// Its host gate is [`host_name`], the narrowing this crate has always
+    /// applied. A caller that has to agree with the pin on the two host forms
+    /// that narrowing refuses calls [`HostUri::parse_with_host_gate`] and
+    /// supplies the pin's own verdict.
     pub fn parse(url: &str) -> Parsed {
+        Self::parse_with_host_gate(url, host_name)
+    }
+
+    /// [`HostUri::parse`] with the host gate a caller supplies.
+    ///
+    /// Nothing but the gate changes: the lower-casing ([`to_lower_invariant`],
+    /// `GridInfo.cs` 202's `ToLowerInvariant` and not Rust's), the one trailing
+    /// slash, the scheme and its default port, the `int.TryParse` port rule and
+    /// the three states are this parse's. The gate answers whether the host text
+    /// the cut left is one the pin's constructor keeps, and stands where
+    /// `GridInfo.cs` 228 and 245 at Pin10 `7dbaf74dd6` put
+    /// `Uri.CheckHostName`, refusing what it answers `Unknown` or `Basic`.
+    ///
+    /// [`host_name`] is narrower than that verdict in two forms, and a caller
+    /// that has to agree with the pin on them supplies the pin's own port
+    /// instead: an absolute DNS name's empty final label — `osgrid.org.`,
+    /// recorded `Dns` as `name-osgrid-dot` in `fixtures/grid/host-names.txt` —
+    /// and a label outside ASCII — `é.example`, `iri-e9-domain` in the same
+    /// recording. That port lives in `ferroan-services`, which depends on this
+    /// crate and so cannot be called from here, and the one caller that needs
+    /// it is the foreign profile-write endpoint in
+    /// `crates/ferroan-region/src/profile_writes.rs`, whose text is
+    /// `OSHHTPHost`'s own input at `UserManagementModule.cs` 915-917 and
+    /// 952-954. Every other caller keeps [`HostUri::parse`] and the narrowing
+    /// `names.rs` applies to the same rule for the same reason; the divergence
+    /// is recorded in `docs/found/Q861.md`.
+    pub fn parse_with_host_gate(url: &str, host_gate: impl Fn(&str) -> bool) -> Parsed {
         if url.is_empty() {
             return Parsed::Empty;
         }
-        let url = url.to_lowercase();
+        // `GridInfo.cs` 202's `url.ToLowerInvariant()`: the runtime's invariant
+        // mapping, which is not Rust's `str::to_lowercase` and answers a
+        // different destination for an internationalised label.
+        let url = to_lower_invariant(url);
         let mut end = url.len();
         if url.ends_with('/') {
             end -= 1;
@@ -286,7 +329,7 @@ impl HostUri {
             }
             None => (text, if secure { 443 } else { 80 }),
         };
-        if !host_name(host) {
+        if !host_gate(host) {
             return Parsed::Invalid;
         }
         Parsed::Valid(HostUri {
@@ -349,6 +392,13 @@ fn try_parse_port(text: &str) -> Option<i64> {
 /// carries, and the constructor refuses `Unknown` and `Basic`: a dotted name
 /// of letters, digits, hyphens and underscores, or an address. The same rule
 /// `names.rs`'s `host_name` applies, for the same reason.
+///
+/// This is the narrowing [`HostUri::parse`] gates on by default, and it is
+/// narrower than the runtime's answer in two forms: the empty final label of an
+/// absolute DNS name and a label outside ASCII, both of which
+/// `Uri.CheckHostName` answers `Dns` and `fixtures/grid/host-names.txt`
+/// records. [`HostUri::parse_with_host_gate`] is where a caller that has to
+/// agree with the pin on them supplies the pin's own port instead.
 fn host_name(host: &str) -> bool {
     if host.is_empty() || host.len() > 255 {
         return false;
@@ -363,6 +413,132 @@ fn host_name(host: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     })
+}
+
+/// The code points .NET 10.0.15's invariant table carries no lowercase mapping
+/// for: `ToLowerInvariant` answers each of them unchanged, where rustc 1.100.0's
+/// `char::to_lowercase` has a mapping. Twenty of the twenty-one are code points
+/// Python's `unicodedata` 16.0.0 calls unassigned, so the two case tables are
+/// simply of different vintages and neither is wrong about the other's runtime;
+/// the list is the measurement, not a rule read off a chart.
+///
+/// The measurement is a sweep of every code point from U+0000 to U+10FFFF through
+/// both mappings, on the runtime `fixtures/grid/host-names.txt` names, and it
+/// found these twenty-one and no others — in particular no code point where .NET
+/// changes the character and Rust leaves it alone. `tools/host-uri-oracle/README.md`
+/// carries the sweep and the twenty-one rows it left in
+/// `fixtures/grid/host-uri.txt`, where `the_invariant_mapping_is_the_pins` compares
+/// [`to_lower_invariant`] against them row by row.
+///
+/// The list carries the same caveat `crate::win32_case` puts on the crate's
+/// recorded uppercase table: .NET's case mappings come from ICU on the host
+/// running it, so a grid whose runtime is newer than 10.0.15 can differ in a code
+/// point added to Unicode since, and the sweep is what has to be re-run then. The
+/// two tables are not shared — one is the uppercase direction per UTF-16 unit over
+/// the BMP and omits the identity mappings, this is the lowercase direction per
+/// character over all of Unicode.
+const INVARIANT_TABLE_GAPS: &[char] = &[
+    '\u{0130}',
+    '\u{a7dd}',
+    '\u{a7e2}',
+    '\u{ab6c}',
+    '\u{ab6d}',
+    '\u{1df40}',
+    '\u{1df48}',
+    '\u{1df4a}',
+    '\u{1df4d}',
+    '\u{1df51}',
+    '\u{1df68}',
+    '\u{1df6a}',
+    '\u{1df6c}',
+    '\u{1df6e}',
+    '\u{1df72}',
+    '\u{1df74}',
+    '\u{1df76}',
+    '\u{1df78}',
+    '\u{1df7a}',
+    '\u{1df7c}',
+    '\u{1df7e}',
+];
+
+/// `GridInfo.cs` 202's `url.ToLowerInvariant()`.
+///
+/// The pin lower-cases the arriving text with the invariant culture's own
+/// mapping, and that mapping is **per character**: it carries no contextual rule,
+/// so a Greek capital sigma answers U+03C3 in every context. Rust's
+/// `str::to_lowercase` is not that mapping on either count. It carries a
+/// contextual rule — Unicode's final-sigma special casing — which answers U+03C2
+/// for the review's sigma and U+03C3 for the capital sigmas in the eight other
+/// sigma rows the recording carries, one of them before the very hyphen the
+/// review's label puts one behind. The rule's reach is wider and narrower than
+/// any single sentence can carry, so `the_two_casings_differ_on_these_rows` below
+/// names the rows where the two casings do and do not differ and this document
+/// describes none of them. The tables of `str::to_lowercase` carry the
+/// twenty-one case pairs [`INVARIANT_TABLE_GAPS`] names that .NET 10.0.15's do
+/// not. Read per character and minus those twenty-one the two agree at every code
+/// point the sweep measured, so what differs is the contextual rule and the
+/// tables, and this function is the per-character mapping with the twenty-one
+/// taken out.
+///
+/// For a foreign home grid that is a different destination and not a different
+/// spelling of the same one. The review of Q861 seated `https://ΒΟΛΟΣ-grid.example:8443/`
+/// as an arriving circuit's `ProfileServerURI` and read both answers: the pin
+/// returned `https://βολοσ-grid.example:8443`, whose outbound name is
+/// `xn---grid-i9d7d5ab4b.example`, and the region returned `https://βολος-grid.example:8443`,
+/// whose is `xn---grid-i9d7d5ab4a.example`. Notes, pick deletions and preferences
+/// are then posted to whichever name the parse answered
+/// (`crates/ferroan-region/src/profiles.rs` 861), so the last code point of the
+/// sigma decided where an avatar's writes went. `docs/found/Q861.md` carries the
+/// measurement and the fixture the twenty-one rows are in.
+///
+/// The same mapping keys the remote admin's account-name cache: `UserAccountCache`
+/// stores and reads under `name.ToLowerInvariant()` (86, 91, read back at 116) the
+/// name `FirstName + " " + LastName` (`RemoteUserAccountServiceConnector.cs` 149).
+/// Rust's `str::to_lowercase` there answers the final sigma for a name ending in
+/// one, so `Νίκος Avatar` and `ΝΊΚΟΣ Avatar` — U+03C2 for the `ς` the first already
+/// carries and U+03C3 for the second's capital `Σ`, two keys apart where Rust
+/// answers one — arrive at one entry and the second `admin_update_user` is answered
+/// from the cache instead of posting again. In `crates/ferroan-region`,
+/// `remote_admin.rs`'s `AccountNameCache` and `grid.rs`'s `AccountRow::name_key`
+/// are that consumer, and `docs/found/Q694d.md` carries the two requests.
+///
+/// The answer borrows the input when no character of it changes, which is the
+/// runtime's own short cut and keeps an ASCII URI free of an allocation.
+pub fn to_lower_invariant(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(lowering_differs) {
+        return Cow::Borrowed(text);
+    }
+    let mut lowered = String::with_capacity(text.len());
+    for c in text.chars() {
+        if invariant_table_gap(c) {
+            lowered.push(c);
+            continue;
+        }
+        for mapped in c.to_lowercase() {
+            lowered.push(mapped);
+        }
+    }
+    Cow::Owned(lowered)
+}
+
+/// Whether .NET 10.0.15's `ToLowerInvariant` answers something other than `c`
+/// for `c`, which is what [`to_lower_invariant`] has to decide per character.
+fn lowering_differs(c: char) -> bool {
+    if invariant_table_gap(c) {
+        return false;
+    }
+    // `char::to_lowercase` answers an iterator, so one mapped character to
+    // something else, or more than one character at all, both differ.
+    let mut mapped = c.to_lowercase();
+    mapped.next() != Some(c) || mapped.next().is_some()
+}
+
+/// Whether `c` is one .NET's invariant table carries no mapping for, and so is
+/// left as written. ASCII is excluded because the twenty-one are all above it and
+/// the sweep found no ASCII divergence, so an ASCII character never reaches the
+/// table lookup.
+fn invariant_table_gap(c: char) -> bool {
+    !c.is_ascii() && INVARIANT_TABLE_GAPS.contains(&c)
 }
 
 impl GridInfo {
@@ -636,6 +812,393 @@ mod tests {
         assert_eq!(HostUri::parse("http://127.0.0.1:99999"), Parsed::Invalid);
         assert_eq!(HostUri::parse("http://127.0.0.1:-1"), Parsed::Invalid);
         assert_eq!(HostUri::parse("http://127.0.0.1:abc"), Parsed::Invalid);
+    }
+
+    /// The seam [`HostUri::parse_with_host_gate`] is, and the part of the parse it
+    /// does not move. This crate cannot call `ferroan-services`'s port of
+    /// `Uri.CheckHostName` — that crate depends on this one — so the test stands
+    /// in the two answers the recording gives for the forms [`host_name`]
+    /// refuses, `name-osgrid-dot` (`osgrid.org.`) and `iri-e9-domain`
+    /// (`é.example`) in `fixtures/grid/host-names.txt`, and requires three things:
+    /// the default gate still refuses both, which is the divergence
+    /// `docs/found/Q861.md` records; a gate answering what the runtime answers
+    /// keeps both, host and port as [`HostUri::parse`] would have cut them; and
+    /// the gate replaces the host test and nothing else, the port still being
+    /// tested before it and the empty string still answering [`Parsed::Empty`].
+    #[test]
+    fn the_host_gate_is_the_only_part_a_caller_replaces() {
+        for host in ["osgrid.org.", "\u{e9}.example"] {
+            let url = format!("http://{host}:8080/");
+            assert_eq!(
+                HostUri::parse(&url),
+                Parsed::Invalid,
+                "the narrowing refuses {host}, which is the divergence the foreign \
+                 profile-write endpoint hands a gate to replace"
+            );
+            assert_eq!(
+                HostUri::parse_with_host_gate(&url, |_| true),
+                Parsed::Valid(HostUri {
+                    secure: false,
+                    host: host.to_owned(),
+                    port: 8080,
+                }),
+                "a gate answering what the runtime answers keeps {host}"
+            );
+        }
+        // The port is tested before the host, so a gate that answers everything
+        // still cannot admit a port the pin refuses.
+        assert_eq!(
+            HostUri::parse_with_host_gate("http://osgrid.org.:99999/", |_| true),
+            Parsed::Invalid
+        );
+        // And a gate that answers nothing refuses a host the narrowing keeps, so
+        // the seam widens and narrows on the caller's answer and not on the parse.
+        assert_eq!(
+            HostUri::parse_with_host_gate("http://localhost:8080/", |_| false),
+            Parsed::Invalid
+        );
+        assert_eq!(HostUri::parse_with_host_gate("", |_| true), Parsed::Empty);
+    }
+
+    /// One `URI` row of `fixtures/grid/host-uri.txt`: the case's label, the
+    /// arriving text, what `GridInfo.cs` 202's `ToLowerInvariant` answered for
+    /// it, whether the constructor kept it, the `URI` it built and the `IdnHost`
+    /// the runtime reads back off that `URI`.
+    struct UriRow {
+        label: String,
+        input: String,
+        lower: String,
+        valid: bool,
+        uri: String,
+        idn: String,
+    }
+
+    /// Every `URI` row of the recording `new OSHHTPHost(url)` made at Pin10
+    /// `7dbaf74dd6` on .NET 10.0.15, written by `cargo xtask grid
+    /// host-uri-generate` and re-run against this machine's own runtime by
+    /// `cargo xtask grid host-uri-verify`.
+    ///
+    /// A row is `URI <label> <input> <lower> <Valid|Refused> <uri> <idn>`, the
+    /// four text fields being UTF-8 hex or `-` for the empty text, and the
+    /// `RUNTIME` and `PIN` lines are read because the answers belong to that
+    /// pair and to no other: `verify` is what binds the `PIN` to the
+    /// `OpenSim-Tranquillity` row of `docs/REFERENCES.md`, and a runtime that is
+    /// not the one named re-runs the recording rather than being compared
+    /// against it.
+    ///
+    /// Every hex field is decoded and then re-encoded to the same upper-case
+    /// spelling, so a row the test reads differently from the probe — an odd
+    /// digit count, lower-case hex, bytes that are not UTF-8 — fails here rather
+    /// than answering a name the recording never carried.
+    fn uri_rows() -> Vec<UriRow> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/grid/host-uri.txt");
+        let text = std::fs::read_to_string(&path).expect("the host URI recording");
+        let mut runtime = None;
+        let mut pin = None;
+        let mut declared = None;
+        let mut rows = Vec::new();
+        for (number, line) in text.lines().enumerate() {
+            let line = line.trim_end();
+            if line.is_empty() {
+                continue;
+            }
+            let fields: Vec<&str> = line.split(' ').filter(|field| !field.is_empty()).collect();
+            let at = number + 1;
+            match fields[0] {
+                "RUNTIME" => runtime = Some(fields[1]),
+                "PIN" => pin = Some(fields[1]),
+                "ROWS" => declared = fields[1].parse::<usize>().ok(),
+                "URI" => rows.push(uri_row(line, &fields)),
+                other => panic!("line {at}: the recording carries {other}"),
+            }
+        }
+        assert_eq!(
+            runtime,
+            Some("10.0.15"),
+            "the recording's runtime, the one `fixtures/grid/host-names.txt` names"
+        );
+        let pin = pin.expect("the recording's PIN line");
+        assert_eq!(pin.len(), 40, "the recording's pin: {pin}");
+        assert!(
+            pin.bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_hexdigit()),
+            "the recording's pin is not hex: {pin}"
+        );
+        let declared = declared.expect("the recording's ROWS line");
+        assert_eq!(rows.len(), declared, "the recording's URI rows");
+        rows
+    }
+
+    /// One row, its four hex fields decoded and re-checked.
+    fn uri_row(line: &str, fields: &[&str]) -> UriRow {
+        assert_eq!(
+            fields.len(),
+            7,
+            "{line}: a row is a label, the input, the lower-casing, a verdict, \
+             the URI and the IdnHost, each `-` when empty"
+        );
+        UriRow {
+            label: fields[1].to_owned(),
+            input: hex_field(line, fields[1], fields[2]),
+            lower: hex_field(line, fields[1], fields[3]),
+            valid: match fields[4] {
+                "Valid" => true,
+                "Refused" => false,
+                other => panic!("{line}: the verdict {other}"),
+            },
+            uri: hex_field(line, fields[1], fields[5]),
+            idn: hex_field(line, fields[1], fields[6]),
+        }
+    }
+
+    /// One hex field: `-` for the empty text, and otherwise the UTF-8 bytes of
+    /// a string whose upper-case re-encoding is the field itself.
+    fn hex_field(line: &str, label: &str, hex: &str) -> String {
+        if hex == "-" {
+            return String::new();
+        }
+        let bytes: Vec<u8> = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                let text = std::str::from_utf8(pair)
+                    .unwrap_or_else(|error| panic!("{line}: {label} field {hex}: {error}"));
+                u8::from_str_radix(text, 16)
+                    .unwrap_or_else(|error| panic!("{line}: {label} field {hex}: {error}"))
+            })
+            .collect();
+        let text = String::from_utf8(bytes)
+            .unwrap_or_else(|error| panic!("{line}: {label} is not UTF-8: {error}"));
+        let reencoded: String = text
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        assert_eq!(
+            reencoded, hex,
+            "{line}: {label} re-encodes to another spelling"
+        );
+        text
+    }
+
+    /// [`to_lower_invariant`] against the recording's own `ToLowerInvariant`
+    /// column, every row of it: `GridInfo.cs` 202 at Pin10 `7dbaf74dd6`, run on
+    /// .NET 10.0.15 by `tools/host-uri-oracle`.
+    ///
+    /// This is the whole of the casing the FIX asks for and it is read, not
+    /// transcribed: the expected values are the pinned runtime's answers on the
+    /// forty-six arriving texts, and the test compares the port against each one.
+    /// The verdict and `URI` columns are not compared here because they need
+    /// `Uri.CheckHostName`, which lives in `ferroan-services` above this crate;
+    /// `the_recording_reaches_the_endpoint_unchanged` in
+    /// `crates/ferroan-region/src/profile_writes.rs` drives the same rows through
+    /// the production gate and compares those two columns.
+    #[test]
+    fn the_invariant_mapping_is_the_pins() {
+        let rows = uri_rows();
+        assert!(!rows.is_empty(), "the recording holds no rows");
+        for row in &rows {
+            assert_eq!(
+                to_lower_invariant(&row.input).as_ref(),
+                row.lower.as_str(),
+                "{}: GridInfo.cs 202's answer for the arriving text",
+                row.label
+            );
+            // The verdict column against the text columns, so a row the recording
+            // contradicts itself on fails here rather than being read as a casing
+            // answer. `GridInfo.cs` 202 runs before the port is read, so a refusal
+            // carries its lower-cased text and only the `URI` and the `IdnHost`
+            // are empty; a kept host always carries a `URI`, and its `IdnHost`
+            // may be empty where the runtime will not read the URI back as an IDN
+            // name (`gap-a7dd`).
+            if row.valid {
+                assert!(
+                    !row.uri.is_empty(),
+                    "{}: the recording keeps the text and carries no URI",
+                    row.label
+                );
+            } else {
+                assert!(
+                    row.uri.is_empty() && row.idn.is_empty(),
+                    "{}: the recording refuses the text and carries {}",
+                    row.label,
+                    row.uri
+                );
+            }
+        }
+    }
+
+    /// The review's own text end to end, and the assertion that keeps it from
+    /// passing by happening to agree: Rust's `str::to_lowercase` — which is what
+    /// [`HostUri::parse_with_host_gate`] used before — answers a different host
+    /// on the same input, so the test fails if the port ever stops applying the
+    /// pin's mapping and starts applying Rust's again.
+    #[test]
+    fn the_review_s_destination_is_the_pins_and_not_rusts() {
+        let arriving = "https://\u{0392}\u{039F}\u{039B}\u{039F}\u{03A3}-grid.example:8443/";
+        // `str::to_lowercase` applies Unicode's final-sigma rule here and answers
+        // U+03C2, the sigma being behind a capital omega and in front of a
+        // hyphen. The rule does not read that simply in every context — see
+        // `the_two_casings_differ_on_these_rows` — so the assertion is on this
+        // text and not on a description of the rule.
+        let rust = arriving.to_lowercase();
+        assert!(
+            rust.contains('\u{03c2}'),
+            "str::to_lowercase no longer applies the final-sigma rule, so this \
+             test no longer witnesses the divergence: {rust:?}"
+        );
+        // `GridInfo.cs` 202's `ToLowerInvariant` carries no contextual rule and
+        // answers U+03C3.
+        let pin = "https://\u{03b2}\u{03bf}\u{03bb}\u{03bf}\u{03c3}-grid.example:8443/";
+        assert_ne!(to_lower_invariant(arriving), rust, "the two mappings agree");
+        assert_eq!(to_lower_invariant(arriving), pin);
+        // And the parse that reaches the writes carries the pin's host. The host
+        // is the outbound name, so the sigma decides which domain an avatar's
+        // notes, pick deletions and preferences are posted to.
+        assert_eq!(
+            HostUri::parse_with_host_gate(arriving, |_| true),
+            Parsed::Valid(HostUri {
+                secure: true,
+                host: "\u{03b2}\u{03bf}\u{03bb}\u{03bf}\u{03c3}-grid.example".to_owned(),
+                port: 8443,
+            }),
+            "the pin's destination for the review's arriving circuit"
+        );
+        // The recording's own outbound name for that host, which is the number
+        // the review measured and the one the region's answer used to differ
+        // from in its last digit.
+        let row = uri_rows()
+            .into_iter()
+            .find(|row| row.label == "reviewer-final-sigma")
+            .expect("the review's row in the recording");
+        assert_eq!(row.input, arriving);
+        assert_eq!(row.lower, pin);
+        assert_eq!(
+            row.uri,
+            "https://\u{03b2}\u{03bf}\u{03bb}\u{03bf}\u{03c3}-grid.example:8443"
+        );
+        assert_eq!(row.idn, "xn---grid-i9d7d5ab4b.example");
+        // The short cut: an ASCII URI in lower case is answered as borrowed, as
+        // the runtime's own `TextInfo.ToLower` answers it, and anything it maps
+        // is owned.
+        assert!(matches!(
+            to_lower_invariant("http://localhost:8080/"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            to_lower_invariant("HTTP://LocalHost:8080/"),
+            std::borrow::Cow::Owned(_)
+        ));
+    }
+
+    /// The twenty-one code points [`INVARIANT_TABLE_GAPS`] names, each checked in
+    /// both directions: the port leaves it as written, because that is what .NET
+    /// 10.0.15's invariant table does, and Rust's own table still maps it, so the
+    /// list is a measurement of a divergence this toolchain has and not a habit
+    /// that outlives it. A Rust upgrade that closes one of these gaps fails the
+    /// second assertion, and the fix is to re-run the sweep
+    /// `tools/host-uri-oracle/README.md` names and move the list.
+    #[test]
+    fn the_gaps_are_the_ones_the_sweep_found() {
+        assert_eq!(INVARIANT_TABLE_GAPS.len(), 21, "the swept gaps");
+        for &gap in INVARIANT_TABLE_GAPS {
+            let at = format!("U+{:05X}", gap as u32);
+            assert!(
+                !gap.is_ascii(),
+                "{at} is ASCII and the sweep found no ASCII divergence"
+            );
+            assert_eq!(
+                to_lower_invariant(&gap.to_string()),
+                gap.to_string(),
+                "{at}: the runtime answers it unchanged"
+            );
+            assert_ne!(
+                gap.to_lowercase().next(),
+                Some(gap),
+                "{at} no longer diverges on this toolchain: re-run the sweep and \
+                 move the list"
+            );
+        }
+    }
+
+    /// The two casings over the whole recording, which is what makes the count
+    /// the documents quote a measurement rather than an assertion: Rust's
+    /// `str::to_lowercase` and `GridInfo.cs` 202's `ToLowerInvariant` leave a
+    /// different host on twenty-three of the forty-six rows, and the set is
+    /// exactly the two reviewer rows plus one row per [`INVARIANT_TABLE_GAPS`]
+    /// entry.
+    ///
+    /// The other half is the half that is not obvious, and it is the reason this
+    /// test exists. The recording carries nine more rows whose text carries a
+    /// sigma, eight of them a capital one in one of its contexts, and none of
+    /// them moves — not `sigma-hyphen-alpha`, which is a capital sigma in
+    /// front of the same hyphen the reviewer's label has and behind the scheme's
+    /// solidus rather than behind a letter. A recount that put the sigma rows in
+    /// the differing set was checked against this and the count did not move;
+    /// what it did find is that the rule's reach cannot be carried by one
+    /// sentence, so the sentence is not written anywhere and these rows are the
+    /// witness instead.
+    #[test]
+    fn the_two_casings_differ_on_these_rows() {
+        let rows = uri_rows();
+        let mut differing: Vec<&str> = Vec::new();
+        for row in &rows {
+            if row.input.to_lowercase() != row.lower {
+                differing.push(row.label.as_str());
+            }
+        }
+        differing.sort_unstable();
+
+        // The set is named from the two sides that generate it, so a row added to
+        // the recording reddens here and the documents quoting twenty-three get
+        // re-read rather than going stale.
+        let mut expected: Vec<&str> = vec!["reviewer-final-sigma", "reviewer-final-sigma-no-port"];
+        for &gap in INVARIANT_TABLE_GAPS {
+            let carrier = rows.iter().find(|row| row.input.contains(gap));
+            let carrier = carrier.unwrap_or_else(|| {
+                panic!(
+                    "U+{:05X} is in the swept table and in no row of the recording, so the \
+                     table and the fixture have come apart",
+                    gap as u32
+                )
+            });
+            expected.push(carrier.label.as_str());
+        }
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(
+            differing, expected,
+            "the rows whose host text the two casings leave differently"
+        );
+        assert_eq!(
+            differing.len(),
+            23,
+            "the count `crates/ferroan-config/README.md`, `notice/q861-profile-writes.md`, \
+             `docs/found/Q861.md` and the `the_recording_reaches_the_endpoint_unchanged` doc \
+             in `crates/ferroan-region/src/profile_writes.rs` all quote: re-measure all four"
+        );
+
+        // The nine agreeing sigma rows, named rather than left to the subtraction
+        // above, because they are the ones a reader expects to differ.
+        for label in [
+            "sigma-word-final",
+            "sigma-alone",
+            "sigma-sigma",
+            "alpha-sigma",
+            "sigma-hyphen-alpha",
+            "sigma-dot-alpha",
+            "sigma-space-alpha",
+            "final-sigma-literal",
+            "odysseus",
+        ] {
+            assert!(
+                !differing.contains(&label),
+                "{label}: `str::to_lowercase` now differs on a sigma row the recording carries \
+                 as an agreement, so the final-sigma rule's reach moved on this toolchain and \
+                 the count has to be re-measured before it is quoted again"
+            );
+        }
     }
 
     /// The port's own grammar, measured at the pin and committed as

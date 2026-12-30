@@ -58,6 +58,8 @@
 //! worker: a rez in flight is abandoned the way the pin's handler thread dies
 //! with the process.
 
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use ferroan_diag::{Kind, REGION_REZ_SCRIPT_SEEDS};
@@ -574,7 +576,13 @@ impl InvItem {
     /// A library item as an inventory item. `LibraryService.GetItem` reads
     /// the Nini tree, which carries no `CreatorData`; the pin's default is
     /// the empty string (`InventoryItemBase`).
-    fn from_library(item: &LibraryItem) -> InvItem {
+    ///
+    /// Q912's copy reads it through the same conversion: `Scene.CopyInventoryItem`
+    /// (`Scene.Inventory.cs` 1599-1601) takes a library item before it takes the
+    /// inventory service's, and the copy's `creatorData` argument (1626, 1639) is
+    /// the empty string a Nini row never carried. `ExperienceID` is not in the
+    /// tree either, so it stays at the zero `UUID.TryParse` leaves.
+    pub(crate) fn from_library(item: &LibraryItem) -> InvItem {
         InvItem {
             id: item.id,
             asset_id: item.asset_id,
@@ -995,7 +1003,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };

@@ -3225,6 +3225,29 @@ pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
+/// The name-keyed account entries the configured connector's cache holds
+/// (`remote-admin.account-cache-entries`, Q694d). Four thousand and ninety-six,
+/// the count `presence.cache-entries` and `griduser.cache-entries` keep.
+/// `Grid.ini` 19 ships `RemoteUserAccountServicesConnector`, whose by-name
+/// override (`RemoteUserAccountServiceConnector.cs` 145–158) consults the
+/// `UserAccountCache` its `Initialise` built at 79 before it reaches the base,
+/// and whose name half keys an entry on the account's own lowercased name and
+/// gives it an hour when `LocalToGrid` and two days when it is not
+/// (`UserAccountCache.cs` 37–38, 86 and 91). That cache caps nothing: it is an
+/// `ExpiringCacheOS<string, UserAccount>` over a dictionary, swept every 300 s
+/// (44–45), so it holds however many distinct names the region's remote admin
+/// looked up and however long each reply's name cells run. Ferroan keeps 4096 and
+/// drops the soonest-to-expire entry past it, reporting here on the route
+/// `remote-admin`; the evicted name's next read posts again, which is the miss the
+/// pin answers the same way once its own entry has expired. An entry's key is the
+/// reply's `FirstName` and `LastName` joined and lowercased, and the reply body is
+/// already bounded at 1 MiB by `http.response-bytes`, so the text the cache
+/// retains is bounded by that figure times the entry count. The two lifetimes are
+/// not bounds and carry no id of their own: they are the pin's constants, read at
+/// the same lines.
+/// [docs/limits/remote-admin.account-cache-entries.md](../../../docs/limits/remote-admin.account-cache-entries.md).
+pub const REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES: &str = "remote-admin.account-cache-entries";
+
 /// The entries one `admin_restart` request's `alerts` member may hold
 /// (`remote-admin.alert-count`, Q692). Sixty-four.
 /// `XmlRpcRestartMethod` (`RemoteAdminPlugin.cs` 299) splits the member on

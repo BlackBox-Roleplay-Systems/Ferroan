@@ -257,8 +257,16 @@ async fn give_service(
             found = match inventory.folder_for_type(recipient, copy.asset_type).await {
                 Ok(folder) => folder,
                 Err(error) => {
+                    // Q912 FIX 2 made this read throwing, which is what the
+                    // pin's connector always was: `GetFolderForType`
+                    // (`XInventoryServicesConnector.cs` 190–199) catches
+                    // nothing and `MakePostDicRequest` rethrows at 847. The
+                    // give is not one of that finding's three handlers, so the
+                    // fold stays and what it costs is recorded here: the pin's
+                    // throw at 1402 leaves `GiveInventoryItem` and nothing is
+                    // given, where this falls through to the root.
                     tracing::warn!(
-                        "ferroan-region: the folder-for-type read failed for {recipient}: {error}; the pin's connector answers null"
+                        "ferroan-region: the folder-for-type read failed for {recipient}: {error}; the give falls through to the root, where the pin's throw leaves the method"
                     );
                     None
                 }
@@ -270,8 +278,13 @@ async fn give_service(
                 Ok(Some(root)) => copy.folder = root.id,
                 Ok(None) => return GiveOutcome::Refused(REFUSE_NO_FOLDER.to_owned()),
                 Err(error) => {
+                    // As the type lookup above: `GetRootFolder` (180–188)
+                    // catches nothing and the pin's throw at 1410 leaves
+                    // `GiveInventoryItem`. Refusing is the nearer of the two
+                    // roads, since nothing is given either way, and Q912 FIX 2
+                    // does not name the give.
                     tracing::warn!(
-                        "ferroan-region: the root-folder read failed for {recipient}: {error}; the pin's connector answers null"
+                        "ferroan-region: the root-folder read failed for {recipient}: {error}; the give refuses, where the pin's throw leaves the method"
                     );
                     return GiveOutcome::Refused(REFUSE_NO_FOLDER.to_owned());
                 }
@@ -925,6 +938,7 @@ fn unix_seconds() -> i32 {
 mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicU32;
     use std::sync::{Arc, Mutex};
 
     use ferroan_scene::inventory_transfer::{FolderTarget, GiveOutcome, REFUSE_NO_FOLDER_GIVE};
@@ -1578,7 +1592,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
