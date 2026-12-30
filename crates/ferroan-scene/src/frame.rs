@@ -13299,6 +13299,17 @@ fn answer(
                     .health
                     .note_login(crate::frame_health::FrameHealth::now());
             }
+            // Q910 read this `entry` as the row's second suspect and left it
+            // alone, because the pin does the same. `CompleteMovement` takes no
+            // position parameter (`ScenePresence.cs` 2325 at Pin10) and hands
+            // `MakeRootAgent` the presence's own `AbsolutePosition` (2375), and
+            // `MakeRootAgent` returns false for an agent that is already root
+            // (1441-1442), at which point `CompleteMovement` logs "Aborting
+            // CompleteMovement call ... as they are already root" and returns
+            // without seating, announcing or answering (2376-2381). There is no
+            // incoming pose for the pin to take here, and `TerrainFrame::arrive`'s
+            // own doc says the same (11303-11305). The pose this arm lifts is the
+            // record's, and Q910 puts the lift on it below.
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
@@ -13320,7 +13331,6 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
-            let mut pose = avatar.pose;
             // The answer is `AbsolutePosition`: the pin logs it while
             // `PhysicsActor` is still null and so logs `StartPos`, hands that
             // to `MakeRootAgent`, and then re-reads it for
@@ -13332,9 +13342,44 @@ fn answer(
             // create loop derives from the pose the frame keeps. A region that
             // seats the avatar before it serves the login holds that seat here,
             // and the packet has to carry the centre or the wire and `GridUser`
-            // report two numbers (Q829). The record keeps its own pose and the
-            // next drain writes the actor onto it, as the getter writes the
-            // actor onto `m_pos` at that same re-read.
+            // report two numbers (Q829).
+            //
+            // Q910: the lift lands on the record and not on a copy of it, because
+            // on the pin's side the record, the spawn and the packet are already
+            // one number and there is no window in which they part.
+            // `MakeRootAgent` writes the lifted position back over `m_pos` (1615),
+            // `AddToPhysicalScene` reads it back (5548) and `CreateAvatar` spawns
+            // the actor from it (`JoltScene.cs` 1189-1190) — all on the login
+            // thread, which is where `CreateAvatar` runs and not on a frame
+            // (`JoltScene.cs` 1180-1186). Lifting a copy left the record at the
+            // seat for the whole window between the arrival and the first drain,
+            // and readers were there for it: `announce` sends `full_of` to every
+            // other open viewer with the record's position in a standing block,
+            // `send_initial_data` reads the same record for a newcomer, and the
+            // `GridUser` row is written from it too. Measured on a 25.0 m cell,
+            // the arriving viewer's packet said `26.06` and every other viewer's
+            // first block said `0.0`.
+            //
+            // The lift is idempotent over its own answer — `arrival_centre` never
+            // lowers, as `ArrivalCentreZ` does not (`JoltScene.cs` 1210,
+            // 1218-1220) — so the create loop's re-derivation from the record
+            // (`frame/character.rs` 658) is the identity over a record this arm
+            // already lifted, and the spawn is the centre whether or not a frame
+            // ran in between.
+            //
+            // One window is left and Q910 does not close it: a tick that runs
+            // before the first heartbeat still moves the spawn, because
+            // `step_avatars` (`frame/run.rs` 865) steps a presence that holds no
+            // seat with the stand-in and `walk::integrate` sets
+            // `position[2] = terrain + AVATAR_SIZE_Z` unconditionally (`walk.rs`
+            // 94) — 27.1 over a 25.0 cell — and nothing lowers it back. The loop
+            // cannot reach that order on its own: the heartbeat runs at
+            // `frame/run.rs` 623 before the tick at 637 in the `wait.is_zero()`
+            // branch, and the other branch never ticks, so a tick precedes the
+            // first heartbeat only after a **refused** heartbeat (630). Closing
+            // it needs the stand-in's snap or `step_avatars`, the stand-in must
+            // not change and this file is fenced to this arm, so the residual is
+            // pinned by a test and named in docs/found/Q910.md.
             //
             // The gate is the pose owner and not the heightmap, and it is the
             // same one the region's own ask goes through: `ArrivalCentreZ` has
@@ -13343,8 +13388,20 @@ fn answer(
             // the packet, the row and the step stay one number. Lifting on the
             // map alone put the centre in this packet while chat read the seat
             // out of the record, which is what the merge queue's chat leg
-            // refused.
-            pose.position = character::arrival_centre_lifted(scene.pose_owner, map, pose.position);
+            // refused (Q829); with the lift on the record the two are the same
+            // number, and a stand-in region still answers the seat at both doors
+            // because the gate refuses it there.
+            //
+            // Q829's clause that "the record keeps its own pose and the next
+            // drain writes the actor onto it" is the one this reverses, and
+            // P3.15f on `fix/q829-arrival-with-physics` still carries it. The
+            // drain still writes the actor onto the record; what changes is that
+            // the record is already at the centre when it does, so that write
+            // moves it the settled centimetre and not the distance between the
+            // seat and the centre.
+            avatar.pose.position =
+                character::arrival_centre_lifted(scene.pose_owner, map, avatar.pose.position);
+            let pose = avatar.pose;
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
