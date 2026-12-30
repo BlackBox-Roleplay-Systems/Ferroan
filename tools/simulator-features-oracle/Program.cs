@@ -19,10 +19,13 @@
 // recording carries no key from either.
 //
 // ReadScriptSyntax (450-493) looks for a file named ScriptSyntax.xml in the
-// working directory and caches the UUID it reads in a static field, so the two
-// rows that turn it on run last and the rows before them see a process that has
-// never read the file. The recorded shape is the small synthetic one this oracle
-// writes, not the 352 KB file the region server's AppData ships.
+// working directory and caches the UUID it reads in a static field, so the one
+// row that turns it on -- script-syntax-file-present, the last default set --
+// runs last and every row before it sees a process that has never read the
+// file. The recorded shape is the small synthetic one this oracle writes, not
+// the 352 KB file the region server's AppData ships, and the 60 the row records
+// under syntax_xml_bytes is the length of the byte array the pin's static held,
+// read out of the assembly and not off that file.
 //
 // It writes fixtures/simulator-features/. Ordinary `cargo xtask check` does not
 // run it. See README.md.
@@ -175,83 +178,83 @@ public static class Program
 
     /// <summary>
     /// <c>RegisterCaps</c> (232-246) for a module that has been initialised and
-    /// for one that has not, with and without the <c>ScriptSyntax.xml</c> the
-    /// static cache reads. The path each handler is minted is a
-    /// <c>UUID.Random()</c>, so it is recorded as a shape and not as a value.
+    /// for one that has not. Neither row runs with a <c>ScriptSyntax.xml</c> in
+    /// the working directory, and both record that rather than assuming it:
+    /// <c>ReadScriptSyntax</c> caches into <c>static</c> fields, so the one row
+    /// that turns the leg on is the last default set and a registration row
+    /// placed after it would record a cache no fresh process ever holds. The
+    /// path each handler is minted is a <c>UUID.Random()</c>, so it is recorded
+    /// as a shape and not as a value.
     /// </summary>
     static JsonArray Registration()
     {
         var rows = new JsonArray();
-        rows.Add(RegistrationRow("initialised-no-syntax-file", true, false));
-        rows.Add(RegistrationRow("uninitialised", false, false));
+        rows.Add(RegistrationRow("initialised-no-syntax-file", true));
+        rows.Add(RegistrationRow("uninitialised", false));
         return rows;
     }
 
-    static JsonObject RegistrationRow(string name, bool initialised, bool withSyntaxFile)
+    /// <summary>
+    /// One registration row. <c>syntax_file_present</c> is measured at the row
+    /// rather than passed in: it was a parameter once, and both callers passed
+    /// <c>false</c>, so the write-and-delete branch behind it was dead and no
+    /// registration row had ever run with the cache warm. The field stays
+    /// because the fixture records it and the digest covers it, and because a
+    /// registration row that did find the file would record a different
+    /// <c>syntax_id_before</c> -- which is the state the last default set
+    /// measures, not this one.
+    /// </summary>
+    static JsonObject RegistrationRow(string name, bool initialised)
     {
         string syntaxPath = Path.Combine(AppContext.BaseDirectory, "ScriptSyntax.xml");
-        bool wrote = false;
-        if (withSyntaxFile)
+        SimulatorFeaturesModule module = New(initialised ? Shipped() : null);
+        OracleServer server = new();
+        Caps caps = new(server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
+        module.RegisterCaps(Agent, caps);
+        var names = new JsonArray();
+        foreach (string cap in caps.CapsHandlers.Caps)
+            names.Add(cap);
+        var paths = caps.CapsHandlers.GetCapsLocalPaths();
+        bool pathIsUuid = true;
+        int pathLength = -1;
+        foreach (KeyValuePair<string, string> pair in paths)
         {
-            File.WriteAllText(syntaxPath, SyntaxId.ToString() + "\n<llsd><map></map></llsd>\n");
-            wrote = true;
-        }
-        try
-        {
-            SimulatorFeaturesModule module = New(initialised ? Shipped() : null);
-            OracleServer server = new();
-            Caps caps = new(server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
-            module.RegisterCaps(Agent, caps);
-            var names = new JsonArray();
-            foreach (string cap in caps.CapsHandlers.Caps)
-                names.Add(cap);
-            var paths = caps.CapsHandlers.GetCapsLocalPaths();
-            bool pathIsUuid = true;
-            int pathLength = -1;
-            foreach (KeyValuePair<string, string> pair in paths)
+            pathLength = pair.Value.Length;
+            if (!pair.Value.StartsWith("/", StringComparison.Ordinal)
+                || !UUID.TryParse(pair.Value.Substring(1), out _))
             {
-                pathLength = pair.Value.Length;
-                if (!pair.Value.StartsWith("/", StringComparison.Ordinal)
-                    || !UUID.TryParse(pair.Value.Substring(1), out _))
-                {
-                    pathIsUuid = false;
-                }
+                pathIsUuid = false;
             }
-            var registered = new JsonObject();
-            foreach (KeyValuePair<string, string> pair in paths)
-            {
-                // The path is minted by `UUID.Random()` (235), so its literal
-                // value differs on every run and would move the digest: two runs
-                // of the same revision would not verify against each other. What
-                // is recorded is the shape every name's path has, and
-                // `path_is_uuid_shape` and `path_length` measure it for the whole
-                // map beside this.
-                string value = pair.Value;
-                registered[pair.Key] = value.StartsWith("/", StringComparison.Ordinal)
-                    && UUID.TryParse(value.Substring(1), out _)
-                        ? "/<uuid>"
-                        : "<not-a-uuid>";
-            }
-            return new JsonObject
-            {
-                ["name"] = name,
-                ["initialised"] = initialised,
-                ["syntax_file_present"] = wrote,
-                ["syntax_id_before"] = SyntaxIdField.GetValue(null) is UUID id ? id.ToString() : "null",
-                ["syntax_xml_before"] = SyntaxXmlField.GetValue(null) is null ? "null" : "set",
-                ["caps"] = names,
-                ["paths"] = registered,
-                ["path_is_uuid_shape"] = pathIsUuid,
-                ["path_length"] = pathLength,
-                ["listener_has_every_path"] = paths.Values.All(
-                    path => server.Find(path) is not null),
-            };
         }
-        finally
+        var registered = new JsonObject();
+        foreach (KeyValuePair<string, string> pair in paths)
         {
-            if (wrote)
-                File.Delete(syntaxPath);
+            // The path is minted by `UUID.Random()` (235), so its literal
+            // value differs on every run and would move the digest: two runs
+            // of the same revision would not verify against each other. What
+            // is recorded is the shape every name's path has, and
+            // `path_is_uuid_shape` and `path_length` measure it for the whole
+            // map beside this.
+            string value = pair.Value;
+            registered[pair.Key] = value.StartsWith("/", StringComparison.Ordinal)
+                && UUID.TryParse(value.Substring(1), out _)
+                    ? "/<uuid>"
+                    : "<not-a-uuid>";
         }
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["initialised"] = initialised,
+            ["syntax_file_present"] = File.Exists(syntaxPath),
+            ["syntax_id_before"] = SyntaxIdField.GetValue(null) is UUID id ? id.ToString() : "null",
+            ["syntax_xml_before"] = SyntaxXmlField.GetValue(null) is null ? "null" : "set",
+            ["caps"] = names,
+            ["paths"] = registered,
+            ["path_is_uuid_shape"] = pathIsUuid,
+            ["path_length"] = pathLength,
+            ["listener_has_every_path"] = paths.Values.All(
+                path => server.Find(path) is not null),
+        };
     }
 
     /// <summary>
