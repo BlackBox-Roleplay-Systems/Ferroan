@@ -1928,15 +1928,19 @@ mod tests {
             .clone();
         assert_eq!(asked, ["Test Group"], "the create was not posted");
 
-        let order: Vec<MsgId> = packets
+        // The three a create that took raises, taken out of everything else the
+        // circuit sends inside the window. A packet that is not one of them says
+        // nothing about this order, and indexing the whole list would let one
+        // that arrived in front of the 340 answer for it.
+        let raised: Vec<&IncomingPacket> = packets
             .iter()
-            .map(|packet| packet.id)
-            .filter(|id| {
-                *id == CreateGroupReply::ID
-                    || *id == AgentDataUpdate::ID
-                    || *id == AgentGroupDataUpdate::ID
+            .filter(|packet| {
+                packet.id == CreateGroupReply::ID
+                    || packet.id == AgentDataUpdate::ID
+                    || packet.id == AgentGroupDataUpdate::ID
             })
             .collect();
+        let order: Vec<MsgId> = raised.iter().map(|packet| packet.id).collect();
         assert_eq!(
             order,
             [
@@ -1950,7 +1954,7 @@ mod tests {
 
         // And the 340 is the assembly's, field for field.
         let (id, body) = recorded_body(packet(&recording, "reply-created"));
-        let reply = &packets[0];
+        let reply = raised[0];
         assert_eq!(reply.id, id, "the first packet is not the (340)");
         assert_eq!(reply.body, body, "the (340) is not the assembly's");
         let decoded: CreateGroupReply = reply.decode().expect("the (340) does not decode");
@@ -1960,10 +1964,10 @@ mod tests {
 
         // The 387 carries the group the create made as the agent's active one,
         // and the 389 its one membership row.
-        let update: AgentDataUpdate = packets[1].decode().expect("the 387 does not decode");
+        let update: AgentDataUpdate = raised[1].decode().expect("the 387 does not decode");
         assert_eq!(update.agent_data.active_group_id, created);
         assert_eq!(field_str(&update.agent_data.group_name), "Test Group");
-        let members: AgentGroupDataUpdate = packets[2].decode().expect("the 389 does not decode");
+        let members: AgentGroupDataUpdate = raised[2].decode().expect("the 389 does not decode");
         assert_eq!(members.group_data.len(), 1, "the founder's row is missing");
         assert_eq!(members.group_data[0].group_id, created);
 
