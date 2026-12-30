@@ -517,7 +517,7 @@ recorded, and the endpoint is recorded by name.
 | `module_state` | what the run had to establish by hand: `Initialise` (275-315) throws at 301 on the unset `MainConsole.Instance` (`MainConsole.cs` 32, 34-38) before 314 sets `Enabled`, so the two fields it would have left, the scene and the subscriptions at 378-379 are set here, and 297-304's canonicalisation is measured under `uri_form` |
 | `endpoint_resolution`, `locality`, `find_presence`, `senders` | the C# sites the run drives, each with its range |
 | `rpc_overloads` | which JSON-RPC overload each method binds to, and what that overload tests — the measured row this file exists for |
-| `http_clients`, `request_headers`, `uri_form` | the client `BaseOpenSimServer.cs` 105 builds, the two header names `OSHttpRequest.Headers` (85) carries on each post, and the canonical form of a URI |
+| `http_clients`, `request_headers`, `uri_form` | the client `BaseOpenSimServer.cs` 105 builds, the four names `OSHttpRequest.Headers` (85) carries on each post — `content-type` and `opensim-request-id` from `WebUtil.cs` 632-633 and 649, `remote_addr` and `remote_port` from the listener — and the canonical form of a URI |
 | `id_placeholder`, `id_mask` | the posted `id` is `UUID.Random().ToString()` at 844, 1362, 1464 and 1501; its 36 characters are replaced by a placeholder of the same length, and `id_masked` on each row says the replacement matched exactly once |
 | `scenarios` | the twenty-seven rows |
 
@@ -548,9 +548,9 @@ packet holds `type`, `zerocoded`, `kind` and the whole datagram in both forms th
 pin's sender can write — `plain_hex` and `plain_len`, `zero_hex` and `zero_len` —
 beside the fields read back out of it by name. On the (135) those are `agent_id`,
 `modal`, and the message in five forms: `message_hex`, the bytes `StringToBytes256`
-made of `SendAgentAlertMessage`'s text (`LLClientView.cs` 3237) terminator included,
+made of `SendAgentAlertMessage`'s text (`LLClientView.cs` 3241) terminator included,
 with `message_len`, `message_units` and `message_text` that text decoded — so a
-non-modal alert carries the leading slash 3236-3238 prepends and the one modal row
+non-modal alert carries the leading slash 3237-3238 prepends and the one modal row
 (`Please change classifieds on your home grid`, 836's `true`) does not. On the (178)
 they are `agent_id`, `target_id`, `data_count` and `data`, in the order the reply
 carries them, each row holding the pick's id and its name in four forms — the hex,

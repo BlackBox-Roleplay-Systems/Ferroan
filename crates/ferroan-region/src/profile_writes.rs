@@ -2384,7 +2384,7 @@ mod tests {
     ///
     /// The alert is compared as the (171) the pin's viewer wrote and not as the bare
     /// text the handler answers. `SendAgentAlertMessage` (`LLClientView.cs`
-    /// 3236-3238) prepends a slash to a non-modal message that is none of the four it
+    /// 3237-3238) prepends a slash to a non-modal message that is none of the four it
     /// exempts, and Ferroan's builder for that call is `entity_feed::agent_alert`
     /// (`entity_feed.rs` 648-671), downstream of the handler. So the row's text goes
     /// through that builder and the field's bytes are compared against the recording's
@@ -2628,7 +2628,7 @@ mod tests {
                     assert_eq!(
                         alert.alert_data.message,
                         hex_bytes(packet["message_hex"].as_str().expect("the recorded field")),
-                        "{name}: the (171) field `StringToBytes256` made of 3237's text"
+                        "{name}: the (171) field `StringToBytes256` made of 3241's text"
                     );
                     assert_eq!(
                         packet["modal"].as_bool().expect("the recorded flag"),

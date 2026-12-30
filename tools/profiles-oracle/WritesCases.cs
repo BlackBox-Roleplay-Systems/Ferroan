@@ -94,7 +94,7 @@
 // placeholder is the same length, and `content_length` is the length the request
 // carried (WebUtil.cs 634 sets it from the serialised body), so neither length is
 // counted off the text this file re-serialises. Pick names are distinct because
-// `SendAvatarPicksReply` (LLClientView.cs 4374-4410) sorts a copy of the dictionary
+// `SendAvatarPicksReply` (LLClientView.cs 4374-4409) sorts a copy of the dictionary
 // with `List.Sort`, which is not stable.
 
 using System.Collections.Specialized;
@@ -398,7 +398,7 @@ static class WritesCases
                 ["senders"] = new JsonArray
                 {
                     "LLClientView.SendAgentAlertMessage (LLClientView.cs 3232-3244)",
-                    "LLClientView.SendAvatarPicksReply (LLClientView.cs 4374-4410)",
+                    "LLClientView.SendAvatarPicksReply (LLClientView.cs 4374-4409)",
                 },
                 ["rpc_overloads"] = new JsonObject
                 {
@@ -1405,7 +1405,7 @@ static class WritesCases
     }
 
     /// <summary>The (1474) exactly as `SendAvatarPicksReply` (LLClientView.cs
-    /// 4374-4410) filled it: the target, then the picks sorted by name, each cut to the
+    /// 4374-4409) filled it: the target, then the picks sorted by name, each cut to the
     /// width the reply's own count allows and capped at 128.</summary>
     static JsonObject PicksReply(AvatarPicksReplyPacket packet)
     {

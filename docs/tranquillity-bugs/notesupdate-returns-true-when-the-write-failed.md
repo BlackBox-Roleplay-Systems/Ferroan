@@ -69,7 +69,7 @@ And what is measured is the consequence on the region side.
 `UserProfileModule.NotesUpdate` against a stub answering that same bare reply,
 and the row holds `sent: ["alert"]` with one (135) whose `message_text` is
 `/Error updating note` and whose `modal` is `false` — the alert 1466-1468
-raises, under `SendAgentAlertMessage`'s slash (`LLClientView.cs` 3236-3238).
+raises, under `SendAgentAlertMessage`'s slash (`LLClientView.cs` 3237-3238).
 The refusal is
 113-118's, not 106-110's: the module never learns a reason because none was
 sent. Its `reply_note` names this file.

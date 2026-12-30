@@ -667,9 +667,15 @@ own route, `BaseHttpServer.cs` 639-701 and the JSON-RPC table at 1426-1495, and 
 recorded post is one the region sent with the `application/json-rpc` 659-668 asks
 for. The endpoint recorded is the pin's server and not a socket this file speaks HTTP
 to; the ports are chosen at run time and so are not recorded. `request_headers`
-records the two names `OSHttpRequest.Headers` (85) carries on each post and the
-`opensim-request-id` `WebUtil.cs` 649 numbers, because `WebUtil.cs` 640-647 sets a
-`Connection` on every one and no handler can read it back.
+records the four names `OSHttpRequest.Headers` (85) carries on each post —
+`content-type` and `opensim-request-id`, which `WebUtil.cs` 632-633 and 649 set, and
+`remote_addr` and `remote_port`, which the listener carries — sorted so the list does
+not depend on the order the listener filled them in, and cut at `MaxHeaderNames`
+(152, 32) with the cut recorded beside it. `Connection`, which `WebUtil.cs` 640-647
+sets on every post, is in neither that collection nor a property any of the four
+handlers reads, so what the client put on the wire for it is not observable from
+here; `content-length` is read off `OSHttpRequest.ContentLength` (60-64) and not off
+it either.
 
 The rows separate on three axes and the file names each. Locality is the pin's own
 and not a stub's: `m_userManagementModule` is a real `UserManagementModule` whose
@@ -699,10 +705,10 @@ on cached picks a measurement rather than a claim —
 records the two survivors with their names and ids. The (135) rows are
 `SendAgentAlertMessage` (`LLClientView.cs` 3232-3244) read back out of the captured
 datagram: its type, its `modal`, its sender and `message_hex`, the bytes
-`StringToBytes256` made of 3237's text terminator included, with `message_text` that
-text decoded — so a non-modal alert carries the leading slash 3236-3238 prepends and
+`StringToBytes256` made of 3241's text terminator included, with `message_text` that
+text decoded — so a non-modal alert carries the leading slash 3237-3238 prepends and
 the one modal row (`Please change classifieds on your home grid`, 836's `true`) does
-not. The (178) rows are `SendAvatarPicksReply` (4374-4410): the reply's own two ids,
+not. The (178) rows are `SendAvatarPicksReply` (4374-4409): the reply's own two ids,
 its `data_count`, and its rows in the order the reply carries them.
 
 `module_state` records what the run had to establish by hand, because

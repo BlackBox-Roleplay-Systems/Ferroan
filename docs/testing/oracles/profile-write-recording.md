@@ -67,10 +67,10 @@ reason: the module never learns one, because none was sent.
 What the viewer got is the pin's own sender and not a field list. The (135) rows are
 `LLClientView.SendAgentAlertMessage` (3232-3244) read back out of the captured
 datagram — its type, its `modal`, its sender and `message_hex`, the bytes
-`StringToBytes256` made of 3237's text, terminator included — and `message_text` is
-that text decoded, so a non-modal alert carries the leading slash 3236-3238 prepends
+`StringToBytes256` made of 3241's text, terminator included — and `message_text` is
+that text decoded, so a non-modal alert carries the leading slash 3237-3238 prepends
 and the one modal row does not. The (178) rows are `SendAvatarPicksReply`
-(4374-4410): the reply's own two ids, its `data_count`, and its rows in the order
+(4374-4409): the reply's own two ids, its `data_count`, and its rows in the order
 the reply carries them. The `cache_before` and `cache_after` pairs on each row are
 the module's own state, which is what makes the classified delete's effect on cached
 picks a measurement rather than a claim: `picks-local-success-leaves-the-other-picks`
@@ -80,13 +80,30 @@ ids. `module_state` records what the run had to establish by hand because
 `MainConsole.Instance` before 314 sets `Enabled` — the two fields it would have left,
 the scene, the subscriptions at 378-379 and the canonical form of the URI.
 
-Every length the probe writes is bounded and the bound is recorded beside the value
-rather than applied to it: `body_len` with `body_cut`, `reply_len` with `reply_cut`,
-`header_names` with `header_names_cut`, and on the packets `message_len`,
-`message_units` and the two datagram lengths. All three cut flags are false on all
+Three of the recorded texts are bounded, and each carries its **true** length beside
+the cut and not only the cut: `body_len` with `body_cut`, `reply_len` with
+`reply_cut`, and `header_names` cut at `MaxHeaderNames` (152, 32) with
+`header_names_cut`. `Bound` (1854-1855) is what does the first two — a text past
+`MaxText` (147, 8192) is stored cut with its real length and flag recorded, so a
+reader can tell a short record from a short text and a future case that runs past a
+bound says so instead of quietly losing the bytes. All three flags are false on all
 twenty-seven rows, so nothing in the file is truncated and the largest is a 235-byte
-body and a 44-byte alert message; a future case whose text runs past a bound flips a
-flag instead of losing bytes, and the row says so.
+body and a 44-byte alert message.
+
+The two datagram dumps carry **no** bound of the probe's own: `Wire` (1451-1465)
+records `packet.ToBytes()` and `Helpers.ZeroEncode` over it whole, sizing its buffer
+from the packet because a picks reply of twenty names is wider than one datagram.
+What bounds them is the pin, and each field says which bound it is under. The (135)'s
+message is what `LLClientView.cs` 3241 puts there through `Util.StringToBytes256`,
+which `Util.cs` 2880-2883 answers with `Utils.StringToBytes(str, 255)` and whose own
+summary at 2872 says truncates to 256 bytes, so `message_len` is a length the sender
+fixed and not one this probe measured down; `message_units` is that same field decoded
+and counted in UTF-16 units, which is what tells a reader the two apart. The (178) is
+bounded by `SendAvatarPicksReply` itself, which caps the rows at
+`Constants.MaxProfilePicks` (`Constants.cs` 41, 20) at 4389 and each name at
+`(MTU - 128) / npicks - 1`, held to 128, at 4390-4392, so `data_count` and
+`pick_name_len` report a reply the sender had already cut rather than one this probe
+truncated.
 
 Two tests read the file and neither round-trips it through Ferroan's own encoder.
 `the_recording_s_rows_are_what_the_module_posts_and_leaves` in

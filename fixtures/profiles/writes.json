@@ -30,7 +30,7 @@
   "find_presence": "UserProfileModule.cs 1957-1964 (GetScenePresence, then !IsChildAgent)",
   "senders": [
     "LLClientView.SendAgentAlertMessage (LLClientView.cs 3232-3244)",
-    "LLClientView.SendAvatarPicksReply (LLClientView.cs 4374-4410)"
+    "LLClientView.SendAvatarPicksReply (LLClientView.cs 4374-4409)"
   ],
   "rpc_overloads": {
     "ref_osd": "JsonRpcRequestManager.cs 142-184: _Result must be a map and carry no error; result is not read",
