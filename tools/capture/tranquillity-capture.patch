@@ -618,8 +618,8 @@ index 0000000..0f49182
 +/// The one field this line does not carry is a ground-state enum: the managed
 +/// <c>CharacterState</c> has none, and inventing one here would be a second reading
 +/// of the same fact rather than the fact. The other server writes its own as a
-+/// trailing <c>ground=</c>, which is why that field sits last on both sides and the
-+/// two lines share a prefix through <c>normal=</c>.
++/// trailing <c>ground=</c>, last on both sides, so the two lines carry the same
++/// fields through <c>normal=</c> in the same order and not byte for byte.
 +/// </remarks>
 +public sealed partial class JoltScene
 +{

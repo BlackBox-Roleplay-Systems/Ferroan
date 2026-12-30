@@ -859,11 +859,16 @@ pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
 /// does not carry: the managed `CharacterState` (`IPhysicsBackend.cs` 375-391)
 /// has no ground-state enum, so the two sides' shared support class is `sup`,
 /// `slide` and `terr`, and `ground` is Ferroan's extra reading of the same fact.
-/// It goes last for that reason. The two servers' lines then share a
-/// byte-for-byte prefix from `step=` through `normal=`, and the one field only
-/// one side has is the tail, so a reader holding the two logs side by side can
-/// diff them column by column and read the difference off the field that changed
-/// rather than off a column that shifted.
+/// It goes last for that reason. The two servers' lines then carry the same
+/// fields from `step=` through `normal=` in the same order and at the same
+/// numeric widths, and the one field only one side has is the tail, so a reader
+/// holding the two logs side by side can diff them column by column and read the
+/// difference off the field that changed rather than off a column that shifted.
+/// The span is not byte-identical and is not claimed to be: the three support
+/// flags render as C#'s `True`/`False` and Rust's `true`/`false`, so a byte diff
+/// lights on three columns and a column diff does not. Neither side is restyled
+/// to the other's, because each is its own language's spelling of a bool and a
+/// diagnostic that changes how a region writes is not one that only writes.
 fn log_step(
     step: u64,
     local_id: u32,

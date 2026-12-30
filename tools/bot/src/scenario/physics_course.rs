@@ -1540,7 +1540,7 @@ mod tests {
         assert_eq!(
             first.agent_data.control_flags,
             world::CONTROL_AT_POS,
-            "the script's first update carries no control flags"
+            "the script's first update does not carry the held-forward control flags"
         );
         assert_eq!(
             first.agent_data.body_rotation, facing,
