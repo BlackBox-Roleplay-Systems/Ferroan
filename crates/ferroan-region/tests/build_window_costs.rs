@@ -382,8 +382,10 @@ async fn region() -> (String, BTreeMap<String, String>) {
 /// two caps against the 500 of the third, the four verbs' worth of malformed body
 /// each handler answers in its own way, and the four encodings of one request —
 /// `encoding-json`, `encoding-notation` and `encoding-binary` across the three
-/// caps, the three `encoding-*-found` rows over a part the scene holds so an arm is
-/// proved to reach the handler and not merely to parse, and `unspaced-binary`, the
+/// caps, the four `encoding-*-found` rows over a part the scene holds — the three
+/// arms on `GetObjectPhysicsData` and the binary one again on `ResourceCostSelected`,
+/// over its own `selected_roots` key — so an arm is proved to reach the handler and
+/// not merely to parse, on two handlers and not one, and `unspaced-binary`, the
 /// spelling the pin's own serializer writes and its sniff does not name.
 #[tokio::test]
 async fn every_recorded_build_window_case_answers_the_pinned_bytes() {

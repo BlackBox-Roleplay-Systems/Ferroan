@@ -3399,11 +3399,15 @@ static class Program
             new("encoding-json", Selected, JsonRootsList()),
             new("encoding-notation", Selected, NotationRootsList()),
             new("encoding-binary", Selected, BinaryRootsList()),
-            // The same three encodings over a request that names a part the scene
+            // The same request over the encodings that name a part the scene
             // holds, so the arms are recorded reaching the handler and not merely
             // being accepted by the transport: the answer has to be the one the
             // XML spelling of the same request gives, which is what the
-            // `one-found` rows above are.
+            // `one-found` rows above are. Three arms on `GetObjectPhysicsData`,
+            // one each, and a fourth on `ResourceCostSelected`: the binary arm
+            // over `selected_roots`, the other cap's own key and the cap that
+            // answers 500 where those two answer 400, so the arm is witnessed on
+            // a second handler and not on one alone.
             new("encoding-json-found", Physics, JsonIdList(simple)),
             new("encoding-notation-found", Physics, NotationIdList(simple)),
             new("encoding-binary-found", Physics, BinaryIdList(simple)),

@@ -409,6 +409,18 @@ fn deserialize_body(route: &str, body: &[u8]) -> Option<Llsd> {
 /// handlers read one flat list of ids and no nesting of their own, so 16 384 of
 /// them under [`BUILD_COST_IDS`] are 624 KiB against the bound's 1 MiB and
 /// none of the nesting is reached ([`docs/limits/region.cap-json-bytes`]).
+///
+/// Neither is the transport's. `read_cap_body` has already stopped every
+/// granted path at 8 MiB under `region.cap-body-bytes`
+/// (`crates/ferroan-client/src/caps.rs` 73, read at 1065-1072, the pin
+/// reading to 250 MiB) before a handler sees a byte, so this arm's 1 MiB
+/// is the tighter of the two and the one that can fire on a body a
+/// request could carry, and a body past both never reaches a handler at
+/// all. The three framed arms carry no bound of their own here and carry
+/// none at `DispatchRegionInfo` or the estate caps either: the
+/// transport's 8 MiB is what bounds them, and the third finding brought
+/// two more formats to these three routes and no new unbounded path with
+/// them.
 fn json_body(route: &str, body: &[u8]) -> Option<Llsd> {
     match deserialize_json(body, MAX_RPC_DEPTH) {
         Ok(value) => Some(osd_to_llsd(&value)),
