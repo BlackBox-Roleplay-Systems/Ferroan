@@ -1201,6 +1201,25 @@ pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// with — its thread pool is unbounded — so 4 is a Ferroan bound and not a
 /// ported one, and it is the count of purges in flight and not of folders.
 pub const REGION_INVENTORY_PURGES: &str = "region.inventory-purges";
+/// UTF-16 code units one `CreateInventoryCategory` folder name may carry
+/// (`region.inventory-category-folder-name`, Q911 finding 8). The cut itself is
+/// the pin's and not a Ferroan one: `BunchOfCaps.CreateInventoryCategory` tests
+/// `folderName.Length > 63` at 1245 and takes `Substring(0, 63)` at 1246, 63
+/// being the length `InventoryFolderBase.Name` keeps. What the pin does not do is
+/// say so — its one debug line (1276-1277) belongs to the six body refusals and
+/// the two read failures, and a name it shortened is none of those — so an
+/// operator reading a region's diagnostics cannot see that a folder was saved
+/// under a different name than the viewer typed. This reports the cut, and only a
+/// cut: a name of exactly 63 units takes 1245's false branch and reports nothing.
+/// The observed value is the count the viewer's name carried rather than the
+/// bound, because that is the number the request put here, and the action is
+/// `Truncate`: the name's prefix survives and its tail is cut, which is what
+/// `Substring(0, 63)` does. The count is in UTF-16 code units and not in
+/// characters, because `.Length` at 1245 counts units and an astral character
+/// therefore costs two of them. The bound is the pin's, so unlike most of this
+/// catalog it refuses nothing: the folder is still added, under the shortened
+/// name.
+pub const REGION_INVENTORY_CATEGORY_FOLDER_NAME: &str = "region.inventory-category-folder-name";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object

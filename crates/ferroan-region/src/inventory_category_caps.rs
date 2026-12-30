@@ -87,12 +87,17 @@
 //! handler takes from the viewer is the folder name, which 1245-1246 cuts to 63
 //! UTF-16 code units — the length `InventoryFolderBase.Name` keeps — and
 //! [`crate::fetch_caps::truncate_utf16`] is the cut, so an astral character
-//! counts as the two units it is and not as one.
+//! counts as the two units it is and not as one. That cut reports under
+//! [`REGION_INVENTORY_CATEGORY_FOLDER_NAME`], which is the one thing the pin's own
+//! handler does not do here: it cuts and logs nothing, its debug line at
+//! 1276-1277 belonging to the six body refusals and the two read failures
+//! (Q911 finding 8).
 
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapTarget};
+use ferroan_diag::{Action, Hit, Kind, REGION_INVENTORY_CATEGORY_FOLDER_NAME, hit};
 use ferroan_llsd::{Llsd, from_xml, to_xml_builder};
 use ferroan_scene::TerrainFrame;
 
@@ -108,6 +113,51 @@ const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 
 /// 1245: the length the pin cuts a folder name to, in UTF-16 code units.
 const MAX_FOLDER_NAME_UNITS: usize = 63;
+
+/// Cut the viewer's folder name to [`MAX_FOLDER_NAME_UNITS`] as 1245-1246 does,
+/// and report the cut under [`REGION_INVENTORY_CATEGORY_FOLDER_NAME`].
+///
+/// The report is of a cut and not of a length, so 1245's false branch — a name of
+/// exactly 63 units — is silent and the first length that fires is 64. That is the
+/// whole of what finding 8 asked for: the pin cuts here and logs nothing, its one
+/// debug line at 1276-1277 belonging to the six body refusals and the two read
+/// failures, so an operator could not see that a folder had been saved under a
+/// different name than the viewer typed. Nothing else changes. The folder is
+/// still added under the shortened name and the answer still carries the row the
+/// service read back at 1261-1270, so this bound refuses nothing and moves no
+/// behaviour; what it adds is the readout, and the two figures in it are the
+/// pin's own measure — UTF-16 code units, because `.Length` at 1245 counts those
+/// — with the observed value the count the name carried rather than the bound,
+/// because that is the number the request put here.
+///
+/// The cut itself is [`crate::fetch_caps::truncate_utf16`]'s and is not taken
+/// here: the helper is shared with the upload and save caps' name and
+/// description, and moving it would move those two caps' behaviour. The boundary
+/// it and .NET part company at is a standing divergence `docs/found/Q911.md`
+/// records, and `the_name_cut_counts_utf16_units_and_not_characters` names both
+/// figures.
+fn cut_folder_name(name: &str, exchange: &CapExchange) -> String {
+    let cut = truncate_utf16(name, MAX_FOLDER_NAME_UNITS);
+    if cut.len() == name.len() {
+        // Nothing was cut, which is 1245's `>` answering false. The byte lengths
+        // are the witness and not a re-count of units: `truncate_utf16` returns
+        // `text[..end]`, so an untouched name is the only name whose length it
+        // keeps.
+        return cut;
+    }
+    let asked = name.encode_utf16().count();
+    let agent = exchange.agent_id.to_string();
+    hit(&Hit {
+        id: REGION_INVENTORY_CATEGORY_FOLDER_NAME,
+        kind: Kind::Hard,
+        configured: MAX_FOLDER_NAME_UNITS as u64,
+        observed: u64::try_from(asked).unwrap_or(u64::MAX),
+        action: Action::Truncate,
+        route: &exchange.name,
+        agent_id: Some(&agent),
+    });
+    cut
+}
 
 /// Grant the cap unconditionally, as 293-294 does.
 ///
@@ -188,10 +238,12 @@ pub(crate) async fn create_category(
     };
     // 1242-1246: empty, then cut. The cut is of the copy the row carries; the
     // pin reassigns `folderName` and passes the cut on, which is the same thing.
+    // The cut reports under `region.inventory-category-folder-name`, which the
+    // pin does not do and which changes nothing else (Q911 finding 8).
     if name.is_empty() {
         return bad_request();
     }
-    let name = truncate_utf16(name, MAX_FOLDER_NAME_UNITS);
+    let name = cut_folder_name(name, exchange);
     let Llsd::Integer(folder_type) = request.get("type") else {
         return bad_request();
     };
@@ -770,6 +822,143 @@ mod tests {
             field(&bodies[1], "PRINCIPAL"),
             VIEWER.to_string(),
             "1257 reads back as the circuit's agent"
+        );
+    }
+
+    /// How many cuts the name bound has reported, read off the counter and not
+    /// off the ring: the counter is exact and the ring holds the first hit of the
+    /// minute, so a test that needs a figure per call takes it from here.
+    fn name_cuts() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"truncate\"}} ",
+            ferroan_diag::REGION_INVENTORY_CATEGORY_FOLDER_NAME
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// 1245's cut reports and 1245's false branch does not (Q911 finding 8).
+    ///
+    /// The review's finding was that the cut left no readout at all: the handler
+    /// took the viewer's name, shortened it and wrote the short one with nothing
+    /// recorded, so an operator could not see that a folder had been saved under
+    /// a different name than the viewer typed. The pin is no better — its one
+    /// debug line at 1276-1277 belongs to the six body refusals at 1225-1250 and
+    /// the two read failures at 1211-1221, and a name it cut is none of those —
+    /// so what this bound adds is the report and nothing else: the folder is
+    /// still added under the shortened name and the answer is still the row the
+    /// service read back.
+    ///
+    /// Each of the three names is driven through `create_category` over a real
+    /// frame, a real client and a seated viewer and not through `cut_folder_name`
+    /// by hand, because the finding is about the production road. The witness is
+    /// the `Name` term on the wire with the counter beside it, so reverting the
+    /// call site to `truncate_utf16` reddens this test and a test over the helper
+    /// alone would stay green.
+    ///
+    /// The order is the one the ring needs. The 63-unit name goes first and is
+    /// the one that must be silent, so a report where none belongs is measured
+    /// before anything can fire; the 64-unit name is then the id's first hit in
+    /// the process, which is the one `render` holds in full and whose observed
+    /// figure is therefore exact; the 80-unit name last, moving the counter alone.
+    #[tokio::test]
+    async fn a_cut_folder_name_reports_the_name_and_an_exact_one_reports_nothing() {
+        let (frame, _feed) = frame_with_viewer().await;
+        let mock = MockCategory::new();
+        *mock.found.lock().unwrap() = Some(found_row(
+            FOLDER,
+            PARENT,
+            "Renamed By The Service",
+            3,
+            VIEWER,
+        ));
+        let client = category_service(mock.clone()).await;
+
+        /// One request over the three names, answering the handler and returning
+        /// the `ADDFOLDER` body it sent.
+        async fn ask(
+            frame: &Arc<TerrainFrame>,
+            client: &InventoryClient,
+            mock: &MockCategory,
+            name: &str,
+        ) -> (CapAnswer, String) {
+            let seen = mock.bodies().len();
+            let answer = create_category(
+                &post(VIEWER, "POST", body(FOLDER, PARENT, name, 3)),
+                Some(frame),
+                Some(client),
+            )
+            .await;
+            let bodies = mock.bodies();
+            assert_eq!(
+                bodies.len(),
+                seen + 2,
+                "1253's add and 1257's double check, and nothing else: {bodies:?}"
+            );
+            assert_eq!(field(&bodies[seen], "METHOD"), "ADDFOLDER");
+            (answer, field(&bodies[seen], "Name"))
+        }
+
+        // 1245's false branch: 63 units, cut to nothing, reported to nobody.
+        let exact = "e".repeat(MAX_FOLDER_NAME_UNITS);
+        let before = name_cuts();
+        let (answer, sent) = ask(&frame, &client, &mock, &exact).await;
+        assert!(answer.handled, "the cap handled the request");
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            name_cuts(),
+            before,
+            "a name of exactly {} units takes 1245's `>` as false and reports \
+             nothing, which is what the review asked to be verified",
+            MAX_FOLDER_NAME_UNITS
+        );
+        assert_eq!(sent, exact, "and the whole name reaches the service");
+
+        // 64 units: the first length the bound fires, and the id's first hit in
+        // this process, so the ring holds this line in full.
+        let over = "o".repeat(MAX_FOLDER_NAME_UNITS + 1);
+        let (answer, sent) = ask(&frame, &client, &mock, &over).await;
+        assert!(answer.handled, "a cut name is still answered");
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            name_cuts(),
+            before + 1,
+            "the cut of one unit past the bound reported once"
+        );
+        assert_eq!(
+            sent.encode_utf16().count(),
+            MAX_FOLDER_NAME_UNITS,
+            "and what the service was sent is the cut name, 63 units of it"
+        );
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(&format!(
+                "limit {} hard truncate configured={} observed={} route={CAP}",
+                ferroan_diag::REGION_INVENTORY_CATEGORY_FOLDER_NAME,
+                MAX_FOLDER_NAME_UNITS,
+                MAX_FOLDER_NAME_UNITS + 1,
+            )),
+            "the readout is the bound's own id, the pin's own measure and the \
+             cap's own route: {report}"
+        );
+
+        // 80 units: the counter moves and the ring does not, the ring holding the
+        // first hit of the minute and not the last.
+        let long = "a".repeat(80);
+        let (answer, sent) = ask(&frame, &client, &mock, &long).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            name_cuts(),
+            before + 2,
+            "a second cut reports a second time, the suppression being in the \
+             log line and not in the counter"
+        );
+        assert_eq!(
+            sent.encode_utf16().count(),
+            MAX_FOLDER_NAME_UNITS,
+            "and the name on the wire is 63 units of the 80"
         );
     }
 
