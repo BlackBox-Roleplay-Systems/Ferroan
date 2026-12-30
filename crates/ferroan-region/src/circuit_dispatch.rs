@@ -224,6 +224,14 @@ pub(super) async fn dispatch_circuits(
                 region_id: config.id,
             },
         );
+        // Q943: a viewer's private message. Built here and not inside the
+        // login-scene closure below for the reason `group_chat` is: that closure
+        // is `move`, and the module is one handle every packet spends from. The
+        // region id is the configured one for the same reason the comment above
+        // gives `Identity`'s, and the estate parent is read per message off the
+        // frame and not here.
+        let private_message =
+            ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id);
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -364,6 +372,20 @@ pub(super) async fn dispatch_circuits(
             // pin gives the viewer no answer to read either.
             if let SceneCall::GroupChat(packet) = call {
                 return group_chat_post(&group_chat, &group_chat_posts, agent, packet);
+            }
+            // Q943: a viewer's private message, the two typing indicators and
+            // object mail — `ImprovedInstantMessage` dialogs 0, 19, 20, 41 and
+            // 42, which `InstantMessageModule.OnInstantMessage` (141-190) admits
+            // and `GroupsMessagingModule` leaves to it. The pin raises the module
+            // on the client's own task and runs it to completion there; the
+            // circuit posts this fire-and-forget, so the delivery rides a spawned
+            // task and the recipient's place is taken before the task starts
+            // (`private_message_post`). The viewer reads no answer to this packet
+            // on either server: what it can read is the reply the pin's callback
+            // writes to the sender's own feed when the delivery fails, and that
+            // comes back on the feed and not as this answer.
+            if let SceneCall::PrivateMessage(packet) = call {
+                return private_message_post(&private_message, packet);
             }
             // Q758: the (368), (237), (351) and (375) join the same bridge and
             // the same module test, each answering from the connector and not

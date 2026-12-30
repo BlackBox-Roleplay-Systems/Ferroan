@@ -2341,6 +2341,34 @@ pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
 /// `message` in an `ImprovedInstantMessage` the region writes to a viewer
 /// (`im.viewer-message-bytes`).
 pub const IM_VIEWER_MESSAGE_BYTES: &str = "im.viewer-message-bytes";
+/// Private-message packets one viewer may have under way in a region
+/// (`im.viewer-under-way`, Q943). `InstantMessageModule.OnInstantMessage`
+/// (`InstantMessageModule.cs` 141-190 at Pin10 `7dbaf74dd6`) hands every admitted
+/// dialog to `MessageTransferModule.SendInstantMessage` on the caller's own
+/// thread and bounds nothing (`MessageTransferModule.cs` 140-184 at the same pin),
+/// so on the pin one viewer's flood is only what `LLUDPServer`'s own read loop
+/// lets through. A Ferroan region spawns a task per post and the frame's request
+/// channel refuses nothing while its loop lives, so this is the only count between
+/// that flood and the requests it names: it is per recipient and not region-wide,
+/// because what it counts is what one viewer can have on its own feed and one
+/// chatty viewer must not spend every other viewer's window. Eight is the count
+/// `region.group-chat-posts` gives a group chat session's lines in flight. A ninth
+/// is refused with this readout, the packet is dropped and no task starts, and the
+/// sender is owed no answer for it. The `BusyAutoResponse` the pin writes for a
+/// message it could not deliver belongs to `deliver`'s answer for a recipient who
+/// is not here, and not to a refusal.
+pub const IM_VIEWER_UNDER_WAY: &str = "im.viewer-under-way";
+/// Viewers a region holds a private-message place budget for at once
+/// (`im.viewers-tracked`, Q943). The key of that budget is `MessageBlock.ToAgentID`,
+/// an id from outside, so a region that kept one entry per id it had ever seen
+/// would hold an unbounded map for the lifetime of the process, and the per-viewer
+/// bound above bounds the depth of each entry and not the count of them. A viewer
+/// past the bound is refused the way a viewer past `im.viewer-under-way` is
+/// refused: `accept` returns `None`, the packet is dropped and no task starts,
+/// while the post is still answered `Applied`. The map empties itself as viewers'
+/// last packets land, so the bound is on concurrency and not on how many viewers a
+/// region has served.
+pub const IM_VIEWERS_TRACKED: &str = "im.viewers-tracked";
 
 /// Floats one body-create descriptor carries that must be usable.
 pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";

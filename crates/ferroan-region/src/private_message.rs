@@ -1,0 +1,566 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs
+//   Source/OpenSim.Framework/GridInstantMessage.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// `InstantMessageModule.cs` and `GridInstantMessage.cs` carry no file header. The
+// repository LICENSE supplies the same BSD terms. Ferroan changes: Copyright
+// (c) 2026 Ferroan contributors, SPDX-License-Identifier: MIT
+
+//! A viewer's private instant message, and the one packet the region writes for
+//! it (Q943, P6.52 of the phase 6 plan taken into Phase 5 as P5.118).
+//!
+//! `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`) is
+//! the whole of a viewer's side of this: a `switch` that admits five dialogs and
+//! returns for every other, `im.offline = 0` for a live client, a stamp for a
+//! zero timestamp, the hand-over to `IMessageTransferModule.SendInstantMessage`,
+//! and one reply when that hand-over reports a failure.
+//! [`PrivateMessage::deliver`] is that method in its own order, and
+//! [`PrivateMessage::accept`] is the gate in front of it.
+//!
+//! The hand-over is `MessageTransferModule.SendInstantMessage` (140-184), and of
+//! its three arms this row builds the two the region can answer: a root avatar
+//! here first, then the child agent the pin remembers at 164. The third —
+//! `SendGridInstantMessageViaXMLRPC` at 183, the send to another region — is
+//! **Q944** and is not here, so a recipient who is not in this region means the
+//! message was not delivered and the sender gets the pin's answer for that. The
+//! offline store is **Q869** (P6.29 and P6.30) and the mute list is **P6.38**;
+//! with no mute service the pin's own `InstantMessageMuteCheck.IsMutedByRecipient`
+//! is not reached either, and `MessageTransferModule.cs` 146-151 is the arm a
+//! mute would have taken.
+//!
+//! Nothing here builds a second path to a viewer. The packet is
+//! [`ferroan_scene::instant_message::viewer_message`], the port of
+//! `LLClientView.SendInstantMessage` (1167-1256) that Q847's script door already
+//! writes, and it rides [`TerrainFrame::send_instant_message`] with a place
+//! taken from this module's per-viewer budget — the same permit Q754's group
+//! chat fan-out rides, and the frame never waits for it.
+//!
+//! Two divergences from the pin are deliberate and are recorded in
+//! [docs/found/Q943.md](../../../docs/found/Q943.md). The first is the sender's
+//! name: the pin sends `Util.FieldToString(MessageBlock.FromAgentName)`
+//! unchanged, because `OnViewerInstantMessage`, which would replace it with the
+//! client's own first and last name, is commented out at 134-140 — so a viewer
+//! can put any name in front of another viewer, and Ferroan reproduces that
+//! rather than fixing it, since a viewer depends on the wire and not on the
+//! intent. The second is the failure reply's own ids, which is a Tranquillity
+//! bug and has its own file under
+//! [docs/tranquillity-bugs/](../../../docs/tranquillity-bugs/).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use uuid::Uuid;
+
+use ferroan_client::{PrivateMessagePacket, is_answered_dialog, is_private_dialog};
+use ferroan_diag::{Kind, drop_bound};
+use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
+use ferroan_scene::{Seat, TerrainFrame};
+
+/// How many private-message packets one viewer may have under way in the region
+/// (Q943): posted, and not yet on that viewer's feed or dropped. The frame's
+/// request channel refuses nothing while its loop lives, so this is the only
+/// count between a flood and the requests it names. It is per viewer and not
+/// region-wide because one chatty viewer must not spend the window every other
+/// viewer's messages need. Eight is the count `region.group-chat-posts` gives a
+/// group chat session's lines in flight and `parcel.god-marks` gives a region's
+/// god-mark resolutions, and a viewer that sends eight at once and waits for them
+/// is not a flood.
+pub const MAX_UNDER_WAY_PER_VIEWER: usize = 8;
+
+/// How many viewers a region holds a place budget for at once (Q943). The map's
+/// key comes from outside — it is `MessageBlock.ToAgentID` — so its own depth is
+/// a bound like any other, and a viewer past it is refused the way a viewer past
+/// [`MAX_UNDER_WAY_PER_VIEWER`] is refused: the message is dropped, no task
+/// starts, the post is still answered `Applied` and the readout names the limit.
+/// Sixty-four is the shape `region.agent-caps` and `region.inbound-retry` give a
+/// per-viewer table, and the map empties itself as each viewer's last packet
+/// lands, so the bound is on concurrency and not on how many viewers a region has
+/// served.
+pub const MAX_VIEWERS_TRACKED: usize = 64;
+
+const ROUTE_UNDER_WAY: &str = "private-message-under-way";
+const ROUTE_VIEWERS: &str = "private-message-viewers";
+
+/// What one message did, read off the outcome and not off a packet: the pin
+/// gives the sender nothing to read either, and the only thing a viewer is ever
+/// told is the reply [`PrivateMessage::answer`] puts on its feed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The dialog is outside the module's five and 146-156 returned before the
+    /// offline byte was cleared. The circuit does not post one of these, and the
+    /// switch is repeated here so a caller that reaches the module another way
+    /// is refused the same way.
+    Dialog,
+    /// `MessageBlock.ToAgentID` was nil. `MessageTransferModule.cs` 143-144
+    /// returns before any callback runs, so nothing is delivered **and no answer
+    /// follows**: the sender is given nothing at all, which is the one failure
+    /// the pin does not reply to.
+    NoRecipient,
+    /// A presence here took the packet, root first and then the child the pin
+    /// remembers at 164. `child` says which of the two arms delivered; the
+    /// pin's callback does not tell them apart, since both answer `true`.
+    Delivered { child: bool },
+    /// Nobody here, and the grid arm is Q944: the message was not delivered.
+    /// `answered` is the pin's own answer to the sender, true for
+    /// `MessageFromAgent` and `BusyAutoResponse` and false for the other three.
+    NotHere { answered: bool },
+    /// The frame refused the request, which is a region that is stopping. The
+    /// pin has no case for it, because it reads the scene it is standing in.
+    Stopped,
+}
+
+/// A viewer's private messages for one region (Q943).
+///
+/// A clone is the same module and not a second one: the frame and the place
+/// budget live behind `Arc`s, so every handle a caller holds spends from the same
+/// counter, which is what [`ferroan_region::group_chat::DeliveryBudget`] says of
+/// itself for the same reason.
+#[derive(Clone)]
+pub struct PrivateMessage {
+    frame: Arc<TerrainFrame>,
+    /// `RegionID` (`GridInstantMessage.cs` 98): the configured region id, the
+    /// value [`ferroan_region::group_chat::Identity`] is built from. The circuit
+    /// holds the viewer's packet and not the region's `RegionInfo`, so this is
+    /// read here and not in the client, and it is the region's own uuid rather
+    /// than a row's: `main.rs`'s `im_region_id_of` records that a stored row is
+    /// looked up by that id, so `row.region_id` equals `config.id` when a row
+    /// exists.
+    region_id: Uuid,
+    viewers: Arc<Mutex<Viewers>>,
+}
+
+#[derive(Default)]
+struct Viewers {
+    slots: HashMap<Uuid, Arc<Slot>>,
+}
+
+/// One viewer's places, and how many of them are held.
+///
+/// `places` is an `Arc` and not the semaphore itself because
+/// [`Semaphore::try_acquire_owned`] takes the permit out of an `Arc<Semaphore>`,
+/// which is what lets a place outlive the table it was taken from and ride the
+/// frame request as an opaque guard.
+struct Slot {
+    places: Arc<Semaphore>,
+    held: AtomicUsize,
+}
+
+impl PrivateMessage {
+    /// A module over one region's frame. `region_id` is `config.id`, the same
+    /// configured region id [`ferroan_region::group_chat::Identity`] is built
+    /// from.
+    pub fn new(frame: Arc<TerrainFrame>, region_id: Uuid) -> Self {
+        Self {
+            frame,
+            region_id,
+            viewers: Arc::new(Mutex::new(Viewers::default())),
+        }
+    }
+
+    /// The gate in front of [`Self::deliver`]: one of the recipient viewer's
+    /// places for this message, or `None` when that viewer already holds every
+    /// place it may hold or the region holds no place for one more viewer.
+    ///
+    /// Taking the place here and not inside [`Self::deliver`] is what bounds the
+    /// spawned task: a message that cannot get a place never starts one, so a
+    /// flood costs one map lookup and one readout per packet and no task. The
+    /// place is keyed on the **recipient** and not on the sender, because what
+    /// the bound counts is what one viewer can have under way on its own feed,
+    /// and because the place is the permit the frame gives back once the packet
+    /// is there.
+    ///
+    /// A refusal has no counterpart at the pin, which bounds nothing and so
+    /// refuses nothing. The packet is dropped and no task starts, and the post is
+    /// still answered `Applied`, because the pin's handler is void and a viewer is
+    /// owed no answer to its own packet. The reply the pin's callback writes for a
+    /// message it could not deliver is [`Self::answer`]'s, and it belongs to
+    /// [`Self::deliver`] and not to this.
+    pub fn accept(&self, packet: PrivateMessagePacket) -> Option<Accepted> {
+        if !is_private_dialog(packet.dialog) {
+            // 146-156 returns before the offline byte is cleared and before the
+            // transfer module is called, so no place is taken for one.
+            return None;
+        }
+        let place = self.take_place(packet.to_agent)?;
+        Some(Accepted {
+            module: self.clone(),
+            packet,
+            place,
+        })
+    }
+
+    /// Run one accepted message: 146-190 in the pin's own order, then the
+    /// hand-over's two local arms and the reply the callback owes.
+    async fn deliver(&self, packet: PrivateMessagePacket, place: Place) -> Outcome {
+        // 143-144: `if (m_TransferModule == null) return;`. Ferroan's transfer
+        // module is the frame and a region always has one, so this is never the
+        // refusal; `InstantMessageModule.RegionLoaded` (77-97) logs "No message
+        // transfer module, IM will not work!" once at startup in the pin's case.
+        //
+        // 146-156: the dialog switch. `accept` already filtered, and the switch
+        // is here too so the module holds the pin's own filter and a caller that
+        // reaches it another way is refused the same way.
+        if !is_private_dialog(packet.dialog) {
+            return Outcome::Dialog;
+        }
+        // 158-159: `if (client != null) im.offline = 0;`. Every packet this
+        // module is reached from carries a client — the circuit posts one per
+        // authenticated connection — so the byte is 0 whatever the viewer sent
+        // and the `!= 0` the handler read at `LLClientView.cs` 9143 goes no
+        // further. `OnGridInstantMessage` (196-204) passes a null client and so
+        // keeps the byte; that is the grid path and not this row's.
+        let offline = 0;
+        // 162: `if (im.timestamp == 0) im.timestamp = (uint)Util.UnixTimeSinceEpoch();`.
+        // The handler's `addTimestamp` at `LLClientView.cs` 9146 already stamped
+        // one, so the test holds for a message built without it — the grid path,
+        // and the reply this module builds at 181-187 — and not for a viewer's.
+        let timestamp = unix_seconds();
+
+        // `MessageTransferModule.cs` 143-144: a nil recipient returns before any
+        // callback, so nothing is delivered and no answer follows.
+        if packet.to_agent.is_nil() {
+            return Outcome::NoRecipient;
+        }
+
+        // 153-173: a root avatar here first, `scene.GetScenePresence(toAgentID)`
+        // at 160 with the `IsDeleted` skip at 161; the remembered child at 164 is
+        // the same answer read for `IsChildAgent`, and 174-180 is its send.
+        let Some(seat) = self.seat(packet.to_agent).await else {
+            // 183: `SendGridInstantMessageViaXMLRPC`. Q944 is the send to another
+            // region and it is not here, so with no presence-service entry and no
+            // undelivered handler installed (Q869), `HandleUndeliverableMessage`
+            // (186-205) falls through to `result(false)` at 204, and the callback
+            // at 166-189 answers the sender when the dialog is one of the two it
+            // answers.
+            let answered = is_answered_dialog(packet.dialog);
+            if answered {
+                self.answer(&packet);
+            }
+            return Outcome::NotHere { answered };
+        };
+
+        // `GridInstantMessage.cs` 97, the estate parent the scene constructor
+        // stamps. The pin reads it per message and not per region start, because
+        // `LLClientView.cs` 9135 builds one message per line, so this asks the
+        // frame per message and an estate whose parent changes is followed on the
+        // next one. Ferroan asks it only once the message is going out and not
+        // before the nil-recipient and seat tests, which is a later read of the
+        // same value and no divergence in what the packet carries.
+        let parent_estate_id = match self.parent_estate().await {
+            Some(id) => id,
+            None => {
+                tracing::debug!(
+                    "ferroan-region: the frame did not answer the estate parent, so a private \
+                     message carries the stock default"
+                );
+                0
+            }
+        };
+
+        // `GridInstantMessage.cs` 74-103, the twelve-argument constructor's
+        // fields, and `LLClientView.cs` 1167-1256's write of them.
+        let message = OutboundMessage {
+            from_agent_id: packet.from_agent,
+            from_agent_name: packet.from_agent_name,
+            to_agent_id: packet.to_agent,
+            dialog: packet.dialog,
+            from_group: packet.from_group,
+            message: packet.message,
+            im_session_id: packet.session,
+            offline,
+            position: packet.position,
+            binary_bucket: packet.bucket,
+            parent_estate_id,
+            region_id: self.region_id,
+            timestamp,
+        };
+        // 168 and 177: `sp.ControllingClient.SendInstantMessage(im)`, whose bytes
+        // `LLClientView.SendInstantMessage` writes and whose 191-byte datagram a
+        // C# standalone's own capture witnesses
+        // (`fixtures/trailing/improved-instant-message.bin`).
+        let outbound = viewer_message(&message);
+        // The place rides the request as an opaque guard and the frame's loop
+        // gives it back once the packet is on the recipient's feed, the permit
+        // Q754's fan-out rides. An `Err` here consumes the request and so gives
+        // it back at once, which is the closed frame's case: nothing is left held
+        // by a region that is stopping.
+        match self.frame.send_instant_message(
+            packet.to_agent,
+            Box::new(outbound),
+            Some(Box::new(place) as Box<dyn Send>),
+        ) {
+            Ok(()) => Outcome::Delivered { child: seat.child },
+            Err(_) => Outcome::Stopped,
+        }
+    }
+
+    /// `InstantMessageModule.cs` 181-187: the reply to a sender whose message
+    /// could not be delivered.
+    ///
+    /// The callback returns without an answer for `StartTyping`, `StopTyping`
+    /// and `MessageFromObject` (173-176), and for a null client, which is the
+    /// grid path. What it builds is the eight-argument `GridInstantMessage`
+    /// constructor at `GridInstantMessage.cs` 105-112: no scene, so
+    /// `ParentEstateID` stays 0 and `RegionID` stays the nil guid (95-99),
+    /// `fromGroup` false, `imSessionID` the sender xored with the recipient, an
+    /// empty bucket and a fresh timestamp. `LLClientView.SendInstantMessage`'s
+    /// own gate at 1172 is `Scene.Permissions.CanInstantMessage`, whose only
+    /// subscriber is `PermissionsModule.cs` 1520-1522's `return true; // we
+    /// still did not define this`, so it refuses nothing.
+    ///
+    /// The reply carries no place of its own. It is one packet per failure, the
+    /// failures are the posts the same viewer's places already limited, and what
+    /// one viewer's feed can hold is `region.avatar-packets` (4,096 waiting
+    /// packets per viewer), which is the bound this send reports through and not
+    /// a new one.
+    fn answer(&self, packet: &PrivateMessagePacket) {
+        let reply = OutboundMessage {
+            // 182: `new UUID(im.fromAgentID)` — the sender's own id, on a packet
+            // the sender's own client receives. See the file header.
+            from_agent_id: packet.from_agent,
+            from_agent_name: ferroan_client::SYSTEM_NAME.to_owned(),
+            // 183: `new UUID(im.toAgentID)` — the recipient who was not here.
+            to_agent_id: packet.to_agent,
+            dialog: ferroan_client::DIALOG_BUSY_AUTO_RESPONSE,
+            from_group: false,
+            message: ferroan_client::UNDELIVERED_TEXT.to_owned(),
+            // 110: `_fromAgentID ^ _toAgentID`, the eight-argument constructor's
+            // session id. Nil here, so `viewer_message` writes the same xor at
+            // `LLClientView.cs` 1196-1200.
+            im_session_id: Uuid::nil(),
+            offline: 0,
+            // 186: `new Vector3()`.
+            position: [0.0; 3],
+            // 110: `Array.Empty<byte>()`.
+            binary_bucket: Vec::new(),
+            parent_estate_id: 0,
+            region_id: Uuid::nil(),
+            // 101-102 through the handler's `addTimestamp`, which the
+            // eight-argument constructor passes as `true` at 110.
+            timestamp: unix_seconds(),
+        };
+        // 181-187: `client.SendInstantMessage(...)`, and `client` is the sender.
+        let sender = reply.from_agent_id;
+        let outbound = viewer_message(&reply);
+        if let Err(error) = self
+            .frame
+            .send_instant_message(sender, Box::new(outbound), None)
+        {
+            tracing::debug!(
+                "ferroan-region: the not-logged-in answer for a private message from {sender} was \
+                 not posted: {error}"
+            );
+        }
+    }
+
+    /// The recipient's seat, or `None` when there is no presence here.
+    ///
+    /// `Request::Seat` answers `None` for an id the frame holds no presence for
+    /// and for one it has removed, which is the pin's `GetScenePresence`
+    /// returning null and `IsDeleted` at `MessageTransferModule.cs` 160-161. A
+    /// refusal of the request itself is a different case and the caller cannot
+    /// tell it from "not here": the frame's request channel is closed for one
+    /// reason only, the region stopping, and the pin has no case for a stopping
+    /// region because it reads the scene it is standing in. Both refusals are
+    /// logged and both read as `None`.
+    async fn seat(&self, agent: Uuid) -> Option<Seat> {
+        let pending = match self.frame.seated(agent) {
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: the seat of {agent} was not asked, the frame's channel is \
+                     closed: {error}"
+                );
+                return None;
+            }
+        };
+        match pending.wait().await {
+            Ok(seat) => seat,
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: the frame did not answer the seat of {agent}: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    /// `GridInstantMessage.cs` 97, `scene.RegionInfo.EstateSettings.ParentEstateID`.
+    ///
+    /// `None` is the frame's request channel closed or a frame that stopped
+    /// before it answered, which is the one case and the same region stopping.
+    async fn parent_estate(&self) -> Option<u32> {
+        let pending = self.frame.region_info_state().ok()?;
+        let (model, _) = pending.wait().await.ok()?;
+        Some(model.estate.parent_estate_id)
+    }
+
+    /// One of `agent`'s places, or `None` when it holds every one or the region
+    /// holds no place for one more viewer. Never waits.
+    ///
+    /// The count goes up under the table's lock and the permit is taken outside
+    /// it, so a flood of packets serialises on one map lookup and not on a
+    /// semaphore. The rollback when the permit is refused runs outside the lock,
+    /// and no slot can leave the table in that window: a slot leaves only when
+    /// its count reaches zero, and this thread's own count is one of the reasons
+    /// it has not.
+    fn take_place(&self, agent: Uuid) -> Option<Place> {
+        let viewers = Arc::clone(&self.viewers);
+        let slot = {
+            let mut table = viewers.lock().unwrap_or_else(PoisonError::into_inner);
+            if table.slots.len() >= MAX_VIEWERS_TRACKED && !table.slots.contains_key(&agent) {
+                drop_bound(
+                    ferroan_diag::IM_VIEWERS_TRACKED,
+                    Kind::Hard,
+                    MAX_VIEWERS_TRACKED as u64,
+                    (MAX_VIEWERS_TRACKED + 1) as u64,
+                    ROUTE_VIEWERS,
+                );
+                return None;
+            }
+            let slot = table
+                .slots
+                .entry(agent)
+                .or_insert_with(|| {
+                    Arc::new(Slot {
+                        places: Arc::new(Semaphore::new(MAX_UNDER_WAY_PER_VIEWER)),
+                        held: AtomicUsize::new(0),
+                    })
+                })
+                .clone();
+            slot.held.fetch_add(1, Ordering::AcqRel);
+            slot
+        };
+        match slot.places.clone().try_acquire_owned() {
+            Ok(permit) => Some(Place {
+                viewers,
+                agent,
+                slot,
+                permit: Some(permit),
+            }),
+            Err(_) => {
+                slot.held.fetch_sub(1, Ordering::AcqRel);
+                drop_bound(
+                    ferroan_diag::IM_VIEWER_UNDER_WAY,
+                    Kind::Hard,
+                    MAX_UNDER_WAY_PER_VIEWER as u64,
+                    (MAX_UNDER_WAY_PER_VIEWER + 1) as u64,
+                    ROUTE_UNDER_WAY,
+                );
+                None
+            }
+        }
+    }
+}
+
+/// One accepted private message: the packet, and its viewer's place already
+/// taken.
+///
+/// The region binary spawns one of these per post, the shape `group_chat_post`
+/// gives a group chat line: the closure answers `Applied` at once and drops it,
+/// so a `Waiting` answer here would be cancelled unpolled and the delivery would
+/// never run.
+pub struct Accepted {
+    module: PrivateMessage,
+    packet: PrivateMessagePacket,
+    place: Place,
+}
+
+impl Accepted {
+    /// Run the message. The place rides the delivery and is given back when the
+    /// packet is on the recipient's feed, or at once when nothing was delivered.
+    pub async fn deliver(self) -> Outcome {
+        let Self {
+            module,
+            packet,
+            place,
+        } = self;
+        module.deliver(packet, place).await
+    }
+}
+
+/// One viewer's place for a private message under way (Q943).
+///
+/// It is the permit [`PrivateMessage::accept`] takes and the guard
+/// [`PrivateMessage::deliver`] rides, and it gives the viewer's slot back to the
+/// map when the last one goes. The slot's key is `MessageBlock.ToAgentID`, an id
+/// from outside, so a region that kept one slot per id it had ever seen would
+/// hold an unbounded map, and [`MAX_VIEWERS_TRACKED`] bounds what it may hold at
+/// once only if empty slots leave.
+struct Place {
+    viewers: Arc<Mutex<Viewers>>,
+    agent: Uuid,
+    slot: Arc<Slot>,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        // The permit goes before the count and the count goes before the slot is
+        // looked at, so a post that arrives while this one is leaving finds a
+        // place free rather than a slot on its way out. Dropping the permit here
+        // and not leaving it to the field is the whole of the order: a field
+        // drop runs after this body, and a slot that left the map with its
+        // semaphore still held would cost the next packet a place that was free.
+        drop(self.permit.take());
+        let held = self.slot.held.fetch_sub(1, Ordering::AcqRel);
+        if held > 1 {
+            return;
+        }
+        let mut viewers = self.viewers.lock().unwrap_or_else(PoisonError::into_inner);
+        let still_ours = viewers
+            .slots
+            .get(&self.agent)
+            .is_some_and(|slot| Arc::ptr_eq(slot, &self.slot))
+            && self.slot.held.load(Ordering::Acquire) == 0;
+        if still_ours {
+            viewers.slots.remove(&self.agent);
+        }
+    }
+}
+
+/// `(uint)Util.UnixTimeSinceEpoch()` (`GridInstantMessage.cs` 101-102 at Pin10),
+/// the seconds since the epoch truncated the way the C# `int` is and then cast
+/// to the wire's `uint`. The pin stamps this in the scene constructor through
+/// the handler's `addTimestamp` at `LLClientView.cs` 9146, so it is the moment
+/// the message is built and not the moment the viewer sent it.
+fn unix_seconds() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32
+}
+
+#[cfg(test)]
+mod tests;

@@ -73,6 +73,7 @@ pub mod owner_name_drive;
 pub mod owners;
 pub mod parcel_id;
 pub mod parcel_properties;
+pub mod private_message;
 pub mod profiles;
 pub mod region_info_write;
 pub mod region_lifecycle;

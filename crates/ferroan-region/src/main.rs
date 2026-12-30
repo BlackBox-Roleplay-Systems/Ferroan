@@ -52,9 +52,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
-    CapsRegistry, GroupChatPacket, HandshakeConfig, LandLayer, NameSource, RegionTerrainMessage,
-    SceneAgentData, SceneAnswer, SceneRefused, SceneReply, TerrainHeightsMessage,
-    TerrainTextureMessage, UserName,
+    CapsRegistry, GroupChatPacket, HandshakeConfig, LandLayer, NameSource, PrivateMessagePacket,
+    RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneRefused, SceneReply,
+    TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -1587,6 +1587,43 @@ fn group_chat_post(
         // this is [`MarkSlot`]'s job without a second guard type.
         let _place = place;
         let _outcome = group_chat.on_instant_message(agent, &packet).await;
+    });
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`) for
+/// one viewer packet: the dialog's delivery, and the one packet the pin's
+/// callback puts on the sender's feed when the delivery fails.
+///
+/// The pin raises this from `HandlerImprovedInstantMessage`
+/// (`LLClientView.cs` 9126-9149) on the client's own task and
+/// `MessageTransferModule.SendInstantMessage` (140-184) runs to completion
+/// there, so a viewer's flood is only what `LLUDPServer`'s read loop lets
+/// through. Ferroan's delivery is async — the frame's request channel refuses
+/// nothing while its loop lives — and the circuit posts this fire-and-forget, so
+/// the work rides a spawned task exactly as a group chat line's does
+/// ([`group_chat_post`]) and the recipient's place is taken **before** the task
+/// starts. That is the whole of the bound: a packet that cannot get a place
+/// costs one map lookup and one readout and starts no task, so the count between
+/// a flood and the requests it names is `im.viewer-under-way` and not the number
+/// of tasks the runtime happens to be holding.
+///
+/// The answer is `Applied` whether the message was delivered, refused a place,
+/// answered as not logged in or dropped by a stopping frame, because the viewer
+/// reads no answer to this packet on either server: what it can read is the
+/// reply the callback writes to the sender's own feed, and that comes back on
+/// the feed and not as this answer. The sender's identity is not read here —
+/// the circuit stamps `from_agent` off its own connection and not off the
+/// packet, so a claimed id never reaches the module.
+fn private_message_post(
+    private_message: &ferroan_region::private_message::PrivateMessage,
+    packet: PrivateMessagePacket,
+) -> SceneAnswer {
+    let Some(accepted) = private_message.accept(packet) else {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    };
+    tokio::spawn(async move {
+        let _outcome = accepted.deliver().await;
     });
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
@@ -5713,6 +5750,181 @@ mod tests {
         drop(on);
         drop(off);
         scratch.assert_removed();
+    }
+
+    /// True when no `ImprovedInstantMessage` (139) leaves `socket` within three
+    /// seconds. Every other datagram is passed by, as [`replies_heard`] passes
+    /// its own by: an arrival leaves plenty on a circuit and the sender's socket
+    /// is not quiet, so the one thing worth waiting over is a second instant
+    /// message. `InstantMessageModule.cs` 168-169 is `if (success || client ==
+    /// null) return;`, so a delivered message is answered with nothing and a
+    /// false here is the pin's failure reply arriving where the pin sends none.
+    async fn instant_message_silent(socket: &tokio::net::UdpSocket) -> bool {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+        let mut bytes = [0; 65536];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                return true;
+            };
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == ImprovedInstantMessage::ID => return false,
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => return true,
+            }
+        }
+    }
+
+    /// Q943 end to end over the region harness: a seated viewer's
+    /// `MessageFromAgent` rides UDP into the region's circuit, the circuit's
+    /// dialog switch posts it as one `SceneCall::PrivateMessage`,
+    /// `private_message_post` spawns the module, the module reads the
+    /// recipient's seat off the frame and sends through
+    /// `TerrainFrame::send_instant_message`, and the packet comes back out of
+    /// the *other* viewer's socket.
+    ///
+    /// This is the only test in the row that crosses all four of those. The
+    /// client's test drives the same decode against a scene that only records
+    /// the post, and the module's tests build a frame of their own and call
+    /// `deliver` directly, so nothing in either crossed the dispatch closure,
+    /// the circuit's seat of a recipient it had never been told about, or the
+    /// frame's own write of the packet to a second viewer's feed.
+    ///
+    /// The fields asserted are the ones two different sites could each have got
+    /// wrong: `AgentData.AgentID` is the sender's validated id and not a claim
+    /// (`LLClientView.cs` 9136, and the session id beside it is the zero 1183
+    /// always writes), `FromAgentName` is the name the sender's packet claimed
+    /// and the pin sends through unmodified — `OnViewerInstantMessage`, which
+    /// would replace it with the client's own first and last name, is commented
+    /// out at `InstantMessageModule.cs` 134-140 — `Offline` arrives 0 because
+    /// `OnInstantMessage` clears it at 158-159 even though the viewer sent 2,
+    /// and `ID` is the session the sender named (9142) rather than a fresh xor.
+    ///
+    /// The sender's own socket is then watched for three seconds: a delivered
+    /// message is answered with nothing, and the pin's "not logged in" reply is
+    /// for the recipient who is not here.
+    #[tokio::test]
+    async fn a_viewer_s_private_message_reaches_the_other_viewer_over_the_wire() {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+
+        let (sender, sender_socket) = seated_viewer(&harness).await;
+        // The second root in the region, and the recipient. `admit_other` names
+        // an agent of its own, so the two seats cannot stand for each other and
+        // a delivery to the sender instead of to it would fail.
+        let recipient = harness.admit_other().await;
+        let recipient_socket = open(&harness, recipient).await;
+        movement(&recipient_socket, recipient, 2).await;
+        wait_arrival(&recipient_socket).await;
+
+        let session = Uuid::from_u128(0x943_0006);
+        let mut packet = ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = sender.agent_id;
+        packet.agent_data.session_id = sender.session_id;
+        packet.message_block.to_agent_id = recipient.agent_id;
+        packet.message_block.id = session;
+        packet.message_block.region_id = sender.region_id;
+        packet.message_block.dialog = ferroan_client::DIALOG_MESSAGE_FROM_AGENT;
+        packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+        packet.message_block.message = b"a private message\0".to_vec();
+        packet.message_block.from_group = true;
+        packet.message_block.offline = 2;
+        packet.message_block.position.x = 96.0;
+        packet.message_block.position.y = 128.0;
+        packet.message_block.position.z = 20.0;
+        packet.message_block.binary_bucket = b"Object Mail\0".to_vec();
+        send(&sender_socket, &packet, 3).await;
+
+        let received =
+            only_packet::<ImprovedInstantMessage>(&recipient_socket, ImprovedInstantMessage::ID)
+                .await;
+        let block = received.message_block;
+        assert_eq!(
+            received.agent_data.agent_id, sender.agent_id,
+            "the recipient's packet names the sender the circuit validated, not \
+             a name the sender put in the block"
+        );
+        assert_eq!(
+            received.agent_data.session_id,
+            Uuid::nil(),
+            "1183 writes the agent block's session id as zero on this packet"
+        );
+        assert_eq!(
+            block.dialog,
+            ferroan_client::DIALOG_MESSAGE_FROM_AGENT,
+            "the dialog the sender named is the dialog the recipient reads"
+        );
+        assert_eq!(
+            block.to_agent_id, recipient.agent_id,
+            "the message reached the recipient and not the sender"
+        );
+        assert_eq!(
+            block.id, session,
+            "imSessionID is MessageBlock.ID (9142), carried through and not \
+             re-xored"
+        );
+        assert_eq!(
+            block.from_agent_name,
+            b"Claimed\0".to_vec(),
+            "the claimed name goes out as the pin sends it, cut at the first NUL \
+             by the sender's own handler and written back with one"
+        );
+        assert_eq!(
+            block.message,
+            b"a private message\0".to_vec(),
+            "the text arrives whole, with the one trailing NUL the pin writes"
+        );
+        assert!(
+            block.from_group,
+            "im.fromGroup is MessageBlock.FromGroup (9140)"
+        );
+        assert_eq!(
+            block.offline, 0,
+            "OnInstantMessage clears the offline byte at 158-159, so the viewer's \
+             2 never reaches the recipient"
+        );
+        assert_eq!(
+            (block.position.x, block.position.y, block.position.z),
+            (96.0, 128.0, 20.0),
+            "im.Position is the sender's, read at 9144"
+        );
+        assert_eq!(
+            block.binary_bucket,
+            b"Object Mail\0".to_vec(),
+            "im.binaryBucket is carried byte for byte (9145)"
+        );
+        assert_eq!(
+            block.region_id, sender.region_id,
+            "the region stamps its own id, as GridInstantMessage.cs 96-99 does \
+             from the scene the message came from"
+        );
+        assert_eq!(
+            received.estate_block.estate_id, 0,
+            "SendInstantMessage writes four zero bytes after the bucket"
+        );
+
+        assert!(
+            instant_message_silent(&sender_socket).await,
+            "the sender was answered for a message the recipient took"
+        );
+
+        harness.finish().await.unwrap();
+        drop(harness);
     }
 
     /// The second seat `Harness::admit_other` names, as text, and the two rows
