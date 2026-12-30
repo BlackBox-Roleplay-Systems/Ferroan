@@ -652,7 +652,7 @@ pub(super) fn scene_call_with_address(
         // its registration at 8534 is the test and there is no null to read).
         // Q767's three group notice packets take the same routing as the four
         // above: `HandleSetGroupAcceptNotices`, `HandleGroupNoticesListRequest`
-        // and `HandleGroupNoticeRequest` (`LLClientView.cs` 12105-12116,
+        // and `HandleGroupNoticeRequest` (`LLClientView.cs` 12105-12115,
         // 12135-12167 and 12169-12176) each return at their `m_GroupsModule is
         // null` test and send nothing, so the login-scene closure answers them
         // from the groups connector and the frame holds no group record of its

@@ -1009,7 +1009,7 @@ pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
 pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
 /// The stored attachment name a group notice's message bucket carries (Q767).
 /// `GroupsModule.CreateGroupNoticeIM` (Pin10 `7dbaf74dd6`, `GroupsModule.cs`
-/// 1185-1186) writes `Encoding.UTF8.GetBytes(info.noticeData.AttachmentName)`
+/// 1179-1180) writes `Encoding.UTF8.GetBytes(info.noticeData.AttachmentName)`
 /// whole into a `19 + name.Length` array, so the name the notice was stored with
 /// decides the size of the instant message every recipient of that notice gets,
 /// and no cap stands between the stored row and the wire. Ferroan cuts the name

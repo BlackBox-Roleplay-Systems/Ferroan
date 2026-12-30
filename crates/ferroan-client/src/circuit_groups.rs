@@ -278,11 +278,11 @@ impl State {
         )
     }
 
-    /// `HandleSetGroupAcceptNotices` (12105-12116): a write with no packet back.
+    /// `HandleSetGroupAcceptNotices` (12105-12115): a write with no packet back.
     /// The handler reads `Data.GroupID`, `Data.AcceptNotices` and
     /// `NewData.ListInProfile` — never `AgentData.AgentID`, which
     /// `valid_packet_ids` has already checked against the circuit's own agent —
-    /// and the module's method (960-967) is `void`, so the answer is
+    /// and the module's method (960-966) is `void`, so the answer is
     /// [`SceneReply::Applied`] and this bridge discards it like the (60)'s.
     pub(super) fn request_set_group_accept_notices(
         &mut self,
@@ -488,7 +488,7 @@ impl State {
         Ok(())
     }
 
-    /// `LLClientView.HandleGroupNoticesListRequest` (12142-12166): one (59) per
+    /// `LLClientView.HandleGroupNoticesListRequest` (12135-12167): one (59) per
     /// request, its `AgentData` the requester and the group the request asked
     /// for, and one `Data` block per row in the order the region returned them —
     /// the pin's `foreach` at 12153 sorts nothing and skips nothing, and a group
