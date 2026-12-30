@@ -58,28 +58,28 @@ one arrival may be sent and is charged at the answer, before the chunk
 loop runs.
 
 The worker is spawned once per region and only when both halves of it
-exist. `crates/ferroan-region/src/startup.rs` 2123–2167 takes the
-frame's transfer inbox (2136) and builds an asset client and an
+exist. `crates/ferroan-region/src/startup.rs` 2138–2182 takes the
+frame's transfer inbox (2151) and builds an asset client and an
 inventory client from the two configured URIs, and spawns only when
-both come back (2149–2157), because a worker holding one would answer
+both come back (2164–2172), because a worker holding one would answer
 the other's jobs with a null the viewer reads as "no such asset"; a
 missing URI leaves the queue without a worker and the frame logs its
-own line (2158–2161), and an inbox already taken is a second warning
-(2164–2166). Neither is [`region.transfer-jobs`](../../../docs/limits/region.transfer-jobs.md),
+own line (2173–2176), and an inbox already taken is a second warning
+(2179–2181). Neither is [`region.transfer-jobs`](../../../docs/limits/region.transfer-jobs.md),
 which bounds the queue only while a worker holds it open. Shutdown aborts
-the task in `startup.rs`'s two paths (3370–3376 and 3866–3871), and the
+the task in `startup.rs`'s two paths (3385–3391 and 3881–3886), and the
 [`transfer.inflight`](../../../docs/limits/transfer.inflight.md) figure is
 not released here: `release_transfer`
 (`crates/ferroan-scene/src/frame/scene_asset_transfer.rs` 679) runs on the
 frame thread, from `admit_transfer`'s three refusals (618, 638 and 649) and
 from `transfer_fetched` (773), so a worker that dies with a job in flight
 leaves the viewer's figure charged until departure, where
-`crates/ferroan-scene/src/frame.rs` 15420 removes the tally.
+`crates/ferroan-scene/src/frame.rs` 15577 removes the tally.
 
-The door in front is this crate's `scene_call.rs`, whose two arms (901
-and 911) carry the packet's four fields and the abort's two to
+The door in front is this crate's `scene_call.rs`, whose two arms (904
+and 914) carry the packet's four fields and the abort's two to
 `TerrainFrame::transfer_request` and `transfer_abort`
-(`crates/ferroan-scene/src/frame.rs` 8671 and 8693) and return no
+(`crates/ferroan-scene/src/frame.rs` 8749 and 8771) and return no
 reply, as Q735's and Q856's do. The nine tests in
 `asset_transfer_drive.rs`'s `mod tests` (191) hold the two reads
 against one mock listener carrying both services, every request

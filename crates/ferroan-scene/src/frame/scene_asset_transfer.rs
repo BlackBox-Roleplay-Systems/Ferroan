@@ -657,7 +657,7 @@ impl Scene {
     /// The entry is created here and removed again by [`Self::release_transfer`]
     /// once the viewer holds no read open and has been charged no bytes, so the
     /// map holds one entry per viewer that has either, and a departure takes the
-    /// last of them (`frame.rs` 15420, beside the group-service copy).
+    /// last of them (`frame.rs` 15577, beside the group-service copy).
     fn reserve_transfer(&mut self, agent: Uuid) -> bool {
         let entry = self.transfers.entry(agent).or_default();
         if entry.inflight >= TRANSFER_INFLIGHT {
@@ -725,7 +725,7 @@ impl Scene {
             }
         };
         // A viewer who left while the read was in flight takes their seat and
-        // their tally with it — `frame.rs` 15393 removes the seat and 15420 the
+        // their tally with it — `frame.rs` 15550 removes the seat and 15577 the
         // tally beside the group-service copy — and nothing cancels the queued
         // read, which is what an abort leaves behind too
         // (`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`).
@@ -759,7 +759,7 @@ impl Scene {
         // nothing. The drop runs ahead of both figures and of the match, so a
         // stale answer releases no slot, is charged nothing and sends nothing.
         //
-        // The seat is also the predicate `Scene::send` reads at `frame.rs` 21033,
+        // The seat is also the predicate `Scene::send` reads at `frame.rs` 21198,
         // so the drop and the silence it replaces are one condition and not two:
         // an answer that would have reached nobody is the answer that is not
         // charged.

@@ -717,7 +717,7 @@ impl Rig {
 
     /// The generation the seated viewer carries, which is what a queued read's
     /// `seat` ties it to: `Request::Attach` writes the seat and this id with it
-    /// (`frame.rs` 13735) and `Request::Remove` takes the two together (15393),
+    /// (`frame.rs` 13871) and `Request::Remove` takes the two together (15550),
     /// and `LocalIds::allocate` is a monotonic counter that never answers the same
     /// id twice (18047-18053), so a viewer who leaves and comes back carries a
     /// different one.
@@ -1999,7 +1999,7 @@ fn the_queue_bound_refuses_with_silence_and_the_workers_inbox_frees_a_slot() {
     let params = asset_request_params(TEXTURE_ASSET);
 
     // Eight viewers at eight reads each fills the queue exactly, and the ninth
-    // viewer's eight are refused: `TransferSlot::take` (`scene_state.rs` 1798) sees
+    // viewer's eight are refused: `TransferSlot::take` (`scene_state.rs` 1814) sees
     // sixty-four held, reports `region.transfer-jobs` with the observed figure
     // sixty-five and answers `None`, so `admit_transfer` releases the inflight slot
     // and returns.
@@ -2312,7 +2312,7 @@ fn the_estate_covenant_answers_with_the_source_two_parameters_and_a_nil_request(
 
 /// A departure while a read is in flight. The recording cannot stage this — its
 /// one viewer is present for every answer — so the departure is staged here the
-/// way `frame.rs` stages it: the seat at 15393 and the tally at 15420 go
+/// way `frame.rs` stages it: the seat at 15550 and the tally at 15577 go
 /// together, and the queued read is **not** cancelled, which is what an abort
 /// leaves behind too and what
 /// [`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`]
@@ -2333,14 +2333,14 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
     assert_eq!(rig.waiting(), 1, "the read is queued and not yet answered");
     assert_eq!(rig.inflight(), 1, "and it holds an in-flight slot");
 
-    // The departure, as `frame.rs` 15393 and 15420 stage it.
+    // The departure, as `frame.rs` 15550 and 15577 stage it.
     rig.scene.viewers.remove(&rig.agent);
     rig.scene.transfers.remove(&rig.agent);
 
     let seen = rig.answer_queued();
     assert!(
         seen.is_empty(),
-        "and the answer reaches nobody, because `Scene::send` at `frame.rs` 21033 reads the \
+        "and the answer reaches nobody, because `Scene::send` at `frame.rs` 21198 reads the \
          seat the departure took"
     );
     assert!(
@@ -2375,9 +2375,9 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
 ///
 /// The recording cannot stage this either — its one viewer is present for every
 /// answer and never leaves — so both halves are driven here through the arms the
-/// circuit drives. The departure is `Request::Remove` (`frame.rs` 15366), which
-/// takes the seat at 15393 and the tally at 15420 together and cancels nothing the
-/// queue holds; the re-arrival is `Request::Attach` (13735), which writes a fresh
+/// circuit drives. The departure is `Request::Remove` (`frame.rs` 15523), which
+/// takes the seat at 15550 and the tally at 15577 together and cancels nothing the
+/// queue holds; the re-arrival is `Request::Attach` (13871), which writes a fresh
 /// seat and a fresh local id over the id the departure took.
 ///
 /// Without the generation `transfer_fetched` compares, this fails three times over
@@ -2387,7 +2387,7 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
 /// which is how one stale answer lets a viewer hold one more read past
 /// [`TRANSFER_INFLIGHT`]; `charge_transfer_bytes` then charges the new session's
 /// 130 bytes against a figure the departure zeroed; and `Scene::send` at
-/// `frame.rs` 21032 reads the seat the answer now finds, so the abandoned asset
+/// `frame.rs` 21197 reads the seat the answer now finds, so the abandoned asset
 /// goes out to a viewer who asked for it once, in a session that has ended. None of
 /// the three is visible on the wire — the packet that goes out is a legitimate
 /// `SendAsset` — so the two figures and the feed are the whole of the witness.
@@ -2421,7 +2421,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
     ));
     assert!(
         !rig.scene.transfers.contains_key(&rig.agent),
-        "and it took the tally with the seat, as `frame.rs` 15420 does, so the figure a returning \
+        "and it took the tally with the seat, as `frame.rs` 15577 does, so the figure a returning \
          viewer is charged against starts at nothing"
     );
 
