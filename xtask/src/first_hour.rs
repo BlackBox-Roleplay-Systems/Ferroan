@@ -59,6 +59,9 @@ const TABLE: &str = "first-hour-table.txt";
 /// Inside `live_root()` and not elsewhere on purpose: [`run_compare`] already
 /// scans that root, so a kept recording is found by the scan that was already
 /// there and the scan's own entry bound covers it.
+///
+/// Gated with [`kept_dir`], its only reader, for the reason [`side`] gives.
+#[cfg(target_os = "linux")]
 const KEPT: &str = "first-hour";
 
 /// The entries one scan may visit, directories and files alike.
@@ -347,6 +350,9 @@ pub(crate) fn side(home_log: &Path, ferroan: bool) -> Result<String, String> {
 }
 
 /// Which side a run is, in the word the recording's own header uses.
+///
+/// Gated with the two that call it, for the reason [`side`] gives.
+#[cfg(target_os = "linux")]
 fn side_of_run(ferroan: bool) -> &'static str {
     if ferroan { "ferroan" } else { "csharp" }
 }
@@ -368,6 +374,12 @@ pub(crate) fn preserve(home_log: &Path, ferroan: bool) -> Result<PathBuf, String
 /// because by then the run that made it is gone: a recording copied from the
 /// wrong leg, or one past `bot.first-hour-record-bytes`, is refused while the
 /// run can still be re-made.
+///
+/// Gated with [`preserve`] and with the rest of the keeping mechanism, for the
+/// reason [`side`] gives. Gating the one entry point is not enough: a run keeps
+/// its recording only on Linux, so on every other target the items it reaches
+/// are dead as well and the lint names each of them.
+#[cfg(target_os = "linux")]
 fn preserve_under(home_log: &Path, ferroan: bool, live: &Path) -> Result<PathBuf, String> {
     let wanted = side_of_run(ferroan);
     let source = recording_of(home_log);
@@ -383,6 +395,9 @@ fn preserve_under(home_log: &Path, ferroan: bool, live: &Path) -> Result<PathBuf
 }
 
 /// The folder one side keeps its recording in, under [`KEPT`].
+///
+/// Gated with [`preserve_under`] and [`kept_recording`], its two callers.
+#[cfg(target_os = "linux")]
 fn kept_dir(live: &Path, side: &str) -> PathBuf {
     live.join(KEPT).join(side)
 }
@@ -396,6 +411,9 @@ fn kept_dir(live: &Path, side: &str) -> PathBuf {
 /// collected here and not found again at compare time. The kept folder holds no
 /// `region.log` and needs none -- nothing opens one, and the two places that
 /// name it derive a path from a name rather than read a file.
+///
+/// Gated with [`preserve_under`], its only caller.
+#[cfg(target_os = "linux")]
 fn kept_recording(live: &Path, side: &str) -> PathBuf {
     kept_dir(live, side).join(recording_of(Path::new("region.log")))
 }
@@ -516,7 +534,12 @@ fn summary(observed: &[Observed]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
+    // `Path` is used only inside the Linux-gated tests below, the gate on
+    // `write_recording` having taken the one ungated use -- its own signature --
+    // with it.
+    #[cfg(target_os = "linux")]
+    use std::path::Path;
 
     #[cfg(target_os = "linux")]
     use super::summary;
@@ -527,6 +550,11 @@ mod tests {
     use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
 
     /// A recording written beside a region log, the way the bot writes it.
+    ///
+    /// Gated with the three tests that call it, which are the three that watch a
+    /// recording outlive a grid directory; a grid belongs to the Linux live
+    /// runner, and so does the folder a kept recording is written to.
+    #[cfg(target_os = "linux")]
     fn write_recording(home_log: &Path, side: &str, rows: &[(&str, Verdict)]) {
         std::fs::write(
             recording_of(home_log),
