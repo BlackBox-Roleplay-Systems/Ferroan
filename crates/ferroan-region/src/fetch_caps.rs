@@ -1122,7 +1122,7 @@ impl FetchCaps {
             upload_attempts: 0,
         };
         let stored = match &self.assets {
-            Some(client) => client.store(&asset).await.unwrap_or(false),
+            Some(client) => matches!(client.store(&asset).await, Ok(Some(_))),
             None => false,
         };
         if !stored {

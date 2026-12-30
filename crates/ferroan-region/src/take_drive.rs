@@ -275,8 +275,8 @@ async fn copy_bundle(
     // a transport failure leaves the item pointing at an asset the service
     // never took, as the pin's outage does.
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: take asset {} was not stored; the item still points at it",
                 asset.id

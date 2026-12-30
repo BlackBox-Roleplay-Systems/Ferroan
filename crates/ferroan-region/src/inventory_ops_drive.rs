@@ -1119,13 +1119,16 @@ async fn perform_create(
         everyonemask = PERM_ALL_AND_EXPORT_NO_MOD;
         // 214-215: `m_Scene.CreateAsset` (`Scene.Inventory.cs` 1650-1657, not
         // the module's private one at 1411-1420, which takes a creator string)
-        // and the store whose answer the
-        // pin discards. `AssetClient::store` answers `Ok(true)` when the
-        // service echoed this asset's own id, `Ok(false)` when it took nothing
-        // and `Err` when it could not answer, and the item names the random id
-        // all the same: 218 reads `asset.FullID`, which `Store` never writes
-        // (`AssetServicesConnector.cs` 372 writes `asset.ID`, the two being
-        // independent properties, `AssetBase.cs` 202-215).
+        // and the store whose **return value** 215 discards — but not whose
+        // effect it discards, which is the whole of Q911 finding 1. 218 reads
+        // `asset.FullID`, and `Store` writes it whenever the service answered an
+        // id that parses as a UUID and is not zero: `AssetServicesConnector.cs`
+        // 372 assigns `asset.ID`, `AssetBase.ID` forwards to `AssetMetadata.ID`
+        // (211-215), and that setter takes a parseable value into **both**
+        // `m_id` and `m_fullid` (321-330), which `FullID`'s getter returns
+        // (303-307). The two properties are not independent, so an item naming
+        // the id `CreateAsset` drew points at an asset the service never took
+        // whenever the service answered one of its own.
         let asset = Asset {
             id: Uuid::new_v4(),
             name: packet.name.clone(),
@@ -1141,16 +1144,31 @@ async fn perform_create(
         // 347-348: a null server URI answers null without a request, and the id
         // is unchanged, so the store is the one call this branch makes and the
         // `None` half of the old match had no body.
-        if let Some(assets) = assets
-            && let Err(error) = assets.store(&asset).await
-        {
-            tracing::warn!(
-                "ferroan-region: the landmark asset {} of {} was not stored: {error}; the item still names it, as the pin's discarded answer leaves it",
-                asset.id,
-                job.actor
-            );
+        let mut stored = asset.id;
+        if let Some(assets) = assets {
+            match assets.store(&asset).await {
+                // 368-374: the service answered an id of its own, and 218 reads
+                // that one and not the drawn one.
+                Ok(Some(id)) => stored = id,
+                // 362-365's `string.Empty`, which is what `AssetService.Store`
+                // answers when its database would not take the document. The pin
+                // is silent here and so is this line's subject: the item names
+                // the id it was drawn with.
+                Ok(None) => tracing::warn!(
+                    "ferroan-region: the landmark asset {} of {} was refused by the service; the item still names it, as 215's discarded answer leaves it",
+                    asset.id,
+                    job.actor
+                ),
+                // 353-360's `catch`, which answers `null` and which 362 reads
+                // the way it reads an empty reply.
+                Err(error) => tracing::warn!(
+                    "ferroan-region: the landmark asset {} of {} was not stored: {error}; the item still names it, as the pin's discarded answer leaves it",
+                    asset.id,
+                    job.actor
+                ),
+            }
         }
-        asset_id = asset.id;
+        asset_id = stored;
         // 216-222: the create over the stored asset, and the return.
         return finish_create(
             inventory,
@@ -2320,8 +2338,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        AssetClient, CreateEnd, EditGates, InventoryClient, folder_admits, perform_copy,
-        perform_create, perform_folder, perform_link, perform_move, perform_remove,
+        AssetClient, CreateEnd, EditGates, InventoryClient, create_update_item, folder_admits,
+        perform_copy, perform_create, perform_folder, perform_link, perform_move, perform_remove,
         perform_update,
     };
 
@@ -4957,14 +4975,40 @@ mod tests {
     const EMPTY_NOTECARD: Uuid = uuid::uuid!("4b6a777d-7bcd-4fc4-b06f-929b21e32925");
     const DEFAULT_SCRIPT: Uuid = uuid::uuid!("2074003b-8d5f-40e5-8b20-581c1c50aedb");
 
-    /// The id the mock asset service echoes back, which is never the id a create
-    /// drew. The pin's item does not take it: 218 reads `asset.FullID`, which
-    /// `AssetServicesConnector.Store` never writes (372 writes `asset.ID`, the
-    /// two being independent properties, `AssetBase.cs` 202-215), so a service
-    /// answering a different id leaves the item naming the one `CreateAsset` drew
-    /// all the same. An echo that matched would let a worker that took the
-    /// service's answer pass.
-    const ECHOED_ASSET: Uuid = uuid::uuid!("00000000-0000-0000-0000-000009110dea");
+    /// The id the mock asset service answers with when it answers one of its own
+    /// ([`AssetAnswer::Replaced`]), and which is never the id a create drew.
+    ///
+    /// Q911 finding 1: this **is** taken. 218 reads `asset.FullID`, and
+    /// `AssetServicesConnector.Store` writes it at 372 whenever the reply parses
+    /// as a UUID and is not zero — `AssetBase.ID` forwards to `AssetMetadata.ID`
+    /// (211-215) and that setter takes a parseable value into `m_fullid` (321-330),
+    /// which `FullID`'s getter returns (303-307). So the item and the 267 name
+    /// the service's id, and a worker that kept the drawn one points the item at
+    /// an asset nothing holds.
+    const REPLACED_ASSET: Uuid = uuid::uuid!("00000000-0000-0000-0000-000009110dea");
+
+    /// What the mock asset service answers a store with, one of the pin's five
+    /// outcomes and not Ferroan's.
+    #[derive(Clone)]
+    enum AssetAnswer {
+        /// `AssetService.Store` 188's `return asset.ID`: the database took the
+        /// document and the service answers the id it was given, so 368's
+        /// `newID != asset.ID` is false and nothing is assigned.
+        Echo,
+        /// An id of the service's own, which 372 assigns and `AssetBase.cs` 323
+        /// takes into `m_fullid`.
+        Replaced(Uuid),
+        /// 177-180's `UUID.Zero`, the refusal 362-365 reads and returns
+        /// `string.Empty` for without assigning anything.
+        Zero,
+        /// A `<string>` that parses as no UUID. It reaches 368 and is assigned,
+        /// but the setter's `UUID.TryParse` at 323 fails and takes it into
+        /// `m_id` alone, leaving `FullID` — and 218 — on the drawn id.
+        Garbage,
+        /// A status that is not a success, which the connector's 353-360 `catch`
+        /// turns into the same `null` an empty reply gives.
+        Outage,
+    }
 
     /// The creator Q911's tests use. Distinct from [`MOVER`] and from
     /// [`remover`], so a principal read off either of those two constants fails.
@@ -5045,6 +5089,10 @@ mod tests {
         recorded: Arc<Mutex<Vec<String>>>,
         /// The assets the landmark's store posted, decoded.
         assets: Arc<Mutex<Vec<ferroan_services::Asset>>>,
+        /// What the asset service answers a store with. [`AssetAnswer::Echo`] by
+        /// default, which is `AssetService.Store`'s 188 answer on the road where
+        /// the database took the document.
+        asset_answer: Arc<Mutex<AssetAnswer>>,
     }
 
     impl MockCreate {
@@ -5057,7 +5105,13 @@ mod tests {
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
                 assets: Arc::new(Mutex::new(Vec::new())),
+                asset_answer: Arc::new(Mutex::new(AssetAnswer::Echo)),
             }
+        }
+
+        /// What the asset service answers the landmark's store (Q911 finding 1).
+        fn answer_asset_with(&self, answer: AssetAnswer) {
+            *lock(&self.asset_answer) = answer;
         }
         /// The folder the service holds for `id`, owned by `owner`.
         fn seed(&self, id: Uuid, owner: Uuid) {
@@ -5083,6 +5137,16 @@ mod tests {
         fn stored_asset(&self) -> ferroan_services::Asset {
             lock(&self.assets).first().cloned().expect("the store")
         }
+    }
+
+    /// The document `AssetServerPostHandler.cs` 108-112 writes for the string
+    /// `AssetService.Store` answered: `ServerUtils.SerializeResult` over
+    /// `XmlSerializer(typeof(string))`, whose element `xml_string`
+    /// (`crates/ferroan-region/src/remote_asset.rs` 193-199) reads.
+    fn serializer_document(text: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{text}</string>"
+        )
     }
 
     /// The `GETFOLDER`, `GETFOLDERFORTYPE` and `GETROOTFOLDER` row the connector
@@ -5126,14 +5190,25 @@ mod tests {
                         .unwrap_or_else(|error| panic!("the stored asset decodes: {error}"));
                     lock(&mock.timeline).push("METHOD=STOREASSET".to_owned());
                     lock(&mock.assets).push(decoded.asset.clone());
-                    (
-                        axum::http::StatusCode::OK,
-                        format!(
-                            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{}</string>",
-                            ECHOED_ASSET
+                    // The five answers `AssetServicesConnector.Store` can read,
+                    // each in the document `AssetServerPostHandler.cs` 108-112
+                    // writes for it.
+                    let (status, text) = match lock(&mock.asset_answer).clone() {
+                        AssetAnswer::Echo => (
+                            axum::http::StatusCode::OK,
+                            decoded.asset.id.to_string(),
                         ),
-                    )
-                        .into_response()
+                        AssetAnswer::Replaced(id) => (axum::http::StatusCode::OK, id.to_string()),
+                        AssetAnswer::Zero => (axum::http::StatusCode::OK, Uuid::nil().to_string()),
+                        AssetAnswer::Garbage => {
+                            (axum::http::StatusCode::OK, "not-a-uuid".to_owned())
+                        }
+                        AssetAnswer::Outage => (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            String::new(),
+                        ),
+                    };
+                    (status, serializer_document(&text)).into_response()
                 }
             })
         };
@@ -5303,12 +5378,18 @@ mod tests {
 
     /// 205-223's branch, the one that stores: the asset is drawn, stored and
     /// named by the item, the two masks are the branch's alone, and the text is
-    /// the pin's format string over the three facts the frame answered. The item
-    /// names the id `CreateAsset` drew and not the one the service echoed
-    /// (218), and the store's own answer is discarded, so a service answering a
-    /// different id leaves the item as it is.
+    /// the pin's format string over the three facts the frame answered.
+    ///
+    /// The expectation is the pin's source at Pin10 `7dbaf74dd6`, read at the
+    /// lines named below and not decoded from anything Ferroan wrote:
+    /// `AssetServicesConnector.cs` 352-377, `AssetBase.cs` 202-215 and
+    /// 303-331, `AssetService.cs` 170-189 and `InventoryAccessModule.cs`
+    /// 214-221. This case is the echo — `AssetService.Store` 188's
+    /// `return asset.ID` — where 368's `newID != asset.ID` is false, nothing is
+    /// assigned at 372, and the item names the id `CreateAsset` drew. The two
+    /// cases below it cover the answers that do assign.
     #[tokio::test]
-    async fn a_landmark_create_stores_the_asset_and_names_the_id_it_drew() {
+    async fn a_landmark_create_stores_the_asset_and_names_the_id_the_service_took() {
         let mock = MockCreate::new();
         mock.seed(packet_folder(), creator());
         let (client, assets) = create_service(mock.clone()).await;
@@ -5322,14 +5403,15 @@ mod tests {
             vec!["METHOD=STOREASSET".to_owned(), "METHOD=ADDITEM".to_owned()],
             "214's store and then 1775's add, the gate's read having been made by the caller"
         );
+        let drawn = mock.stored_asset().id;
         assert_ne!(
             made.asset_id,
             Uuid::nil(),
             "218's drawn id, not `UUID.Zero`"
         );
         assert_ne!(
-            made.asset_id, ECHOED_ASSET,
-            "218 reads `asset.FullID`, which `Store` never writes, so the echoed id is not taken"
+            made.asset_id, REPLACED_ASSET,
+            "the service echoed the id it was given (188), so 368 assigns nothing and 218 reads the drawn id"
         );
         let stored = mock.stored_asset();
         assert_eq!(
@@ -5353,9 +5435,98 @@ mod tests {
         let added = form_fields(&mock.of_method("ADDITEM")[0]);
         assert_eq!(
             values(&added, "AssetID"),
-            [made.asset_id.to_string()],
-            "the add carries the drawn id and not the echoed one"
+            [drawn.to_string()],
+            "the add carries the id the service took"
         );
+        assert_eq!(
+            values(&added, "AssetID"),
+            [create_update_item(&made).asset_id.to_string()],
+            "and the 267's block carries the same, `create_update_item` copying the item's own"
+        );
+    }
+
+    /// Q911 finding 1: a service that answers an id of its own replaces the one
+    /// `CreateAsset` drew, and 218 reads the replacement.
+    ///
+    /// The pin's lines are `AssetServicesConnector.cs` 362-377 — 368's
+    /// `newID != asset.ID` true, 372's `asset.ID = newID` under the comment at
+    /// 370-371 about old asset servers — and `AssetBase.cs` 303-331, where
+    /// `AssetMetadata.ID`'s setter takes a value that parses as a UUID into
+    /// `m_fullid` (323-327) and `FullID`'s getter returns that field (305).
+    /// `AssetBase.ID` and `AssetBase.FullID` forward to the same metadata
+    /// (202-215), so the two are not independent and an item left on the drawn id
+    /// points at an asset the service never took.
+    #[tokio::test]
+    async fn a_landmark_create_names_the_id_the_service_replaced() {
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        mock.answer_asset_with(AssetAnswer::Replaced(REPLACED_ASSET));
+        let (client, assets) = create_service(mock.clone()).await;
+        let made = match perform_create(&create(12, 3, 0), facts(), &client, Some(&assets)).await {
+            CreateEnd::Made(item) => item,
+            CreateEnd::Refused(item) => panic!("the add was served: {}", item.id),
+            CreateEnd::Nothing => panic!("a landmark create always makes an item"),
+        };
+        assert_eq!(
+            made.asset_id, REPLACED_ASSET,
+            "218 reads `asset.FullID`, which 372's assignment moved onto the service's id"
+        );
+        assert_ne!(
+            made.asset_id, mock.stored_asset().id,
+            "the asset that was stored carries the drawn id, and the item does not name it"
+        );
+        let added = form_fields(&mock.of_method("ADDITEM")[0]);
+        assert_eq!(
+            values(&added, "AssetID"),
+            [REPLACED_ASSET.to_string()],
+            "1775's add carries the replacement, so the item the service holds names it"
+        );
+        assert_eq!(
+            create_update_item(&made).asset_id, REPLACED_ASSET,
+            "and 1777's 267 carries it too, the block copying the item's own field"
+        );
+    }
+
+    /// Q911 finding 1's other half: the three answers that assign nothing leave
+    /// the item on the id `CreateAsset` drew. Each is a road the pin's own lines
+    /// name — `AssetService.cs` 177-180's `UUID.Zero` read by 362-365, a reply
+    /// that parses as no UUID and so fails the setter's `TryParse` at 323 and
+    /// lands in `m_id` alone, and `AssetServicesConnector.cs` 353-360's `catch`
+    /// answering `null` for a service that could not answer at all.
+    #[tokio::test]
+    async fn a_landmark_create_keeps_the_drawn_id_when_the_service_answers_nothing() {
+        for (what, answer) in [
+            ("the database would not take it", AssetAnswer::Zero),
+            ("the reply is not a uuid", AssetAnswer::Garbage),
+            ("the service could not answer", AssetAnswer::Outage),
+        ] {
+            let mock = MockCreate::new();
+            mock.seed(packet_folder(), creator());
+            mock.answer_asset_with(answer);
+            let (client, assets) = create_service(mock.clone()).await;
+            let made = match perform_create(
+                &create(12, 3, 0),
+                facts(),
+                &client,
+                Some(&assets),
+            )
+            .await
+            {
+                CreateEnd::Made(item) => item,
+                CreateEnd::Refused(item) => panic!("the add was served: {}", item.id),
+                CreateEnd::Nothing => panic!("a landmark create always makes an item"),
+            };
+            assert_eq!(
+                made.asset_id,
+                mock.stored_asset().id,
+                "{what}: 218 reads the id the asset still carries"
+            );
+            assert_ne!(made.asset_id, Uuid::nil(), "{what}: not `UUID.Zero`");
+            assert_ne!(
+                made.asset_id, REPLACED_ASSET,
+                "{what}: the service's id never reaches the item"
+            );
+        }
     }
 
     /// 226-238's branch: the viewer's subtype is the item's flags and the item is

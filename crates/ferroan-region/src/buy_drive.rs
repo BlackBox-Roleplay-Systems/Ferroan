@@ -186,8 +186,8 @@ async fn copy_job(
     // is on the take path — a refusal or a transport failure leaves the item
     // pointing at an asset the service never took.
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: buy asset {} was not stored; the item still points at it",
                 asset.id

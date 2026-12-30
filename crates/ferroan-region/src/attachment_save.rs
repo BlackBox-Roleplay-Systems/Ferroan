@@ -269,9 +269,16 @@ async fn save(
     // on the take and buy paths, so a refusal or a transport failure leaves the
     // item pointing at an asset the service never took. The readout is
     // Ferroan's, following `buy_drive.rs` 183–194.
+    //
+    // An id the service replaced is discarded here too, and that is the pin's
+    // and not an oversight (Q911 finding 1): `AttachmentsModule.UpdateKnownItem`
+    // writes `item.AssetID = asset.FullID` at 1101, **before** 1105 calls the
+    // module whose 430 stores and 431 persists that item, so nothing on this
+    // path reads `FullID` after the store. The landmark's 218 does read it, and
+    // is the caller this return now serves.
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: attachment asset {} was not stored; item {} of {} still points at it",
                 asset.id,

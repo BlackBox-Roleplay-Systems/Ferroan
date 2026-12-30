@@ -97,8 +97,8 @@ async fn store(assets: &AssetClient, job: &NotecardAsset) {
         upload_attempts: 0,
     };
     match assets.store(&asset).await {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => {
             tracing::error!(
                 "ferroan-region: notecard asset {} was not stored; the item still points at it",
                 asset.id
