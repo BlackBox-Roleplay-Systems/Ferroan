@@ -24,7 +24,7 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs (UserFriendData 53-69; m_Friends 86; OnNewClient 352-373; CacheFriends 383-406; OnClientClosed 408-427; LocateClientObject 574-587; OnInstantMessage 667-696; ForwardFriendshipOffer 698-726; GetFriendshipRequesterName 728-732; OnApproveFriendRequest 734-738; AddFriendship 740-773; OnDenyFriendRequest 775-802; LocalFriendshipOffered 960-971; LocalFriendshipApproved 973-994; LocalFriendshipDenied 996-1010; GetFriendsFromCache 1079-1088; GetFriend 948-956; UpdateLocalCache 1096-1109; GetFriendsFromService 1111-1114; RecacheFriends 1116-1125; AreFriendsCached 1127-1131; StoreBackwards 1139-1142; StoreFriendships 1144-1148; DeleteFriendship 1150-1155)
+//   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs (UserFriendData 53-69; m_Friends 86; OnNewClient 352-373; CacheFriends 383-406; OnClientClosed 408-427; LocateClientObject 574-587; OnInstantMessage 667-696; ForwardFriendshipOffer 698-726; GetFriendshipRequesterName 728-732; OnApproveFriendRequest 734-738; AddFriendship 740-773; OnDenyFriendRequest 775-802; LocalFriendshipOffered 960-971; LocalFriendshipApproved 973-994; LocalFriendshipDenied 996-1010; GetFriendsFromCache 1079-1088; GetFriend 948-956; GetFriendsFromService 1111-1114; RecacheFriends 1116-1125; AreFriendsCached 1127-1131; StoreBackwards 1139-1142; StoreFriendships 1144-1148; DeleteFriendship 1150-1155)
 //   Source/OpenSim.Services.Connectors/Friends/FriendsServicesConnector.cs (Initialise 62-81; GetFriends 86-94; GetFriends 96-104; the shared GetFriends 106-156; StoreFriend 158-196; Delete 198-206; Delete 208-216; Delete 218-250)
 //   Source/OpenSim.Services.Interfaces/IFriendsService.cs (FriendInfo's dictionary constructor 51-66)
 //   Source/OpenSim.Framework/GridInstantMessage.cs (the twelve-argument constructor 74-103 and the eight-argument one 105-112)
@@ -55,7 +55,10 @@
 //! carries no variant for. `LocalFriendshipTerminated` (1012-1026) sends the
 //! friend a `TerminateFriendship` (300) and `LocalGrantRights` (1028-1054)
 //! sends them `AgentOnline`/`AgentOffline` (322/323) and a `ChangeUserRights`
-//! (321). The sixth, `OnFindAgent` → `FindFriend` (834-889), is not here either;
+//! (321). `UpdateLocalCache` (1096-1109) is the one helper `LocalGrantRights`
+//! calls at 1047 and no ported door reaches, so it arrives with that door and
+//! its own test rather than ahead of it as a method nothing calls. The sixth,
+//! `OnFindAgent` → `FindFriend` (834-889), is not here either;
 //! it answers the *requester* rather than the friend, so the reason above does
 //! not reach it, and it is a search rather than a notification. An instant
 //! message needs no such variant — [`TerrainFrame::send_instant_message`]
@@ -567,25 +570,6 @@ impl FriendsCache {
     /// `AreFriendsCached` (1127-1131).
     pub fn is_cached(&self, agent: Uuid) -> bool {
         self.users.contains_key(&agent)
-    }
-
-    /// `UpdateLocalCache` (1096-1109): the rights the *friend's* copy of the
-    /// relation now carries. It reads the friend's list, finds the requester's
-    /// row and writes `TheirFlags`; it does not touch the requester's own list,
-    /// which is what makes the name confusing at the pin and is kept here.
-    /// Q914's part does not call it — `LocalGrantRights` (1047) is the only
-    /// caller and that door is not ported — and it is here because
-    /// [`Friendships::accept`] and the decline leave the rows the service holds
-    /// as the only record, and a later part that ports `GrantRights` needs the
-    /// write to be the pin's.
-    pub fn update_local_cache(&mut self, user: Uuid, friend: Uuid, rights: i32) {
-        let Some(data) = self.users.get_mut(&user) else {
-            return;
-        };
-        let text = friend.to_string();
-        if let Some(row) = data.friends.iter_mut().find(|row| row.friend == text) {
-            row.their_flags = rights;
-        }
     }
 
     /// `GetFriend` (948-956): the row whose `Friend` is `friend`'s text, in the
