@@ -26,12 +26,21 @@
 //! Four rows are compared **byte for byte** ([`BYTE_EXACT_REQUESTS`] and
 //! [`BYTE_EXACT_STORE_ROWS`]): they are the rows whose store holds nothing but
 //! what both sides write, so the pin's full default set is not in them and the
-//! six keys Ferroan states nothing for cannot hide a difference. The rest are
-//! compared as documents — the recorded body parsed and the keys
-//! [`OMITTED`] names taken out, then the whole tree, order included, against
-//! what Ferroan answers — and [`OMITTED`] is asserted against the recording on
-//! every row, so a key the pin states that this table does not name reddens the
-//! run instead of disappearing from it.
+//! seven keys Ferroan states nothing for cannot hide a difference. The rest
+//! are compared as documents: the recorded body parsed with the keys
+//! [`OMITTED`] and [`OMITTED_EXTRAS`] name taken out, then the whole tree,
+//! order included, against what Ferroan answers **with nothing taken out of
+//! it**, and with every one of those keys asserted absent from the answer.
+//! Both tables are asserted against the recording on every row, so a key the
+//! pin states that this table does not name reddens the run instead of
+//! disappearing from it.
+//!
+//! The removal is on the recording's side alone, and that asymmetry is the
+//! point. Taking the same keys out of both sides lets a handler advertise one
+//! it has no code for and pass every row, because the removal hides the
+//! advertisement on the side being measured; the served side is compared
+//! complete, so a key Ferroan states that neither table names is a difference
+//! and not a removal.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -98,11 +107,23 @@ const OMITTED: [(&str, &str); 5] = [
     ("MirrorsEnabled", "no mirror subsystem in the tree"),
 ];
 
-/// The one key under `OpenSimExtras` the pin states and Ferroan does not.
-const OMITTED_EXTRAS: [(&str, &str); 1] = [(
-    "AvatarSkeleton",
-    "no hit for the key or for an avatar-skeleton subsystem",
-)];
+/// The keys under `OpenSimExtras` the pin states and Ferroan does not.
+const OMITTED_EXTRAS: [(&str, &str); 2] = [
+    (
+        "AvatarSkeleton",
+        "no hit for the key or for an avatar-skeleton subsystem",
+    ),
+    (
+        "AnimationSet",
+        "the pin's 218 advertises the viewer's `animset` upload, taken at \
+         `BunchOfCaps.cs` 714-719 as `CustomInventoryType.AnimationSet` and \
+         `CustomAssetType.AnimationSet`, both 0x60 (`CustomTypes.cs` 30-40), \
+         and `fetch_caps.rs`'s `upload_kind` has no case for it: the POST is \
+         refused with \"this upload type is not served by this capability\". \
+         The scene's own `AnimationSet` struct is an object-animation \
+         subsystem on the frame and not that upload",
+    ),
+];
 
 /// The request rows whose bodies Ferroan writes byte for byte: the store holds
 /// nothing but what both sides put in it, so the pin's default set is not in the
@@ -224,8 +245,9 @@ async fn region_store(store: Arc<Mutex<SimulatorFeatures>>) -> Served {
     registry
         .register_agent(&seed_path, agent)
         .expect("register");
+    let serving = registry.clone();
     tokio::spawn(async move {
-        axum::serve(listener, registry.router())
+        axum::serve(listener, serving.router())
             .await
             .expect("serve");
     });
@@ -234,6 +256,7 @@ async fn region_store(store: Arc<Mutex<SimulatorFeatures>>) -> Served {
         base,
         seed_path,
         agent,
+        registry,
         store,
         service,
         http: client(),
@@ -254,6 +277,13 @@ struct Served {
     /// agent on a path already taken, and every test below builds its own region.
     seed_path: String,
     agent: Uuid,
+    /// The registry the agent above is registered in, held so a case can put a
+    /// **second** seed on the same agent. One agent holding two registrations is
+    /// not a curiosity of the test rig: `crates/ferroan-region/src/simulation.rs`
+    /// 1469 registers `/CAPS/{caps_path}0000/` for an agent that may already hold
+    /// one, and `register_agent` refuses only a duplicate `seed_path`, never a
+    /// duplicate agent.
+    registry: CapsRegistry,
     store: Arc<Mutex<SimulatorFeatures>>,
     service: CapService,
     http: reqwest::Client,
@@ -264,6 +294,14 @@ struct Served {
 /// setting `CapsFlags.TPBR` (`BunchOfCaps.cs` 385–396), which is what the
 /// handler's two PBR keys read.
 async fn seed_url(served: &Served, names: &[&str]) -> String {
+    seed_url_at(served, &served.seed_path, names).await
+}
+
+/// The same seed against another of the agent's registered paths, which is what
+/// a child reuse leaves behind: each registration mints its own granted URLs and
+/// carries its own seed flags, and `VTPBR` on one of them must reach the handler
+/// behind that one and not the other's.
+async fn seed_url_at(served: &Served, path: &str, names: &[&str]) -> String {
     let mut request = String::from("<llsd><array>");
     for name in names {
         request.push_str("<string>");
@@ -273,7 +311,7 @@ async fn seed_url(served: &Served, names: &[&str]) -> String {
     request.push_str("</array></llsd>");
     let seed = served
         .http
-        .post(format!("{}{}", served.base, served.seed_path))
+        .post(format!("{}{}", served.base, path))
         .header(CONTENT_TYPE, "application/llsd+xml")
         .body(request)
         .send()
@@ -295,6 +333,11 @@ async fn seed_url(served: &Served, names: &[&str]) -> String {
 struct Reply {
     status: StatusCode,
     content_type: String,
+    /// Every header the layer wrote, and not only the content type above. A cap
+    /// handler answers through a `CapAnswer`, which carries no header field, so
+    /// the one answer in this file that does carry headers is the preflight the
+    /// caps layer answers for itself before a handler is looked up.
+    headers: axum::http::HeaderMap,
     body: Vec<u8>,
 }
 
@@ -318,8 +361,8 @@ async fn send(served: &Served, url: &str, method: &str) -> Reply {
         .await
         .expect("the request");
     let status = sent.status();
-    let content_type = sent
-        .headers()
+    let headers = sent.headers().clone();
+    let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
@@ -328,41 +371,65 @@ async fn send(served: &Served, url: &str, method: &str) -> Reply {
     Reply {
         status,
         content_type,
+        headers,
         body,
     }
 }
 
 // ------------------------------------------------------------- the comparison
 
-/// A serialised document with the keys [`OMITTED`] names taken out.
+/// A serialised document read for a comparison, with [`OMITTED`] and
+/// [`OMITTED_EXTRAS`] taken out of the **recording** and asserted absent from
+/// **the answer**.
 ///
-/// The same function runs on the recording's body and on Ferroan's reply, so a
-/// difference between them is a difference and not a table one side went through.
-/// Nothing here asserts that an omitted key was there: Ferroan's reply does not
-/// hold them, and that is the point of the table. [`pins_document`] asserts the
-/// presence on the recording's side, where a key this table does not name cannot
+/// The two sides are not treated alike, and the asymmetry is the finding this
+/// closes. Taking the same keys out of both let a handler advertise one it has
+/// no code for and pass every row, because the removal hid the advertisement on
+/// the side being measured. The served document is compared complete, so a key
+/// Ferroan states that neither table names is a difference and not a removal,
+/// and the served side's assertion is the check on `AnimationSet` and the one
+/// `MeshUploadEnabled`'s reason in [`OMITTED`] names: a key the region refuses
+/// must not appear in what it answers.
+///
+/// Nothing here asserts that an omitted key was in the recording:
+/// [`pins_document`] does that, where a key this table does not name cannot
 /// leave quietly.
 ///
-/// `LSLSyntaxId` is the one key whose presence the recording decides, so on a row
-/// that does not expect it its presence in a document is a failure and not a
-/// removal.
-fn strip_document(body: &[u8], expects_lsl_syntax: bool) -> Llsd {
+/// `LSLSyntaxId` is the one key whose presence the recording decides, so on a
+/// row that does not expect it its presence is a failure on either side and not
+/// a removal.
+fn comparison_document(body: &[u8], expects_lsl_syntax: bool, reference: bool) -> Llsd {
     let mut tree = from_xml(body).unwrap_or_else(|error| panic!("a body does not parse: {error}"));
     let Llsd::Map(map) = &mut tree else {
         panic!("a document is a map");
     };
-    for (key, _) in OMITTED {
+    for (key, reason) in OMITTED {
         if key == "LSLSyntaxId" && !expects_lsl_syntax {
             assert!(
                 !map.contains_key(key),
                 "a document states LSLSyntaxId on a row that does not expect it"
             );
         }
-        map.shift_remove(key);
+        if reference {
+            map.shift_remove(key);
+        } else {
+            assert!(
+                !map.contains_key(key),
+                "the answer states {key}, which Ferroan has no code for: {reason}"
+            );
+        }
     }
     if let Some(Llsd::Map(extras)) = map.get_mut(ferroan_scene::features::OPEN_SIM_EXTRAS) {
-        for (key, _) in OMITTED_EXTRAS {
-            extras.shift_remove(key);
+        for (key, reason) in OMITTED_EXTRAS {
+            if reference {
+                extras.shift_remove(key);
+            } else {
+                assert!(
+                    !extras.contains_key(key),
+                    "the answer states {key} under OpenSimExtras, which Ferroan has no code \
+                     for: {reason}"
+                );
+            }
         }
     }
     tree
@@ -396,7 +463,7 @@ fn pins_document(case: &Value, expects_lsl_syntax: bool) -> Llsd {
             "{key} is not under OpenSimExtras, and it is in the omission table: {reason}"
         );
     }
-    strip_document(text(case, "body").as_bytes(), expects_lsl_syntax)
+    comparison_document(text(case, "body").as_bytes(), expects_lsl_syntax, true)
 }
 
 fn ours(store: &SimulatorFeatures) -> Llsd {
@@ -427,9 +494,11 @@ fn map_of(tree: &Llsd) -> &Map {
 /// for the same shape.
 ///
 /// The comparison is the whole document: keys, their order, their types and
-/// their values, with only [`OMITTED`] taken out and the removal asserted. A
-/// figure Ferroan restated instead of reading from its own enforcement point
-/// turns this red, as does a key stated where the pin states none.
+/// their values, with the recording's [`OMITTED`] and [`OMITTED_EXTRAS`] keys
+/// taken out of the recording alone and their presence there asserted, against
+/// the complete document Ferroan writes. A figure Ferroan restated instead of
+/// reading from its own enforcement point turns this red, as does a key stated
+/// where the pin states none.
 #[test]
 fn the_default_set_is_the_pins_minus_what_ferroan_has_no_source_for() {
     let cases = [
@@ -730,7 +799,7 @@ async fn the_regions_own_state_fills_the_store_the_cap_answers_from() {
     );
     let case = row("defaults", "export-supported-true");
     assert_recording_is_self_consistent(&case);
-    let answered = strip_document(&reply.body, false);
+    let answered = comparison_document(&reply.body, false, false);
     assert_eq!(
         pins_document(&case, false),
         answered,
@@ -744,8 +813,9 @@ async fn the_regions_own_state_fills_the_store_the_cap_answers_from() {
 /// driven over a real listener: the viewer seeds for the name, is answered with
 /// its URL, and sends the request there.
 ///
-/// The filled-store rows are compared as documents with [`OMITTED`] taken out;
-/// the three byte-exact ones are compared as bytes.
+/// The filled-store rows are compared as documents with the recording's
+/// omissions taken out and the answer's asserted free of them; the three
+/// byte-exact ones are compared as bytes.
 #[tokio::test]
 async fn the_cap_answers_a_viewer_s_get() {
     let mut filled = SimulatorFeatures::new();
@@ -808,9 +878,9 @@ async fn the_cap_answers_a_viewer_s_get() {
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert!(reply.body.is_empty());
 
-    // Two seeded agents, two GETs and a POST later the store is exactly what it
-    // was before any of them: the PBR keys went on the handler's copy and the
-    // 404 wrote nothing.
+    // Two seeds, two GETs and a POST later the store is exactly what it was
+    // before any of them: the PBR keys went on the handler's copy and the 404
+    // wrote nothing.
     assert_eq!(
         served.document(),
         untouched,
@@ -818,10 +888,155 @@ async fn the_cap_answers_a_viewer_s_get() {
     );
 }
 
+/// One agent, two seeds, and each GET reads the flags of the seed it came from.
+///
+/// `register_agent` refuses a duplicate `seed_path` and nothing else, so one
+/// agent holds two registrations whenever a child reuse registers a second seed
+/// for it (`crates/ferroan-region/src/simulation.rs` 1469), and each
+/// registration carries its own `CapsState` and its own seed flags. The pin's
+/// handler is a closure over the `Caps` object `RegisterCaps` was handed
+/// (`SimulatorFeaturesModule.cs` 232–238) and 330 reads *that* object's
+/// `CapsFlags.TPBR`, so the two PBR keys belong to the viewer that asked for
+/// them on that seed and to no other.
+///
+/// A read keyed on the agent answers both GETs from whichever registration it
+/// finds first. This reddens that: the first URL is requested before the second
+/// seed is sent and again after it, so a flag that landed on the agent rather
+/// than on the second registration would show up in both places.
+#[tokio::test]
+async fn each_of_two_seeds_for_one_agent_reads_its_own_terrain_pbr_flag() {
+    let mut filled = SimulatorFeatures::new();
+    filled.add_default_features(&SimulatorFeaturesConfig::default());
+    let served = region(filled).await;
+
+    let child = "/CAPS/q918child000000000000000/".to_owned();
+    served
+        .registry
+        .register_agent(&child, served.agent)
+        .expect("a second registration for the same agent");
+
+    let plain = seed_url(&served, &[SIMULATOR_FEATURES_CAP]).await;
+    let with_pbr = seed_url_at(&served, &child, &[SIMULATOR_FEATURES_CAP, "VTPBR"]).await;
+    assert_ne!(
+        plain, with_pbr,
+        "the two registrations minted one URL, so this case measures nothing"
+    );
+
+    let reply = get(&served, &plain).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let tree = from_xml(&reply.body).expect("the reply parses");
+    let map = map_of(&tree);
+    assert!(
+        !map.contains_key("PBRMaterialSwatchEnabled") && !map.contains_key("PBRTerrainEnabled"),
+        "the seed that did not ask for terrain PBR was answered as if it had"
+    );
+
+    // The seed that asked, on its own registration.
+    let reply = get(&served, &with_pbr).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let tree = from_xml(&reply.body).expect("the reply parses");
+    let map = map_of(&tree);
+    assert_eq!(
+        map.get("PBRMaterialSwatchEnabled"),
+        Some(&Llsd::Boolean(true)),
+        "the seed that asked for terrain PBR was answered without it"
+    );
+    assert_eq!(map.get("PBRTerrainEnabled"), Some(&Llsd::Boolean(true)));
+
+    // And the first URL is still without them once the second registration has
+    // its flag set: the bit landed on that registration's state, not on the
+    // agent's, and not on the store either (332–333 write the handler's copy).
+    let reply = get(&served, &plain).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let tree = from_xml(&reply.body).expect("the reply parses");
+    assert!(
+        !map_of(&tree).contains_key("PBRTerrainEnabled"),
+        "the second seed's flag reached the first seed's URL"
+    );
+    assert!(
+        served
+            .store
+            .lock()
+            .expect("store")
+            .try_get_feature("PBRTerrainEnabled")
+            .is_none(),
+        "the handler wrote the PBR keys into the store and not into its copy"
+    );
+}
+
+/// The two spellings of a granted path the caps layer answers itself, and the
+/// one request the handler still refuses.
+///
+/// `BaseHttpServer.OnRequest` answers the poll service at 573 and then
+/// `HandleRequest` answers an OPTIONS at 621–635, **before** the handler lookup
+/// at 704, so a preflight against a granted cap URL never reaches
+/// `SimulatorFeaturesModule`'s non-GET branch (322–326). Answering it there
+/// instead is a 404 carrying no `Access-Control-Allow-Origin`, which in a
+/// browser is a failed CORS check and not a status a viewer retries. The
+/// trailing slash is the same lookup read through `Util.TrimEndSlash`
+/// (`OpenSim.Framework/Util.cs` 2818–2825), applied at 704 before the lookup,
+/// and the grant itself is minted without one (`GetNewCapPath`, 166–169), so a
+/// viewer that echoes a URL back with a slash gets the grant and not a 404.
+#[tokio::test]
+async fn a_granted_path_answers_a_preflight_and_a_trailing_slash() {
+    let mut filled = SimulatorFeatures::new();
+    filled.add_default_features(&SimulatorFeaturesConfig::default());
+    let served = region(filled).await;
+    let url = seed_url(&served, &[SIMULATOR_FEATURES_CAP]).await;
+
+    let reply = send(&served, &url, "OPTIONS").await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "the preflight was not answered"
+    );
+    // 623–625, the three the pin's own preflight sets.
+    for (name, value) in [
+        ("access-control-allow-origin", "*"),
+        (
+            "access-control-allow-methods",
+            "GET, POST, DELETE, PUT, OPTIONS",
+        ),
+        ("access-control-allow-headers", "Content-Type"),
+    ] {
+        assert_eq!(
+            reply
+                .headers
+                .get(name)
+                .and_then(|value| value.to_str().ok()),
+            Some(value),
+            "{name} is not the header 623–625 sets"
+        );
+    }
+
+    let slashed = format!("{url}/");
+    let reply = get(&served, &slashed).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "a trailing slash was not the grant's"
+    );
+    // The same document the unsullied spelling answers, and not merely a 200:
+    // the trim happens before the lookup, so what follows it is unchanged.
+    let case = row("requests", "get-no-tpbr");
+    assert_reply_matches(&case, &reply);
+
+    // 322–326 still answers a POST with the empty 404, at both spellings: the
+    // trim is the layer's and the refusal is the handler's.
+    for path in [url.as_str(), slashed.as_str()] {
+        let reply = post(&served, path).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(reply.body.is_empty(), "{path} answered a body");
+    }
+}
+
 /// Ferroan's reply against the recording's, in full: the status and the content
-/// type, then the document with [`OMITTED`] taken out of **both** sides and
-/// compared whole — keys, order, variants and values — then the key order at
-/// both levels and the runtime type of every key Ferroan states.
+/// type, then the two documents compared whole — keys, order, variants and
+/// values — with [`OMITTED`] and [`OMITTED_EXTRAS`] taken out of the
+/// **recording** alone and asserted absent from **the answer**, which is the
+/// asymmetry [`comparison_document`] names and not a removal from both sides;
+/// then the key order at both levels and the runtime type of every key Ferroan
+/// states.
 ///
 /// Comparing the reply and not the store is what makes the three
 /// `destination-guide-url` rows comparable: the handler rewrites that one key on
@@ -829,7 +1044,7 @@ async fn the_cap_answers_a_viewer_s_get() {
 /// recording holds the one the viewer was answered with.
 fn assert_reply_matches(case: &Value, reply: &Reply) {
     assert_reply(reply, case);
-    let ours = strip_document(&reply.body, false);
+    let ours = comparison_document(&reply.body, false, false);
     assert_eq!(
         pins_document(case, false),
         ours,
@@ -991,7 +1206,7 @@ async fn the_extras_that_are_not_a_map_row_is_a_ferroan_two_hundred() {
     );
     assert_eq!(reply.content_type, DEFAULT_CONTENT_TYPE);
 
-    let mut tree = strip_document(&reply.body, false);
+    let mut tree = comparison_document(&reply.body, false, false);
     let mut expected = pins_document(&row("defaults", "no-section"), false);
     let (Llsd::Map(mine), Llsd::Map(theirs)) = (&mut tree, &mut expected) else {
         panic!("both documents are maps");
@@ -1620,8 +1835,9 @@ async fn an_unbound_service_answers_the_501_the_other_region_caps_answer() {
     registry
         .register_agent(&seed_path, agent)
         .expect("register");
+    let serving = registry.clone();
     tokio::spawn(async move {
-        axum::serve(listener, registry.router())
+        axum::serve(listener, serving.router())
             .await
             .expect("serve");
     });
@@ -1630,6 +1846,7 @@ async fn an_unbound_service_answers_the_501_the_other_region_caps_answer() {
         base,
         seed_path,
         agent,
+        registry,
         store: Arc::new(Mutex::new(SimulatorFeatures::new())),
         service: caps.service(),
         http: client(),
