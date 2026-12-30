@@ -1021,9 +1021,9 @@ mod tests {
         let centre = landed(&PLATFORM, origin, facing);
         let platform_corners = corners(&PLATFORM, centre, facing);
 
-        // The top is the terrain surface and not above it: the avatar's feet come to
-        // rest `ARRIVAL_ABOVE_GROUND` over the surface the region reports, so a top
-        // above the surface would put the avatar inside the slab on arrival.
+        // The top is the terrain surface and not above it: `ARRIVAL_ABOVE_GROUND`
+        // is the arriving centre over it, the stand's half-height 1.05 plus a 0.01
+        // lift, so the feet rest a centimetre over it, and a higher top buries them.
         assert!(
             (highest(&PLATFORM, centre, facing) - ground).abs() <= 1.0e-4,
             "the platform's top is at {}, not the terrain's {ground} it is meant to \
