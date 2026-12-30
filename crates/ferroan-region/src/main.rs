@@ -6294,8 +6294,10 @@ mod tests {
     ///
     /// This is the one configuration in which the region is running, a viewer is
     /// seated and the account service is reachable, and the people search is still
-    /// unanswered — which is why [`PICKER_MODULES`] is on every picker test above and
-    /// why the review's probe could see a (28) at all only by naming a module.
+    /// unanswered — which is why [`PICKER_MODULES`] is on the three tests above that
+    /// do answer and on no other, and why the review's probe could see a (28) at all
+    /// only by naming a module. This test carries the opposite of it: a section with
+    /// the key set to a value naming no module.
     #[tokio::test]
     async fn a_26_draws_no_reply_when_the_modules_section_is_absent() {
         let recording = picker_recording();

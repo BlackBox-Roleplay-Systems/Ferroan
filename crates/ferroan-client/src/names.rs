@@ -173,9 +173,14 @@ struct Retained {
     /// `:135-136`); it reschedules `m_expire` milliseconds after every fire
     /// (`:138`, `:141`). This side has no timer for the cache, so the sweep runs
     /// on the first access at or after the due time and the next due time is
-    /// that access plus the interval. An entry whose stamp has passed therefore
-    /// stays visible for at most one interval past it, which is the window the
-    /// pin leaves and the reason [`RegionNames::cached_users`] tests no expiry.
+    /// that access plus the interval. An entry whose stamp has passed is
+    /// therefore answered until the first access at or after the due time that
+    /// follows it: never earlier than the pin's fire, and on the pin's schedule
+    /// only while something touches the cache at least once an interval, an idle
+    /// cache holding the entry in the map for as long as it is idle. That is a
+    /// difference in memory and not in visibility, because
+    /// [`RegionNames::cached_users`] sweeps before it lists and so tests no
+    /// expiry of its own.
     purge_due: Option<Instant>,
 }
 
@@ -482,8 +487,10 @@ impl RegionNames {
     /// [`NAME_CACHE_PURGE`] and the scan reads whatever the sweep left. Where
     /// the pin's window depends on where in the 120-second cycle the query
     /// lands, this one runs from the first access at or after the due time, so
-    /// it is never narrower than the pin's and is never wider than one interval
-    /// past a sweep. A sweep that drops entries reports under
+    /// it is never narrower than the pin's; it keeps the pin's schedule only
+    /// while something touches the cache at least once an interval, and an idle
+    /// cache holds a passed stamp in the map until the next touch, which the
+    /// pin's timer does not. A sweep that drops entries reports under
     /// `region.name-cache-purge`.
     ///
     /// One smaller difference stays. The pin's `valuesArrayCache` is rebuilt on
