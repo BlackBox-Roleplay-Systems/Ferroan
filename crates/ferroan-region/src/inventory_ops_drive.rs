@@ -298,10 +298,13 @@
 //! removal's is. Two of the four read each folder back before writing it, and
 //! the two that do stop their walk where the pin's does: `UpdateFolder` and
 //! `MoveFolder` catch nothing (`XInventoryServicesConnector.cs` 360-366 and
-//! 368-373) and `MakePostDicRequest` rethrows, so a request that never reached
-//! the service escapes the per-block raise loop (`LLClientView.cs` 10389-10395
-//! and 10404-10408) and the blocks behind it are never attempted, which is
-//! [`perform_folder`]'s `return` on an `Err`. `GetFolder`, which both read with,
+//! 368-373) and `MakePostDicRequest` rethrows at 847 over the parse at 841, so a
+//! request that never reached the service or one whose reply the reader cannot
+//! parse escapes the per-block raise loop (`LLClientView.cs` 10389-10395 and
+//! 10404-10408) and the blocks behind it are never attempted, which is
+//! [`perform_folder`]'s `return` on an `Err`. An answered refusal is the other
+//! answer and stops nothing: 674-676 and 688 log it and the walk goes on, which
+//! is why the two have to stay two. `GetFolder`, which both read with,
 //! catches everything and answers null (630-648), so an outage reads there as a
 //! missing folder and not as a stopped walk.
 //!
@@ -5180,6 +5183,13 @@ mod tests {
         /// recovered by the next request is what turned a failed add into a
         /// second add in another folder.
         write_status: Arc<Mutex<Vec<u16>>>,
+        /// The literal body the served writes answer with, which replaces
+        /// [`result_reply`] under the same status. Q911 finding 4: a status 200
+        /// carrying a document the reader cannot parse is the third road to an
+        /// exception and the one `move_folder`'s strict decode is for — the
+        /// status road never reaches the reader at all, because `post` refuses a
+        /// reply whose status is not a success before it reads a byte.
+        write_body: Arc<Mutex<Option<String>>>,
         /// The status `GETFOLDERFORTYPE` answers, `None` for the 200 every
         /// other test in this rig gets. Q911 finding 3's second line: the type
         /// read at 629 throws out of `AddInventoryItem` the way the add at 616
@@ -5204,6 +5214,7 @@ mod tests {
                 root: Arc::new(Mutex::new(None)),
                 answer: Arc::new(Mutex::new(true)),
                 write_status: Arc::new(Mutex::new(Vec::new())),
+                write_body: Arc::new(Mutex::new(None)),
                 type_status: Arc::new(Mutex::new(None)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
@@ -5379,7 +5390,17 @@ mod tests {
                                     .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE),
                                 None => axum::http::StatusCode::OK,
                             };
-                            (status, result_reply(*lock(&mock.answer)))
+                            // The injected body, when there is one, under the
+                            // same status and the same framing: axum gives a
+                            // `(status, String)` reply its `Content-Length`,
+                            // which is the length framing the pin's gate at 838
+                            // lets through to the reader at 841 and the one
+                            // `fixtures/inventory-move-reply`'s
+                            // `move-truncated` recorded.
+                            let body = lock(&mock.write_body)
+                                .clone()
+                                .unwrap_or_else(|| result_reply(*lock(&mock.answer)));
+                            (status, body)
                         }
                     };
                     (status, reply).into_response()
@@ -6159,6 +6180,122 @@ mod tests {
             values(&moved, "PRINCIPAL"),
             [creator().to_string()],
             "683's `remoteClient.AgentId`"
+        );
+    }
+
+    /// Q911 finding 4: a move whose reply the reader cannot parse ends the
+    /// walk, and a move the service refuses does not.
+    ///
+    /// Two blocks over two folders the service holds a row for, so the second
+    /// block is a block the pin would have moved and the only thing that can stop
+    /// the walk is the first move's own reply. `MoveFolder`
+    /// (`XInventoryServicesConnector.cs` 368-373) catches nothing, its
+    /// `MakePostDicRequest` tests the length at 838, hands the stream to the
+    /// throwing overload at 841, catches at 844, logs at 846 and rethrows at 847
+    /// — and neither `HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs`
+    /// 681-696) nor the raise loop over it (`LLClientView.cs` 10404-10408) has a
+    /// `try`, so the throw leaves the walk and the block behind is neither read
+    /// nor moved.
+    ///
+    /// What the test says did **not** happen is the fold this code made. `post`
+    /// answered the empty map at 862 for a document the reader cannot parse,
+    /// `CheckReturn` read the empty map as false, 688 spent that false on a
+    /// warning, and the loop went on: a second `GETFOLDER` and a second
+    /// `MOVEFOLDER` for a packet the pin had already abandoned, which is the two
+    /// move requests the review observed.
+    ///
+    /// The control in the second half is the ordinary refusal, over the same rig
+    /// and the same two blocks: 687-688 logs 688's warning and the walk carries
+    /// on, as the pin's does. Without it a worker that returned on every false
+    /// would pass the first half and fail here, and the two answers would not be
+    /// two.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s, which
+    /// `fixtures/inventory-move-reply`'s `move-truncated` recorded against the
+    /// pin's own connector at `MoveItems` and not at `MoveFolder` — the same
+    /// `MakePostDicRequest`, the same 841 and the same 847, so the decode is the
+    /// recording's and the walk's consequence is the pin read at the lines above.
+    /// Nothing records the pin's answer to these bytes at `MoveFolder`.
+    #[tokio::test]
+    async fn a_malformed_folder_move_reply_ends_the_walk_and_a_refused_move_does_not() {
+        let under = Uuid::from_u128(0x911_0121);
+        let first = Uuid::from_u128(0x911_0130);
+        let second = Uuid::from_u128(0x911_0131);
+
+        // The exception. Both folders are held, so neither read can be what
+        // stops the walk.
+        let mock = MockCreate::new();
+        mock.seed(first, creator());
+        mock.seed(second, creator());
+        *lock(&mock.write_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        let (client, _assets) = create_service(mock.clone()).await;
+        perform_folder(
+            &FolderJob {
+                actor: creator(),
+                op: FolderOp::Move(vec![
+                    FolderMove {
+                        folder_id: first,
+                        parent_id: under,
+                    },
+                    FolderMove {
+                        folder_id: second,
+                        parent_id: under,
+                    },
+                ]),
+                slot: MoveSlot::none(),
+            },
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            vec![
+                format!("METHOD=GETFOLDER:{first}"),
+                "METHOD=MOVEFOLDER".to_owned(),
+            ],
+            "the walk ends where the pin's rethrow escapes 10404, and the second folder is never even read"
+        );
+        assert_eq!(
+            mock.of_method("MOVEFOLDER").len(),
+            1,
+            "one move for a packet the pin had already abandoned, and not the two the fold wrote"
+        );
+
+        // The refusal: the same two blocks with the service answering what it
+        // answers when the move would not take. 688's warning is spent and the
+        // walk goes on to the block behind.
+        let mock = MockCreate::new();
+        mock.seed(first, creator());
+        mock.seed(second, creator());
+        *lock(&mock.answer) = false;
+        let (client, _assets) = create_service(mock.clone()).await;
+        perform_folder(
+            &FolderJob {
+                actor: creator(),
+                op: FolderOp::Move(vec![
+                    FolderMove {
+                        folder_id: first,
+                        parent_id: under,
+                    },
+                    FolderMove {
+                        folder_id: second,
+                        parent_id: under,
+                    },
+                ]),
+                slot: MoveSlot::none(),
+            },
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            vec![
+                format!("METHOD=GETFOLDER:{first}"),
+                "METHOD=MOVEFOLDER".to_owned(),
+                format!("METHOD=GETFOLDER:{second}"),
+                "METHOD=MOVEFOLDER".to_owned(),
+            ],
+            "688's warning stops nothing, so both blocks are read and both are moved"
         );
     }
 

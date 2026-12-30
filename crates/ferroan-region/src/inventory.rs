@@ -542,13 +542,13 @@ impl InventoryClient {
     /// count, so at most 255. The answer is the service's `RESULT`, which the
     /// pin discards except for the warning at 1692.
     ///
-    /// The reply goes through [`Decode::Throwing`], because this is the one
-    /// call whose pin site catches nothing: a body the reader cannot parse
-    /// throws inside the connector and reaches `Scene.MoveInventoryItem`, so
-    /// 1691 exits and the read-backs at 1694 never run. An empty map would
-    /// read as `RESULT False` through [`check_return`] and take the refusal
-    /// road instead, sending both rows for a move that never landed (Q854's
-    /// independent review).
+    /// The reply goes through [`Decode::Throwing`], because this is the first
+    /// call whose pin site catches nothing ([`Decode`] lists the nine): a body
+    /// the reader cannot parse throws inside the connector and reaches
+    /// `Scene.MoveInventoryItem`, so 1691 exits and the read-backs at 1694
+    /// never run. An empty map would read as `RESULT False` through
+    /// [`check_return`] and take the refusal road instead, sending both rows
+    /// for a move that never landed (Q854's independent review).
     pub async fn move_items(
         &self,
         principal: Uuid,
@@ -570,11 +570,26 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// `MoveFolder` (`XInventoryServicesConnector.cs` 368–375): the parent the
+    /// `MoveFolder` (`XInventoryServicesConnector.cs` 368–373): the parent the
     /// folder moves under, the folder's id, and the principal as its owner.
     /// The pin writes this one by string interpolation rather than the
     /// dictionary form, which for a uuid's hex and hyphens encodes to the same
-    /// bytes; the answer is the service's `RESULT`, which the pin discards.
+    /// bytes; the answer is the service's `RESULT`, which the pin discards
+    /// apart from the two log lines its caller spends it on.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`update_folder`]'s and
+    /// [`move_items`]' do: the pin's site (370–371) catches nothing,
+    /// `MakePostDicRequest` tests the length at 838, hands the stream to the
+    /// throwing overload at 841, catches at 844, logs at 846 and rethrows at
+    /// 847 — and `Scene.PacketHandlers.HandleMoveInventoryFolder`
+    /// (`Scene.PacketHandlers.cs` 681–696) has no `try` of its own, so a body
+    /// the reader cannot parse escapes the per-block raise loop
+    /// (`LLClientView.cs` 10404–10408) and the blocks behind it are neither read
+    /// nor moved (Q911 finding 4). An `Ok(false)` is the other answer and the
+    /// walk carries on past it: 687's `if` spends a false on 688's `LogWarning`
+    /// and a true on 690's debug, and neither stops the loop — which is the
+    /// pin's behaviour this keeps, and the reason the two answers have to stay
+    /// two.
     pub async fn move_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -585,7 +600,7 @@ impl InventoryClient {
         put("ID", folder.id.to_string());
         put("PRINCIPAL", folder.owner.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -641,8 +656,8 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but [`move_items`], [`delete_folders`], [`update_folder`]
-    /// and [`purge_folder`]: the reply is decoded as
+    /// Every call but [`move_items`], [`delete_folders`], [`move_folder`],
+    /// [`update_folder`] and [`purge_folder`]: the reply is decoded as
     /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
     /// cannot parse answers the empty map and [`check_return`] reads it as a
     /// refusal. See [`Decode`] for which sites that matches.
@@ -650,14 +665,21 @@ impl InventoryClient {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The eight requests whose pin site catches nothing — [`move_items`] and
+    /// The nine requests whose pin site catches nothing — [`move_items`] and
     /// [`delete_folders`] (Q854, Q855), [`update_folder`] and [`purge_folder`]
-    /// (Q911), and [`folder_for_type`], [`root_folder`], [`add_item`] and
-    /// [`update_item`] (Q912 FIX 2) — which keep a body the reader cannot parse
-    /// as a failure instead of as a refusal. Q912 FIX 2 added its four: each
-    /// names a connector method with no `try` in it, and each is reached from a
-    /// scene method with no `try` in it either, so the throw the pin lets escape
-    /// ends the packet rather than reading as one block's refusal.
+    /// (Q911), [`move_folder`] (Q911, on the reading finding 4 made: the port
+    /// gave it the decoder beside it, and one malformed reply moved every folder
+    /// in the packet), and [`folder_for_type`], [`root_folder`],
+    /// [`add_item`] and [`update_item`] (Q912 FIX 2) — which keep a body the
+    /// reader cannot parse as a failure instead of as a refusal. Q912 FIX 2
+    /// added its four: each names a connector method with no `try` in it, and
+    /// each is reached from a scene method with no `try` in it either, so the
+    /// throw the pin lets escape ends the packet rather than reading as one
+    /// block's refusal. [`move_folder`] is the same shape and was reached the
+    /// same way: `MoveFolder` (368–373) catches nothing,
+    /// `HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs` 681–696) catches
+    /// nothing over it, and the raise loop at `LLClientView.cs` 10404–10408
+    /// carries no `try` either.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }
@@ -766,6 +788,18 @@ impl InventoryClient {
 /// (180–188) at `Scene.AddInventoryItem`'s 639, `GetFolderForType` (190–199) at
 /// 628–629, `AddItem` (413–445) at 616 and 652, and `UpdateItem` (448–485) at
 /// `Scene.UpdateInventoryItem`'s (1016–1166) 1141.
+///
+/// Q911 finding 4 read the ninth. `MoveFolder` (368–373) catches nothing at its
+/// own site, `HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs` 681–696)
+/// catches nothing over it, and the raise loop at `LLClientView.cs`
+/// 10404–10408 carries no `try` either, so the throw escapes the walk and the
+/// blocks behind it are neither read nor moved. `move_folder` read its reply
+/// through the swallowing decoder and answered the empty map as 688's refusal —
+/// which the walk carries on past — so one malformed reply moved every folder in
+/// the packet instead of stopping at the one before it. A service that answers
+/// `false` is still 688's warning and the walk still carries on: the two answers
+/// are two because the pin's are, and the fold this removes is the one that made
+/// an undecodable document look like the second.
 ///
 /// The distinction those four carry is not a log line. `AddItem` answering
 /// `false` falls through to 625's fallback folder and a **second** add at 652, so
