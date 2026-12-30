@@ -382,13 +382,19 @@ impl MaterialsCaps {
 
 /// `new(elem.AsBinary(), 0)` (502), for one element of the request's array.
 ///
-/// The pin's `AsBinary` throws on an element that is not a binary and its
-/// `catch` at 526-530 logs and skips it, and `new(UUID, int)` throws on fewer
-/// than sixteen bytes, which the same `catch` takes. So an element that is not
-/// a binary of at least sixteen bytes contributes no id and the request carries
-/// on. A binary longer than sixteen is read from its first sixteen, as the
-/// offset argument says; Ferroan's `Uuid::from_slice` would refuse it, so the
-/// slice is taken here instead.
+/// `AsBinary` does **not** throw on an element that is not a binary. The
+/// `zipped_element` probe in `fixtures/materials-cap/cases.json` measures it on
+/// the pin: four bytes for an integer, five for a string, zero for an array,
+/// three for a short binary and a null for an absent key, with a **map** the one
+/// kind that throws, and it throws `InvalidCastException`. What skips those
+/// elements is the sixteen-byte read that follows: `new(UUID, byte[], 0)` throws
+/// on fewer than sixteen bytes and the `catch` at 526-530 logs and carries on.
+/// An element therefore contributes an id only when `AsBinary` answers at least
+/// sixteen bytes, and the request carries on past all the rest.
+///
+/// A binary longer than sixteen is read from its first sixteen, as the offset
+/// argument says; Ferroan's `Uuid::from_slice` would refuse it, so the slice is
+/// taken here instead.
 ///
 /// This is called once per element and its results are handed to
 /// [`MaterialsStore::reply_array`], which appends one row per id the store
@@ -613,8 +619,10 @@ mod tests {
             // 515-523: an id the region does not hold is skipped with a log line
             // and the asset-service fallback stays commented out.
             Llsd::Binary(unknown.as_bytes().to_vec()),
-            // 500-530: an element that is not a binary throws out of `AsBinary`
-            // and the same catch carries on.
+            // 500-530: a string's and an integer's `AsBinary` answer five and
+            // four bytes rather than throwing, so the sixteen-byte read at 502
+            // throws and the same catch carries on. Only a map throws out of
+            // `AsBinary` itself.
             Llsd::String("not a uuid at all".to_owned()),
             Llsd::Integer(4),
             // `new(UUID, byte[])` at 502 needs sixteen bytes; eight throw and the
