@@ -577,6 +577,14 @@ mod scene_permissions;
 // doors beside the other inbound doors and the `ScriptStarted`/`ScriptStopped`
 // posts' item id.
 mod scene_script_control;
+// Q509a's (P4.G12.12b) own module: the three name-taking script calls —
+// `llResetOtherScript`, `llGetScriptState` and `llSetScriptState` at ids
+// 50900-50902. This file carries the declaration, the three `scene_ids` names
+// the dispatch below matches on, those three arms in name order and no body.
+// The stored flag's writer is Q509a's too and lives beside the other stored
+// writes in `stored_scene.rs`; the published lifecycle the read answers from is
+// `ferroan-scripting`'s, published by the script thread where its figures move.
+mod scene_script_state;
 // Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
 // appearance attachment model and the two ground-detach forms live here, and
 // this file carries the declaration, the `Inbound::ObjectDrop` post's apply
@@ -27172,6 +27180,25 @@ impl Scene {
             SCENE_SET_SUN_PARAM => self.scene_set_sun_param(call),
             SCENE_SUN_GET_PARAM => self.scene_sun_get_param(call),
             SCENE_SUN_SET_PARAM => self.scene_sun_set_param(call),
+            // Q509a's three name-taking script calls (P4.G12.12b), in name
+            // order: `llGetScriptState`, `llResetOtherScript` and
+            // `llSetScriptState` at ids 50901, 50900 and 50902, the row's own
+            // block at `TASKS.md` 739. The bodies are `LSLSystemAPI.cs`
+            // 2922-2939, 2837-2853 and 2941-2960 at Pin10 `7dbaf74dd6`, over
+            // `FindInventoryItem` 19519-19527, the shout pair 269-273 and
+            // 658-663 with its `ChatSleep` 258-261, `PhloxEngine.cs` 999-1008,
+            // 2185-2192, 2383-2393 and 2401-2405 and
+            // `PhloxExecutionScheduler.cs` 134-138, 774-783, 841-903, 924-939,
+            // 942-946 and 2030-2034; the handlers are this row's own module,
+            // `frame/scene_script_state.rs`, and no body of one lives here. The
+            // row's edit to this file is this comment, the three arms, the `mod`
+            // line above and the `mod tests` line beside it. Every marker
+            // carries no `gate` key: the three bodies open with the null-host
+            // test and reach no gate, and the `ll` table carries no
+            // master-switch test either, so the generated arms run none.
+            SCENE_GET_SCRIPT_STATE => self.scene_get_script_state(call),
+            SCENE_RESET_OTHER_SCRIPT => self.scene_reset_other_script(call),
+            SCENE_SET_SCRIPT_STATE => self.scene_set_script_state(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -43231,6 +43258,16 @@ mod tests {
     mod script_end_store_arms;
     mod script_profiler_replay;
     mod script_rez_queue;
+    // Q509a's three name-taking script calls (P4.G12.12b): `llResetOtherScript`,
+    // `llGetScriptState` and `llSetScriptState`, each driven through the door the
+    // binding reaches over a stored part, a real script thread and a real LSL
+    // script's own count.
+    mod script_state;
+    // The oracle's own recording of the same three calls, matched line for line
+    // through the region-start path: one part, the two scripts the recording
+    // rez's, and a frozen clock stepped by hand so the two sleeps' figures are
+    // the same on every host.
+    mod script_state_replay;
     mod set_home;
     mod simulator_data_replay;
     mod simulator_replay;
