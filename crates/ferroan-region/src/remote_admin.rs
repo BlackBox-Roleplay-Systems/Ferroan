@@ -4499,13 +4499,23 @@ impl Source {
     /// read: the bound is applied to the frame that crossed it and not to the
     /// body it belongs to, so a request that keeps sending past a bound is
     /// refused and not collected.
+    ///
+    /// The raw bound is charged before the frame is copied and not after, so the
+    /// source never holds more than [`Mount::raw_cap`] for one request however
+    /// large the frame that crosses it is. Charged after, the frame went into
+    /// `raw` first and the refusal came second, which bounds the buffer this
+    /// struct keeps and not the allocation the request makes: a chunked body
+    /// carries no declared `Content-Length` for the check ahead of the read to
+    /// refuse on, and the size of one frame is the transport's to decide and not
+    /// Ferroan's. The figure reported is the same either way, the bytes up to and
+    /// including the frame that crossed.
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), Reply> {
-        self.raw.extend_from_slice(chunk);
-        let observed = self.raw.len();
+        let observed = self.raw.len().saturating_add(chunk.len());
         if observed > self.mount.raw_cap() {
             self.mount.raw_leg().refuse(observed);
             return Err(Reply::TooLarge);
         }
+        self.raw.extend_from_slice(chunk);
         // The head is read before the cap it chooses is applied to a frame, and
         // on both encodings, because the two orders are not the same reading: a
         // name the frame that crossed carries is a name known, and the cap it
@@ -6330,6 +6340,40 @@ mod tests {
         // and not collected.
         assert!(source.body().len() <= inbound + frame.len());
         assert!(source.body().len() > inbound.saturating_sub(frame.len()));
+    }
+
+    /// A frame larger than the mount's raw bound is refused before it is copied,
+    /// so the source holds none of it and the request allocates no more than the
+    /// bound says. A chunked body carries no declared `Content-Length` for the
+    /// check ahead of the read to refuse on, and the size of one frame is the
+    /// transport's to decide, so charging after the copy bounds the buffer and
+    /// not the allocation.
+    ///
+    /// The inbound mount is the one tried here: its raw bound is a megabyte,
+    /// where the shared mount's is 250 MiB and a frame past it is not a frame a
+    /// test should hold. [`Source::push`] charges the two alike.
+    #[test]
+    fn a_frame_past_the_raw_bound_is_refused_before_it_is_copied() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let frame = vec![b'x'; inbound * 2];
+        let mut source = super::Source::new(false, Mount::Inbound);
+        assert_eq!(source.push(&frame), Err(Reply::TooLarge));
+        assert!(
+            source.body().is_empty(),
+            "the frame went into the source before the bound refused it"
+        );
+        // A frame that fits is taken, and the frame that crosses after it is
+        // refused whole: what the source holds is the frames already taken and
+        // not the one that ended the request.
+        let mut source = super::Source::new(false, Mount::Inbound);
+        assert_eq!(source.push(&frame[..inbound / 2]), Ok(()));
+        assert_eq!(source.body().len(), inbound / 2);
+        assert_eq!(source.push(&frame), Err(Reply::TooLarge));
+        assert_eq!(
+            source.body().len(),
+            inbound / 2,
+            "the frame that crossed the bound was copied into the source anyway"
+        );
     }
 
     /// A gzip body's checksum stands at the end of the stream, so a document that
