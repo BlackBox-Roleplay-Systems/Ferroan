@@ -109,7 +109,8 @@ use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
     AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
-    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
+    AvatarInterestsReply, AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromViewer,
+    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
     GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
@@ -134,8 +135,9 @@ use ferroan_protocol::msgs::{
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
     UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
-    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    avatar_interests_reply, avatar_properties_reply, force_object_select, group_profile_reply,
+    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
+    start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -153,6 +155,15 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 use uuid::Uuid;
+
+// Q885's viewer profile row (P5.47d): the (169) `AvatarPropertiesRequest` a
+// viewer posts for a bot, the bridge that takes it off this loop, and the (171)
+// and (172) the frame's answer becomes. New methods of this row land there and
+// not in this file, by the rule the comment below gives for Q758's; the
+// declarations, the packet arm in the decode chain and the serve loop's select
+// arm are the whole of this file's edit.
+#[path = "circuit_avatar_properties.rs"]
+mod circuit_avatar_properties;
 
 // Q758's groups bridge (row P5.24a): the four group requests a viewer posts,
 // the spawns that take them off this loop and the packets their answers become.
@@ -302,6 +313,29 @@ const MAX_GROUP_UPDATES: usize = 8;
 /// [`MAX_GROUP_UPDATES`]: the 386's bound and its `client.group-updates` readout
 /// are Q745's and stay as they are, so this is its own bound under its own id.
 const MAX_GROUP_REQUESTS: usize = 8;
+/// The viewer's (169) bridges one circuit may have in flight (Q885, row P5.47d).
+/// C# registers `PacketType.AvatarPropertiesRequest` async
+/// (`LLClientView.cs` 8542, `new(HandleAvatarPropertiesRequest, true)`) and runs
+/// it on the client's `m_asyncPacketProcess` job engine (555), bounded at 5000
+/// jobs per client and dropped past that with a warning (`JobEngine.cs` 66,
+/// 182-215) at a concurrency of one (71, 75-81, 246). Ferroan spawns each bridge
+/// off the circuit loop and caps the four, because every one holds a post to the
+/// frame thread that the frame answers on its own loop (D6) while the pin runs
+/// these one at a time; a request past the cap is dropped with a readout and that
+/// (169) gets no reply, which is the shape the pin's 5000-job drop has from the
+/// viewer at a far tighter figure. The bound is
+/// `client.avatar-properties`
+/// ([docs/limits/client.avatar-properties.md](../../../docs/limits/client.avatar-properties.md)),
+/// and it counts a queue of its own and not [`MAX_GROUP_REQUESTS`] or
+/// [`MAX_PROFILE_REQUESTS`]: the pin's one engine carries all three, but each
+/// answers from a different place — the groups connector, the profile service and
+/// the frame — and a cap shared between them would let a flood of one take slots
+/// the other two had not used. Four is Ferroan's own figure and not the pin's,
+/// whose queue is 5000; unlike the three above, no bridge here holds an HTTP call
+/// or a timeout, because the arm the pin answers from reads the scene and no
+/// service (`UserProfileModule.cs` 1647-1655), so the cap is set by the frame post
+/// and not by a remote peer.
+const MAX_AVATAR_PROPERTIES: usize = 4;
 /// The profile requests one circuit may have out at once (Q860): the
 /// (261) `avatarclassifiedsrequest`, `avatarnotesrequest`, `avatarpicksrequest`
 /// and `pickinforequest`. C# registers all four as generic-message handlers
@@ -1246,6 +1280,17 @@ pub enum SceneCall {
     /// circuit between the two packets an activate answers with, where the pin
     /// runs it. One post, no answer worth sending.
     GroupTitle(String),
+    /// `AvatarPropertiesRequest` (169) for one avatar (Q885, row P5.47d):
+    /// `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064) reads the
+    /// packet's `AgentData.AvatarID` alone and raises
+    /// `OnRequestAvatarProperties`, which `UserProfileModule` answers with
+    /// `RequestAvatarProperties` (1629). The arm at 1647-1655 answers a root NPC
+    /// this region holds from the bot's own fields and no service call, so this
+    /// is a frame-owned call and not a bridge one: the answer is
+    /// [`SceneReply::NpcProfile`] for a bot and [`SceneReply::Missing`] for every
+    /// other id, which is the pin's fall-through past 1655 to the profile service
+    /// and Ferroan's nothing on this route. One post, two packets.
+    AvatarProperties { target: Uuid },
     /// `GenericMessage` (261) with the method `requestonlinenotification`
     /// (Q862): the parameters the packet's `ParamList` carries, as the text
     /// `Util.FieldToString` reads them, in packet order and unparsed.
@@ -1974,6 +2019,31 @@ pub enum SceneReply {
     /// alert rather than a reply (1061), which this answer cannot carry —
     /// [docs/found/Q860.md](../../../docs/found/Q860.md) records it.
     PickInfo(ScenePickInfo),
+    /// `UserProfileModule.RequestAvatarProperties`'s NPC arm (1647-1655)
+    /// answered (Q885, row P5.47d): the three `INPC` fields the arm reads off the
+    /// presence it found, and the id it asked about.
+    ///
+    /// [`SceneReply::Missing`] is every id the arm does not answer here — a real
+    /// user, a child presence, a bot this region no longer holds — which is the
+    /// pin's fall-through past 1655 to the profile-service cache and the
+    /// `AsyncPropsRequest` (1657 onward), and Ferroan's nothing on this route.
+    /// Main answers the (169) for no id at all before this row, so every case that
+    /// is not a root bot keeps sending nothing and this variant is the only new
+    /// packet on the request.
+    ///
+    /// The eleven arguments the arm passes beside these three are literals of the
+    /// arm and not of the bot, and they are not carried here: they live with the two
+    /// packets in `circuit_avatar_properties`. `target` is carried because
+    /// `SendAvatarProperties` writes it to the reply's own `AgentData.AvatarID`
+    /// (`LLClientView.cs` 3386) rather than echoing the requester's, and the
+    /// circuit does not hold the packet it was asked from by the time the frame
+    /// answers.
+    NpcProfile {
+        target: Uuid,
+        about: String,
+        born: String,
+        image: Uuid,
+    },
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -2069,6 +2139,47 @@ enum GroupRequest {
     Profile {
         group: Uuid,
         profile: SceneGroupProfile,
+    },
+}
+
+/// One circuit's avatar-properties bridges (Q885, row P5.47d): the viewer's
+/// (169) for a bot, on the slot-and-task shape of [`GroupRequests`] and counting
+/// against [`MAX_AVATAR_PROPERTIES`] rather than [`MAX_GROUP_REQUESTS`].
+///
+/// It is its own queue and not the [`AsyncEngine`] below, and the difference is
+/// where the answer comes from. `AsyncEngine` exists because the pin runs the
+/// (261) methods and the (42), (176) and friends on one job queue over one
+/// dictionary, so a later call cannot overtake an earlier one; the (169) is
+/// registered async on that same engine (`LLClientView.cs` 8542) and answers
+/// from a different place — the region frame, not a service — and holds no HTTP
+/// call whose ordering with anything else matters. A cap shared between the two
+/// would let a flood of profile reads take slots the frame post had not used, and
+/// the pin's one queue is not a reason to publish one bound where Ferroan
+/// publishes two.
+#[derive(Clone)]
+struct AvatarPropertiesBridges {
+    tx: mpsc::Sender<AvatarPropertiesAnswer>,
+    inflight: Arc<AtomicUsize>,
+}
+
+/// One finished avatar-properties answer, on the channel the serve loop reads.
+///
+/// The bot's id rides the answer rather than any per-request state on the
+/// circuit, for the reason [`GroupRequest::Profile`] carries its group:
+/// `SendAvatarProperties` writes it to the reply's own `AgentData.AvatarID`
+/// (`LLClientView.cs` 3386) and not the requester's, and the circuit does not
+/// hold the packet it was asked from by the time the frame answers.
+#[derive(Clone, Debug)]
+enum AvatarPropertiesAnswer {
+    /// `UserProfileModule.RequestAvatarProperties`'s NPC arm (1647-1655)
+    /// answered: the three `INPC` fields the arm reads and the id they belong to.
+    /// The arm's six fixed literals are not here, because they are not the bot's;
+    /// they are with the two packets in `circuit_avatar_properties`.
+    NpcProfile {
+        target: Uuid,
+        about: String,
+        born: String,
+        image: Uuid,
     },
 }
 
@@ -2800,6 +2911,11 @@ struct State {
     /// login scene in the serve loop, beside [`Self::group`], and absent in the
     /// unit tests that do not drive them.
     group_requests: Option<GroupRequests>,
+    /// The circuit's avatar-properties bridges (Q885): the viewer's (169) for a
+    /// bot. Created with the login scene in the serve loop, beside
+    /// [`Self::group_requests`], and absent in the unit tests that do not drive
+    /// them.
+    avatar_properties: Option<AvatarPropertiesBridges>,
     /// The circuit's `m_asyncPacketProcess` engine (Q860, over Q862's bridge):
     /// the one queue every generic-message method goes on, with the one worker
     /// that drains it started beside it when the login scene arms the circuit.
@@ -2989,6 +3105,7 @@ impl State {
             caps: None,
             group: None,
             group_requests: None,
+            avatar_properties: None,
             async_engine: None,
             last_group_profile_request: (Uuid::nil(), now),
             always_run: None,
@@ -5838,6 +5955,15 @@ impl State {
                     // `im.imSessionID` is `MessageBlock.ID` (9142), the same
                     // session field the inventory acceptor reads at 3954.
                     //
+                    // Q754 adds the six the fan-out carries to the recipient:
+                    // the name (9132), the text (9133), `fromGroup` (9140),
+                    // `Offline != 0` (9143), `Position` (9144) and the bucket
+                    // (9145), each read off the same block by the same switch
+                    // as the inventory response above. The three the pin's own
+                    // scene constructor stamps — `ParentEstateID`, `RegionID`
+                    // and the `addTimestamp` `timestamp` — are the region's to
+                    // read, and are not here.
+                    //
                     // All four are posted and the module decides. Its
                     // `OnInstantMessage` (649-725) acts on 15 and 17; 13 and 18
                     // are read only by `ProcessMessageFromGroupSession`
@@ -5850,6 +5976,14 @@ impl State {
                             from_agent: expect.agent_id,
                             to_agent: block.to_agent_id,
                             session: block.id,
+                            from_agent_name: ferroan_protocol::field_to_string(
+                                &block.from_agent_name,
+                            ),
+                            from_group: block.from_group,
+                            message: message_str(&block.message),
+                            offline: u8::from(block.offline != 0),
+                            position: block.position.to_array(),
+                            bucket: block.binary_bucket.clone(),
                         }),
                     );
                 }
@@ -6735,6 +6869,19 @@ impl State {
             if let Ok(message) = packet.decode::<GenericMessage>() {
                 self.request_generic(expect, &message)?;
                 self.request_profile_message(&message)?;
+            }
+        } else if packet.id == AvatarPropertiesRequest::ID {
+            // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064):
+            // registered async at 8542, so the handler runs on the client's
+            // `m_asyncPacketProcess` job queue and the bridge does the same. The
+            // handler reads the packet's `AgentData.AvatarID` and nothing else —
+            // not the `AgentID` beside it, which the same-agent check above has
+            // already run as it does for every message `Packet.ValidIDs` covers —
+            // and raises `OnRequestAvatarProperties`, which
+            // `UserProfileModule.RequestAvatarProperties` (1629) answers.
+            // [`State::request_avatar_properties`] posts that call to the frame.
+            if let Ok(request) = packet.decode::<AvatarPropertiesRequest>() {
+                self.request_avatar_properties(expect, &request)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
@@ -10770,6 +10917,20 @@ async fn serve_socket_reporting(
         });
         group_request_rx = Some(rx);
     }
+    // Q885's (169) bridges the same way and on its own channel and its own
+    // in-flight count. It answers from the region frame rather than from a
+    // service, so it does not join the `m_asyncPacketProcess` queue below: that
+    // queue exists to keep one dictionary's calls in order, and a frame post
+    // holds no call whose ordering with them matters.
+    let mut avatar_properties_rx = None;
+    if state.login_scene.is_some() {
+        let (tx, rx) = mpsc::channel(MAX_AVATAR_PROPERTIES);
+        state.avatar_properties = Some(AvatarPropertiesBridges {
+            tx,
+            inflight: Arc::new(AtomicUsize::new(0)),
+        });
+        avatar_properties_rx = Some(rx);
+    }
     // Q862's `GenericMessage` methods and Q860's four profile reads bridge
     // together, on one queue and one worker: 261 is registered async at
     // `LLClientView.cs` 8536 and `ProcessPacketMethod` (786) puts the whole
@@ -10989,6 +11150,35 @@ async fn serve_socket_reporting(
                         }
                     }
                     None => group_request_rx = None,
+                }
+                continue;
+            }
+            avatar_properties_answer = async {
+                match avatar_properties_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if avatar_properties_rx.is_some() => {
+                match avatar_properties_answer {
+                    Some(AvatarPropertiesAnswer::NpcProfile {
+                        target,
+                        about,
+                        born,
+                        image,
+                    }) => {
+                        // `UserProfileModule.cs` 1650-1654 sends the (171) and
+                        // then the (172), in that order, and both go to
+                        // `remoteClient` — the circuit this channel belongs to,
+                        // which is the only place that knows the viewer that asked.
+                        // The (169) that arrived on another circuit is never
+                        // answered from here. One door for the pair, because the
+                        // outbound room for both has to be measured before the
+                        // first append: `send_npc_avatar_profile` reserves it and
+                        // drops the pair under `client.avatar-properties-outbound`
+                        // when the reliable window cannot carry it.
+                        state.send_npc_avatar_profile(&expect, target, about, born, image)?;
+                    }
+                    None => avatar_properties_rx = None,
                 }
                 continue;
             }
@@ -11978,6 +12168,10 @@ mod tests {
                 SceneCall::GetScriptRunning { .. }
                 | SceneCall::SetScriptRunning { .. }
                 | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
+                // Q885's (169) is the frame's, and this stub holds poses and no
+                // presences: it answers the way a region whose scene holds no such
+                // bot answers, and the arm sends nothing.
+                SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
             };
             result.into()
         }));

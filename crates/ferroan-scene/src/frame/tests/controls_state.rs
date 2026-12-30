@@ -1693,23 +1693,37 @@ fn ctrl_record(frame: &TerrainFrame) -> Option<(u32, i32, i32)> {
 /// of the script instance's own runtime state (`LSLSystemAPI.cs` 3439 at Pin10
 /// `7dbaf74dd6`, over the dictionary the instance's constructor opens at
 /// `RuntimeState.cs` 401), ended by `DeleteSceneObject(group, silent,
-/// removeScripts: true)` (`Scene.cs` 2934-2940) through `RemoveScriptInstances`
-/// → `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
-/// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and its
-/// state with the group. Ferroan keeps the record per item on the scene instead,
-/// so the removal ends it here; before the fix the record of the deleted item
-/// stood until the restart's `PruneSavedScripts` swept it, one entry per
-/// departed item for as long as the region ran.
+/// removeScripts: true)` (`Scene.cs` 2934-2940, whose 2939 passes the flag as
+/// `sceneObjectBeingDeleted`) through `RemoveScriptInstances` →
+/// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) → the
+/// engine's `OnRemoveScript`. Ferroan keeps the record per item on the scene
+/// instead, so the removal ends it here; before the fix the record of the
+/// deleted item stood until the restart's `PruneSavedScripts` swept it, one
+/// entry per departed item for as long as the region ran.
 ///
-/// The witness is the record itself plus what it gates. The stale registration
-/// on the avatar is asserted rather than assumed: `crate::controls` states that
-/// deferral and the pin's `OnRemoveScript` unregisters no presence either, so a
-/// change that retired the registration with the group would leave the case
-/// green for a reason it does not name. And the record is read directly, not
-/// inferred from a later request: the retake refuses on the grant, which the
-/// delete never ends, so a retake takes nothing back with or without the record
-/// — the reason `a_control_request_for_an_item_with_no_record_does_nothing`
-/// gives for the same gap.
+/// The witness is the record itself plus what it gates, and the registration is
+/// read rather than assumed either way. It does not stand, and that is the pin's
+/// own doing and not a Ferroan one: a removal leaves the holds the core does not
+/// release itself to the engine, `ReleaseCoreHoldsOnRemove`'s doc naming
+/// "taken controls" first among "what the core keeps for a script by its item id
+/// and the region's removal does not release itself" (`PhloxEngine.cs`
+/// 909-914), and its body walking every root presence that has the item's
+/// controls to unregister it (915-927). The pin's two engine bodies disagree on
+/// that walk — `XMREngine.OnRemoveScript` (1550-1602) releases nothing — and
+/// Phlox is the reading carried, being the engine Ferroan's own thread runs
+/// (`ferroan-scripting` links Linden's SLua engine, which Phlox drives, obtained
+/// under D151) and the one `docs/found/Q448.md` records for this same pair.
+/// `Scene::scene_script_end` is Ferroan's walk of it:
+/// `tests/script_end_releases.rs` drives the multi-holder case and this run the
+/// door that writes what the walk releases.
+///
+/// The record is read directly, not inferred from a later request: the retake
+/// refuses on the grant, which the delete never ends, so a retake takes nothing
+/// back with or without the record — the reason
+/// `a_control_request_for_an_item_with_no_record_does_nothing` gives for the same
+/// gap. The release's two `ScriptControlChange` packets are drained above and not
+/// asserted here: their shape against the pin's `OwnControlChange()` (920) is
+/// unverified, and asserting it would bless that shape.
 #[test]
 fn a_deleted_group_retires_the_record_of_its_scripts() {
     let frame = ctrl_frame_owned(PERM_TAKE);
@@ -1766,12 +1780,13 @@ fn a_deleted_group_retires_the_record_of_its_scripts() {
     let state = ctrl_state(&frame, agent).expect("the state");
     assert_eq!(
         state.registrations,
-        vec![(item_uuid(), CONTROL_FWD, CONTROL_FWD)],
-        "the stale registration stands, the deferral `crate::controls` states and the pin's `OnRemoveScript` shares"
+        Vec::<(Uuid, u32, u32)>::new(),
+        "the release ended the registration with the record, `ReleaseCoreHoldsOnRemove` (`PhloxEngine.cs` 915-927) unregistering every root presence that holds the item's controls and `Scene::scene_script_end` being that walk"
     );
     assert_eq!(
-        state.ignored_controls, CONTROL_FWD,
-        "the release with no record left the registration and the union alone"
+        state.ignored_controls,
+        crate::controls::CONTROL_ZERO,
+        "the ignore union recomputed over the registrations that stand, and none stands"
     );
 }
 

@@ -7,6 +7,7 @@
 mod animations;
 mod bakes;
 pub use animations::steps as animation_steps;
+mod attach;
 pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
@@ -32,6 +33,7 @@ mod seated_cross;
 #[path = "seeded_sit.rs"]
 mod seeded_sit;
 mod set_appearance;
+mod temp_objects;
 use observer::{ObservedAvatar, ObserverSession};
 pub use parcel_properties::parcel_properties;
 
@@ -245,6 +247,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(Bot::ObjectCross) => object_cross::run(&http, harness).await,
+        Some(Bot::Attach) => attach::run(&http, harness).await,
         Some(Bot::SeatedCross) => seated_cross::run(&http, harness).await,
         Some(Bot::SeatedSit) => seeded_sit::run(&http, harness).await,
         Some(Bot::PrimArrival) => prim_arrival::run(&http, harness).await,
@@ -258,6 +261,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::EditLinkset) => edit_linkset::run(&http, harness).await,
         Some(Bot::PermDeny) => perm_deny::run(&http, harness).await,
         Some(Bot::PhysicsCourse) => physics_course::run(&http, harness).await,
+        Some(Bot::TempObjects) => temp_objects::run(&http, harness).await,
         Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {

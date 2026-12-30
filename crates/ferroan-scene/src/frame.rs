@@ -271,7 +271,8 @@ use crate::script_rez;
 use crate::script_store::ScriptStore;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 use crate::set_appearance::{
-    AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
+    AppearanceSave, SetAppearanceInput, WornAttachment, apply_size, apply_texture_entries,
+    apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::sleeps::chat_sleep;
@@ -915,6 +916,14 @@ mod scene_god_mode;
 // variant, the public method and the dispatch arm are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_group_title;
+// Q885's viewer profile row (P5.47d): the frame half of
+// `UserProfileModule.RequestAvatarProperties`'s NPC arm (`UserProfileModule.cs`
+// 1647-1655) — the three `INPC` fields a viewer's (169) gets answered with for a
+// root bot, and the `FindPresence` (1957-1964) in front of them. New methods of
+// this row land there and not in this file, which is busy; the declaration, the
+// `Request` variant, the public method and the dispatch arm are the whole of its
+// edit here, as Q483's, Q490's and Q758's rows did.
+mod scene_avatar_properties;
 // Q464's forces row (P4.G8.1): the seven constant-force, torque and impulse
 // calls. New methods of this row land there and not in this file, which is
 // busy; the declaration and the seven dispatch arms are the whole of its edit
@@ -979,6 +988,15 @@ mod scene_url_response;
 // methods the region's worker reaches and the queue's bound are the whole of its
 // edit here, as Q856's and Q844b's rows did.
 mod scene_rez_new_script;
+
+// Q841 (P4.20c)'s own module, not a Q795 move: the end of an object's scripts
+// — the drain the frame loop runs over the script ends the store recorded, the
+// two holds the frame thread owns that it releases first, and the post to the
+// script thread — lives in this file's own module, and this file carries the
+// declaration and the loop's two call sites in `run.rs`. The one place a group
+// leaves the scene, `StoredScene::remove_group`, and the second place, a
+// script item leaving a prim's contents, record the ends in `stored_scene`.
+mod script_ends;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3361,6 +3379,19 @@ pub(crate) enum Request {
         inventory_access: bool,
         reply: oneshot::Sender<bool>,
     },
+    /// The viewer's (169) `AvatarPropertiesRequest` for one avatar (Q885, row
+    /// P5.47d): `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
+    /// reads the packet's `AgentData.AvatarID` and nothing else and raises
+    /// `OnRequestAvatarProperties`, which `UserProfileModule` answers with
+    /// `RequestAvatarProperties` (1629). `target` is that id. The answer is
+    /// [`crate::npc::NpcAvatarProfile`] for a root NPC this region holds — the
+    /// three `INPC` fields the arm reads at 1650-1652 — and `None` for every
+    /// other id, which is the pin's fall-through past 1655 to the profile
+    /// service and Ferroan's nothing on this route.
+    AvatarProperties {
+        target: Uuid,
+        reply: oneshot::Sender<Option<crate::npc::NpcAvatarProfile>>,
+    },
     /// The baked terrain row read back (Q624): what the install above left in
     /// `scene.baked` — the store's `bakedterrain` row when it had one, the
     /// startup map's copy otherwise. A read-back so the region-side install in
@@ -4143,9 +4174,19 @@ pub(crate) enum Request {
     /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
     /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
     /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
+    ///
+    /// `guard` is opaque to this crate (Q754) and is dropped at the end of the
+    /// arm, after `scene.send` has handed the packet on and not before. The
+    /// region's group chat fan-out puts one delivery permit in it, because
+    /// [`TerrainFrame::request`] writes to a channel that never refuses while
+    /// the receiver lives (12918-12920) and a request with no reply has nothing
+    /// else that could give a place back. Every exit drops it: the channel's own
+    /// `Err` consumes the request, and `frame/run.rs` 764 drops the requests
+    /// still queued when the loop stops.
     InstantMessageSend {
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
@@ -5597,9 +5638,14 @@ pub(crate) enum Request {
     /// departure. No answer: the region posts and moves on, as the pin's
     /// service connector does, and the row count is the reply's own bound
     /// (`ferroan_region::avatar::parse_attachments`).
+    ///
+    /// `None` is a login `getavatar` that failed (Q571g): the region posts the
+    /// failure in place of a list it could not read, and the drain marks the
+    /// presence rather than wearing an empty half over the resident's stored
+    /// rows, so the next appearance save leaves them alone.
     StoredAttachments {
         agent: Uuid,
-        rows: Vec<crate::attachments::StoredAttachment>,
+        rows: Option<Vec<crate::attachments::StoredAttachment>>,
     },
     /// Tests only: the velocity one presence's physics actor carries, written
     /// onto the actor and onto the pose the frame stores (Q465a's review round).
@@ -7359,12 +7405,18 @@ impl TerrainFrame {
     /// for the region's instant-message worker and not for a scene-call handler:
     /// a handler runs inside the loop that would answer, and the worker is the
     /// thread that asks.
+    ///
+    /// `guard` rides the request and the loop drops it once the packet is on the
+    /// recipient's feed (Q754). The region's instant-message door passes `None`
+    /// and is unchanged; the group chat fan-out passes one delivery permit, and
+    /// the `Err` this returns consumes the request and so gives it back.
     pub fn send_instant_message(
         &self,
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
     ) -> Result<(), TerrainError> {
-        self.request(Request::InstantMessageSend { to, message })
+        self.request(Request::InstantMessageSend { to, message, guard })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -8484,10 +8536,18 @@ impl TerrainFrame {
     /// (Q571e). The arrival drains them into the presence it builds. A second
     /// post for the agent replaces the first, as the pin holds one appearance
     /// per presence, and a frame that has stopped refuses it.
+    ///
+    /// `None` says the rows could not be read — a login `getavatar` that failed
+    /// (Q571g) — and the presence then wears nothing and remembers that it does
+    /// not know: [`TerrainFrame::queue_save`] sends the next save with no rows
+    /// so the worker keeps the resident's stored ones rather than replacing them
+    /// with a list this presence never saw. An empty vector is the different
+    /// answer — read, and nothing worn — and the save writes that one as an
+    /// empty row set.
     pub fn stored_attachments(
         &self,
         agent: Uuid,
-        rows: Vec<crate::attachments::StoredAttachment>,
+        rows: Option<Vec<crate::attachments::StoredAttachment>>,
     ) -> Result<(), TerrainError> {
         self.request(Request::StoredAttachments { agent, rows })
     }
@@ -11129,6 +11189,35 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `UserProfileModule.RequestAvatarProperties`'s NPC arm
+    /// (`UserProfileModule.cs` 1647-1655, Q885): the three `INPC` fields a
+    /// viewer's (169) is answered with for a root bot, or `None` for an id that
+    /// is not one. The body is `frame/scene_avatar_properties.rs` and carries the
+    /// pin's `FindPresence` (1957-1964) and its two tests.
+    ///
+    /// This is a *different* read from [`Self::get_bot_profile`] above and the two
+    /// must not be confused. That door is `BotManager.GetBotProfile`
+    /// (`BotManager.cs` 1565-1588), a region-internal call that reads the
+    /// session's record with the NPC's two fields over it and answers four fields
+    /// including an email and a profile URL no packet carries. This one is the
+    /// pin's viewer-facing handler and reads the presence's controlling client —
+    /// `NPCAvatar`'s `profileAbout`, `Born` and `profileImage` — and nothing else.
+    /// The two agree on `profileAbout` and `profileImage` while a record exists,
+    /// and this one has the birth instant that door has no field for.
+    ///
+    /// The requesting viewer is not an argument: the handler reads nothing off
+    /// `remoteClient` but the two sends, and those go to the circuit that posted
+    /// the request, which is the only place that knows it. This does not take an
+    /// inbound slot.
+    pub fn avatar_properties(
+        &self,
+        target: Uuid,
+    ) -> Result<Pending<Option<crate::npc::NpcAvatarProfile>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AvatarProperties { target, reply })?;
+        Ok(answer)
+    }
+
     /// `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650, Q638): the outfit
     /// save. The name is charged here, on the caller's thread, before the frame
     /// runs — `region.bot-outfit-name-bytes` under
@@ -13437,7 +13526,24 @@ fn answer(
             // and a point the reply does not name keeps its records
             // (`AppearanceAttachments::load`).
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
-                avatar.appearance_attachments.load(&rows);
+                match rows {
+                    Some(rows) => {
+                        avatar.appearance_attachments.load(&rows);
+                        avatar.attachments_unread = false;
+                    }
+                    // Q571g: the region's login `getavatar` failed, so this
+                    // presence wears nothing because it knows nothing, not
+                    // because the resident wears nothing. The flag is what the
+                    // next appearance save reads, and without it the save would
+                    // write an empty row set over the resident's stored ones —
+                    // `AvatarService.SetAvatar` deletes every row the written
+                    // appearance does not carry (`AvatarService.cs` 112 at
+                    // Pin10 `7dbaf74dd6`), so one transient service failure at
+                    // the login would take the saved attachments off at the next
+                    // save. The flag is written both ways: a re-arrival that
+                    // reads the rows wears them and saves them again.
+                    None => avatar.attachments_unread = true,
+                }
             }
             // `AddToPhysicalScene` (`ScenePresence.cs` 5550-5552) hands
             // `AddAvatar` the appearance's box and `JoltCharacter`'s
@@ -13583,6 +13689,13 @@ fn answer(
             let active = config.enabled && inventory_access;
             scene.attachments = crate::attachments::AttachmentsModule::installed(&config, active);
             let _ = reply.send(active);
+        }
+        Request::AvatarProperties { target, reply } => {
+            // `UserProfileModule.RequestAvatarProperties`'s NPC arm
+            // (`UserProfileModule.cs` 1647-1655) (Q885), with the
+            // `FindPresence` (1957-1964) in front of it. `None` is every id the
+            // arm does not answer here.
+            let _ = reply.send(scene.npc_avatar_profile(target));
         }
         Request::BakedTerrain { reply } => {
             let _ = reply.send(scene.baked.clone());
@@ -14459,8 +14572,12 @@ fn answer(
             scene.instant_message = door;
             let _ = reply.send(());
         }
-        Request::InstantMessageSend { to, message } => {
+        Request::InstantMessageSend { to, message, guard } => {
             scene.send(&to, AvatarPacket::InstantMessage(message));
+            // Given back here and not before: the packet is on the recipient's
+            // feed, so the place the region took for this delivery is spent
+            // (Q754). `None` is the instant-message door's and costs nothing.
+            drop(guard);
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
@@ -21868,10 +21985,11 @@ impl Scene {
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
-    /// parameters and height. The region's worker re-reads the stored row and
-    /// writes it back through `setavatar`. A full queue refuses the job and
-    /// reports (`region.appearance-saves`); the look keeps the change, so a
-    /// later edit queues it again.
+    /// parameters and height and the presence's current worn attachments. The
+    /// region's worker re-reads the stored row and writes it back through
+    /// `setavatar`. A full queue refuses the job and reports
+    /// (`region.appearance-saves`); the look keeps the change, so a later edit
+    /// queues it again.
     ///
     /// A child writes nothing here, which is `SaveAppearance`'s authoritative
     /// write barrier (902-912) and not the queue-time guard `QueueAppearanceSave`
@@ -21914,10 +22032,56 @@ impl Scene {
             return;
         };
         let look = Arc::clone(&viewer.link.look);
+        // `sp.Appearance` at the pin (923), attachments included: the job
+        // carries the presence's own worn rows because the service's write
+        // replaces them (`AvatarService.SetAvatar` 92 deletes every row the new
+        // appearance does not carry), so a job that left them out would take off
+        // what the wearer has on and one that read the stored row back would
+        // leave an item the wearer took off on. The rows are read here, on the
+        // frame thread, at the moment the save fires, which is when the pin
+        // resolves `sp` and reads its appearance too. The guard at the top of
+        // this function is what makes that read total: the frame loop is the
+        // only writer of `presences`, so nothing takes the presence between the
+        // two, and an empty list here would delete every stored row rather than
+        // save nothing.
+        //
+        // The one exception is a presence whose rows were never read (Q571g):
+        // the login `getavatar` failed, the arrival posted nothing to wear, and
+        // an empty list here would be a claim about what the resident wears that
+        // this frame never made. The job then carries `None` and the worker
+        // keeps the stored rows it read, which is the pin's own rule for the
+        // wearable half of this same save — a lookup that failed is "a statement
+        // about the inventory lookup, not about what the avatar is wearing"
+        // (`AvatarFactoryModule.cs` 979 at Pin10 `7dbaf74dd6`).
+        let attachments = if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.attachments_unread)
+        {
+            None
+        } else {
+            Some(
+                self.presences
+                    .get(&agent)
+                    .map(|avatar| {
+                        avatar
+                            .appearance_attachments
+                            .get_attachments()
+                            .into_iter()
+                            .map(|record| WornAttachment {
+                                point: record.point,
+                                item: record.item,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
+        };
         let job = AppearanceSave {
             agent,
             visual_params: look.visual_params.clone(),
             height: look.height,
+            attachments,
         };
         match tx.try_send(job) {
             Ok(()) => {}
@@ -28177,10 +28341,18 @@ impl Scene {
     /// `DeleteSceneObject(group, silent, removeScripts: true)` (`Scene.cs`
     /// 2934-2940) ends it through `RemoveScriptInstances` →
     /// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
-    /// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and
-    /// its state. It unregisters no presence on the way, so the stale
-    /// registration's deferral [`crate::controls`] states is the pin's own and
-    /// not a Ferroan one.
+    /// the engine's `OnRemoveScript`, which ends the instance. The removal does
+    /// not release every hold itself: the pin's Phlox engine releases the
+    /// holder's taken controls there, `ReleaseCoreHoldsOnRemove` naming them
+    /// first among "what the core keeps for a script by its item id and the
+    /// region's removal does not release itself" (`PhloxEngine.cs` 909-927). The
+    /// pin's YEngine body (`XMREngine.OnRemoveScript` 1550-1602) releases
+    /// nothing, and Phlox is the reading carried — Ferroan's own thread runs the
+    /// pinned SLua engine that Phlox drives (D151), and `docs/found/Q448.md`
+    /// records the same pair for another disagreement. So the registration does
+    /// not stand: `Scene::scene_script_end` walks every root presence holding
+    /// one, and the stale-registration deferral [`crate::controls`] states is
+    /// the YEngine body's and not this door's.
     ///
     /// Ferroan keeps the record per item on the scene instead, so the same end
     /// needs an end of its own here. Without it a region that deletes, takes or
@@ -28195,8 +28367,8 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1472-1514 at Pin10 `7dbaf74dd6`), which
     /// drops the item's own script instance at 1482 and raises
     /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
-    /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
-    /// the item and not with the group. Ferroan's five doors that take one item
+    /// `OnRemoveScript`, which ends the instance, so the record ends with the
+    /// item and not with the group. Ferroan's five doors that take one item
     /// out of a surviving prim each retire what they removed:
     /// `osRemoveLinkInventory` (`LSLSystemAPI.cs` 12184), `llRemoveInventory`
     /// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents
@@ -41700,10 +41872,17 @@ impl Scene {
     /// only when the copy was admitted, because the pin's
     /// `AddSceneObjectAsNewAttachmentInInv` (1198–1205) takes its id out of the
     /// item `CopyToInventory` returned and never writes one for a copy that did
-    /// not run. False therefore covers every way no job went: no viewer, no
-    /// candidate past the describe or rights guard, a snapshot that kept nothing,
-    /// and a queue that refused or found itself closed. The packet's two callers
+    /// not run. False therefore covers every way no job went: no viewer under
+    /// [`crate::take::DerezGate::Rights`], no candidate past the describe or,
+    /// under that same gate, the rights guard, a snapshot that kept nothing, and
+    /// a queue that refused or found itself closed. The packet's two callers
     /// name no item and discard the answer, as they did before.
+    ///
+    /// `gate` is [`crate::take::DerezGate`], and it is a parameter and not a
+    /// property of `action` because the pin's two doors carry the same
+    /// `DeRezAction` and disagree about rights: an admitted packet TakeCopy and
+    /// an admitted attachment TakeCopy are the same job to the worker, and only
+    /// the first is reached through a permission test.
     fn derez_objects(
         &mut self,
         agent: Uuid,
@@ -41711,13 +41890,29 @@ impl Scene {
         destination: Uuid,
         local_ids: &[u32],
         named_item: Option<Uuid>,
+        gate: crate::take::DerezGate,
     ) -> bool {
         // The viewer guard, and nothing else it was: the rights clone this
         // replaced carried one field, `is_god`, which no production writer ever
         // set (Q876's third review finding). A derez from an agent with no open
         // viewer still answers false before any flag edit runs, as the doc above
         // says, and [`Self::presence_is_god`] would answer false for it too.
-        if !self.viewers.contains_key(&agent) {
+        //
+        // The gate is read first, and that is Q571g's and not a weakening of the
+        // guard. The attachment copy is asked with [`crate::take::DerezGate::None`]
+        // because the pin runs it ungated end to end, and a wearer whose presence
+        // carries no viewer link is a state this frame represents — the
+        // `Request::Attach` arm at 12691–12694 allocates a local id for one — so
+        // that wearer must still be admitted. A refusal drawn from a lookup this
+        // gate never reads would be one the pin has no counterpart for: its
+        // `ScenePresence` always carries a `ControllingClient`, and
+        // `AddSceneObjectAsNewAttachmentInInv` hands that client to
+        // `CopyToInventory` for `AddPermissions` (623–630) and the notification
+        // (633–641) and never for admission. The packet's two callers keep
+        // [`crate::take::DerezGate::Rights`] and refuse exactly as the guard did
+        // before the gate existed, the condition being the same one it tested: no
+        // viewer, and so no link.
+        if gate == crate::take::DerezGate::Rights && !self.viewers.contains_key(&agent) {
             return false;
         }
         // `sp.IsGod` (`ScenePresence.cs` 126), read off the viewer's live
@@ -41727,7 +41922,9 @@ impl Scene {
         // `Scene.Inventory.cs` 2962 for the copy. Read once here rather than per
         // root, as the settings rule was: nothing moves the flag inside the loop,
         // the frame does no I/O, and a per-root read would let one delete answer
-        // the question twice within itself.
+        // the question twice within itself. Under the `None` gate this answers
+        // false for a wearer with no viewer, and only a Delete reads it below,
+        // which the attachment copy is never.
         let god = self.presence_is_god(agent);
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
@@ -41744,10 +41941,20 @@ impl Scene {
                 .objects
                 .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
             self.offer_flag_effect(&effect);
-            let allowed = if action == crate::take::DerezAction::Delete {
-                self.can_delete(agent, root)
-            } else {
-                self.can_take(agent, root, action == crate::take::DerezAction::TakeCopy)
+            let allowed = match gate {
+                // The attachment copy, which the pin runs ungated end to end
+                // (`crate::take::DerezGate::None`'s own citations). Every group
+                // that describes and is not already worn is admitted here, and
+                // `denied` stays empty so no take-copy alert goes to the wearer,
+                // as none does at 725–726.
+                crate::take::DerezGate::None => true,
+                crate::take::DerezGate::Rights => {
+                    if action == crate::take::DerezAction::Delete {
+                        self.can_delete(agent, root)
+                    } else {
+                        self.can_take(agent, root, action == crate::take::DerezAction::TakeCopy)
+                    }
+                }
             };
             if allowed {
                 // The trash decision (2962): the setting, or a god deleting
@@ -41755,7 +41962,9 @@ impl Scene {
                 // a plain delete of one's own object removes without a copy.
                 // Its `sp.IsGod` is the live flag this function reads once at the
                 // top, which is the mark the door reads for the admission above,
-                // so the two cannot disagree about one delete.
+                // so the two cannot disagree about one delete. Only a Delete reads
+                // it, and the attachment copy is always a TakeCopy, so the absent
+                // link the `None` gate allows here has nothing to answer.
                 let trashes = self.use_trash_on_delete || (god && facts.owner_id != agent);
                 if action == crate::take::DerezAction::Delete && !trashes {
                     plain.push(root);
@@ -42117,7 +42326,9 @@ impl Scene {
         // `Scene.returnObjects` passes `UUID.Zero` as the destination
         // (3557), and a Return never reads one: the folder decision
         // answers Lost and Found on the item owner's principal
-        // (CreateItemForObject 807–811).
+        // (CreateItemForObject 807–811). A Return names no copy item either —
+        // only an attachment's inventory add does (1198–1205) — so the task
+        // draws the id as it draws every other.
         if self.enqueue_derez_copies(
             agent,
             crate::take::DerezAction::Return,
@@ -42779,6 +42990,7 @@ mod tests {
     mod attachment_save;
     mod attachments;
     mod avatar_collision;
+    mod avatar_properties;
     mod ban_enforcement;
     mod ban_enforcement_replay;
     mod bot_actions_replay;
@@ -42949,6 +43161,9 @@ mod tests {
     mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_control;
+    mod script_end_post_replay;
+    mod script_end_releases;
+    mod script_end_store_arms;
     mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
