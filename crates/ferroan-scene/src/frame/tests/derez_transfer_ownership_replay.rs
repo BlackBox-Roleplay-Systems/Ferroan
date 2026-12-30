@@ -882,12 +882,33 @@ fn dto_compare(what: &str, got: &[(i32, Vec<u8>)], want: &[(i32, Vec<u8>)]) {
 
 // ── The frame rig ────────────────────────────────────────────────────────────
 
-/// The region ini the frame opens on, as the damage replay's frame carries.
+/// The region ini the frame opens on, as the damage replay's frame carries,
+/// plus the one key the shared test default carries and this door does not
+/// get from it: `[InWorldz.Phlox] ChatThrottle = false`.
+///
+/// A throttled `llSay` parks the script that said it, as the pin's `ChatSleep`
+/// parks it (`LSLSystemAPI.cs` 257-261 at Pin10 `7dbaf74dd6`) and as its
+/// scheduler takes a `Sleeping` script off the run queue
+/// (`PhloxExecutionScheduler.cs` 1458, 1492-1495 at Pin10), and the pin's own
+/// default for the switch is true (`PhloxEngine.cs` 185, 304). The recordings
+/// this file compares against were taken by `RunDtoSection` under `DtoHarness`
+/// in `tools/script-oracle/Sets/DerezTransferOwnership.cs`, which leaves the
+/// switch at the pin's default and pumps past the pause until every line a
+/// block owes has been said and the run has reached `Waiting`, holds one fixed
+/// window, and then requires `Waiting` again: a recording is of a run that
+/// completed, with the pause cleared. The replays here drive the frame's
+/// region-start entry with no frame loop behind it, so nothing clears the
+/// pause and the park is the end of the drive. With the switch left at the
+/// pin's default every block that says leaves the 15 ms and the start answers
+/// not finished, so the say count, the block's kind and the drive's own
+/// readout all disagree, and the disagreement is about the pause and not about
+/// the answer. That is why `TerrainFrame`'s default config carries the key
+/// off, in one place rather than in every replay; this door builds its own ini
+/// and takes it here. The runs that are about the pause build their own config
+/// and set the key themselves, on and off.
 fn dto_config() -> Config {
-    Config::parse(
-        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
-    )
-    .expect("the region ini parses")
+    Config::parse("[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+        .expect("the region ini parses")
 }
 
 /// One stored part for the rig: a blank part with the pinned uuid, owner,
