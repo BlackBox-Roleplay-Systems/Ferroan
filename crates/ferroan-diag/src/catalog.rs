@@ -371,6 +371,67 @@ pub const CLIENT_AVATAR_PROPERTIES: &str = "client.avatar-properties";
 /// is the pair's width and the observed count is the window's free slots when
 /// the pair was refused.
 pub const CLIENT_AVATAR_PROPERTIES_OUTBOUND: &str = "client.avatar-properties-outbound";
+/// The viewer's (26) picker jobs one circuit may have admitted and not yet
+/// finished (`client.avatar-pickers`, Q920, row P6.46). C# registers
+/// `PacketType.AvatarPickerRequest` async (`LLClientView.cs` 8567,
+/// `new(HandleAvatarPickerRequest, true)`) and runs it on the client's one
+/// `m_asyncPacketProcess` engine (555), bounded at 5000 jobs per client and
+/// dropped past that with a warning (`JobEngine.cs` 66, 182-215) at a
+/// concurrency of one (71, 75-81). Unlike the (169), whose NPC arm reads three
+/// fields off a presence this region holds and calls no service
+/// (`UserProfileModule.cs` 1647-1655), `UserManagementModule.GetUserData`
+/// (`UserManagementModule.cs` 276-323 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) holds an HTTP post to the
+/// account service, so the job rides this circuit's existing `AsyncEngine`
+/// queue rather than a spawned task, and this counts a queue of its own and not
+/// `client.group-requests`, `client.profile-requests` or
+/// `client.avatar-properties`: the pin's one engine carries all four, but each
+/// answers from a different place, and a cap shared between them would let a
+/// flood of one starve the other three of slots they had not used. Four is
+/// Ferroan's own figure and not the pin's, whose queue is 5000. The pin has **no
+/// refusal path at all** — it queues the job and answers eventually — so a
+/// request past this cap is dropped with a readout and that (26) gets no (28),
+/// which is the shape the pin's 5000-job drop has from the viewer at a far
+/// tighter figure; the divergence is recorded in [docs/found/Q920.md]. The
+/// configured count is the bound and the observed count is the jobs in flight
+/// plus the one refused.
+pub const CLIENT_AVATAR_PICKERS: &str = "client.avatar-pickers";
+/// The datagrams one (26) reply may leave as (`client.avatar-picker-datagrams`,
+/// Q920). `LLClientView.SendAvatarPickerReply`
+/// (`LLClientView.cs` 3096-3160 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the whole reply into one
+/// `UDPPacketBuffer` by hand and flushes it every time `pos` reaches
+/// `LLUDPServer.MAXPAYLOAD - 120`, 1080 (3137 over `LLUDPServer.cs` 239), each
+/// flush leaving on the Task category (3110, 3141, 3158). Nothing in the pin
+/// bounds how many flushes one search makes: `UDPPacketBuffer.BUFFER_SIZE`
+/// bounds a segment and not their number, and the list comes from the account
+/// service and the name cache, cut only by `region.avatar-picker-rows`. 256 is
+/// the arithmetic's own ceiling and no more — the widest row the (28) can carry
+/// is 528 bytes (16 of id, a one-byte length and 255 of each name), so the
+/// threshold fires after **two** rows and a 500-row reply leaves 250 of them;
+/// the narrowest row, two empty names, is 18 bytes and 58 fit one flush, which
+/// leaves 9. The figure is above the widest legal case and at the reliable
+/// window's own reach (`udp.unacked`, `MAX_UNACKED` 256 at
+/// `crates/ferroan-protocol/src/reliability.rs` 49), so it is a backstop and not
+/// a cut, and the outer bound stays `udp.task-outbox`'s 1024. Ferroan's own
+/// queue, not the pin's: the pin hands each buffer straight to `SendUDPPacket`.
+/// The configured count is the bound and the observed count is the datagrams
+/// the reply wanted.
+pub const CLIENT_AVATAR_PICKER_DATAGRAMS: &str = "client.avatar-picker-datagrams";
+/// One name field of one (28) row (`client.avatar-picker-name-bytes`, Q920).
+/// `Utils.StringToBytes(name)` answers the text's whole UTF-8 length plus one
+/// for the terminator (`UtilsConversions.cs` 1976-1988 at the libopenmetaverse
+/// pin `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`), and the pin writes that
+/// length through `(byte)tmp.Length` (`LLClientView.cs` 3122 and 3129), so a
+/// name of 255 UTF-8 bytes makes a 256-byte array, a length byte of **0** and
+/// 256 bytes copied after it — the datagram then misaligns by 257 and
+/// [TB471](../../../docs/tranquillity-bugs/tb471-the-picker-writes-a-name-with-an-uncapped-length-byte.md)
+/// records the same write throwing past a 4096-byte buffer. Ferroan cuts the
+/// array to the one-byte field's width before it is allocated and reports every
+/// cut, which is stricter than the pin and identical to it for every name the
+/// request side's own `Variable 1` prefix can carry. The configured count is the
+/// bound and the observed count is the array the pin would have written.
+pub const CLIENT_AVATAR_PICKER_NAME_BYTES: &str = "client.avatar-picker-name-bytes";
 /// The rows one (42) carries (`client.classifieds-rows`, Q860, row P5.107).
 /// `LLClientView.SendAvatarClassifiedReply` builds
 /// `new DataBlock[classifieds.Count]` with no cap (`LLClientView.cs` 4425 at
@@ -1757,6 +1818,28 @@ pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
+/// The rows the region's answer to one (26) carries
+/// (`region.avatar-picker-rows`, Q920, row P6.46).
+/// [`CLIENT_AVATAR_PICKERS`] bounds how many searches a circuit may have in
+/// flight; this bounds what one search answers with. `UserManagementModule`
+/// calls `GetUserData(query, 500, 1)`
+/// (`UserManagementModule.cs` 245 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), so 500 is the pin's own stated
+/// page size, but `GetUserData`'s body (276-323) never reads `page_size` or
+/// `page_number` and the pin has no paging in this door: it answers every match
+/// it found. The unbounded pass is the cache one, and it is the one a viewer
+/// trips. With an empty query — what a user gets after clearing the picker's
+/// search box — the account server trims the query it is posted and searches
+/// nothing, so that pass adds nothing, while `q` is `""` and the prefix test at
+/// 317 is true for every name, so the scan over `m_userCacheByID.Values` (311)
+/// answers every entry this region's name cache holds. Nothing in the handler,
+/// the module or the reply bounds that list. The account service's own reply
+/// bound, `MAX_SERVICE_REPLY` at 1 MiB, is looser than 500 rows of account
+/// fields, so this is the bound that fires first and the one that is
+/// load-bearing; on the reply side `client.avatar-picker-datagrams` and
+/// `udp.task-outbox` are both out of a legal 500 rows' reach. The configured
+/// count is the bound and the observed count is the rows the two passes wanted.
+pub const REGION_AVATAR_PICKER_ROWS: &str = "region.avatar-picker-rows";
 /// Finished world-map reply batches one circuit may hold.
 pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
 pub const PRESENCE_AGENT_IDS: &str = "presence.agent-ids";

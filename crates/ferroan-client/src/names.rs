@@ -167,6 +167,32 @@ impl Shared {
         }
     }
 
+    /// [`RegionNames::cached_users`], the pin's `m_userCacheByID.Values` walk
+    /// (`UserManagementModule.cs` 309-319 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`). One lock for the whole scan,
+    /// the lock [`Shared::get`] takes, so a lookup that lands mid-scan is either
+    /// in it or not and never half-read.
+    fn cached_users(&self) -> Vec<(Uuid, String, String)> {
+        let now = Instant::now();
+        let cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        cache
+            .iter()
+            // `data.Id.IsZero() || data.IsUnknownUser` (315-316): the pin skips
+            // both, and the zero id is reachable here because `add_arrival` and
+            // `add_creator` take whatever id the caller hands them.
+            .filter(|(id, entry)| !id.is_nil() && !entry.unknown)
+            // An expired entry is skipped and left in place, where `get` removes
+            // the one it reads: a scan should not mutate the cache it scans. The
+            // pin does not test expiry here at all, so this filter is a
+            // divergence — see [`RegionNames::cached_users`].
+            .filter(|(_, entry)| entry.expires.is_none_or(|at| at > now))
+            .map(|(id, entry)| (*id, entry.name.first.clone(), entry.name.last.clone()))
+            .collect()
+    }
+
     fn put(&self, id: Uuid, mut entry: Entry, lasts: Option<Duration>) {
         let now = Instant::now();
         entry.expires = lasts.map(|lasts| now + lasts);
@@ -295,6 +321,52 @@ impl RegionNames {
             expires: None,
         };
         self.shared.put(id, entry, None);
+    }
+
+    /// `m_userCacheByID.Values` as `GetUserData`'s cache pass walks it
+    /// (`UserManagementModule.cs` 309-319 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): one
+    /// `(Id, FirstName, LastName)` per entry that is not the zero id and not an
+    /// unknown user, with the two names exactly as the cache holds them. The
+    /// pin lower-cases each name inside its own `StartsWith` test and adds the
+    /// entry unchanged, so the lower-casing belongs to the caller and not here;
+    /// a cache that answered lower-cased names would answer a different
+    /// `UserData` than the pin's for every other reader of this cache.
+    ///
+    /// The scan is bounded by [`MAX_NAME_CACHE`], 8,192 entries, whose own
+    /// readout is `region.name-cache`; the entry count the picker's reply
+    /// carries is bounded again by `region.avatar-picker-rows`. An expired
+    /// entry is skipped and left in place, where [`Shared::get`] removes the
+    /// one it reads: a scan should not mutate the cache it scans.
+    ///
+    /// **That expiry test is a divergence from the pin**, and it is the only
+    /// difference in this scan worth writing down. The pin's
+    /// `ExpiringCacheOS.Values` (`ExpiringCacheOS.cs` 356-372 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) copies `m_values.Values`
+    /// into its answer with **no expiry test at all**; expiry is enforced only
+    /// by the `Purge` timer (`:101-144`, first armed at `:67`, rescheduled at
+    /// `:138`), which removes a key once `expire < now` and runs every
+    /// `m_expire` milliseconds. The picker's cache is constructed with `120000`
+    /// (`UserManagementModule.cs` 65), so that window is **up to 120 seconds
+    /// wide** and a resident whose name entry expired ten seconds ago is
+    /// returned by a C# region's picker and is not by this one. This side does
+    /// not reproduce the staleness: no viewer depends on being shown a name the
+    /// cache has given up on, AGENTS.md section 1 asks for the observable
+    /// behaviour to be reproduced only where viewers or other servers depend on
+    /// it, and the pin's own answer depends on where in a 120-second cycle the
+    /// query lands, so it is not reproducible byte-exactly anyway. A second,
+    /// smaller divergence runs the same way: the pin's `valuesArrayCache` is
+    /// rebuilt on every mutation (`:126`, `:161`, `:195`, `:209`, `:225`), so
+    /// its snapshot is not frozen — but it *is* a snapshot, and an entry added
+    /// between two enumerations does not appear in the array the first one
+    /// returned. This scan reads the live cache. [docs/found/Q920.md](../../../docs/found/Q920.md)
+    /// records both under "One deliberate divergence, in the expiry test".
+    ///
+    /// The pin adds no id to its `found` set in this pass, so an id the cache
+    /// holds twice answers twice there. This cache is keyed by id and holds
+    /// each id once, so that divergence is not reachable here.
+    pub fn cached_users(&self) -> Vec<(Uuid, String, String)> {
+        self.shared.cached_users()
     }
 
     /// The name `UUIDNameRequest` sends for one id. A looked-up cache entry
