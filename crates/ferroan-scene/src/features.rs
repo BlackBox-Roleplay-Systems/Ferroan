@@ -150,6 +150,10 @@ impl SimulatorFeatures {
     /// only where this method writes it, so they are advertisements to the
     /// viewer and not switches in the region, and the test applied here is
     /// whether Ferroan's region carries the code the advertisement promises.
+    /// What the promise is reads off the advertisement's own operation and not
+    /// off a type of the same name elsewhere in the tree: `AnimationSet` (218)
+    /// names an upload the region refuses, and the key is omitted below on that
+    /// reading rather than on the scene's `AnimationSet` struct.
     /// The full table, key by key with its evidence, is in
     /// `crates/ferroan-scene/entries/features-simulator-features.md`.
     ///
@@ -270,11 +274,21 @@ impl SimulatorFeatures {
         // `GetInventorySkeleton`, an inventory folder, and the pin's own
         // mesh-avatar bake hook has no counterpart here.
         //
-        // `AnimationSet` (218) — STATED: `src/animation.rs` holds
-        // `pub struct AnimationSet`, ported from `AnimationSet.cs` and running
-        // on the frame thread, with `crates/ferroan-scene/entries/object-animation.md`
-        // and the `ObjectAnim` cap beside it.
-        self.add_open_sim_extra_feature("AnimationSet", Llsd::Boolean(true));
+        // `AnimationSet` (218) — OMITTED, and the one key this port stated on a
+        // weaker test than the rest. The scene does carry `src/animation.rs`'s
+        // `AnimationSet`, ported from `AnimationSet.cs` and running on the frame
+        // thread, but what the pin's 218 advertises is the viewer's *upload* of
+        // one: `BunchOfCaps.cs` 714–719 reads `inventoryType == "animset"` as
+        // `CustomInventoryType.AnimationSet` and `CustomAssetType.AnimationSet`,
+        // both 0x60 (`CustomTypes.cs` 30–40). Ferroan's upload type switch has
+        // no such case — `crates/ferroan-region/src/fetch_caps.rs`'s
+        // `upload_kind` answers mesh, sound, animation and texture, and the POST
+        // of any other type is refused with "this upload type is not served by
+        // this capability" — so stating the key would be exactly the promise the
+        // rule above forbids: an object-animation subsystem on the frame is not
+        // an animset inventory operation. The key returns when that operation
+        // exists, and the recording's row is checked for its absence on every
+        // GET (`OMITTED_EXTRAS` in `crates/ferroan-region/tests/simulator_features.rs`).
         self.add_open_sim_extra_feature("MinSimHeight", Llsd::Real(f64::from(MIN_HEIGHT)));
         self.add_open_sim_extra_feature("MaxSimHeight", Llsd::Real(f64::from(MAX_HEIGHT)));
         self.add_open_sim_extra_feature("MinHeightmap", Llsd::Real(MIN_TERRAIN));
@@ -627,15 +641,13 @@ mod tests {
         assert_eq!(
             extras_keys,
             [
-                "AnimationSet",
                 "MaxHeightmap",
                 "MaxSimHeight",
                 "MinHeightmap",
                 "MinSimHeight",
             ],
-            "the stated extras, and neither AvatarSkeleton nor ExportSupported"
+            "the four stated extras, and none of the three omitted ones"
         );
-        assert_eq!(extras["AnimationSet"], Llsd::Boolean(true));
         assert_eq!(extras["MinSimHeight"], Llsd::Real(-100.0));
         assert_eq!(extras["MaxSimHeight"], Llsd::Real(50000.0));
         assert_eq!(extras["MinHeightmap"], Llsd::Real(-100.0));
@@ -659,6 +671,26 @@ mod tests {
         assert!(
             extras.get("AvatarSkeleton").is_none(),
             "AvatarSkeleton is stated, and no hit in the tree is an avatar skeleton"
+        );
+
+        // `AnimationSet` (218) is the one omission whose reason is not a missing
+        // subsystem, so it is asserted on its own and not folded into the loop
+        // above: the frame does run the scene's `AnimationSet`, and what the
+        // pin's 218 advertises is the viewer's *upload* of one —
+        // `BunchOfCaps.cs` 714–719 reads `inventoryType == "animset"` as
+        // `CustomInventoryType.AnimationSet` and `CustomAssetType.AnimationSet`,
+        // both 0x60 (`CustomTypes.cs` 30–40) — which
+        // `crates/ferroan-region/src/fetch_caps.rs`'s `upload_kind` refuses with
+        // "this upload type is not served by this capability". Stating the key
+        // would be a promise the region cannot keep, and the assertion is on the
+        // extras map because that is where the pin writes it.
+        // `OMITTED_EXTRAS` in `crates/ferroan-region/tests/simulator_features.rs`
+        // asks the same question of every served document, so a handler that
+        // started advertising the key again reddens both this case and the
+        // recording's replay rather than only one of them.
+        assert!(
+            extras.get("AnimationSet").is_none(),
+            "AnimationSet is stated, and the region refuses the animset upload it advertises"
         );
     }
 
