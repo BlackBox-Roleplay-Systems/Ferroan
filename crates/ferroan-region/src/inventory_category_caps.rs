@@ -562,6 +562,26 @@ mod tests {
     use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink, terse::ViewerFeed};
     use uuid::Uuid;
 
+    /// The name bound's counter and its recent-events ring are process-global,
+    /// and two tests in this binary fire the bound: the report test below and
+    /// `a_name_over_the_cut_is_cut_before_the_service_is_asked` with the
+    /// 80-unit name. Both take this one lock in turn, so a counter delta read
+    /// across a call cannot be moved by the other test's cut. A static inside
+    /// either test would be a lock nobody else holds — two function-local
+    /// statics are two locks. The same shape as `descendents.rs`'s `TEXT_METRICS`
+    /// and `frame.rs`'s `INVENTORY_OP_JOBS_METRICS` in `ferroan-scene`, and read
+    /// through the poison for the same reason: a test that panics under the lock
+    /// must not poison its sibling.
+    static NAME_METRICS: Mutex<()> = Mutex::new(());
+
+    /// The units both over-bound names in this binary carry: the report test's
+    /// third and `a_name_over_the_cut_is_cut_before_the_service_is_asked`'s only.
+    /// A constant and not either literal because the ring holds the first hit of
+    /// the minute and not the last, so the slot carries this test's 64 or an 80
+    /// from either test, and those two are the whole of what the report
+    /// assertion allows.
+    const OVER_CUT_UNITS: usize = 80;
+
     /// The agent the rig seats. The handler reads it off the exchange and not off
     /// the body — 1203 asks for this presence and 1252 writes it as the row's
     /// owner — so every test below asserts the owner on the wire.
@@ -858,13 +878,19 @@ mod tests {
     /// call site to `truncate_utf16` reddens this test and a test over the helper
     /// alone would stay green.
     ///
-    /// The order is the one the ring needs. The 63-unit name goes first and is
-    /// the one that must be silent, so a report where none belongs is measured
-    /// before anything can fire; the 64-unit name is then the id's first hit in
-    /// the process, which is the one `render` holds in full and whose observed
-    /// figure is therefore exact; the 80-unit name last, moving the counter alone.
+    /// The order the counter needs. The 63-unit name goes first and is the one
+    /// that must be silent, so a report where none belongs is measured before
+    /// anything can fire; the 64-unit name then moves the counter by one and the
+    /// 80-unit name by one more, the ring holding the first hit of the minute
+    /// and not the last. `NAME_METRICS` is what makes those deltas exact: the
+    /// sibling cut test fires the same bound and libtest runs the two in
+    /// parallel threads of one binary, so an unlocked delta read across a call
+    /// can be moved by the other test's cut.
     #[tokio::test]
     async fn a_cut_folder_name_reports_the_name_and_an_exact_one_reports_nothing() {
+        let _guard = NAME_METRICS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let (frame, _feed) = frame_with_viewer().await;
         let mock = MockCategory::new();
         *mock.found.lock().unwrap() = Some(found_row(
@@ -916,8 +942,7 @@ mod tests {
         );
         assert_eq!(sent, exact, "and the whole name reaches the service");
 
-        // 64 units: the first length the bound fires, and the id's first hit in
-        // this process, so the ring holds this line in full.
+        // 64 units: the first length the bound fires.
         let over = "o".repeat(MAX_FOLDER_NAME_UNITS + 1);
         let (answer, sent) = ask(&frame, &client, &mock, &over).await;
         assert!(answer.handled, "a cut name is still answered");
@@ -933,20 +958,30 @@ mod tests {
             "and what the service was sent is the cut name, 63 units of it"
         );
         let report = ferroan_diag::render();
-        assert!(
-            report.contains(&format!(
-                "limit {} hard truncate configured={} observed={} route={CAP}",
+        // The lock orders the two tests that fire this bound and does not say
+        // which runs first, and the ring holds the first hit of the minute and
+        // not the last: the slot carries this test's 64 or the sibling's 80,
+        // and an 80 from either test is an 80. Either way the id, the kind, the
+        // action, the bound and the route are pinned, and a dropped report call
+        // or a mutated configured reddens both. The observed figure this call
+        // earned is the counter's two asserts above and not the ring's.
+        let pinned = |observed: usize| {
+            format!(
+                "limit {} hard truncate configured={} observed={observed} route={CAP}",
                 ferroan_diag::REGION_INVENTORY_CATEGORY_FOLDER_NAME,
                 MAX_FOLDER_NAME_UNITS,
-                MAX_FOLDER_NAME_UNITS + 1,
-            )),
+            )
+        };
+        assert!(
+            report.contains(&pinned(MAX_FOLDER_NAME_UNITS + 1))
+                || report.contains(&pinned(OVER_CUT_UNITS)),
             "the readout is the bound's own id, the pin's own measure and the \
              cap's own route: {report}"
         );
 
         // 80 units: the counter moves and the ring does not, the ring holding the
         // first hit of the minute and not the last.
-        let long = "a".repeat(80);
+        let long = "a".repeat(OVER_CUT_UNITS);
         let (answer, sent) = ask(&frame, &client, &mock, &long).await;
         assert_eq!(answer.status, StatusCode::OK);
         assert_eq!(
@@ -1181,13 +1216,22 @@ mod tests {
 
     /// 1245-1246: the name is cut to 63 UTF-16 code units before the row is built,
     /// so the cut reaches the wire and not only the reply.
+    ///
+    /// `NAME_METRICS` is taken because this test fires the bound as much as the
+    /// report test does: `OVER_CUT_UNITS` units are past 1245's `>`, so
+    /// `cut_folder_name` records this one too, and an unlocked run of the two
+    /// moves the report test's counter delta and can put this test's observed
+    /// figure in the ring ahead of the report test's.
     #[tokio::test]
     async fn a_name_over_the_cut_is_cut_before_the_service_is_asked() {
+        let _guard = NAME_METRICS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let (frame, _feed) = frame_with_viewer().await;
         let mock = MockCategory::new();
         *mock.found.lock().unwrap() = Some(found_row(FOLDER, PARENT, "cut", 3, VIEWER));
         let client = category_service(mock.clone()).await;
-        let long = "Q".repeat(80);
+        let long = "Q".repeat(OVER_CUT_UNITS);
         let answer = create_category(
             &post(VIEWER, "POST", body(FOLDER, PARENT, &long, 3)),
             Some(&frame),
