@@ -5886,6 +5886,112 @@ mod tests {
     }
 
     #[test]
+    fn the_physics_course_is_the_one_start_that_turns_the_record_on() {
+        // Q909's fourth item, and the middle hop of a chain whose last hop the
+        // test immediately above witnesses. That one sets `RegionIni.step_log` by
+        // hand and proves the key lands inside `[Startup]`, byte-identical on a C#
+        // region and a Ferroan one; nothing in the tree proved that a
+        // physics-course start sets the field at all, so replacing
+        // `spec.physics_course` at 4574 with a literal `false` left the suite
+        // green while the course stopped turning the record on, which is what the
+        // crate entry and entry 028 both claim that test holds.
+        //
+        // The decision is made inside `start_region_with`, which is
+        // `#[cfg(target_os = "linux")]`, refuses to run before a binary is built
+        // and spawns a region process, so no test can call it. The repository's
+        // own answer for a site like that is the source-structure witness, in the
+        // shape `smtp.rs`'s queue-counting test uses and Q849's at `frame.rs`
+        // 80107 uses. Extracting the `RegionIni` literal into a pure function
+        // would witness the hop behaviourally and would move 4574 out from under
+        // the five citations `docs/found/Q153d.md` carries at 4555, 4631, 4637,
+        // 4653 and 4662, in a file this branch otherwise does not touch.
+        //
+        // The file is split at its test module, so every count below is over the
+        // production half and not over this module: `sample_region` sets
+        // `step_log: false` and the test above sets it to `true`, and either
+        // would answer a count taken over the whole file. What the witness cannot
+        // see is named here rather than left to be found. That the marker is the
+        // scenario's name is witnessed below; that `run_linux` is reached at all
+        // on a course run is witnessed by the six legs' `region.log` files and by
+        // no test; and the key's own bytes are witnessed by the test above.
+        let source = include_str!("grid.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let squashed: String = production.chars().filter(|c| !c.is_whitespace()).collect();
+        let write = "step_log:spec.physics_course,";
+
+        // One write of the field in the production half, and it reads the start's
+        // own marker. Both mutations the finding named move one of the assertions
+        // below: a literal `false` keeps this count at one and empties the
+        // shorthand-free forms further down, and dropping the course condition
+        // empties this one.
+        assert_eq!(
+            squashed.matches(write).count(),
+            1,
+            "the record's flag is no longer written from the start's own \
+             physics-course marker, so a course run may be carrying no key: the \
+             install `step_log: spec.physics_course` is not the one write of the \
+             field the production half of `grid.rs` has"
+        );
+        // Two mentions of the field followed by a colon, and no third: its
+        // declaration at 299 and that write. A third is a second write, and the
+        // tripwire costs nothing here because the two are the only ones the tree
+        // has.
+        assert_eq!(
+            squashed.matches("step_log:").count(),
+            2,
+            "the record's flag is written from somewhere other than the course's \
+             marker, or its field is declared twice: `step_log:` is not the two \
+             mentions the production half of `grid.rs` carries"
+        );
+        // No literal switch on either side, which is the same claim as the first
+        // and is what the finding's own mutation makes.
+        assert_eq!(
+            squashed.matches("step_log:true,").count(),
+            0,
+            "a start writes the record's flag on as a literal, so a run that is \
+             not the course would carry the key and pay the byte it costs"
+        );
+        assert_eq!(
+            squashed.matches("step_log:false,").count(),
+            0,
+            "a start writes the record's flag off as a literal, so the course \
+             would carry no key however the scenario was named"
+        );
+        // The marker's own source: the course is the one scenario whose name is
+        // `physics-course`, so no other start turns the record on and the course
+        // does. This is the hop above the one the first assertion witnesses.
+        assert_eq!(
+            squashed
+                .matches("physics_course:scenario==\"physics-course\",")
+                .count(),
+            1,
+            "the physics-course marker is no longer derived from the scenario's \
+             name, so which start carries the record is decided somewhere this \
+             witness does not read"
+        );
+        // The install sits in the literal immediately before the file's one call
+        // of `region_server_ini`, so the flag is set on the struct that is
+        // formatted and not on one built elsewhere and dropped.
+        assert_eq!(
+            squashed.matches("region_server_ini(&").count(),
+            1,
+            "`region_server_ini` is called from more than one start, so an \
+             install on one of them says nothing about the others"
+        );
+        let at = squashed.find(write).expect("the install of the flag");
+        let call = squashed
+            .find("letmutini=region_server_ini(&region)?;")
+            .expect("the call that formats the ini");
+        assert!(
+            at < call,
+            "the record's flag is installed on a `RegionIni` the formatting call \
+             does not read, so the key a course run carries comes from somewhere \
+             else"
+        );
+    }
+    #[test]
     fn generated_listeners_stay_inside_the_port_base() {
         let base = 25_000u16;
         let home = base + crate::ports::Slot::Home as u16;
