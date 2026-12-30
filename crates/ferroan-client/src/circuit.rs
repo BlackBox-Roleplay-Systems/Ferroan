@@ -429,7 +429,8 @@ const MAX_AVATAR_PICKER_DATAGRAMS: usize = 256;
 /// to the groups' two. It is not added to [`MAX_GENERIC_REQUESTS`] either, which
 /// counts the pin's other half of the same dictionary: since Q860's fix the two
 /// rows share one queue and one worker, because that is what the pin's one engine
-/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps. Q861's four profile
+/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps and Q920's third row,
+/// [`MAX_AVATAR_PICKERS`]. Q861's four profile
 /// writes count in the same eight as the four reads beside them, and not in a
 /// ninth, because the pin registers all eight write events `doAsync: true` on
 /// that same engine (`LLClientView.cs` 8544, 8570, 8713, 8714, 8723, 8725, 8727
@@ -438,11 +439,12 @@ const MAX_AVATAR_PICKER_DATAGRAMS: usize = 256;
 /// the answers this row's jobs finish come back on the one channel [`ASYNC_QUEUE`]
 /// sizes, and that channel's own bound is `client.async-answers`.
 const MAX_PROFILE_REQUESTS: usize = 8;
-/// The depth of **both** halves of the circuit's one generic-message engine
-/// (Q860): the queue the rows post jobs on, and the channel their finished answers
-/// come back on. [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`]
-/// each cap the jobs of their own row that a circuit may have admitted and not
-/// finished, and the caps added is what one channel has to carry — Q861's four
+/// The depth of the circuit's one generic-message engine (Q860) and of Q920's
+/// third row on it: the queue the rows post jobs on, and the channel their
+/// finished answers come back on. [`MAX_GENERIC_REQUESTS`] and
+/// [`MAX_PROFILE_REQUESTS`] each cap the jobs of their own row that a circuit
+/// may have admitted and not finished, and the caps added is what one channel
+/// has to carry — Q861's four
 /// writes count inside the profile cap rather than beside it — so the **job**
 /// queue's `try_send` past its end cannot happen: an admitted job occupies a slot
 /// of the same depth until the worker finishes it, and the count is raised before
@@ -2434,8 +2436,8 @@ enum AvatarPropertiesAnswer {
 /// the jobs ran.
 ///
 /// Each row keeps its own count and its own readout, and the queue is sized to
-/// hold both caps ([`ASYNC_QUEUE`]), because the pin's single 5000-job queue is
-/// one bound and Ferroan publishes two. The four group requests are registered
+/// hold the three caps ([`ASYNC_QUEUE`]), because the pin's single 5000-job queue
+/// is one bound and Ferroan publishes three. The four group requests are registered
 /// `true` on the pin's same engine (8534 and 8680-8682) and [`GroupRequests`]
 /// still spawns a task per request as Q758 wrote them, which is not this row's to
 /// change; a flood of generic messages therefore cannot starve group handling for
@@ -2443,8 +2445,9 @@ enum AvatarPropertiesAnswer {
 #[derive(Clone)]
 struct AsyncEngine {
     /// The one queue, bounded by [`ASYNC_QUEUE`]. One sender and not one per
-    /// bridge: both reach it by cloning the engine, so a job is on the queue
-    /// whether Q862's method, Q860's read or Q861's write raised it. The worker
+    /// bridge: all three reach it by cloning the engine, so a job is on the
+    /// queue whether Q862's method, Q860's read, Q861's write or Q920's picker
+    /// raised it. The worker
     /// holds the receiver and the answer sender, and the serve loop holds the
     /// answer receiver and, inside [`State`], the engine's only job sender — which
     /// is what ends the worker when the circuit does.
