@@ -80,32 +80,54 @@ const SAMPLES_LIMIT: u64 = 1024 * 1024;
 /// this number would call flat ground a ramp.
 const PLANE_DEGREES: f32 = 1.0;
 /// The pitch the course gives its ramp, `tools/bot/src/scenario/physics_course.rs`
-/// 92 (`RAMP_PITCH = -15.0`). It is the only tilt any piece of the course
-/// carries: the step, the wall and the landing are all rezzed at `pitch: 0.0`,
-/// which is what makes the ramp separable from them at all.
+/// 166 (`RAMP_PITCH = -15.0`). It is the only tilt any piece of the course
+/// carries: both steps, the platform, the wall and the landing are all rezzed at
+/// `pitch: 0.0`, which is what makes the ramp separable from them at all.
 const RAMP_PITCH_DEGREES: f32 = 15.0;
-/// The boundary between "a face the course left flat" and "the ramp", at the
-/// midpoint of the two families the course actually makes.
+/// The band, in degrees, inside which a walkable support's tilt *is* flat ground.
 ///
-/// This is a reading of the scenario and not a tolerance, and the difference
-/// matters: it is derived from the pitch the course rezzes and from nothing
-/// either server measured, so neither side can move it by performing better. The
-/// table's own 1 degree is not used here because it is a comparison band between
-/// two normals and not a description of a face, and the region's ground contacts
-/// sit outside it. A contact near an edge of a face carries a normal that is
-/// neither family's, which is what "away from edges" in the table's own row is
-/// for; such a sample lands in whichever family its tilt is nearer and the row
-/// the table attaches to that family is the one it is judged against.
-const RAMP_SPLIT_DEGREES: f32 = RAMP_PITCH_DEGREES / 2.0;
+/// Q909's second course fault, and the reason this number exists: there was no
+/// ground band, and a support was called the ramp or the ground by which side of
+/// the midpoint of the two families the old course made it fell on. `docs/found/Q834.md`
+/// 46 measured what flat ground carries under this harness - both legs' sample 1
+/// lean 0.802 and 0.789 degrees off up and the angle between the two normals is
+/// 1.134 - so three degrees is more than twice the widest spread measured over one
+/// flat face, and it leaves eleven degrees of nothing before the ramp's own band
+/// opens at [`RAMP_PITCH_DEGREES`] - [`RAMP_FACE_DEGREES`].
+///
+/// A support outside both bands is a face the course did not rez: a contact with
+/// an edge of one, which the table's own row excludes with its "away from edges".
+/// Such a sample is [`Face::Edge`], which every measure prints and none passes.
+/// It is derived from the course and from nothing either server measured, the same
+/// way [`RAMP_FACE_DEGREES`] is, so neither side can move it by performing better.
+const GROUND_DEGREES: f32 = 3.0;
 /// The band, in degrees, inside which a walkable support's tilt *is* the pitch
 /// the course rezzes its ramp at. This is the table's own number applied to the
 /// ramp's face and not to up - "the normal within 1 degree of the face the
-/// geometry puts there" - and it is a different question from
-/// [`RAMP_SPLIT_DEGREES`], which is the boundary between the two families the
-/// course makes and decides which row a sample is judged against. A support
-/// inside the ramp class and outside this band is a contact with a face the
-/// course did not rez, and the report names it with its number.
+/// geometry puts there" - and it is a different question from [`GROUND_DEGREES`],
+/// which says what flat ground is.
+///
+/// The band *is* the class. Q834 had to look beside it and report the supports the
+/// ramp class held at no pitch the course rezzes, because the old class was "nearer
+/// the ramp than to up" and swallowed every tilt above 7.5 degrees; a support at
+/// 8.590 degrees was called the ramp and judged against the ramp's row
+/// (`docs/found/Q834.md` 55). With the band defining the class, no support can be
+/// in it at a pitch the course did not rez, and that readout is gone.
 const RAMP_FACE_DEGREES: f32 = 1.0;
+
+/// That the two bands are disjoint is a fact about two constants and not about any
+/// one run, so the compiler holds it here and not only in a test. `Sample::face`
+/// reads them in order and stops at the first that holds, so a band widened into the
+/// other would not be ambiguous so much as silent: the support would take the first
+/// class and never reach [`Face::Edge`], and the readout that names the edges would
+/// print nothing at all over a recording that was made entirely of them.
+const _: () = {
+    assert!(
+        GROUND_DEGREES < RAMP_PITCH_DEGREES - RAMP_FACE_DEGREES,
+        "the ground band must stay clear of the ramp's band, or every edge becomes a ramp"
+    );
+};
+
 /// The same table's standing row: "at most 1 mm of depth against an isolated flat
 /// face". The plane row's "height term within 1 mm of the surface it rests on" is
 /// the same millimetre, so one number carries both.
@@ -145,21 +167,27 @@ const MOMENT_SAMPLES: u64 = 1;
 /// recordings. A clock-alone rule would settle it on the witness the measurement
 /// above shows to be the least reliable of the two.
 const FRAME_MS: u64 = 91;
-/// The thickness `tools/bot/src/scenario/physics_course.rs` 168 rezzes the
-/// course's step at, in metres. It is the only piece of the course whose top a
-/// walker reaches without leaving the ground, and so the only step a change
-/// between two flat supports can be.
-const COURSE_STEP_METRES: f32 = 0.4;
+/// The thickness `tools/bot/src/scenario/physics_course.rs` 293 rezzes the
+/// course's climbable step at, in metres, and so its rise above the ground the
+/// step stands on.
+///
+/// Q909 gave the course two steps and not one, and only the lower is one a walker
+/// reaches without leaving the ground: its rise of 0.25 m is under the pin's
+/// `StepHeight` of 0.45 m (`IPhysicsBackend.cs` 354), while the other's 0.80 m is
+/// over it and is the step the course asks a server to refuse. So the climbable
+/// step is still the only step a change between two flat supports can be, and this
+/// is its rise. It was 0.4 m while the course had one step and cut it at the limit.
+const COURSE_STEP_METRES: f32 = 0.25;
 /// The rise, in metres, that makes a change between two flat supports a step and
-/// not the ground's own drift: half the course's step.
+/// not the ground's own drift: half the course's climbable step.
 ///
 /// Derived from the scenario and from nothing either server measured, the same
-/// way [`RAMP_SPLIT_DEGREES`] is. It sits far above the drift the ground itself
+/// way [`GROUND_DEGREES`] is. It sits far above the drift the ground itself
 /// shows. Over the four recordings this row was built on, the largest upward
 /// per-sample change in the support elevation is 1.4 mm, at Ferroan leg B's
 /// sample 3, and that one is undone at samples 5 to 8 and so is not a step under
 /// any threshold; the largest downward change is 35 mm, on flat ground that is
-/// not level to the millimetre. A rise of 0.2 m is the course's step and not
+/// not level to the millimetre. A rise of 0.125 m is the course's step and not
 /// terrain, and a threshold anywhere between the two would separate them.
 const STEP_RISE_METRES: f32 = COURSE_STEP_METRES / 2.0;
 
@@ -190,10 +218,15 @@ impl Sample {
         };
         if self.plane.walkable() == Some(false) {
             Face::Wall
-        } else if tilt > RAMP_SPLIT_DEGREES {
+        } else if (tilt - RAMP_PITCH_DEGREES).abs() <= RAMP_FACE_DEGREES {
             Face::Ramp
-        } else {
+        } else if tilt <= GROUND_DEGREES {
             Face::Ground
+        } else {
+            // Neither band holds the tilt: a contact with an edge of a face and not
+            // with the face itself. Q909's sixth item, and the class that says so
+            // instead of putting the sample in whichever family it was nearer.
+            Face::Edge
         }
     }
 
@@ -236,13 +269,18 @@ impl Sample {
 enum Face {
     /// `Vector4.UnitW`: no plane computed, so no support and no verdict.
     None,
-    /// A walkable support whose tilt is nearer to up than to the ramp's pitch:
-    /// flat ground, the top of a step and the top of a landing are all this
-    /// class, and the table's own rows tell them apart by the transition and not
-    /// by the face.
+    /// A walkable support within [`GROUND_DEGREES`] of up: flat ground, the top of
+    /// a step and the top of a landing are all this class, and the table's own rows
+    /// tell them apart by the transition and not by the face.
     Ground,
-    /// A walkable support nearer the ramp's [`RAMP_PITCH_DEGREES`] than to up.
+    /// A walkable support within [`RAMP_FACE_DEGREES`] of the ramp's
+    /// [`RAMP_PITCH_DEGREES`], and no other.
     Ramp,
+    /// A walkable support at a tilt neither band holds: a contact with an edge of a
+    /// face rather than with the face. The table's own plane row excludes these with
+    /// its "away from edges", so the class is printed with its number and is never
+    /// passed, never failed and never read as a step.
+    Edge,
     /// A support the pin's `MaxSlopeAngle` refuses: the wall.
     Wall,
     /// A forced landing: the pin's `StopFlying` plane, a zero normal and a
@@ -257,6 +295,7 @@ impl Face {
             Face::None => "no plane computed",
             Face::Ground => "flat ground",
             Face::Ramp => "the ramp",
+            Face::Edge => "an edge",
             Face::Wall => "a wall",
             Face::Forced => "a forced landing",
         }
@@ -325,7 +364,7 @@ impl Recording {
     /// watchers armed apart is failed on the difference between two stopwatches.
     ///
     /// The opening block is the reference the two recordings share. Both files open
-    /// on the arrival - `tools/bot/src/scenario/physics_course.rs` 200 samples poses
+    /// on the arrival - `tools/bot/src/scenario/physics_course.rs` 383 samples poses
     /// before the course is placed and the walk starts, so the arrival blocks are in
     /// the file on both circuits - and [`arrival`] already compares the two openings
     /// exactly and fails a pair whose arrival pose differs, so the opening is the one
@@ -916,8 +955,9 @@ fn face_rank(face: Face) -> u8 {
         Face::None => 0,
         Face::Ground => 1,
         Face::Ramp => 2,
-        Face::Wall => 3,
-        Face::Forced => 4,
+        Face::Edge => 3,
+        Face::Wall => 4,
+        Face::Forced => 5,
     }
 }
 
@@ -1224,6 +1264,28 @@ fn planes(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignme
             continue;
         }
         let sample = alignment.label(index, side_b);
+        // Q909's sixth item. A support at a tilt neither band holds is a contact
+        // with an edge of a face and not with the face, which is what the table's
+        // own plane row excludes with its "away from edges": there is no row to
+        // judge it against, so the line says so beside the sample's own numbers and
+        // the pair is left. Nothing below reads an edge, and `coverage` counts one,
+        // so a recording that is all edges cannot come out green.
+        if left.face() == Face::Edge {
+            report.push(
+                Verdict::Print,
+                "collision plane",
+                format!(
+                    "sample {sample} is an edge, not judged: side {} carries a support at {} off \
+up and side {} at {}, and the course rezzes no face at either, so the table's \"away from edges\" \
+excludes the pair and no row of the plane measures it",
+                    side_a,
+                    tilt_word(left.plane.tilt_degrees()),
+                    side_b,
+                    tilt_word(right.plane.tilt_degrees())
+                ),
+            );
+            continue;
+        }
         match (left.plane.measured(), right.plane.measured()) {
             (None, None) => {}
             (Some((normal_a, height_a)), Some((normal_b, height_b))) => {
@@ -1460,6 +1522,20 @@ fn direction_word(normal: [f32; 3]) -> &'static str {
     }
 }
 
+/// A plane's tilt as the report prints it, or the word for a plane that carries none.
+///
+/// Total on purpose. [`Sample::face`] reaches [`Face::Edge`] only through a plane
+/// that reported a tilt, so the `None` arm is unreachable from a caller that has
+/// already read the class - and a comparator that panics on an unreachable is worse
+/// than one that prints the word, because the whole point of the edge line is to
+/// leave the recording readable.
+fn tilt_word(tilt: Option<f32>) -> String {
+    match tilt {
+        Some(degrees) => format!("{degrees:.3} degrees"),
+        None => "no plane".to_string(),
+    }
+}
+
 /// Position with Z, on every paired sample, against the row the sample's own
 /// face puts it in.
 ///
@@ -1545,6 +1621,28 @@ stays on the ground it started from and a vertical face is a contact and not a s
                     join_position(right.position),
                     off,
                     face_a.name()
+                ),
+            );
+            continue;
+        }
+        // Q909's sixth item, on the second measure. An edge is scoped out of every
+        // row the table has - both feet rows end in "away from edges" - so the pair
+        // is printed with its own distance and not judged: a difference here is
+        // evidence for the cause hunt and not a failure, and a small one is not a
+        // pass either.
+        if face_a == Face::Edge {
+            report.push(
+                Verdict::Print,
+                "position",
+                format!(
+                    "sample {sample} is an edge, not judged: side {} is at {} and side {} at {}, \
+{:.4} m apart, on a support whose tilt the course rezzes no face at, so neither the distance nor \
+its smallness decides anything",
+                    side_a,
+                    join_position(left.position),
+                    side_b,
+                    join_position(right.position),
+                    off
                 ),
             );
             continue;
@@ -1797,7 +1895,7 @@ has no such change{}",
 /// Which of the table's rows the two recordings had anything to judge.
 ///
 /// The course passes on one metre of travel and its nearest piece's near face is
-/// 2.5 m down the walk line, so a run may meet no geometry at all. An empty
+/// 2.0 m down the walk line, so a run may meet no geometry at all. An empty
 /// section is not a passing one: this says which rows a recording exercised, and
 /// marks the ones it did not as unjudged rather than letting the silence read as
 /// green.
@@ -1805,6 +1903,7 @@ fn coverage(report: &mut Report, a: &Recording, b: &Recording) {
     for face in [
         Face::Ground,
         Face::Ramp,
+        Face::Edge,
         Face::Wall,
         Face::Forced,
         Face::None,
@@ -1840,36 +1939,37 @@ unjudged here and not passed",
             );
         }
     }
-    // The course rezzes one tilted face and every other piece at pitch zero, so
-    // a walkable support nearer the ramp's pitch than to up is called the ramp.
-    // When its tilt is not the pitch the course rezzes, the name would carry a
-    // contact with a face nobody built, and the report says so with the number.
-    let mut off_pitch = Vec::new();
+    // Q909's sixth item, on the readout rather than the judgement. Every support at
+    // a tilt neither band holds is an edge, and each one is named beside its number
+    // on both sides: the count above says how many there were and this says what
+    // they were, which is the list a cause hunt starts from. Q834 needed the same
+    // readout for the ramp class, which its classifier filled with every walkable
+    // support above 7.5 degrees and so held five on one leg at tilts the course
+    // rezzes no face at (`docs/found/Q834.md` 55); the bands now define the classes,
+    // so no support can be in the ramp class at another pitch and the readout moved
+    // to the class that actually holds them.
+    let mut edges = Vec::new();
     for (which, recording) in [("a", a), ("b", b)] {
         for (index, sample) in recording.samples.iter().enumerate() {
-            if sample.face() != Face::Ramp {
+            if sample.face() != Face::Edge {
                 continue;
             }
-            let Some(tilt) = sample.plane.tilt_degrees() else {
-                continue;
-            };
-            if (tilt - RAMP_PITCH_DEGREES).abs() > RAMP_FACE_DEGREES {
-                off_pitch.push(format!(
-                    "side {which} sample {} at {tilt:.3} degrees",
-                    index + 1
-                ));
-            }
+            edges.push(format!(
+                "side {which} sample {} at {}",
+                index + 1,
+                tilt_word(sample.plane.tilt_degrees())
+            ));
         }
     }
-    if !off_pitch.is_empty() {
+    if !edges.is_empty() {
         report.push(
             Verdict::Print,
             "coverage",
             format!(
-                "the ramp class holds {} walkable support(s) at no pitch the course rezzes: \
-{}; the course's only tilted face is its ramp at {RAMP_PITCH_DEGREES} degrees",
-                off_pitch.len(),
-                off_pitch.join(", ")
+                "{} walkable support(s) sit at a tilt the course rezzes no face at - {} - and each \
+is an edge, not judged, against no row of the table and passed by none",
+                edges.len(),
+                edges.join(", ")
             ),
         );
     }
@@ -1904,6 +2004,11 @@ six\", \"obstacle collision / all six\""
         Face::Ramp => {
             "\"feet height / a ramp\", \"collision plane / a ramp and a wall\"; the contact \
 moment on a ramp has no row, which is Q830's first gap"
+        }
+        Face::Edge => {
+            "no row: both feet rows end in \"away from edges\" and the plane row's millimetre is \
+scoped the same way, so an edge contact is printed with its tilt and not judged, and neither its \
+difference from the other side nor its agreement passes"
         }
         Face::Wall => {
             "\"feet height / a wall\", \"collision plane / a ramp and a wall\", \"obstacle \
@@ -1988,7 +2093,7 @@ enum Timing {
 /// 91 ms, which turned that landing's criterion unjudged and, once the sample count
 /// moved too, agreed with the count on a number neither server produced. Both files
 /// open on the arrival - the watcher samples poses at
-/// `tools/bot/src/scenario/physics_course.rs` 200 before the course is placed and
+/// `tools/bot/src/scenario/physics_course.rs` 383 before the course is placed and
 /// walked - so the opening block is the course event the two recordings demonstrably
 /// share, and each stamp read from it is the time that side took from its arrival to
 /// its transition. A skew that is real and drifts - the captured fixture's own
@@ -2076,7 +2181,7 @@ fn interval(landing: u64, takeoff: u64) -> u64 {
 /// each stamp read from it is the time that side took from its arrival to its
 /// transition. What the opening does *not* cancel is everything that happens between
 /// the arrival and the transition. The course is placed and confirmed there
-/// (`tools/bot/src/scenario/physics_course.rs` 204 samples poses before the walk
+/// (`tools/bot/src/scenario/physics_course.rs` 387 samples poses before the walk
 /// starts), and the two recorded C# legs drift from 0 ms to 403 ms across their first
 /// samples over identical positions. A landing read from the opening therefore
 /// carries that pre-existing difference into the row's verdict: two servers whose
@@ -2327,6 +2432,19 @@ which the transition happens either side by one heartbeat";
 moment on a ramp has no envelope, so it is printed and never judged"
             ),
         ),
+        // Q909's sixth item, on the third measure. A contact that ends on an edge is
+        // a contact with a face the course rezzes no tilt at, so no row of the table
+        // reaches it: printed and never judged, which is also what keeps it from
+        // being counted as passed. `coverage` names the sample and its tilt beside
+        // this line.
+        (Event::Contact, Face::Edge) => report.push(
+            Verdict::Print,
+            "contact moment",
+            format!(
+                "{detail}; against no row of the table, which is scoped away from edges, so this \
+is an edge, not judged"
+            ),
+        ),
         // The wall's moment is a reported difference and not a failure, in the
         // table's own words.
         (Event::Contact, Face::Wall) => report.push(
@@ -2446,20 +2564,22 @@ impl Readings {
     /// The step, with its recorded before and after state, that the pair of samples
     /// at `index` and `index + 1` makes - or nothing.
     ///
-    /// Two witnesses, and both of them local. The support elevation has to move,
-    /// which is what the plane says about the surface under the avatar; the
-    /// position Z has to move with it, which is what the avatar did; and the move
-    /// has to be more than [`STEP_RISE_METRES`], which is half the course's step
-    /// and far above the drift the ground itself shows - the largest per-sample
-    /// change in the support elevation over the four recordings this row was built
-    /// on is 1.4 mm up and 35 mm down, a sixteenth and a sixth of the threshold.
+    /// Two witnesses, and both of them local. Both samples have to be flat ground,
+    /// so a pair with an edge on either side of it makes no step and an edge is
+    /// never read as one; the support elevation has to move, which is what the plane
+    /// says about the surface under the avatar; the position Z has to move with it,
+    /// which is what the avatar did; and the move has to be more than
+    /// [`STEP_RISE_METRES`], which is half the course's climbable step and far above
+    /// the drift the ground itself shows - the largest per-sample change in the
+    /// support elevation over the four recordings this row was built on is 1.4 mm up
+    /// and 35 mm down, an eightieth and a quarter of the threshold.
     ///
     /// Nothing after the pair is read. The previous version also asked whether the
     /// avatar was *still* up, by taking the lowest flat support after the climb, and
     /// that vetoed a step the two samples beside it had witnessed whenever the
     /// course went back to ground level afterwards - which is what a walker leaving
     /// the top of the one-metre-long box at
-    /// `tools/bot/src/scenario/physics_course.rs` 168 does, and it turned a
+    /// `tools/bot/src/scenario/physics_course.rs` 293 does, and it turned a
     /// witnessed 0.4000 m climb into four reported position differences and no
     /// event at all. A climb the avatar comes back off now reads as a step up and
     /// then a step down, which is what the file says happened.
@@ -2897,9 +3017,16 @@ mod tests {
     /// The ramp's face at the pitch `physics_course.rs` rezzes it at, taken from
     /// the Ferroan side of the same run.
     const RAMP_FACE: &str = "726584bee9bc33bceb46773f5a962ec1";
-    /// A walkable support at 40.118 degrees, the Ferroan side's own sample 10.
-    /// The course rezzes no face at that pitch: its one tilted face is the ramp
-    /// at 15, and the step, the wall and the landing are all at pitch zero.
+    /// A walkable support at 40.118 degrees, the Ferroan side's own sample 10, and
+    /// so [`Face::Edge`]. The course rezzes no face at that pitch: its one tilted
+    /// face is the ramp at 15 degrees, and the platform, both steps, the wall and
+    /// the landing are all at pitch zero.
+    ///
+    /// Q153d's Finding 4 records six of these on one leg alone - 29.993, 39.974,
+    /// 27.932, 17.935, 8.555 and 8.588 degrees - each sitting at a boundary of the
+    /// geometry that course stood on, and closes "Not fixed; the proposed row is
+    /// the edge exemption". Q909's sixth item is that exemption, and this byte is
+    /// the one that witnesses it.
     const OFF_PITCH_FACE: &str = "4acf243fe2bddf3c72c4433fb824d742";
     /// A vertical face: a normal along the walk line, 130.0 m down it, and the
     /// pin's `MaxSlopeAngle` refusing a 90 degree tilt.
@@ -2918,8 +3045,16 @@ mod tests {
     /// avatar had before the raise, whose word is `56fdcf41` little-endian. The
     /// normal is three zero words.
     const FORCED_LANDING: &str = "00000000000000000000000056fdcf41";
-    /// A flat support 0.40 m higher than [`FLAT_ABOVE`]: the course's own step,
-    /// which `tools/bot/src/scenario/physics_course.rs` 168 rezzes 0.4 m thick.
+    /// A flat support 0.40 m higher than [`FLAT_ABOVE`]: the step the course stood
+    /// at when this fixture was captured, 0.4 m of box beside the pin's 0.45 m
+    /// `StepHeight` (`docs/found/Q834.md` 22).
+    ///
+    /// Q909 re-cut the course and gave it two steps at 0.25 m and 0.80 m, and
+    /// [`COURSE_STEP_METRES`] moved to the lower one. This fixture keeps the 0.4 m it
+    /// was captured at: it is a recording of the old course and not a claim about
+    /// the new one, and 0.40 m is still three times [`STEP_RISE_METRES`], so every
+    /// test below that climbs it still witnesses a step.
+    ///
     /// The same normal straight up and the height term `25.80000114440918`, which
     /// is [`FLAT_ABOVE`]'s own plus 0.4 in f32 and prints as a 0.4000 m rise.
     const FLAT_ABOVE_RAISED: &str = "00000000000000000000803f6766ce41";
@@ -3351,15 +3486,24 @@ carried, in hex, unnormalised\n\
         dir.assert_removed();
     }
 
-    /// A walkable support at a pitch the course did not rez. The class puts it
-    /// with the ramp, because its tilt is nearer the ramp's pitch than to up, and
-    /// the report then says with its number that the course rezzes no such face.
-    /// That is what makes the finding in `docs/found/Q834.md` readable off a run
-    /// and not only off the file: a run that carried a 40 degree contact would
-    /// otherwise print "the ramp" and leave the reader to decode the plane to see
-    /// that nothing on the course is tilted 40 degrees.
+    /// **A tilt the course rezzes no face at is an edge, named with its number and
+    /// judged by nothing.**
+    ///
+    /// Q909's sixth item, and the class the old comparator had no word for. The
+    /// classifier used to put [`OFF_PITCH_FACE`]'s 40.118 degrees with the ramp,
+    /// because its tilt was nearer the ramp's pitch than to up, and the report had
+    /// to say beside it that the course rezzes no such face - which is the finding
+    /// `docs/found/Q153d.md` 141 records over six samples and closes "Not fixed;
+    /// the proposed row is the edge exemption".
+    ///
+    /// The two bands now define the classes, so the sample is an edge and every
+    /// measure that could have judged it prints instead. The number stays on the
+    /// line, which is what made Q834's finding readable off a run and not only off
+    /// the file, and no verdict rests on the sample in either direction: a 40 degree
+    /// contact that agrees to the byte is not a pass, and one that differs is not a
+    /// failure, because the table's own rows are scoped away from edges.
     #[test]
-    fn a_tilt_the_course_did_not_rez_is_named_with_its_number() {
+    fn a_tilt_the_course_did_not_rez_is_an_edge_and_is_judged_by_nothing() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-off-pitch");
         let rows = format!(
             "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
@@ -3370,22 +3514,53 @@ carried, in hex, unnormalised\n\
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
         );
-        let lines = selected(&report, "PRINT", "coverage");
+        let context = || transcript(&report);
+        let coverage = selected(&report, "PRINT", "coverage");
         assert!(
-            lines
+            coverage
                 .iter()
                 .any(|line| line.contains("side a sample 8 at 40.118 degrees")
                     && line.contains("side b sample 8 at 40.118 degrees")),
-            "the off-pitch support was not named with its tilt:\n{}",
-            transcript(&report)
+            "the edge was not named with its tilt:\n{}",
+            context()
         );
         assert!(
-            lines
+            coverage
                 .iter()
-                .any(|line| line.contains("no pitch the course rezzes")),
-            "the line does not say the course rezzes no such face:\n{}",
-            transcript(&report)
+                .any(|line| line.contains("an edge, not judged")
+                    && line.contains("a tilt the course rezzes no face at")),
+            "the readout does not say the course rezzes no such face:\n{}",
+            context()
         );
+        assert!(
+            coverage
+                .iter()
+                .any(|line| line.contains("an edge: 1 sample(s) on side a and 1 on side b")),
+            "the coverage section does not count the edge on both sides:\n{}",
+            context()
+        );
+        // Every measure that reaches the sample prints it as an edge and not as a
+        // verdict, and none of the three fails or reports it: "never counts it as
+        // passed" reads in both directions, so a line that settled the sample in
+        // either one would be a finding of this test and not a pass.
+        for measure in ["collision plane", "position", "contact moment"] {
+            let printed = selected(&report, "PRINT", measure);
+            assert!(
+                printed
+                    .iter()
+                    .any(|line| line.contains("sample 8") && line.contains("edge, not judged")),
+                "the {measure} half did not print sample 8 as an edge, not judged:\n{}",
+                context()
+            );
+            for verdict in ["FAIL", "REPORT"] {
+                let judged = selected(&report, verdict, measure);
+                assert!(
+                    !judged.iter().any(|line| line.contains("sample 8")),
+                    "the {measure} half settled sample 8 as {verdict}:\n{}",
+                    context()
+                );
+            }
+        }
         dir.assert_removed();
     }
 
@@ -3838,10 +4013,11 @@ no later one",
 
     /// **A missed 0.40 m step passes.**
     ///
-    /// The course places a flat-topped step 0.40 m high
-    /// (`tools/bot/src/scenario/physics_course.rs` 168), and `docs/found/Q834.md`
-    /// 22 carries Q153d's row for it: "obstacle collision / a step and a landing:
-    /// the sample at which the transition happens either side by one heartbeat".
+    /// The fixture raises a flat support 0.40 m, which is the box
+    /// [`FLAT_ABOVE_RAISED`] carries and the step Q834's course rezzed before Q909
+    /// re-cut it to 0.25 m, and `docs/found/Q834.md` 22 carries Q153d's row for it:
+    /// "obstacle collision / a step and a landing: the sample at which the
+    /// transition happens either side by one heartbeat".
     /// Raising both Z and the horizontal plane's height term by 0.40 m on one side
     /// for four consecutive samples leaves side B at ground level: the two heights
     /// cancel in the depth comparison, the transition detector sees flat ground on
@@ -3856,7 +4032,7 @@ no later one",
     /// The rule before this one also asked whether the avatar was *still* up, by
     /// taking the lowest flat support anywhere after the climb, and a course that
     /// goes back to ground level - which is what a walker leaving the one-metre-long
-    /// box at `tools/bot/src/scenario/physics_course.rs` 168 does - vetoed a climb
+    /// box at `tools/bot/src/scenario/physics_course.rs` 293 does - vetoed a climb
     /// the two samples beside it had already witnessed. Appending one identical
     /// ground-level sample to both sides of this pair turned exit 1 into exit 0 and
     /// took the step event with it, leaving the four 0.4000 m position differences
@@ -3865,8 +4041,8 @@ no later one",
     /// `a_step_down_is_derived_and_reported_and_never_failed` is that second half.
     ///
     /// Source of the expectation: Q153d's table row as `docs/found/Q834.md` 22
-    /// carries it, the 0.40 m from the course's own scenario, and the plane bytes
-    /// from [`CSHARP_ROWS`]' captured C# rows.
+    /// carries it, the 0.40 m from [`FLAT_ABOVE_RAISED`]' captured term, and the
+    /// plane bytes from [`CSHARP_ROWS`]' captured C# rows.
     #[test]
     fn a_step_up_the_other_side_misses_fails_the_step_row() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-step");
@@ -4002,7 +4178,7 @@ no later one",
     /// and this case goes through it too.
     ///
     /// Source of the expectation: the ramp's pitch from
-    /// `tools/bot/src/scenario/physics_course.rs` 92 and its plane bytes from the
+    /// `tools/bot/src/scenario/physics_course.rs` 166 and its plane bytes from the
     /// captured rows, with the landing's from [`CSHARP_ROWS`]' captured C# rows;
     /// the pairing rule is the reviewer's own acceptance criterion, that reversing
     /// the arguments preserves the judgment.
@@ -4393,7 +4569,7 @@ no later one",
     /// The 400 ms is the difference between two stopwatches, and this landing reads
     /// neither of them alone. [`Recording::origin`] anchors each side's stamp at that
     /// recording's own opening block - both files open on the arrival,
-    /// `tools/bot/src/scenario/physics_course.rs` 200 samples poses before the course
+    /// `tools/bot/src/scenario/physics_course.rs` 383 samples poses before the course
     /// is placed and walked - so the two landings read 4,665 ms after their own arrival
     /// on both sides; and a landing reads its clock from the takeoff its own flight
     /// began at, which here is [`approach`] on both sides and the one the pairing
@@ -4500,8 +4676,8 @@ difference between two watchings' arms:\n{}",
     /// prefix one recording ended with the step's raised support, the lower support
     /// and the raised support again, all three at 5070 ms, and the other ended with
     /// the raised and the lower; the last climb raised both the support and the avatar
-    /// by 0.4000 m, which is the course's own step at
-    /// `tools/bot/src/scenario/physics_course.rs` 168. The set the deduplication kept
+    /// by 0.4000 m, which is the step [`FLAT_ABOVE_RAISED`] carries. The set the
+    /// deduplication kept
     /// held one key per distinct timestamp, position and plane and discarded any row
     /// whose key it had seen before, *even across an intervening change*, so side a's
     /// third row - a return to a support it had already been on - was thrown away, both
@@ -4521,8 +4697,9 @@ difference between two watchings' arms:\n{}",
     /// course's and not the collapsing's.
     ///
     /// Source of the expectation: Q153d's step row as `docs/found/Q834.md` 22 carries
-    /// it, "step-up or no-step exact", against the 0.40 m the course rezzes at
-    /// `tools/bot/src/scenario/physics_course.rs` 168; the rows are [`CSHARP_ROWS`]'
+    /// it, "step-up or no-step exact", against the 0.40 m [`FLAT_ABOVE_RAISED`]
+    /// carries and the course rezzed when it was captured; the rows are
+    /// [`CSHARP_ROWS`]'
     /// captured C# rows and the plane bytes from [`FLAT_ABOVE_RAISED`] and
     /// [`FLAT_ABOVE`]' captured terms, the climb and the way back off them the same two
     /// the review reproduced and the same two
@@ -4611,9 +4788,9 @@ table's own row:\n{}",
     /// **A step down is derived and reported, and never failed.**
     ///
     /// The witness the reviewer's second finding leaves behind once the veto is
-    /// gone. Both sides climb the course's 0.40 m step and both come back off it,
-    /// which is what a walker leaving the top of the one-metre-long box at
-    /// `tools/bot/src/scenario/physics_course.rs` 168 does. The climb is read off
+    /// gone. Both sides climb the 0.40 m step [`FLAT_ABOVE_RAISED`] carries and both
+    /// come back off it, which is what a walker leaving the top of the one-metre-long
+    /// box at `tools/bot/src/scenario/physics_course.rs` 293 does. The climb is read off
     /// the two samples beside it and off no later one, so it is witnessed; the way
     /// back off is read the same way and reported, because Q153d's step row is
     /// written "step-up or no-step exact" and reaches a step down on neither side.
@@ -4746,7 +4923,7 @@ phases:\n{text}"
     /// [`CSHARP_ROWS`] and [`CSHARP_OTHER_ROWS`] carry identical positions on five of
     /// the seven samples with the second leg's stamps behind from sample 3 on, because
     /// the course is placed and confirmed between the arrival and the walk
-    /// (`tools/bot/src/scenario/physics_course.rs` 204) - and a clock read from each
+    /// (`tools/bot/src/scenario/physics_course.rs` 387) - and a clock read from each
     /// recording's own opening carried that pre-existing difference into the landing:
     /// two samples on the count and 403 ms on the clock, the two witnesses agreeing on
     /// a number neither server produced, and the landing failed in both argument
