@@ -24064,6 +24064,163 @@ async fn the_region_handle_reply_waits_for_the_land_bucket_and_leaves_when_it_re
     );
 }
 
+/// The hold's own ceiling, and the reply the ceiling refuses.
+///
+/// [`the_region_handle_reply_waits_for_the_land_bucket_and_leaves_when_it_resumes`]
+/// witnesses the hold taking one reply and the bucket's release giving it back.
+/// This is the other half of `udp.land-reply-hold`: the sixteen replies the hold
+/// carries, and the seventeenth, which has nowhere to wait. The loss is the part
+/// that needs a case, because the pin does not have it.
+/// `LLUDPClient.EnqueueOutgoing` appends to an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 517-521, 156) and a
+/// stall only slows `DequeueOutgoing` (546-580), so at the pin the reply always
+/// arrives, late; a bound Ferroan added may lose one only where it says so, and
+/// the row says so.
+///
+/// Three things are asserted apart and not summed. The cap against the number
+/// `docs/limits/udp.land-reply-hold.md` records, and the depth past it against
+/// the "cap plus one" that same row names — a cap changed without its recorded
+/// bound reddens one and not the other, and neither reddens if only the loop's
+/// behaviour is watched, because the loop stays green at any value. The hold's
+/// own length at the cap and not past it, with the refused replies leaving both
+/// the hold and the wire. And the drop the refusal reports, counted rather than
+/// read out: the ring line carrying `configured` and `observed` is throttled per
+/// limit id and shared with the `delay` action this same id reports, so which of
+/// the two reaches the ring is the scheduler's and not the test's, and
+/// [`LAND_HOLD_REFUSED_DEPTH`] is what stands for the figure it would carry.
+#[tokio::test(start_paused = true)]
+async fn the_sixteenth_region_handle_reply_fills_the_hold_and_the_seventeenth_is_refused() {
+    // The two figures the row records, asserted beside the constants that feed
+    // them: the loop below witnesses the door at whatever the cap holds and
+    // stays green at any value, so these are what make a cap changed without
+    // its recorded bound redden a test and not only a document.
+    assert_eq!(MAX_HELD_LAND_REPLIES, 16, "docs/limits/ records sixteen");
+    assert_eq!(
+        LAND_HOLD_REFUSED_DEPTH,
+        MAX_HELD_LAND_REPLIES as u64 + 1,
+        "and the row names the refused depth as the cap plus one"
+    );
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    // The ack gate and the bucket, filled the way the sibling case fills them.
+    // `land_room()` at 0 is the condition that sends a reply to the hold at all:
+    // with the gate open the first sixteen would take the bucket's room and the
+    // cap would never be reached, which is the one way this case could pass
+    // while proving nothing about it.
+    for _ in 0..=ACK_STALL {
+        state
+            .send_payload(
+                &io,
+                peer(),
+                Payload {
+                    bytes: vec![0xff, 0xff, 0x00, 0x01, 1, 2, 3],
+                    coding: Coding::Plain,
+                    reliable: true,
+                },
+                true,
+            )
+            .await
+            .expect("a slot is left, as the gate names");
+    }
+    let room = MAX_UNACKED - ACK_STALL - 1;
+    for _ in 0..room {
+        state.pending_land.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1, 2, 3],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+    assert_eq!(
+        state.land_room(),
+        0,
+        "a reply has nowhere to go but the hold"
+    );
+    io.sent.lock().unwrap().clear();
+
+    // Sixteen regions answered while the bucket is full. Each id is its own, so
+    // the hold carries sixteen replies and not one repeated sixteen times.
+    for index in 0..MAX_HELD_LAND_REPLIES {
+        state
+            .teleport_region_handle_resolved(
+                Uuid::from_u128(index as u128 + 1),
+                RegionHandleOutcome::Found(HANDLE_VALUE),
+            )
+            .expect("a reply that waits is not an error");
+    }
+    assert_eq!(
+        state.held_land.len(),
+        MAX_HELD_LAND_REPLIES,
+        "the hold carries the seat queue's own depth"
+    );
+    assert_eq!(
+        state.pending_land.len(),
+        room,
+        "and the bucket did not grow to take one"
+    );
+
+    // The seventeenth: past the cap, refused, and nothing on the wire.
+    let before = limit_hits(UDP_LAND_REPLY_HOLD, "drop");
+    state
+        .teleport_region_handle_resolved(
+            Uuid::from_u128(MAX_HELD_LAND_REPLIES as u128 + 1),
+            RegionHandleOutcome::Found(HANDLE_VALUE),
+        )
+        .expect("the seat is answered either way: a refusal is not an error");
+    assert_eq!(
+        limit_hits(UDP_LAND_REPLY_HOLD, "drop"),
+        before + 1,
+        "the refusal reported itself on this bound's own id"
+    );
+    assert_eq!(
+        state.held_land.len(),
+        MAX_HELD_LAND_REPLIES,
+        "the hold stayed at the cap"
+    );
+    assert!(
+        io.sent.lock().unwrap().is_empty(),
+        "and the refused reply sent no datagram: packet 310 does not bypass the \
+         hold or the bucket"
+    );
+
+    // The eighteenth, the same way. A hold that fills once and then takes
+    // another is not a hold, and the counter is what tells the two apart.
+    state
+        .teleport_region_handle_resolved(
+            Uuid::from_u128(MAX_HELD_LAND_REPLIES as u128 + 2),
+            RegionHandleOutcome::Found(HANDLE_VALUE),
+        )
+        .expect("the seat is answered either way");
+    assert_eq!(
+        limit_hits(UDP_LAND_REPLY_HOLD, "drop"),
+        before + 2,
+        "every reply past the cap reports, and not only the first"
+    );
+    assert_eq!(
+        state.held_land.len(),
+        MAX_HELD_LAND_REPLIES,
+        "and the cap held across both refusals"
+    );
+    assert!(io.sent.lock().unwrap().is_empty());
+
+    // What the refusals did not do: displace a reply the hold is carrying. The
+    // front is still the first region's, in the order the seat answered it, which
+    // is the order `take_held_land` gives the bucket and the order the row
+    // records — so an older hold is never passed by a newer one, and never
+    // pushed out by one that was refused.
+    let first = one_payload(&crate::teleport::region_handle_reply(
+        Uuid::from_u128(1),
+        HANDLE_VALUE,
+    ));
+    assert_eq!(
+        single_payloads(state.held_land.front().expect("the hold is full").clone()).bytes,
+        first.bytes,
+        "the front of the hold is the first reply and not one of the refused"
+    );
+}
+
 /// The two legs that answer before any read and send nothing, as
 /// [`the_name_door_refuses_a_child_and_a_missing_source_before_the_read`]
 /// makes them: the child refusal the pin's guard at `EntityTransferModule.cs`

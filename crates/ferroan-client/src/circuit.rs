@@ -536,6 +536,23 @@ const MAX_REGION_HANDLE_READS: usize = 16;
 /// answered nothing.
 const MAX_HELD_LAND_REPLIES: usize = 16;
 
+/// The depth the hold's refusal reports as the value that crossed the cap: the
+/// cap, and the reply that arrived at a full hold. Its own entry under
+/// `docs/limits/` names both figures — the cap is 16, and a reply past it "is
+/// dropped and reported here with the cap plus one" (`udp.land-reply-hold.md`) —
+/// and the saturation case in `circuit_tests.rs` asserts the two beside the loop
+/// that reads them.
+///
+/// Naming the second figure is what makes it checkable, because the ring line
+/// that carries it is not a witness this crate's test binary can take:
+/// `ferroan_diag`'s log slot is keyed on the limit id alone and throttled at
+/// `RATE_INTERVAL`, 60 seconds (`ferroan-diag/src/lib.rs` 27 and 507-522), and
+/// this id reports a `delay` when the hold takes its first reply as well as a
+/// `drop` when the hold is full, so which of the two lines reaches the ring is
+/// the scheduler's and not the test's. The drop counter carries every refusal
+/// whatever the ring does: the case counts those, and this const is the figure.
+const LAND_HOLD_REFUSED_DEPTH: u64 = MAX_HELD_LAND_REPLIES as u64 + 1;
+
 /// `[ClientStack.LindenUDP]` timing values. RTO settings use milliseconds in
 /// Tranquillity configuration; inactivity settings use seconds. Zero RTO values
 /// select the C# defaults before this configuration is constructed.

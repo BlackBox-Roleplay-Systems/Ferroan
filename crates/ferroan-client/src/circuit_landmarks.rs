@@ -406,7 +406,7 @@ impl State {
                     UDP_LAND_REPLY_HOLD,
                     Kind::Hard,
                     MAX_HELD_LAND_REPLIES as u64,
-                    MAX_HELD_LAND_REPLIES as u64 + 1,
+                    LAND_HOLD_REFUSED_DEPTH,
                     "udp",
                 );
                 return Ok(());
