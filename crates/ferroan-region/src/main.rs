@@ -16725,6 +16725,180 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The three rows the pin's own recording says `HandlerAgentIsNowWearing`
+    /// lifted for one packet (`fixtures/viewer-bakes/cases.json`,
+    /// `is_now_wearing.handler`, the case `three-rows`): slot 4 twice with two
+    /// different items and slot 5 with a zero item, and nothing naming slots 0
+    /// to 3. The rows are the recording's `heard` list rather than its
+    /// `packet_hex`, because the datagram has to carry this circuit's own
+    /// `AgentData` — `valid_packet_ids` (`circuit.rs` 9234-9247) refuses one
+    /// whose ids are not the circuit's — and the handler reads `WearableData`
+    /// alone (`circuit_now_wearing.rs`'s `forward_now_wearing`), the circuit's
+    /// agent standing in for the packet's as it does for every packet on this
+    /// chain.
+    fn recorded_three_rows() -> Vec<ferroan_protocol::msgs::agent_is_now_wearing::WearableData> {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        ))
+        .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            fixture["revision"].as_str().unwrap(),
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording was taken against another revision of the reference"
+        );
+        let cases = fixture["is_now_wearing"]["handler"].as_array().unwrap();
+        let case = cases
+            .iter()
+            .find(|case| case["name"].as_str() == Some("three-rows"))
+            .expect("the recording carries the three-rows case");
+        case["heard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(
+                |row| ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
+                    item_id: Uuid::parse_str(row["item"].as_str().unwrap()).unwrap(),
+                    wearable_type: row["type"].as_u64().unwrap() as u8,
+                },
+            )
+            .collect()
+    }
+
+    /// The outfit the login fixture's `packed_appearance` admits, slot by slot:
+    /// the list `AcceptedAgent::appearance` carries into the region and
+    /// `avatar::login_outfit` falls back to when the avatar service's read
+    /// answered nothing. Fifteen slots, the first six holding one item each.
+    fn admitted_outfit() -> Vec<Vec<Uuid>> {
+        let body: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        body["packed_appearance"]["wearables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|slot| {
+                slot.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| Uuid::parse_str(item["item"].as_str().unwrap()).unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Q917 FIX 3. A login the avatar service answered nothing for still wears
+    /// the outfit its admission carried, so the viewer's first
+    /// `AgentIsNowWearing` folds into it and not into nothing: a change of shirt
+    /// does not take the body, the skin, the hair and the eyes with it.
+    ///
+    /// The pin never starts a presence with an empty list. `Scene.cs` 3436 hands
+    /// the circuit's appearance to `CreateAndAddChildScenePresence`,
+    /// `ScenePresence.cs` 1239 assigns it to the presence, and
+    /// `Scene.GetAvatarAppearance` 3985-3990 falls back to
+    /// `new AvatarAppearance()` — whose constructor calls `SetDefaultWearables`
+    /// (`AvatarAppearance.cs` 180-185) — when the circuit carries none;
+    /// `MakeAgent` (`LLLoginService.cs` 1070-1073) does the same for a login
+    /// whose avatar service returned null. `MergeNowWearing` 1391-1396 then keeps
+    /// every slot the viewer's list did not name, which is the half of the fix
+    /// this walk witnesses; the constructor's half is `avatar.rs`'s own two
+    /// tests, held to the captured `constructor` read.
+    ///
+    /// This region's own read of the same row is a second one, and the one that
+    /// can fail: the stub here answers a reply with no `result` element, which is
+    /// `AvatarServicesConnector.GetAvatar` 116-137's three null legs — the row missing,
+    /// the service unreachable, or its answer unparseable — and `avatar::load`
+    /// logs it and keeps the constructor look with no rows. The expectation is
+    /// the C#'s, the packet's rows are the recording's and the baseline is the
+    /// captured login body; none of the three is read off this region's own
+    /// answer.
+    #[tokio::test]
+    async fn a_failed_login_read_still_wears_the_admitted_outfit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            "<ServerResponse></ServerResponse>",
+        )
+        .await;
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let mut packet = ferroan_protocol::msgs::AgentIsNowWearing::default();
+        packet.agent_data.agent_id = agent;
+        packet.agent_data.session_id = first.session_id;
+        packet.wearable_data = recorded_three_rows();
+        send(&socket, &packet, 3).await;
+
+        let admitted = admitted_outfit();
+        let baseline_shirt = admitted
+            .get(4)
+            .and_then(|slot| slot.first())
+            .copied()
+            .expect("the captured login admits an item in slot 4, the one the recording names");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let held = loop {
+            // The fold lands on the frame's own thread a tick or two after the
+            // packet, so the window is polled rather than read once. A non-empty
+            // slot is not the witness any more — the baseline this fix puts
+            // there is never empty — so the witness is the listed slot moving
+            // off what the admission carried, and the assertions below say
+            // where it moved to.
+            if let Some(rows) = frame.outfit_window().get(agent)
+                && rows.get(4).is_none_or(|layer| {
+                    !layer.items().iter().any(|worn| worn.item == baseline_shirt)
+                })
+            {
+                break rows;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the viewer's list never reached the frame's outfit in 30 s"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        assert_eq!(
+            held.len(),
+            admitted.len(),
+            "the fold merged to the width of the set it folded into, 1375-1385 keeping the wider of the two; the viewer named slot 5 and the baseline is {} slots",
+            admitted.len()
+        );
+        for slot in 0..4 {
+            let items: Vec<Uuid> = held[slot].items().iter().map(|worn| worn.item).collect();
+            assert_eq!(
+                items, admitted[slot],
+                "slot {slot} lost the outfit the admission carried, where the pin's presence keeps every slot the viewer's list did not name (1391-1396)"
+            );
+        }
+        // The listed slots are the fold's own, and they are what makes the walk
+        // the change of shirt the finding is about: slot 4 holds both items the
+        // recording named and slot 5 was cleared by the zero row.
+        assert_eq!(
+            held.get(4).map_or_else(Vec::new, |layer| layer
+                .items()
+                .iter()
+                .map(|worn| worn.item)
+                .collect::<Vec<_>>()),
+            vec![
+                Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+                Uuid::parse_str("00000000-0000-4000-8000-000000000913").unwrap(),
+            ],
+            "slot 4 holds the two items the recording named, in packet order"
+        );
+        assert!(
+            held.get(5).is_none_or(|layer| layer.items().is_empty()),
+            "the zero row cleared slot 5"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The arrival walk end to end (Q571e1): the arrival the circuit raises
     /// starts one walk for the avatar, the walk fetches every stored row in one
     /// `GETMULTIPLEITEMS` call, rezzes the two items the inventory answers for

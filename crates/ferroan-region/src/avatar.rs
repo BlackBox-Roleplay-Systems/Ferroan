@@ -40,7 +40,7 @@
 use ferroan_client::{AvatarWire, StoredAppearance};
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::attachments::StoredAttachment;
-use ferroan_services::avatar::{AvatarData, WearableLayers};
+use ferroan_services::avatar::{AvatarAppearance, AvatarData, WearableLayers};
 use uuid::Uuid;
 
 use crate::grid::{GridError, service_fields, service_form};
@@ -65,8 +65,10 @@ pub enum AvatarError {
 /// the presence keep separate lists (`ScenePresence.cs` 300). Q571e posts the
 /// attachment rows to the frame between the viewer's attach and its arrival and
 /// Q917 posts the outfit beside them, so the caller hands both on. A failed fetch
-/// keeps the constructor appearance and no rows, as C# keeps the appearance a null
-/// row leaves.
+/// keeps the constructor look and no rows, and the caller turns those no rows
+/// into the constructor's outfit through [`login_outfit`] rather than posting an
+/// empty baseline: C# keeps `new AvatarAppearance()` for a null row
+/// (`LLLoginService.cs` 1070-1073), which is not an empty list.
 pub async fn load(
     uri: &str,
     agent_id: Uuid,
@@ -86,6 +88,66 @@ pub async fn load(
         Err(error) => tracing::error!("ferroan-region: avatar getavatar: {error}"),
     }
     (wire, stored)
+}
+
+/// The outfit the frame folds the viewer's first `AgentIsNowWearing` into
+/// (Q917 FIX 3), chosen in the order the pin's own appearances are.
+///
+/// [`load`]'s read is this region's second one of the row the login service
+/// already fetched, and it is the one that can fail:
+/// `AvatarServicesConnector.GetAvatar` 116-137 answers null on an empty
+/// reply, on a transport failure and on a reply whose `result` is missing or
+/// not a dictionary, and this region's own reader answers no rows for a
+/// malformed one. Each of those keeps the constructor look with no rows. The
+/// pin never starts a presence with an empty
+/// list. `MakeAgent` (`LLLoginService.cs` 1070-1073) gives a login whose avatar
+/// service returned null `new AvatarAppearance()`, whose parameterless
+/// constructor calls `SetDefaultWearables` (`AvatarAppearance.cs` 180-185) and
+/// so holds `AvatarWearable.DefaultWearables`; `Scene.cs` 3436 hands that
+/// appearance to `CreateAndAddChildScenePresence` and `ScenePresence.cs` 1239
+/// assigns it. `MergeNowWearing` 1391-1396 then keeps every slot the viewer's
+/// list did not name, so an empty baseline takes the body, the skin, the hair
+/// and the eyes down with the one slot the viewer did change, and the next save
+/// writes them back that way.
+///
+/// The admitted outfit is the second chance and not the first. It is the same
+/// row the login service packed into `packed_appearance`
+/// (`launch.rs` 1261-1264, over `AvatarAppearance.Pack`'s own 795-823 split),
+/// so it agrees with this region's read whenever both answered. Where they
+/// differ the read is the wider of the two: the pack cuts the slot list to the
+/// viewer's protocol version — fifteen slots below 0.6, sixteen at 0.6 and
+/// above, and the tail past sixteen moved to `wrbls8` only at 0.8 and above —
+/// while the row carries every slot the record holds. An empty admitted list
+/// replaces nothing, as `AvatarAppearance.Unpack` (939) replaces the
+/// constructor list only when the packed array is non-empty
+/// (`simulation_client.rs` 135-140, whose `seated_bake` reads the same rule
+/// for the bake). Each slot follows `AvatarWearable.Add` (151-165) through
+/// `WearableLayers::add`, so a zero item is dropped, a repeated item keeps its
+/// first place and takes the last asset, and a slot keeps five items.
+pub fn login_outfit(
+    stored: &[WearableLayers],
+    admitted: Option<&crate::simulation_client::Appearance>,
+) -> Vec<WearableLayers> {
+    if !stored.is_empty() {
+        return stored.to_vec();
+    }
+    let Some(appearance) = admitted.filter(|admitted| !admitted.wearables.is_empty()) else {
+        return AvatarAppearance::default().wearables;
+    };
+    appearance
+        .wearables
+        .iter()
+        .map(|items| {
+            let mut layer = WearableLayers::default();
+            for worn in items {
+                layer.add(ferroan_services::avatar::AppearanceItem {
+                    item: worn.item,
+                    asset: worn.asset,
+                });
+            }
+            layer
+        })
+        .collect()
 }
 
 async fn fetch(uri: &str, agent_id: Uuid) -> Result<StoredAppearance, AvatarError> {
@@ -153,9 +215,12 @@ fn stored_from_map(data: &FieldMap) -> Result<StoredAppearance, AvatarError> {
 ///
 /// A row the reader refuses, past `avatar.rows` or malformed, contributes no
 /// outfit and is logged: the same row makes the save worker refuse its write, so
-/// a region that cannot read the outfit cannot corrupt it either, and the
-/// viewer's first `AgentIsNowWearing` still folds into an empty set rather than
-/// into a half-read one.
+/// a region that cannot read the outfit cannot corrupt it either. The empty list
+/// is that refusal and nothing else — a row the reader took always answers the
+/// constructor's fifteen layers, refilled or not — so [`login_outfit`] reads it
+/// as "no read" and seeds the fold from the admitted outfit or the constructor's
+/// own, rather than letting the viewer's first `AgentIsNowWearing` fold into a
+/// half-read set or into none.
 fn parse_wearables(data: &FieldMap) -> Vec<WearableLayers> {
     let mut fields = Vec::with_capacity(data.len());
     for (name, field) in data {
@@ -326,6 +391,110 @@ mod tests {
 
     fn stored_item(text: &str) -> Uuid {
         Uuid::parse_str(text).unwrap()
+    }
+
+    /// The constructor's own outfit as the pin recorded it: the `constructor`
+    /// read of `fixtures/avatar/appearance.json`, fifteen slots holding the six
+    /// defaults in the first six and nothing in the rest —
+    /// `AvatarAppearance`'s parameterless constructor over `SetDefaultWearables`
+    /// (327-329) and `AvatarWearable.DefaultWearables`.
+    fn recorded_constructor() -> Vec<WearableLayers> {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("the captured appearance fixture reads");
+        assert_eq!(
+            fixture["pin"]
+                .as_str()
+                .expect("the fixture names its revision"),
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the fixture was captured against another revision of the reference"
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the fixture carries reads")
+            .iter()
+            .find(|read| read["name"].as_str() == Some("constructor"))
+            .expect("the fixture carries the constructor read");
+        read["appearance"]["wearables"]
+            .as_array()
+            .expect("the constructor read carries its slots")
+            .iter()
+            .map(|slot| {
+                let mut layer = WearableLayers::default();
+                for item in slot.as_array().expect("a recorded slot is an array") {
+                    layer.add(ferroan_services::avatar::AppearanceItem {
+                        item: stored_item(item[0].as_str().expect("the item is a uuid")),
+                        asset: stored_item(item[1].as_str().expect("the asset is a uuid")),
+                    });
+                }
+                layer
+            })
+            .collect()
+    }
+
+    /// Q917 FIX 3, the two legs that answer before the constructor's: this
+    /// region's read of the stored row is the first chance and the wider of the
+    /// two, because the pack the login admitted is cut to the viewer's protocol
+    /// version (`launch.rs` 1306-1327) while the row carries every slot the
+    /// record holds; and an admitted list that holds no slots
+    /// replaces nothing, which is `AvatarAppearance.Unpack`'s own rule
+    /// (`simulation_client.rs` 135-140).
+    #[test]
+    fn the_login_outfit_takes_the_stored_row_then_the_admission() {
+        let mut stored_slot = WearableLayers::default();
+        stored_slot.add(ferroan_services::avatar::AppearanceItem {
+            item: stored_item("00000000-0000-4000-8000-000000000911"),
+            asset: stored_item("00000000-0000-4000-8000-000000000a57"),
+        });
+        let stored = vec![stored_slot];
+        let admitted = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "wearables": [[{
+                "item": "00000000-0000-4000-8000-000000000010",
+                "asset": "66c41e39-38f9-f75a-024e-585989bfab73"
+            }]]
+        }));
+        assert_eq!(
+            login_outfit(&stored, Some(&admitted)),
+            stored,
+            "the row the service answered wins over the outfit the login packed"
+        );
+
+        let mut admitted_slot = WearableLayers::default();
+        admitted_slot.add(ferroan_services::avatar::AppearanceItem {
+            item: stored_item("00000000-0000-4000-8000-000000000010"),
+            asset: stored_item("66c41e39-38f9-f75a-024e-585989bfab73"),
+        });
+        assert_eq!(
+            login_outfit(&[], Some(&admitted)),
+            vec![admitted_slot],
+            "a failed read takes the outfit the login admitted, as the pin's presence starts from the circuit appearance"
+        );
+
+        let empty = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "wearables": []
+        }));
+        assert_eq!(
+            login_outfit(&[], Some(&empty)),
+            recorded_constructor(),
+            "an admitted list with no slots replaces nothing, so the constructor's stands"
+        );
+    }
+
+    /// Q917 FIX 3, the leg the finding is about. A login the avatar service
+    /// answered nothing for and whose admission carried no outfit still starts
+    /// from the constructor's fifteen slots, so the viewer's first
+    /// `AgentIsNowWearing` folds into them and `MergeNowWearing` 1391-1396 keeps
+    /// every slot the list did not name; an empty baseline instead takes the
+    /// body, the skin, the hair and the eyes down with the one slot the viewer
+    /// did change, and the next save writes them back that way.
+    #[test]
+    fn a_login_with_no_read_and_no_admission_wears_the_constructors_outfit() {
+        assert_eq!(login_outfit(&[], None), recorded_constructor());
+        assert_eq!(
+            login_outfit(&[], None).len(),
+            15,
+            "the constructor's list is the fifteen slots `AvatarWearable.DefaultWearables` builds (226-232), as the captured read holds"
+        );
     }
 
     /// Each key contributes its clear row (406) ahead of the appends its own

@@ -903,7 +903,17 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             &agent.last_name,
         )
         .await;
-        let (stored_attachments, stored_wearables) = (stored.attachments, stored.wearables);
+        let stored_attachments = stored.attachments;
+        // Q917 FIX 3: the baseline the viewer's first `AgentIsNowWearing` folds
+        // into. This region's own read of the row is the one that can fail, and a
+        // failure answers no rows, so the outfit is chosen here rather than posted
+        // as read: the admitted appearance the login packed when the read failed,
+        // and the constructor's own when neither answered. The pin never starts a
+        // presence with an empty list (`LLLoginService.cs` 1070-1073,
+        // `Scene.cs` 3436, `ScenePresence.cs` 1239), and an empty one takes the
+        // slots the viewer did not name down with the slot it did.
+        let stored_wearables =
+            ferroan_region::avatar::login_outfit(&stored.wearables, agent.appearance.as_ref());
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
         let mut arrival = config.arrival(arrival_centre);
@@ -995,14 +1005,18 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         "ferroan-region: the stored attachments were not posted: {error}"
                     );
                 }
-                // Q917: the stored outfit beside them, which the pin reads onto
-                // the presence's appearance as it is built and which every
+                // Q917: the outfit beside them, which the pin reads onto the
+                // presence's appearance as it is built and which every
                 // `AgentIsNowWearing` the viewer sends then folds into rather
                 // than replacing. It is posted after the attachments and before
-                // the arrival, in the same window and for the same reason. A
-                // refusal leaves the viewer's first list folding into an empty
-                // set, the shape a failed `getavatar` leaves the attachment half
-                // in, and the next login posts it again.
+                // the arrival, in the same window and for the same reason, and
+                // the choice above has already been made, so a login the avatar
+                // service answered nothing for posts the constructor's layers
+                // and not an empty list. A refusal — the one failure on this
+                // path that is not a read — still leaves the viewer's first list
+                // folding into an empty set, the shape a failed `getavatar`
+                // leaves the attachment half in, and the next login posts it
+                // again.
                 if let Err(error) = frame.stored_wearables(expect.agent_id, stored_wearables) {
                     tracing::warn!("ferroan-region: the stored outfit was not posted: {error}");
                 }
