@@ -381,3 +381,159 @@ fn the_button_stands_an_npc_up_through_the_npc_door() {
         "3420-3423 released the claim, which the viewer's door would not"
     );
 }
+
+/// The seat's child prim, and the two scripts the pin's case grants.
+const SEAT_CHILD: u128 = 0x930A_00B2;
+const SEAT_SCRIPT: u128 = 0x930A_00C1;
+const SEAT_CHILD_SCRIPT: u128 = 0x930A_00C2;
+/// `ScenePresenceSitTests.cs` 444-445's two bits, plus the `16` the same file's
+/// case at 465 grants beside them.
+const PERM_SEAT_MASK: i32 = 4 | 2048 | 16;
+/// `SlConst.PERMISSION_CONTROL_CAMERA` (`SlConst.cs` 213 at Pin10).
+const PERM_CAMERA: i32 = 2048;
+
+/// One granted script row, the way `ScenePresenceSitTests.cs` 447-458's
+/// `AddGrantedScript` writes it: an LSLText task item carrying `mask` and the
+/// granter `who`.
+fn granted_script(serial: u32, item: u128, who: Uuid, mask: i32) -> InventoryItem {
+    let mut row = crate::xml::blank_item(serial);
+    row.item_id = Uuid::from_u128(item);
+    row.inv_type = crate::region_start::INV_TYPE_LSL;
+    row.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    row.running = true;
+    row.perms_granter = who;
+    row.perms_mask = mask;
+    row
+}
+
+/// The seat of `ScenePresenceSitTests.cs` 462-478: a two-prim object whose root
+/// carries the sit target and a script granted `TakeControls | ControlCamera |
+/// 16`, and whose child carries a script granted `ControlCamera` alone. Neither
+/// ever takes the controls, which is what makes the seat leg observable on its
+/// own — `TakeAllScriptControls` (6623-6634) answers null, so 6569-6570's
+/// trigger never runs and nothing here comes from the engine leg.
+fn seat_linkset() -> (Scene, Arc<ViewerFeed>) {
+    let mut root = crate::xml::blank_part();
+    root.uuid = seat_uuid();
+    root.local_id = 731;
+    root.link_num = 1;
+    root.group_position = [128.0, 128.0, 25.0];
+    root.shape.pcode = 9;
+    root.shape.scale = [1.0, 1.0, 1.0];
+    root.sit_target_position = [0.0, 0.0, 1.0];
+    root.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+    root.sit_target_active = true;
+    root.sit_active_range = 0.0;
+    root.items
+        .push(granted_script(1, SEAT_SCRIPT, agent(), PERM_SEAT_MASK));
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(SEAT_CHILD);
+    child.local_id = 732;
+    child.link_num = 2;
+    child.group_position = [129.0, 128.0, 25.0];
+    child.shape.pcode = 9;
+    child.shape.scale = [1.0, 1.0, 1.0];
+    child.items.push(granted_script(
+        1,
+        SEAT_CHILD_SCRIPT,
+        agent(),
+        PERM_CAMERA,
+    ));
+    let group = crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root, child],
+    };
+    let mut scene = object_scene(
+        vec![group],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    let feed = open_stored_viewer(&mut scene, agent());
+    arrive(&mut scene, agent());
+    let _ = feed.take_avatar_packets(usize::MAX);
+    (scene, feed)
+}
+
+/// Q930 FIX 2: `ScenePresence.cs` 3352-3356, the two legs `StandUp`'s
+/// sat-on-object branch runs before it releases the seat —
+/// `part.ParentGroup.RemoveScriptsPermissions(this, 2048 | 4)` over every part of
+/// the seat's linkset, then `ControllingClient.SendClearFollowCamProperties(part.ParentUUID)`.
+///
+/// The pin's case is `ScenePresenceSitTests.cs` 462-478
+/// (`StandingRevokesCameraAndControlsFromScriptsInEveryPrimOfTheObject`): a
+/// two-prim object, the root's script granted `TakeControls | ControlCamera | 16`
+/// and the child's `ControlCamera` alone, and after the stand the root reads 16
+/// with the sitter still its granter, the child reads 0, and the group's UUID is
+/// in `ClearedCameras`. The sibling at 481-497 is the other half: a grant from
+/// another avatar is not the standing avatar's to lose, which the granter filter
+/// at 943-944 answers and which [`a_forced_release_leaves_a_script_item_another_avatar_granted_alone`]
+/// in `controls_state.rs` already pins.
+///
+/// The child's row is the case the FIX names twice over: a script that holds
+/// camera permission and never took the controls, so the core's strip at 6567 —
+/// which the button runs before the stand — cannot reach it, and only the seat's
+/// own two bits do. Before the fix neither leg ran: the viewer branch cleared the
+/// occupancy and broadcast the standing pose, and the seat's grants and its
+/// follow camera were left standing.
+#[test]
+fn the_stand_from_a_scripted_seat_strips_both_bits_over_the_whole_linkset() {
+    let (mut scene, feed) = seat_linkset();
+
+    apply(
+        Inbound::SitRequest {
+            agent: agent(),
+            target: seat_uuid(),
+            offset: [0.0, 0.0, 0.0],
+        },
+        &mut scene,
+    );
+    let _ = feed.take_avatar_packets(usize::MAX);
+    assert!(
+        scene.presences.get(&agent()).expect("the presence").seat.is_some(),
+        "the viewer is seated on the object"
+    );
+
+    scene.force_script_control_release(agent());
+
+    let root = scene
+        .objects
+        .local_of_uuid(seat_uuid())
+        .expect("the seat root resolved");
+    let child = scene
+        .objects
+        .local_of_uuid(Uuid::from_u128(SEAT_CHILD))
+        .expect("the seat child resolved");
+    assert_eq!(
+        scene
+            .objects
+            .part_item_grant(root, Uuid::from_u128(SEAT_SCRIPT)),
+        Some((agent(), 16)),
+        "3352-3354 ends both bits over the seat's group, and 951-952 keeps the \
+         granter while the mask stands — the pin's own figure"
+    );
+    assert_eq!(
+        scene
+            .objects
+            .part_item_grant(child, Uuid::from_u128(SEAT_CHILD_SCRIPT)),
+        Some((Uuid::nil(), 0)),
+        "the child's camera-only grant reaches zero, and the granter goes with \
+         it (949-952)"
+    );
+
+    let cameras = feed
+        .take_avatar_packets(usize::MAX)
+        .iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::ClearFollowCamProperties(message) => {
+                Some(message.object_data.object_id)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cameras,
+        vec![seat_uuid()],
+        "3356: SendClearFollowCamProperties for the seat group, the id the pin's \
+         own case reads out of ClearedCameras"
+    );
+}

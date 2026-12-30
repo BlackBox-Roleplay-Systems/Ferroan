@@ -81,7 +81,17 @@
 //! recheck its loop raises beside it (`RequestParcelCheckForItem`, 1390) is
 //! still the trigger Q475 records as having no home.
 //!
-//! The stand-up is the one leg the recording cannot drive: its
+//! The stand-up at 6574-6575 carries the two legs `StandUp`'s sat-on-object
+//! branch runs before it releases the seat: `part.ParentGroup.RemoveScriptsPermissions(this,
+//! 2048 | 4)` over every part of the seat's linkset (3352-3354), and
+//! `ControllingClient.SendClearFollowCamProperties(part.ParentUUID)` (3356).
+//! They run here and not inside `Scene::clear_seat` or
+//! `Scene::stand_up_presence`, because those two doors serve other rows as well
+//! and the pin's own stand-up routes already record the seat release as this
+//! row's (`frame/inbound.rs` 1419-1422 and `frame.rs` 20189-20190 each name it
+//! as the core-release lifecycle's).
+//!
+//! The stand-up is also the one leg the recording cannot drive: its
 //! `isSatOnObject` is false on all nineteen rows, because the permissions
 //! oracle cannot seat a presence. `force_release_stand_up.rs` in the tests
 //! seats one against a `&mut Scene` instead, over both of Ferroan's sit
@@ -102,8 +112,9 @@
 //! registration dictionary, whose ceiling Q475's header states, and the bound on
 //! every group the path writes is that group's part count, which the frame
 //! already walks for every other group write: once per holder for the strip at
-//! 6566-6567, and once per released item for `StoredScene::part_holding_item`'s
-//! walk, which resolves the row the pin's `GetInventorySelf()` (3532) reads.
+//! 6566-6567, once for the seat's linkset at 3352-3354, and once per released
+//! item for `StoredScene::part_holding_item`'s walk, which resolves the row the
+//! pin's `GetInventorySelf()` (3532) reads.
 
 use super::scene_detach::SCRIPT_PERMISSIONS_TO_REMOVE;
 use super::*;
@@ -249,6 +260,23 @@ impl Scene {
                 .get(&agent)
                 .is_some_and(|avatar| avatar.body.sitting_on().is_some());
         if object_seat {
+            // 3347-3356, the two legs `StandUp`'s sat-on-object branch runs
+            // before it releases the seat, read here because the door below drops
+            // the record that names the seat. 3347's
+            // `UnRegisterSeatControls(part.ParentGroup.UUID)` has no leg to run:
+            // it unregisters the seat group's registrations, and 6560 emptied the
+            // dictionary already.
+            if let Some(seat) = self.seat_group_root(agent) {
+                // 3352-3354: `part.ParentGroup.RemoveScriptsPermissions(this,
+                // 2048 | 4)`, over every part of the linkset — a child prim's
+                // script that holds camera permission and never took the
+                // controls is in it, and the strip at 6567 cannot reach one.
+                self.objects
+                    .remove_scripts_permissions_for(seat, agent, SCRIPT_PERMISSIONS_TO_REMOVE);
+                // 3356: `ControllingClient.SendClearFollowCamProperties(part.ParentUUID)`,
+                // the group's own uuid, which the seat set with `llSetCameraParams`.
+                self.send_clear_follow_cam_properties(agent, seat);
+            }
             // The door the seat came from: each releases its own record, and the
             // other's would leave the seat reference bound.
             if viewer {
@@ -257,6 +285,23 @@ impl Scene {
                 self.stand_up_presence(agent);
             }
         }
+    }
+
+    /// The seat group's root local id, read across both of Ferroan's seat records
+    /// the way the guard above reads them. Both words are the pin's
+    /// `part.ParentGroup` (3352) and `part.ParentUUID` (3356): the viewer's wire
+    /// sit stores `ObjectSeat::root_local` and the NPC door's stores
+    /// `SitSeat::group_local_id`, each `ParentPart.ParentGroup.LocalId`. `None`
+    /// is a presence the frame does not hold or one holding neither record, which
+    /// is 6574's guard already answered.
+    fn seat_group_root(&self, agent: Uuid) -> Option<u32> {
+        self.presences.get(&agent).and_then(|avatar| {
+            avatar
+                .seat
+                .as_ref()
+                .map(|seat| seat.root_local)
+                .or_else(|| avatar.body.sitting_on().map(|seat| seat.group_local_id))
+        })
     }
 
     /// `PhloxEngine.OnScriptControlsReleased` (1379-1393 at Pin10
