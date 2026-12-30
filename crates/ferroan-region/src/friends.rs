@@ -103,7 +103,11 @@
 //!   `GridService.GetRegionByUUID` and a connector that posts to the *other
 //!   region's* server URI, and Q914's brief makes "both avatars in one region"
 //!   the first part. A friend who is not here is therefore counted and the
-//!   message dropped, which [`Outcome`] reports rather than hides.
+//!   message dropped, which [`Outcome`] reports rather than hides. On the accept
+//!   the drop is wider than the message: when the friend holds presence on
+//!   another region the pin sends the **acceptor** a (322) of their own at 770,
+//!   and [`Outcome::NotHere`] carries no notices, so the acceptor hears nothing
+//!   on the one path where it would have.
 //! - **The calling-card trio** (`OfferCallingCard` 301, `AcceptCallingCard`
 //!   302, `DeclineCallingCard` 303, `CallingCardModule.cs`). `AddFriendship`'s
 //!   `ccm?.CreateCallingCard` (745) is a null-conditional call and a
@@ -879,9 +883,14 @@ impl Friendships {
             self.recache(friend).await;
         }
         if !delivered {
-            // 762-770 is the grid leg. 757's send is inside the local branch's
-            // `if` at the pin and again at 770 on the grid branch, and neither
-            // runs when the friend is nowhere.
+            // 762-770 is the grid leg, but 770 is not part of the forwarding:
+            // 757's send sits inside the local branch's `if` and 770 sends the
+            // same (322) again on the grid branch, after `FriendshipApproved` at
+            // 769. `!delivered` here is the pin's "not on this scene", which the
+            // pin answers with those two branches and this port has one arm for,
+            // so the acceptor hears nothing on either — including the one where
+            // the friend holds presence on another region and the pin does send.
+            // The cross-region bullet in this file's header records the loss.
             return (Outcome::NotHere, none);
         }
         // 757: client.SendAgentOnline(new UUID[] { friendID }) — the acceptor's
