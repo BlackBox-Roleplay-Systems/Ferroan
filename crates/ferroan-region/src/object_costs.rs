@@ -859,6 +859,54 @@ mod tests {
         );
     }
 
+    /// Two ids of **one** linkset under `GetObjectCost` (1541-1556): the group's
+    /// two numbers are the same in both entries, because they depend on the
+    /// group's parts and not on which of them the request named, and each entry
+    /// carries its own part's two beside them. The request names the `none` part
+    /// first, so the order is the request's and not the group's.
+    ///
+    /// This is the shape that witnesses the hoist in `build_costs`, which walks
+    /// each root once: every recorded case names one id, so nothing else here
+    /// reddens if a second part's numbers reach the first's entry or the reverse,
+    /// and the two parts of a group are what the root key exists for. The `prim`
+    /// part's 1 is the engine's own hull count taken as it is
+    /// (`SceneObjectPart.cs` 1893-1895) inside the complex branch, and the `none`
+    /// part's 0 is the zero at 1886-1887 that comes ahead of the actor read.
+    #[tokio::test]
+    async fn two_ids_of_one_linkset_carry_their_own_part_and_one_group_sum() {
+        let (root, child) = (id(1), id(2));
+        let costs = costs(frame(vec![group(&[
+            part_of(root, 1, 0),
+            part_of(child, 2, 1),
+        ])]));
+        let answer = ask(
+            &costs,
+            OBJECT_COST_CAP,
+            "POST",
+            &list(OBJECT_IDS, &[child, root]),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            body(&answer),
+            format!(
+                "<llsd><map><key>{child}</key><map>\
+                 <key>linked_set_resource_cost</key><real>2</real>\
+                 <key>resource_cost</key><real>1</real>\
+                 <key>physics_cost</key><real>0</real>\
+                 <key>linked_set_physics_cost</key><real>1</real>\
+                 <key>resource_limiting_type</key><string>legacy</string>\
+                 </map><key>{root}</key><map>\
+                 <key>linked_set_resource_cost</key><real>2</real>\
+                 <key>resource_cost</key><real>1</real>\
+                 <key>physics_cost</key><real>1</real>\
+                 <key>linked_set_physics_cost</key><real>1</real>\
+                 <key>resource_limiting_type</key><string>legacy</string>\
+                 </map></map></llsd>"
+            )
+        );
+    }
+
     /// `GetObjectCost` over an empty list answers the empty map and not the
     /// nil-uuid block: `haveone` is false for a list that never ran, and the
     /// `Count == 0` branch at 1527-1528 returns before it is reached.
