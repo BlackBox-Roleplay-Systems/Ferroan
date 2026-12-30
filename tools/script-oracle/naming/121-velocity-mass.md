@@ -1,1 +1,1 @@
-`velocity-mass` (P4.G8.2, Q465)
+`velocity-mass` (P4.G8.2, Q465; P4.G8.2a, Q465a)

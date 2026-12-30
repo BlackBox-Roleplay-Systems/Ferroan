@@ -181,6 +181,7 @@ pub(super) async fn serve(
         mut account_drive,
         mut owner_name_drive,
         mut landmark_drive,
+        mut group_powers_drive,
         region_write_drive,
         teleport_hub,
     ) = stage_workers(
@@ -339,6 +340,7 @@ pub(super) async fn serve(
         &mut account_drive,
         &mut owner_name_drive,
         &mut landmark_drive,
+        &mut group_powers_drive,
         &mut http,
         stop_http,
         &mut metrics_task,
@@ -396,6 +398,7 @@ pub(super) async fn serve(
         &mut inventory_ops_drive,
         &mut owner_name_drive,
         &mut landmark_drive,
+        &mut group_powers_drive,
         &mut start_chat,
         &mut instant_message,
         &mut script_outbound,
@@ -1372,6 +1375,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1458,6 +1462,7 @@ async fn stage_workers(
     let mut account_drive = None;
     let mut owner_name_drive = None;
     let mut landmark_drive = None;
+    let mut group_powers_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
     // the two sides: the frame checks the presence and queues the spec to
@@ -1871,6 +1876,7 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             assets,
+                            config.groups.clone(),
                             config.script_engines.clone(),
                             start_chat.clone(),
                         ));
@@ -2197,6 +2203,41 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the landmark queue was already taken");
             }
         }
+        // The group-powers worker (Q876). A permission check that finds a
+        // viewer's copy of the group service's answer past its age posts the
+        // viewer here instead of fetching, because the frame thread does no I/O
+        // (D39) and its check may not block; the worker reads the service again
+        // and posts the answer back through `group_powers_updated`. The pin needs
+        // no worker and no queue — `PermissionsModule.GroupMemberPowers` blocks on
+        // `GroupsModule.GetMembershipData` inside the check and the addon's cache
+        // serves it (`RemoteConnectorCacheWrapper.cs` 49, 83, 350) — so the queue
+        // is Ferroan's own bound, not a port of one, and
+        // `docs/limits/region.group-powers-jobs.md` records it.
+        //
+        // Gated on the connector, as the owner-name reach is gated on its two
+        // services: `GroupsClient::memberships` answers the empty map for
+        // `Source::None` (groups.rs 382-384), which is what the arrival already
+        // stored for a region with no connector, so a revalidation there could
+        // only re-store it. The inbox is taken and dropped in that case, which
+        // closes the queue: the frame's `try_send` then answers `Closed`, its
+        // mark stays set, it never asks again and never reports a bound that a
+        // region with no connector cannot reach.
+        if config.groups.registered() {
+            match frame.group_powers_inbox() {
+                Some(inbox) => {
+                    group_powers_drive = Some(ferroan_region::group_powers_drive::spawn(
+                        Arc::clone(frame),
+                        inbox,
+                        config.groups.clone(),
+                    ));
+                }
+                None => {
+                    tracing::warn!("ferroan-region: the group-powers queue was already taken");
+                }
+            }
+        } else {
+            drop(frame.group_powers_inbox());
+        }
         let caps_out = caps.clone();
         let installed = frame.set_parcel_sender(Arc::new(move |agent, element| {
             if let Err(error) = caps_out.enqueue_raw_for(agent, element, "parcel-properties") {
@@ -2343,6 +2384,7 @@ async fn stage_workers(
         account_drive,
         owner_name_drive,
         landmark_drive,
+        group_powers_drive,
         region_write_drive,
         teleport_hub,
     ))
@@ -3049,6 +3091,7 @@ async fn stage_register(
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    group_powers_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
     metrics_task: &mut Option<tokio::task::JoinHandle<std::io::Result<()>>>,
@@ -3248,6 +3291,15 @@ async fn stage_register(
         // abandoned the way the notecard worker's is, and the answers it owed
         // are left without their events as the pin leaves them.
         if let Some(task) = landmark_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The group-powers worker goes with it (Q876): a fetch in flight is
+        // abandoned and its answer never lands, which leaves the frame's mark set
+        // and the copy answering its own age — the pin's own case when its handler
+        // thread dies mid-fetch. The queued jobs' marks stay set for the same
+        // reason, and the frame is going down with them.
+        if let Some(task) = group_powers_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3560,6 +3612,7 @@ async fn stage_shutdown(
     inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    group_powers_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
     script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
@@ -3730,6 +3783,13 @@ async fn stage_shutdown(
         let _ = task.await;
     }
     if let Some(task) = landmark_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The group-powers worker goes with it (Q876), as the fetch one does: a
+    // revalidation in flight is abandoned, its answer never lands, and the
+    // frame's copy keeps answering the age it reached.
+    if let Some(task) = group_powers_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

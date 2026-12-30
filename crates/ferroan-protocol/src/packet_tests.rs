@@ -488,11 +488,106 @@ fn build_packet_frames_a_typed_message() {
         omitted_trailing_blocks: 0,
     };
     let mut out = Vec::new();
-    assert_eq!(build_packet(&ack, 77, false, false, &[9], &mut out), 1);
+    assert_eq!(
+        build_packet(&ack, 77, false, false, &[9], &mut out).unwrap(),
+        1
+    );
     let parsed = parse_packet(&out).unwrap();
     assert_eq!(parsed.sequence, 77);
     assert_eq!(parsed.acks, [9]);
     assert_eq!(parsed.decode::<PacketAck>().unwrap(), ack);
+}
+
+#[test]
+fn build_packet_refuses_a_list_past_the_count_byte() {
+    // 256 numbered stat entries. The pin writes `(byte)Length` and carries all
+    // 256 under a wrapped count
+    // (docs/tranquillity-bugs/tb455-the-count-byte-wraps.md); Ferroan refuses a
+    // list past the count byte, and the ordinary single-datagram entry point
+    // refuses before it frames rather than publishing the first 255 blocks as
+    // if they were the whole list.
+    let stats = SimStats {
+        region: Default::default(),
+        stat: (0..256u32)
+            .map(|id| sim_stats::Stat {
+                stat_id: id,
+                stat_value: id as f32,
+            })
+            .collect(),
+        pid_stat: Default::default(),
+        region_info: Vec::new(),
+        omitted_trailing_blocks: 0,
+    };
+    let mut out = Vec::new();
+    out.extend_from_slice(b"what the caller already held");
+    let refused = build_packet(&stats, 1, true, false, &[9], &mut out)
+        .expect_err("256 stat blocks are past the 255 a count byte carries");
+    assert_eq!(
+        refused,
+        SplitError::ListTooLong {
+            field: "stat",
+            count: 256
+        }
+    );
+    // Nothing was published, and what the buffer already held is untouched.
+    assert_eq!(out, b"what the caller already held");
+    // The default splitter answers the same refusal for the same input, so the
+    // two entry points no longer disagree about a list they cannot carry.
+    assert_eq!(
+        stats.split_datagrams().err(),
+        Some(SplitError::ListTooLong {
+            field: "stat",
+            count: 256
+        })
+    );
+
+    // A message the pin splits carries every block through the splitter and is
+    // still refused by the single-datagram entry point. This estate message is
+    // laid out the way the split family's recording fills it and not the way
+    // the sender writes it: `SplitCases.cs` 271 and 281 give every Variable
+    // parameter four sample bytes and the method as raw ASCII with no
+    // terminator, so MethodData is 30 bytes and the count byte sits after the
+    // 4-byte number, the 48-byte AgentData and that MethodData (1 length byte +
+    // 13 + the 16-byte invoice) in a headerless datagram. Pin10
+    // `LLClientView.SendEstateExperiences` (6567-6619) writes a different one —
+    // a terminated 14-byte method, five leading estate and count parameters and
+    // 16-byte ids, which makes MethodData 31 and 251 stored ids 256 blocks —
+    // and `circuit_tests`'s `an_estate_reply_of_251_ids_leaves_as_four_datagrams`
+    // carries that layout instead.
+    const COUNT: usize = 4 + 48 + 30;
+    let estate = EstateOwnerMessage {
+        method_data: estate_owner_message::MethodData {
+            method: b"setexperience".to_vec(),
+            ..Default::default()
+        },
+        param_list: (0..256u16)
+            .map(|index| estate_owner_message::ParamList {
+                parameter: vec![(index >> 8) as u8, index as u8, 0x22, 0x33],
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    assert_eq!(
+        build_packet(&estate, 2, true, false, &[], &mut out),
+        Err(SplitError::ListTooLong {
+            field: "param_list",
+            count: 256
+        })
+    );
+    assert!(out.is_empty(), "the refusal framed nothing");
+    let datagrams = estate.split_datagrams().unwrap();
+    assert_eq!(datagrams.len(), 2);
+    // Each parameter is a 1-byte length and 4 bytes, so the first datagram
+    // carries 222 of them: the fixed part is 89 (6 header + 82 prefix + 1
+    // count byte) and 89 + 222 * 5 = 1199, one byte under the 1200 split size.
+    assert_eq!(datagrams[0][COUNT], 222);
+    assert_eq!(datagrams[1][COUNT], 34);
+    let carried: usize = datagrams
+        .iter()
+        .map(|datagram| usize::from(datagram[COUNT]))
+        .sum();
+    assert_eq!(carried, 256);
 }
 
 #[test]
