@@ -179,7 +179,7 @@ mod tests {
 
     use ferroan_protocol::{
         Msg, MsgId,
-        packet::{HEADER_SIZE, MAX_DATAGRAM},
+        packet::{HEADER_SIZE, MAX_DATAGRAM, PacketFlags},
     };
 
     /// The pin the recording was taken at, which is the pin this module's header
@@ -306,6 +306,48 @@ mod tests {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
+    /// The datagram the serve loop will put on the socket for one queued payload,
+    /// against the datagram the pin's sender wrote: the emitted flags byte and the
+    /// extra length, the live sequence excepted.
+    ///
+    /// `wire` is the framing the serve loop itself calls (`circuit.rs`
+    /// 9467-9482), so the flags compared are the ones [`Payload::coding`] and
+    /// [`Payload::reliable`] produced and not a second opinion about them. Bytes
+    /// 1-4 are the sequence and are deliberately not compared: the recording was
+    /// taken with a fresh client view's counter and a live circuit's moves. Byte 5
+    /// is the extra length, which the pin writes 0 and so does this.
+    ///
+    /// This is the assertion the review's mutation lands on. Forcing zero coding
+    /// for the (400) alone leaves `assert!(!reply.zerocoded)` above, the body
+    /// comparison below and every field comparison green, because each of them
+    /// reads the recording or the decoded body and none of them reads the byte the
+    /// socket gets: `build_raw` keeps the coded form whenever it is not longer,
+    /// and the (400)'s coded form is shorter on all ten admitted cases, so a
+    /// sender that coded it would still be within `plain_len` and still decode to
+    /// the same fields. The flags byte is the one place the two forms differ, and
+    /// it is recorded — `UserInfoReply` is `Unencoded` at `message_template.msg`
+    /// 8632 and the fixture holds `zerocoded: false` on every one of the eleven.
+    fn assert_header_is_the_recorded_header(payload: &Payload, recorded: &[u8], what: &str) {
+        let framed = wire(payload, 0, payload.reliable, false);
+        // The same four bits `packet.rs` 100-102 calls `FLAG_BITS`, spelled out
+        // because that constant is private: everything else in the byte is
+        // defined as zero and is not compared.
+        let bits =
+            PacketFlags::ZEROCODED | PacketFlags::RELIABLE | PacketFlags::RESENT | PacketFlags::ACK;
+        assert_eq!(
+            framed[0] & bits,
+            recorded[0] & bits,
+            "{what}: the emitted flags are not the recorded ones, so the (400) \
+             went out coded or unreliable where the pin sent it reliable and \
+             unencoded"
+        );
+        assert_eq!(
+            framed[HEADER_SIZE - 1],
+            recorded[HEADER_SIZE - 1],
+            "{what}: the extra length, which the pin writes 0"
+        );
+    }
+
     /// The text a row measured, from whichever of the two forms the fixture holds it.
     fn text(verbatim: Option<&str>, fill: Option<&str>, units: Option<usize>) -> String {
         match (verbatim, fill, units) {
@@ -407,6 +449,11 @@ mod tests {
             // form would have been, and it is shorter than the plain form on every one
             // of the eleven — so a reader comparing sizes alone would conclude the pin
             // coded these and not the template did.
+            //
+            // This reads the *recording*, and on its own it witnesses nothing about
+            // Ferroan: it would stay green with the circuit coding the (400) anyway.
+            // The emitted half is `assert_header_is_the_recorded_header` below, which
+            // compares the byte the socket gets against this one.
             assert!(!reply.zerocoded, "{}: the packet header", case.name);
             assert!(
                 reply.zero_len <= reply.plain_len,
@@ -438,6 +485,14 @@ mod tests {
             // the reply the sender built and the same four fills are what is
             // compared against the recording.
             let queued = state.pending_task.front();
+            // The header before the body, and before anything is decoded: the
+            // flags byte the circuit emitted against the one the pin wrote. The
+            // refused eleventh has no payload and no `plain_hex`, so there is
+            // nothing to compare and the four fills below carry that case.
+            if let Some(payload) = queued {
+                let recorded = unhex(reply.plain_hex.as_deref().expect("recorded whole"));
+                assert_header_is_the_recorded_header(payload, &recorded, &case.name);
+            }
             let decoded = match queued {
                 Some(payload) => {
                     let (id, len) = MsgId::decode(&payload.bytes).expect("the packet id parses");

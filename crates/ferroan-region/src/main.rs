@@ -5044,6 +5044,44 @@ mod tests {
             .collect()
     }
 
+    /// The flags byte the pin's (400) carried, read out of
+    /// `fixtures/profiles/userinfo.json` rather than assumed. All eleven cases are
+    /// one packet type and one header, which this checks as it reads: the byte is
+    /// `RELIABLE` alone, because `UserInfoReply` is `Unencoded`
+    /// (`message_template.msg` 8632-8643, which the fixture's own `template` field
+    /// carries) and every case records `zerocoded: false`.
+    ///
+    /// The region's own leg compares the same byte, because the field assertions
+    /// after it cannot see a wrong wire coding: `parse_packet` zero-decodes before
+    /// they run, and a (400) that went out coded still decodes to the same three
+    /// fields. `UserInfoCases.cs` 288-300 records the header, so the comparison is
+    /// against bytes the pinned assembly wrote and not against a rule read here.
+    fn userinfo_recorded_flags() -> u8 {
+        let recording: Value =
+            serde_json::from_str(include_str!("../../../fixtures/profiles/userinfo.json"))
+                .expect("fixtures/profiles/userinfo.json parses");
+        let cases = recording["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 11, "ten under the width and one past it");
+        let flags = |case: &Value| {
+            let reply = &case["reply"];
+            // The past-the-width row is 70039 bytes and so is recorded as a head
+            // and a tail rather than whole: there is no `plain_hex` for it. Both
+            // forms open with the same six-byte header, which is all this reads.
+            let text = reply["plain_hex"]
+                .as_str()
+                .or_else(|| reply["plain_hex_head"].as_str())
+                .expect("the plain form, whole or as a head");
+            recorded_hex(text)[0]
+        };
+        let first = flags(&cases[0]);
+        assert!(
+            cases.iter().all(|case| flags(case) == first
+                && !case["reply"]["zerocoded"].as_bool().expect("the flag")),
+            "one packet type, one header, and none of the eleven coded"
+        );
+        first
+    }
+
     /// One recorded packet's plain body: the six-byte wire header and the message
     /// number removed, and the message number itself checked against the type
     /// this leg reads.
@@ -19510,6 +19548,15 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut sequence = 100;
         let mut bytes = [0; 4096];
+        // Read once, beside the recording it comes from, and compared on every
+        // (400) below before its body is decoded. The four defined bits and not the
+        // whole byte: the live sequence is bytes 1-4 and the ACK bit belongs to
+        // whatever the region appended, and neither is this row's.
+        let recorded_flags = userinfo_recorded_flags();
+        let header_bits = ferroan_protocol::PacketFlags::ZEROCODED
+            | ferroan_protocol::PacketFlags::RELIABLE
+            | ferroan_protocol::PacketFlags::RESENT
+            | ferroan_protocol::PacketFlags::ACK;
         while replies.is_empty() {
             let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
             else {
@@ -19529,6 +19576,19 @@ mod tests {
                         send(&socket, &ack, sequence).await;
                     }
                     if packet.id == UserInfoReply::ID {
+                        // The header first and before the decode below: what the
+                        // region framed against what the pin's sender framed for this
+                        // packet. `parse_packet` has already zero-decoded by the time
+                        // the body is read, so a (400) sent coded or unreliable
+                        // decodes to the same three fields and every assertion after
+                        // this one stays green — the flags byte is the only place the
+                        // two wire forms differ, and it is recorded.
+                        assert_eq!(
+                            packet.flags & header_bits,
+                            recorded_flags & header_bits,
+                            "the (400) went out with different flags than the pin's: \
+                             reliable and unencoded at `message_template.msg` 8632"
+                        );
                         replies.push(packet.decode::<UserInfoReply>().unwrap());
                     }
                 }
