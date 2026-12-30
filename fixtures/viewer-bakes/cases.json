@@ -6560,5 +6560,2332 @@
       "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\u0000\u0027 in input string\u0022}}"
     }
   ],
+  "llsdxml_encode2": {
+    "assembly": "UtopiaSkye.OpenMetaverse.StructuredData 1.2.9, OpenMetaverse.StructuredData.LLSDxmlEncode2 (public sealed static)",
+    "buffer_type": "OpenMetaverse.osUTF8 (OpenMetaverse.Types 1.2.9); osUTF8.ToArray() is osUTF8.Length bytes. The size argument Start took is not the buffer\u0027s capacity: every row under \u0060starts\u0060 reads capacity 131072 and the same bytes, whatever size it asked for",
+    "starts": [
+      {
+        "call": "Start()",
+        "capacity": 131072,
+        "hex": "3c6c6c73643e",
+        "text": "\u003Cllsd\u003E"
+      },
+      {
+        "call": "Start(512)",
+        "capacity": 131072,
+        "hex": "3c6c6c73643e",
+        "text": "\u003Cllsd\u003E"
+      },
+      {
+        "call": "Start(131072)",
+        "capacity": 131072,
+        "hex": "3c6c6c73643e",
+        "text": "\u003Cllsd\u003E"
+      },
+      {
+        "call": "Start(1)",
+        "capacity": 131072,
+        "hex": "3c6c6c73643e",
+        "text": "\u003Cllsd\u003E"
+      },
+      {
+        "call": "Start(16)",
+        "capacity": 131072,
+        "hex": "3c6c6c73643e",
+        "text": "\u003Cllsd\u003E"
+      },
+      {
+        "call": "Start(131072, true)",
+        "capacity": 131072,
+        "hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6c6c73643e",
+        "text": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003Cllsd\u003E"
+      }
+    ],
+    "bom": {
+      "utf8_bom_hex": "efbbbf",
+      "start_hex": "3c6c6c73643e",
+      "document_prefix_hex": "3c6c6c73643e",
+      "starts_with_bom": false
+    },
+    "document_steps": [
+      {
+        "step": "Start()",
+        "hex": "3c6c6c73643e",
+        "text": "\u003Cllsd\u003E"
+      },
+      {
+        "step": "AddMap (1486)",
+        "hex": "3c6c6c73643e3c6d61703e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E"
+      },
+      {
+        "step": "AddMap(uuid.ToString(), 1494)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E"
+      },
+      {
+        "step": "AddElem(PhysicsShapeType, byte 1, 1496)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E"
+      },
+      {
+        "step": "AddElem(Density, float, 1497)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E"
+      },
+      {
+        "step": "AddEndMap (the per-part close, 1502)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E"
+      },
+      {
+        "step": "AddEndMap (the stray at 1504, inside the loop)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E"
+      },
+      {
+        "step": "AddMap(uuid.ToString(), 1494, second id)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E"
+      },
+      {
+        "step": "AddElem(PhysicsShapeType, byte 1, 1496, second id)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E"
+      },
+      {
+        "step": "AddElem(Density, float, 1497, second id)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E"
+      },
+      {
+        "step": "AddEndMap (the per-part close, 1502, second id)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E"
+      },
+      {
+        "step": "AddEndMap (the stray at 1504, inside the loop, second id)",
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E"
+      }
+    ],
+    "document_steps_end": {
+      "hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+      "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "length": 310,
+      "sha256": "9fcffdceb6f6e720c3a3064a121b38579ac96dce89061dd1220c2161353c58c1"
+    },
+    "end_calls": {
+      "EndToNBBytes": {
+        "hex": "3c6c6c73643e3c6d6170202f3e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Cmap /\u003E\u003C/llsd\u003E"
+      },
+      "EndToNBBytes_again": {
+        "hex": "3c2f6c6c73643e",
+        "text": "\u003C/llsd\u003E"
+      },
+      "End": {
+        "hex": "3c6c6c73643e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003C/llsd\u003E"
+      },
+      "EndToBytes": {
+        "hex": "3c6c6c73643e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003C/llsd\u003E"
+      }
+    },
+    "empty_forms": {
+      "AddEmptyMap": {
+        "hex": "3c6c6c73643e3c6d6170202f3e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Cmap /\u003E\u003C/llsd\u003E",
+        "length": 20,
+        "sha256": "6e821e44e3b190784a49e544497f452b3c9b34198503896266fac5a203cacd08"
+      },
+      "AddEmptyMap(name)": {
+        "hex": "3c6c6c73643e3c6b65793e6d3c2f6b65793e3c6d6170202f3e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Ckey\u003Em\u003C/key\u003E\u003Cmap /\u003E\u003C/llsd\u003E",
+        "length": 32,
+        "sha256": "f5285a9741b9e17b936715e5333f7e92cb1ef53adacf8b0159a8922b83104144"
+      },
+      "AddEmptyArray(name)": {
+        "hex": "3c6c6c73643e3c6b65793e6974656d733c2f6b65793e3c6172726179202f3e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Ckey\u003Eitems\u003C/key\u003E\u003Carray /\u003E\u003C/llsd\u003E",
+        "length": 38,
+        "sha256": "fb97c26993aeef2e6f1dd37d5ebcd2e3662e76d32826d5e3f9d80e2512e79bb2"
+      },
+      "AddEmptyArray()": {
+        "hex": "3c6c6c73643e3c6172726179202f3e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Carray /\u003E\u003C/llsd\u003E",
+        "length": 22,
+        "sha256": "51e36881cb8181dbde3c3db2e123eefbafe4d9fa98210d405ebc2f599761874c"
+      },
+      "AddArray(name)\u002BAddEndArray": {
+        "hex": "3c6c6c73643e3c6b65793e6974656d733c2f6b65793e3c61727261793e3c2f61727261793e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Ckey\u003Eitems\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003C/llsd\u003E",
+        "length": 44,
+        "sha256": "a3c7ca40623ffa0f7807666943517452873fe0372cf7fa869cb030e57bbb0c99"
+      },
+      "AddEndMap(alone)": {
+        "hex": "3c6c6c73643e3c2f6d61703e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "length": 19,
+        "sha256": "06269e036949beaacf0e4f8515869b90ffc995e3b6671c8b26bbf70603593ba9"
+      },
+      "AddMap(uuid string)": {
+        "hex": "3c6c6c73643e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003C/llsd\u003E",
+        "length": 65,
+        "sha256": "50205f9a4d32825a624f1faa30781e5f3cb18c3b24f808fc343bc272d208697c"
+      },
+      "AddMap(name)\u002BAddEndMap": {
+        "hex": "3c6c6c73643e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "length": 43,
+        "sha256": "a91406c806520024c98595f280467d90f7cdad6cf1c2c95519f69b0302bcda8b"
+      }
+    },
+    "resource_cost_selected_skeleton": {
+      "hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+      "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "length": 155,
+      "sha256": "7b9ecadf337974cc91b2562784e524492ce26ebca8ccedc66a34b3f85916d4e2"
+    },
+    "floats": [
+      {
+        "label": "zero",
+        "to_bits": "00000000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e303c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e303c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "net_single_to_string": "0",
+        "net_widened_to_string": "0"
+      },
+      {
+        "label": "one",
+        "to_bits": "3F800000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e313c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1\u003C/real\u003E",
+        "net_single_to_string": "1",
+        "net_widened_to_string": "1"
+      },
+      {
+        "label": "half",
+        "to_bits": "3F000000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e353c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e353c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e353c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.5\u003C/real\u003E",
+        "net_single_to_string": "0.5",
+        "net_widened_to_string": "0.5"
+      },
+      {
+        "label": "tenth",
+        "to_bits": "3DCCCCCD",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e313c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "net_single_to_string": "0.1",
+        "net_widened_to_string": "0.10000000149011612"
+      },
+      {
+        "label": "seven-tenths",
+        "to_bits": "3F333333",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e373c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.7\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e373c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.7\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e373c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.7\u003C/real\u003E",
+        "net_single_to_string": "0.7",
+        "net_widened_to_string": "0.699999988079071"
+      },
+      {
+        "label": "fifteen-hundredths",
+        "to_bits": "3E19999A",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e31353c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.15\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e31353c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.15\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e31353c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.15\u003C/real\u003E",
+        "net_single_to_string": "0.15",
+        "net_widened_to_string": "0.15000000596046448"
+      },
+      {
+        "label": "two-and-a-half",
+        "to_bits": "40200000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e322e353c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E2.5\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e322e353c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E2.5\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e322e353c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E2.5\u003C/real\u003E",
+        "net_single_to_string": "2.5",
+        "net_widened_to_string": "2.5"
+      },
+      {
+        "label": "three",
+        "to_bits": "40400000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e333c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E3\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e333c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E3\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e333c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E3\u003C/real\u003E",
+        "net_single_to_string": "3",
+        "net_widened_to_string": "3"
+      },
+      {
+        "label": "four-decimals",
+        "to_bits": "3E087FCC",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e313333333c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1333\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e313333333c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1333\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e313333333c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.1333\u003C/real\u003E",
+        "net_single_to_string": "0.1333",
+        "net_widened_to_string": "0.13330000638961792"
+      },
+      {
+        "label": "hundred",
+        "to_bits": "42C80000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e3130303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E100\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e3130303c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E100\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e3130303c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E100\u003C/real\u003E",
+        "net_single_to_string": "100",
+        "net_widened_to_string": "100"
+      },
+      {
+        "label": "negative-zero",
+        "to_bits": "80000000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e303c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e303c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "net_single_to_string": "-0",
+        "net_widened_to_string": "-0"
+      },
+      {
+        "label": "minus-a-tenth",
+        "to_bits": "BDCCCCCD",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e2d302e313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-0.1\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e2d302e313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-0.1\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e2d302e313c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E-0.1\u003C/real\u003E",
+        "net_single_to_string": "-0.1",
+        "net_widened_to_string": "-0.10000000149011612"
+      },
+      {
+        "label": "minus-one-and-a-half",
+        "to_bits": "BFC00000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e2d312e353c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-1.5\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e2d312e353c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-1.5\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e2d312e353c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E-1.5\u003C/real\u003E",
+        "net_single_to_string": "-1.5",
+        "net_widened_to_string": "-1.5"
+      },
+      {
+        "label": "minus-four-decimals",
+        "to_bits": "BC5A6613",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e2d302e30313333333c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-0.01333\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e2d302e30313333333c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-0.01333\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e2d302e30313333333c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E-0.01333\u003C/real\u003E",
+        "net_single_to_string": "-0.01333",
+        "net_widened_to_string": "-0.013330000452697277"
+      },
+      {
+        "label": "minus-max-finite",
+        "to_bits": "FF7FFFFF",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e2d332e34303238323335452b33383c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-3.4028235E\u002B38\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e2d332e34303238323335452b33383c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-3.4028235E\u002B38\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e2d332e34303238323335452b33383c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E-3.4028235E\u002B38\u003C/real\u003E",
+        "net_single_to_string": "-3.4028235E\u002B38",
+        "net_widened_to_string": "-3.4028234663852886E\u002B38"
+      },
+      {
+        "label": "minus-small",
+        "to_bits": "B22BCC77",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e2d31452d30383c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-1E-08\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e2d31452d30383c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-1E-08\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e2d31452d30383c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E-1E-08\u003C/real\u003E",
+        "net_single_to_string": "-1E-08",
+        "net_widened_to_string": "-9.99999993922529E-09"
+      },
+      {
+        "label": "brief-tenth-times-3",
+        "to_bits": "3DD4FD6D",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e3130333939393c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.103999\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e3130333939393c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.103999\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e3130333939393c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.103999\u003C/real\u003E",
+        "net_single_to_string": "0.103999",
+        "net_widened_to_string": "0.10399899631738663"
+      },
+      {
+        "label": "brief-tenth-times-1",
+        "to_bits": "3DCF87AD",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e3130313333333c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.101333\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e3130313333333c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.101333\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e3130313333333c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.101333\u003C/real\u003E",
+        "net_single_to_string": "0.101333",
+        "net_widened_to_string": "0.10133299976587296"
+      },
+      {
+        "label": "scale-2-1-1",
+        "to_bits": "3DDD2E0F",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e3130373939383030363c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.107998006\u003C/real\u003E",
+        "net_single_to_string": "0.107998006",
+        "net_widened_to_string": "0.10799800604581833"
+      },
+      {
+        "label": "scale-2-3-4",
+        "to_bits": "3E0DFC1A",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e3133383635373c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.138657\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e3133383635373c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.138657\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e3133383635373c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.138657\u003C/real\u003E",
+        "net_single_to_string": "0.138657",
+        "net_widened_to_string": "0.13865700364112854"
+      },
+      {
+        "label": "base-cost",
+        "to_bits": "3DCCCCCD",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e313c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "net_single_to_string": "0.1",
+        "net_widened_to_string": "0.10000000149011612"
+      },
+      {
+        "label": "negative-infinity",
+        "to_bits": "FF800000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e2d496e66696e6974793c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-Infinity\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e2d496e66696e6974793c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E-Infinity\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e2d496e66696e6974793c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E-Infinity\u003C/real\u003E",
+        "net_single_to_string": "-Infinity",
+        "net_widened_to_string": "-Infinity"
+      },
+      {
+        "label": "positive-infinity",
+        "to_bits": "7F800000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e496e66696e6974793c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003EInfinity\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e496e66696e6974793c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003EInfinity\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e496e66696e6974793c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003EInfinity\u003C/real\u003E",
+        "net_single_to_string": "Infinity",
+        "net_widened_to_string": "Infinity"
+      },
+      {
+        "label": "not-a-number",
+        "to_bits": "FFC00000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e4e614e3c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003ENaN\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e4e614e3c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003ENaN\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e4e614e3c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003ENaN\u003C/real\u003E",
+        "net_single_to_string": "NaN",
+        "net_widened_to_string": "NaN"
+      },
+      {
+        "label": "one-millionth",
+        "to_bits": "358637BD",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e31452d30363c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-06\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e31452d30363c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-06\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e31452d30363c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1E-06\u003C/real\u003E",
+        "net_single_to_string": "1E-06",
+        "net_widened_to_string": "9.999999974752427E-07"
+      },
+      {
+        "label": "threshold-1e-4",
+        "to_bits": "38D1B717",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e303030313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.0001\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e303030313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.0001\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e303030313c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.0001\u003C/real\u003E",
+        "net_single_to_string": "0.0001",
+        "net_widened_to_string": "9.999999747378752E-05"
+      },
+      {
+        "label": "threshold-1e-5",
+        "to_bits": "3727C5AC",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e31452d30353c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-05\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e31452d30353c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-05\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e31452d30353c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1E-05\u003C/real\u003E",
+        "net_single_to_string": "1E-05",
+        "net_widened_to_string": "9.999999747378752E-06"
+      },
+      {
+        "label": "threshold-1e-6",
+        "to_bits": "358637BD",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e31452d30363c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-06\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e31452d30363c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-06\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e31452d30363c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1E-06\u003C/real\u003E",
+        "net_single_to_string": "1E-06",
+        "net_widened_to_string": "9.999999974752427E-07"
+      },
+      {
+        "label": "small",
+        "to_bits": "322BCC77",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e31452d30383c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-08\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e31452d30383c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-08\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e31452d30383c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1E-08\u003C/real\u003E",
+        "net_single_to_string": "1E-08",
+        "net_widened_to_string": "9.99999993922529E-09"
+      },
+      {
+        "label": "large",
+        "to_bits": "4E6E6B28",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e31452b30393c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E\u002B09\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e31452b30393c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E\u002B09\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e31452b30393c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1E\u002B09\u003C/real\u003E",
+        "net_single_to_string": "1E\u002B09",
+        "net_widened_to_string": "1000000000"
+      },
+      {
+        "label": "just-below-large",
+        "to_bits": "4CBEBC20",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e3130303030303030303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E100000000\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e3130303030303030303c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E100000000\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e3130303030303030303c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E100000000\u003C/real\u003E",
+        "net_single_to_string": "100000000",
+        "net_widened_to_string": "100000000"
+      },
+      {
+        "label": "seven-digits",
+        "to_bits": "4996B438",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e313233343536373c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1234567\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e313233343536373c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1234567\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e313233343536373c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1234567\u003C/real\u003E",
+        "net_single_to_string": "1234567",
+        "net_widened_to_string": "1234567"
+      },
+      {
+        "label": "exact-2^24",
+        "to_bits": "4B800000",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e31363737373231363c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E16777216\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e31363737373231363c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E16777216\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e31363737373231363c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E16777216\u003C/real\u003E",
+        "net_single_to_string": "16777216",
+        "net_widened_to_string": "16777216"
+      },
+      {
+        "label": "seven-digit-exponent",
+        "to_bits": "71B58547",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e312e37393736393331452b33303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1.7976931E\u002B30\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e312e37393736393331452b33303c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1.7976931E\u002B30\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e312e37393736393331452b33303c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1.7976931E\u002B30\u003C/real\u003E",
+        "net_single_to_string": "1.7976931E\u002B30",
+        "net_widened_to_string": "1.7976930943901596E\u002B30"
+      },
+      {
+        "label": "max-finite",
+        "to_bits": "7F7FFFFF",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e332e34303238323335452b33383c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E3.4028235E\u002B38\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e332e34303238323335452b33383c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E3.4028235E\u002B38\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e332e34303238323335452b33383c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E3.4028235E\u002B38\u003C/real\u003E",
+        "net_single_to_string": "3.4028235E\u002B38",
+        "net_widened_to_string": "3.4028234663852886E\u002B38"
+      },
+      {
+        "label": "g7-discriminator-thirds",
+        "to_bits": "3EAAAAAB",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e33333333333333343c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.33333334\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e33333333333333343c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.33333334\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e33333333333333343c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.33333334\u003C/real\u003E",
+        "net_single_to_string": "0.33333334",
+        "net_widened_to_string": "0.3333333432674408"
+      },
+      {
+        "label": "g7-discriminator-seventh",
+        "to_bits": "3E124925",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e31343238353731353c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.14285715\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e31343238353731353c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.14285715\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e31343238353731353c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.14285715\u003C/real\u003E",
+        "net_single_to_string": "0.14285715",
+        "net_widened_to_string": "0.1428571492433548"
+      },
+      {
+        "label": "g7-discriminator-eight",
+        "to_bits": "3DFCD6E9",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e31323334353637383c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.12345678\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e31323334353637383c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.12345678\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e31323334353637383c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.12345678\u003C/real\u003E",
+        "net_single_to_string": "0.12345678",
+        "net_widened_to_string": "0.12345678359270096"
+      },
+      {
+        "label": "g7-discriminator-integer",
+        "to_bits": "449A522B",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e313233342e353637373c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1234.5677\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e313233342e353637373c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1234.5677\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e313233342e353637373c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E1234.5677\u003C/real\u003E",
+        "net_single_to_string": "1234.5677",
+        "net_widened_to_string": "1234.5677490234375"
+      }
+    ],
+    "widening": {
+      "single": {
+        "label": "single",
+        "to_bits": "3DCCCCCD",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "unnamed_hex": "3c6c6c73643e3c7265616c3e302e313c2f7265616c3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "net_single_to_string": "0.1",
+        "net_widened_to_string": "0.10000000149011612"
+      },
+      "double": {
+        "label": "double",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e31303030303030303134393031313631323c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.10000000149011612\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e31303030303030303134393031313631323c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.10000000149011612\u003C/real\u003E",
+        "net_double_to_string": "0.10000000149011612"
+      },
+      "both_in_one_document": {
+        "hex": "3c6c6c73643e3c6d61703e3c6b65793e73696e676c653c2f6b65793e3c7265616c3e302e313c2f7265616c3e3c6b65793e646f75626c653c2f6b65793e3c7265616c3e302e31303030303030303134393031313631323c2f7265616c3e3c2f6c6c73643e",
+        "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Esingle\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E\u003Ckey\u003Edouble\u003C/key\u003E\u003Creal\u003E0.10000000149011612\u003C/real\u003E\u003C/llsd\u003E",
+        "length": 100,
+        "sha256": "50ed75591a4c9c58b738185e91c68c7f4e3c5e6026df87c3033764a96286ff6e"
+      }
+    },
+    "doubles": [
+      {
+        "label": "tenth",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e302e313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E",
+        "net_double_to_string": "0.1"
+      },
+      {
+        "label": "one",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e313c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e313c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E",
+        "net_double_to_string": "1"
+      },
+      {
+        "label": "small",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e31452d30383c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-08\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e31452d30383c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1E-08\u003C/real\u003E",
+        "net_double_to_string": "1E-08"
+      },
+      {
+        "label": "large",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e313030303030303030303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1000000000\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e313030303030303030303c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1000000000\u003C/real\u003E",
+        "net_double_to_string": "1000000000"
+      },
+      {
+        "label": "max-finite",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e312e37393736393331333438363233313537452b3330383c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1.7976931348623157E\u002B308\u003C/real\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c7265616c3e312e37393736393331333438363233313537452b3330383c2f7265616c3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E1.7976931348623157E\u002B308\u003C/real\u003E",
+        "net_double_to_string": "1.7976931348623157E\u002B308"
+      }
+    ],
+    "ints": [
+      {
+        "label": "zero",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e7465676572202f3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger /\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e7465676572202f3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger /\u003E",
+        "unnamed_hex": "3c6c6c73643e3c696e7465676572202f3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cinteger /\u003E"
+      },
+      {
+        "label": "one",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e313c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e313c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E",
+        "unnamed_hex": "3c6c6c73643e3c696e74656765723e313c2f696e74656765723e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cinteger\u003E1\u003C/integer\u003E"
+      },
+      {
+        "label": "minus-one",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e2d313c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E-1\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e2d313c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E-1\u003C/integer\u003E",
+        "unnamed_hex": "3c6c6c73643e3c696e74656765723e2d313c2f696e74656765723e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cinteger\u003E-1\u003C/integer\u003E"
+      },
+      {
+        "label": "million",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e313030303030303c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E1000000\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e313030303030303c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E1000000\u003C/integer\u003E",
+        "unnamed_hex": "3c6c6c73643e3c696e74656765723e313030303030303c2f696e74656765723e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cinteger\u003E1000000\u003C/integer\u003E"
+      },
+      {
+        "label": "max",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e323134373438333634373c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e323134373438333634373c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E",
+        "unnamed_hex": "3c6c6c73643e3c696e74656765723e323134373438333634373c2f696e74656765723e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E"
+      },
+      {
+        "label": "min",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e2d323134373438333634383c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e2d323134373438333634383c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E",
+        "unnamed_hex": "3c6c6c73643e3c696e74656765723e2d323134373438333634383c2f696e74656765723e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E"
+      }
+    ],
+    "bytes": [
+      {
+        "label": "zero",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e7465676572202f3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger /\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e7465676572202f3e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger /\u003E"
+      },
+      {
+        "label": "one",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e313c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e313c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E"
+      },
+      {
+        "label": "two",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e323c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e323c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E"
+      },
+      {
+        "label": "max",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e74656765723e3235353c2f696e74656765723e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E255\u003C/integer\u003E",
+        "element_hex": "3c6b65793e763c2f6b65793e3c696e74656765723e3235353c2f696e74656765723e",
+        "element_text": "\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger\u003E255\u003C/integer\u003E"
+      }
+    ],
+    "int_overloads_zero": [
+      {
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e7465676572202f3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger /\u003E",
+        "label": "int 0"
+      },
+      {
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c696e7465676572202f3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cinteger /\u003E",
+        "label": "byte 0"
+      },
+      {
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c62696e6172793e4141414141413d3d3c2f62696e6172793e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E",
+        "label": "uint32 0"
+      },
+      {
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c62696e6172793e41414141414141414141413d3c2f62696e6172793e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cbinary\u003EAAAAAAAAAAA=\u003C/binary\u003E",
+        "label": "uint64 0"
+      },
+      {
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "label": "double 0"
+      },
+      {
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c7265616c3e303c2f7265616c3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E",
+        "label": "float 0"
+      }
+    ],
+    "strings": [
+      {
+        "label": "empty",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c737472696e67202f3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cstring /\u003E",
+        "unnamed_hex": "3c6c6c73643e3c737472696e67202f3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cstring /\u003E"
+      },
+      {
+        "label": "legacy",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E",
+        "unnamed_hex": "3c6c6c73643e3c737472696e673e6c65676163793c2f737472696e673e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cstring\u003Elegacy\u003C/string\u003E"
+      },
+      {
+        "label": "valid",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c737472696e673e76616c69643c2f737472696e673e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cstring\u003Evalid\u003C/string\u003E",
+        "unnamed_hex": "3c6c6c73643e3c737472696e673e76616c69643c2f737472696e673e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cstring\u003Evalid\u003C/string\u003E"
+      },
+      {
+        "label": "mesh-upload-status",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c737472696e673e6d6573685f75706c6f61645f7374617475733c2f737472696e673e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cstring\u003Emesh_upload_status\u003C/string\u003E",
+        "unnamed_hex": "3c6c6c73643e3c737472696e673e6d6573685f75706c6f61645f7374617475733c2f737472696e673e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cstring\u003Emesh_upload_status\u003C/string\u003E"
+      },
+      {
+        "label": "escapes",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c737472696e673e61266c743b6226616d703b632667743b642671756f743b652661706f733b663c2f737472696e673e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cstring\u003Ea\u0026lt;b\u0026amp;c\u0026gt;d\u0026quot;e\u0026apos;f\u003C/string\u003E",
+        "unnamed_hex": "3c6c6c73643e3c737472696e673e61266c743b6226616d703b632667743b642671756f743b652661706f733b663c2f737472696e673e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cstring\u003Ea\u0026lt;b\u0026amp;c\u0026gt;d\u0026quot;e\u0026apos;f\u003C/string\u003E"
+      },
+      {
+        "label": "uuid-text",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f737472696e673e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000001\u003C/string\u003E",
+        "unnamed_hex": "3c6c6c73643e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f737472696e673e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000001\u003C/string\u003E"
+      }
+    ],
+    "bools": [
+      {
+        "label": "true",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c626f6f6c65616e3e313c2f626f6f6c65616e3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E",
+        "unnamed_hex": "3c6c6c73643e3c626f6f6c65616e3e313c2f626f6f6c65616e3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cboolean\u003E1\u003C/boolean\u003E"
+      },
+      {
+        "label": "false",
+        "named_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c626f6f6c65616e3e303c2f626f6f6c65616e3e",
+        "named_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E",
+        "unnamed_hex": "3c6c6c73643e3c626f6f6c65616e3e303c2f626f6f6c65616e3e",
+        "unnamed_text": "\u003Cllsd\u003E\u003Cboolean\u003E0\u003C/boolean\u003E"
+      }
+    ],
+    "uuids": [
+      {
+        "label": "zero",
+        "element_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c75756964202f3e",
+        "element_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cuuid /\u003E",
+        "map_key_hex": "3c6c6c73643e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6b65793e3c6d61703e",
+        "map_key_text": "\u003Cllsd\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000000\u003C/key\u003E\u003Cmap\u003E"
+      },
+      {
+        "label": "one",
+        "element_hex": "3c6c6c73643e3c6d61703e3c6b65793e763c2f6b65793e3c757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f757569643e",
+        "element_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ev\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E",
+        "map_key_hex": "3c6c6c73643e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e",
+        "map_key_text": "\u003Cllsd\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E"
+      }
+    ]
+  },
+  "build_costs": {
+    "constants": {
+      "cap_names": [
+        "GetObjectPhysicsData",
+        "GetObjectCost",
+        "ResourceCostSelected"
+      ],
+      "cap_registration": "BunchOfCaps.RegisterRegionServiceHandlers (188-200), each a SimpleOSDMapHandler built for \u0022POST\u0022 at GetNewCapPath() (166-169)",
+      "phys_shape_type": {
+        "prim": 0,
+        "none": 1,
+        "convex": 2,
+        "invalid": 255
+      },
+      "sculpt_type": {
+        "None": 0,
+        "Sphere": 1,
+        "Torus": 2,
+        "Plane": 3,
+        "Cylinder": 4,
+        "Mesh": 5,
+        "llGLTF": 6,
+        "Invert": 64,
+        "Mirror": 128
+      },
+      "prim_flags": {
+        "None": 0,
+        "Physics": 1,
+        "Phantom": 1024,
+        "Scripted": 64,
+        "InventoryEmpty": 2048
+      },
+      "detached_part": {
+        "name": "detached",
+        "uuid": "00000000-0000-0000-0000-0000000000fe",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": null,
+        "is_root": false,
+        "parent_id_is_zero": true,
+        "link_num": 0,
+        "physics_shape_type": 0,
+        "sculpt_type": 0,
+        "uses_complex_cost": false,
+        "default_physics_shape_type": 0,
+        "density": 1000,
+        "friction": 0.6,
+        "restitution": 0.5,
+        "gravity_modifier": 1,
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "scale_length_squared": 3,
+        "flags": 0,
+        "physics_flag": false,
+        "phys_actor_null": true,
+        "physics_cost": 0.1,
+        "streaming_cost": 1,
+        "simulation_cost": 0.5
+      },
+      "setter_ranges": {
+        "density": [
+          1,
+          22587
+        ],
+        "gravity_modifier": [
+          -1,
+          28
+        ],
+        "friction": [
+          0,
+          255
+        ],
+        "restitution": [
+          0,
+          1
+        ],
+        "physics_shape_type": [
+          0,
+          2
+        ]
+      },
+      "setter_lines": {
+        "density": "SceneObjectPart.cs 1978-1999",
+        "gravity_modifier": "SceneObjectPart.cs 2001-2022",
+        "friction": "SceneObjectPart.cs 2024-2045",
+        "restitution": "SceneObjectPart.cs 2047-2068",
+        "physics_shape_type": "SceneObjectPart.cs 1929-1976",
+        "scale": "SceneObjectPart.cs 1248-1275, clamped by ClampScale (3252\u002B) to [0.001, 256] unphysical and [0.01, 10] physical",
+        "sculpt_type": "PrimitiveBaseShape.cs 656-660, a plain get/set; PrimitiveBaseShape.Default (315-323) returns a fresh box per call"
+      },
+      "cost_lines": {
+        "has_mesh": "SceneObjectPart.cs 1849-1854",
+        "default_physics_shape_type": "SceneObjectPart.cs 1857-1867",
+        "uses_complex_cost": "SceneObjectPart.cs 1870-1879",
+        "physics_cost": "SceneObjectPart.cs 1882-1904, the null-actor 0.1f at 1898 and the size multiply at 1901",
+        "streaming_cost": "SceneObjectPart.cs 1907-1914, a constant 1.0f",
+        "simulation_cost": "SceneObjectPart.cs 1917-1927, 1.0f physical and 0.5f not",
+        "get_resources_costs": "SceneObjectGroup.cs 2699-2755, the summing branch at 2719-2747 and the else at 2748-2754",
+        "get_selected_costs": "SceneObjectGroup.cs 2757-2774"
+      },
+      "physics_scene": "new SceneHelpers() starts BasicScene in its own constructor (82-103, StartPhysicsScene 331-342, [Startup] physics = basicphysics at 335); Scene.CollidablePrims defaults true (Scene.cs 1012), so ApplyPhysics (2335-2368) runs to its AddToPhysics at 2360 for a collidable part that is not a \u0060none\u0060 child (2342-2348 returns at 2347) and is not phantom; the else at 2363-2367 nulls PhysActor"
+    },
+    "prims": [
+      {
+        "name": "LinksetComplexPart1",
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "LinksetComplexPart1",
+        "is_root": true,
+        "parent_id_is_zero": true,
+        "link_num": 1,
+        "physics_shape_type": 0,
+        "sculpt_type": 5,
+        "uses_complex_cost": true,
+        "default_physics_shape_type": 2,
+        "density": 100,
+        "friction": 0.25,
+        "restitution": 0.75,
+        "gravity_modifier": 1.5,
+        "scale": [
+          2,
+          1,
+          1
+        ],
+        "scale_length_squared": 6,
+        "flags": 1,
+        "physics_flag": true,
+        "phys_actor_null": false,
+        "physics_cost": 0.107998006,
+        "streaming_cost": 1,
+        "simulation_cost": 1
+      },
+      {
+        "name": "LinksetComplexPart2",
+        "uuid": "00000000-0000-0000-0000-000000000002",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "LinksetComplexPart1",
+        "is_root": false,
+        "parent_id_is_zero": false,
+        "link_num": 2,
+        "physics_shape_type": 1,
+        "sculpt_type": 0,
+        "uses_complex_cost": true,
+        "default_physics_shape_type": 0,
+        "density": 1000,
+        "friction": 0.6,
+        "restitution": 0.5,
+        "gravity_modifier": 1,
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "scale_length_squared": 3,
+        "flags": 0,
+        "physics_flag": false,
+        "phys_actor_null": true,
+        "physics_cost": 0,
+        "streaming_cost": 1,
+        "simulation_cost": 0.5
+      },
+      {
+        "name": "SimplePrim",
+        "uuid": "00000000-0000-0000-0000-000000000003",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "SimplePrim",
+        "is_root": true,
+        "parent_id_is_zero": true,
+        "link_num": 0,
+        "physics_shape_type": 0,
+        "sculpt_type": 0,
+        "uses_complex_cost": false,
+        "default_physics_shape_type": 0,
+        "density": 1000,
+        "friction": 0.6,
+        "restitution": 0.5,
+        "gravity_modifier": 1,
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "scale_length_squared": 3,
+        "flags": 0,
+        "physics_flag": false,
+        "phys_actor_null": false,
+        "physics_cost": 0.1,
+        "streaming_cost": 1,
+        "simulation_cost": 0.5
+      },
+      {
+        "name": "PhysicalScaled",
+        "uuid": "00000000-0000-0000-0000-000000000004",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "PhysicalScaled",
+        "is_root": true,
+        "parent_id_is_zero": true,
+        "link_num": 0,
+        "physics_shape_type": 0,
+        "sculpt_type": 0,
+        "uses_complex_cost": false,
+        "default_physics_shape_type": 0,
+        "density": 1000,
+        "friction": 0.6,
+        "restitution": 0.5,
+        "gravity_modifier": 1,
+        "scale": [
+          2,
+          3,
+          4
+        ],
+        "scale_length_squared": 29,
+        "flags": 1,
+        "physics_flag": true,
+        "phys_actor_null": false,
+        "physics_cost": 0.138657,
+        "streaming_cost": 1,
+        "simulation_cost": 1
+      },
+      {
+        "name": "ScaledNonphysical",
+        "uuid": "00000000-0000-0000-0000-000000000005",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "ScaledNonphysical",
+        "is_root": true,
+        "parent_id_is_zero": true,
+        "link_num": 0,
+        "physics_shape_type": 0,
+        "sculpt_type": 0,
+        "uses_complex_cost": false,
+        "default_physics_shape_type": 0,
+        "density": 1000,
+        "friction": 0.6,
+        "restitution": 0.5,
+        "gravity_modifier": 1,
+        "scale": [
+          2,
+          3,
+          4
+        ],
+        "scale_length_squared": 29,
+        "flags": 0,
+        "physics_flag": false,
+        "phys_actor_null": false,
+        "physics_cost": 0.1,
+        "streaming_cost": 1,
+        "simulation_cost": 0.5
+      },
+      {
+        "name": "RefusedValues",
+        "uuid": "00000000-0000-0000-0000-000000000006",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "RefusedValues",
+        "is_root": true,
+        "parent_id_is_zero": true,
+        "link_num": 0,
+        "physics_shape_type": 0,
+        "sculpt_type": 0,
+        "uses_complex_cost": false,
+        "default_physics_shape_type": 0,
+        "density": 1000,
+        "friction": 0.6,
+        "restitution": 0.5,
+        "gravity_modifier": 1,
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "scale_length_squared": 3,
+        "flags": 0,
+        "physics_flag": false,
+        "phys_actor_null": false,
+        "physics_cost": 0.1,
+        "streaming_cost": 1,
+        "simulation_cost": 0.5
+      },
+      {
+        "name": "BoundaryValues",
+        "uuid": "00000000-0000-0000-0000-000000000007",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "BoundaryValues",
+        "is_root": true,
+        "parent_id_is_zero": true,
+        "link_num": 0,
+        "physics_shape_type": 0,
+        "sculpt_type": 0,
+        "uses_complex_cost": false,
+        "default_physics_shape_type": 0,
+        "density": 22587,
+        "friction": 255,
+        "restitution": 1,
+        "gravity_modifier": -1,
+        "scale": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "scale_length_squared": 0.75,
+        "flags": 0,
+        "physics_flag": false,
+        "phys_actor_null": false,
+        "physics_cost": 0.1,
+        "streaming_cost": 1,
+        "simulation_cost": 0.5
+      },
+      {
+        "name": "NoneShapeRoot",
+        "uuid": "00000000-0000-0000-0000-000000000008",
+        "owner": "00000000-0000-0000-0000-000000000001",
+        "group": "NoneShapeRoot",
+        "is_root": true,
+        "parent_id_is_zero": true,
+        "link_num": 0,
+        "physics_shape_type": 0,
+        "sculpt_type": 0,
+        "uses_complex_cost": false,
+        "default_physics_shape_type": 0,
+        "density": 1000,
+        "friction": 0.6,
+        "restitution": 0.5,
+        "gravity_modifier": 1,
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "scale_length_squared": 3,
+        "flags": 0,
+        "physics_flag": false,
+        "phys_actor_null": false,
+        "physics_cost": 0.1,
+        "streaming_cost": 1,
+        "simulation_cost": 0.5
+      }
+    ],
+    "local_id_facts": {
+      "seed_line": "Scene.cs 870: m_lastAllocatedLocalId = (int)(Random.Shared.NextDouble() * (uint.MaxValue / 4)); SceneBase.cs 290-293 AllocateLocalId returns (uint)Interlocked.Increment(ref m_lastAllocatedLocalId)",
+      "seed_is_random_per_run": true,
+      "local_ids_are_consecutive_in_seed_order": true,
+      "root_parent_id_is_zero": true,
+      "child_parent_id_is_the_root_local_id": true
+    },
+    "setter_assignments": [
+      {
+        "property": "Density",
+        "before": 1000,
+        "asked": 0.5,
+        "after": 1000
+      },
+      {
+        "property": "Friction",
+        "before": 0.6,
+        "asked": 300,
+        "after": 0.6
+      },
+      {
+        "property": "Restitution",
+        "before": 0.5,
+        "asked": 2,
+        "after": 0.5
+      },
+      {
+        "property": "GravityModifier",
+        "before": 1,
+        "asked": 100,
+        "after": 1
+      },
+      {
+        "property": "PhysicsShapeType",
+        "before": 0,
+        "asked": 7,
+        "after": 0
+      },
+      {
+        "property": "PhysicsShapeType(root)",
+        "before": 0,
+        "asked": 1,
+        "after": 0
+      }
+    ],
+    "cases": [
+      {
+        "name": "empty-list",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 60,
+        "request_sha256": "1e9d97dc9df5f8160fd7f3e8f52bf1d34be4ec5b041f1e8ace117538f683cd7a",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap /\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d6170202f3e3c2f6c6c73643e",
+        "body_len": 20,
+        "body_sha256": "6e821e44e3b190784a49e544497f452b3c9b34198503896266fac5a203cacd08"
+      },
+      {
+        "name": "empty-list",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 60,
+        "request_sha256": "1e9d97dc9df5f8160fd7f3e8f52bf1d34be4ec5b041f1e8ace117538f683cd7a",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap /\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d6170202f3e3c2f6c6c73643e",
+        "body_len": 20,
+        "body_sha256": "6e821e44e3b190784a49e544497f452b3c9b34198503896266fac5a203cacd08"
+      },
+      {
+        "name": "selected-empty",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 64,
+        "request_sha256": "9ab63fda9037c7dc01853d10d3a2e30ac06a9e6c534cb400350057d42f7bfdc2",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 155,
+        "body_sha256": "7b9ecadf337974cc91b2562784e524492ce26ebca8ccedc66a34b3f85916d4e2"
+      },
+      {
+        "name": "no-keys",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 24,
+        "request_sha256": "8c8341c0838bf2143a94ccbac2f94416bdbec6a09e176b386e8b76f0e3719c8c",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 155,
+        "body_sha256": "7b9ecadf337974cc91b2562784e524492ce26ebca8ccedc66a34b3f85916d4e2"
+      },
+      {
+        "name": "one-found",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "9fb73a948d3941f25be171707b718aaab85306ca26285f4696f7f4680bf20f12",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 270,
+        "body_sha256": "4f6c3458e114be9f3ccb7ea255d5bcc4cc74245541de7183fd4275ccacd1a168"
+      },
+      {
+        "name": "one-found",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "9fb73a948d3941f25be171707b718aaab85306ca26285f4696f7f4680bf20f12",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 310,
+        "body_sha256": "98f206e8cc99557bab4cbde4c39d7e2649ffd5db140304f82eed2e01a2e71f24"
+      },
+      {
+        "name": "one-found",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 113,
+        "request_sha256": "c0f9f3847816e7b1b5da411624660963c30ff3a8ed7835fb82ffbd582a76cd98",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e313c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 159,
+        "body_sha256": "804bc93fd14c9859e624dcb20163f95b0322af23f229faaf7342f4991c064f90"
+      },
+      {
+        "name": "two-found",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000004\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 158,
+        "request_sha256": "8f6fe6cfc66029dc152e17a79df761642617644878e1bcc78900993218528c1c",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000004\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030343c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 522,
+        "body_sha256": "71c5d2886d5a79919d8f72b5644a456008d43eb0ccdfed5c10a02120a512b322"
+      },
+      {
+        "name": "two-found",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000004\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 158,
+        "request_sha256": "8f6fe6cfc66029dc152e17a79df761642617644878e1bcc78900993218528c1c",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000004\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030343c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 596,
+        "body_sha256": "2c5f3e2f47e23b4af2fc254f1ca9bde75874257b82ad135ee29f1a277a857767"
+      },
+      {
+        "name": "two-found",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000004\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 162,
+        "request_sha256": "362e704a373e2cb0fec8725df19253cd2bd25c7e8fe9971bf4a922bd2b3572f2",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.238657\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E2\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E1.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e3233383635373c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e323c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e312e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 164,
+        "body_sha256": "1b430cb559956b37e1705ce4ecde10c08c278f5b3a4c432696c0b93afff3191b"
+      },
+      {
+        "name": "three-found",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000004\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000005\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 207,
+        "request_sha256": "69c4d4a666735c7b62ea6e33741eab2606a323f75b4fea2fe2cc167171f0d0e2",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000004\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000005\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030343c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030353c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 774,
+        "body_sha256": "4efcb8397db24fbbec9cce0f6077c34dfd5372ad1332804f28ea2ad06279ca40"
+      },
+      {
+        "name": "three-found",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000004\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000005\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 207,
+        "request_sha256": "69c4d4a666735c7b62ea6e33741eab2606a323f75b4fea2fe2cc167171f0d0e2",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000004\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000005\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030343c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030353c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 882,
+        "body_sha256": "bf1269949766ee1657f9759c1259e042b36d308a2b3965eb3e638c3a82a3a149"
+      },
+      {
+        "name": "two-one-missing",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 158,
+        "request_sha256": "9d7d78e08ed9887f082d71ad511d020a936e04a4ae30077d2c92e52aa9aa6229",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 276,
+        "body_sha256": "b5469ab8b33188ad9ce3bd2cd4def085770f20d21afb611dfd6b38d404596c39"
+      },
+      {
+        "name": "two-one-missing",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 158,
+        "request_sha256": "9d7d78e08ed9887f082d71ad511d020a936e04a4ae30077d2c92e52aa9aa6229",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 310,
+        "body_sha256": "98f206e8cc99557bab4cbde4c39d7e2649ffd5db140304f82eed2e01a2e71f24"
+      },
+      {
+        "name": "none-found",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "c1f89f510665fef572c099fd99168fd2ebbc71a71735ce7b848b3a68bab626aa",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 24,
+        "body_sha256": "8c8341c0838bf2143a94ccbac2f94416bdbec6a09e176b386e8b76f0e3719c8c"
+      },
+      {
+        "name": "none-found",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "c1f89f510665fef572c099fd99168fd2ebbc71a71735ce7b848b3a68bab626aa",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000000\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e706879736963735f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 298,
+        "body_sha256": "1453f3bcfad5af9ac8a4283d97594521488a3bd10bc4f8e2f888577e3fbc2c67"
+      },
+      {
+        "name": "absent-key",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eother\u003C/key\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 62,
+        "request_sha256": "c3739c2d96a4c984ec88a3dfa64580878a3379380025c0a61fcd981353eb3575",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "absent-key",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eother\u003C/key\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 62,
+        "request_sha256": "c3739c2d96a4c984ec88a3dfa64580878a3379380025c0a61fcd981353eb3575",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "absent-key",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "9fb73a948d3941f25be171707b718aaab85306ca26285f4696f7f4680bf20f12",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 155,
+        "body_sha256": "7b9ecadf337974cc91b2562784e524492ce26ebca8ccedc66a34b3f85916d4e2"
+      },
+      {
+        "name": "non-array",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 67,
+        "request_sha256": "d6a19b4b2cfef434795cd9a3f5ca788956c3d3117da3c64feeeb7f4dcbe99397",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "non-array",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 67,
+        "request_sha256": "d6a19b4b2cfef434795cd9a3f5ca788956c3d3117da3c64feeeb7f4dcbe99397",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "not-a-map",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Carray\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/array\u003E\u003C/llsd\u003E",
+        "request_len": 50,
+        "request_sha256": "430eadfb56b0b0775f56b365293ec9fa9243485b328a9f268a30345309995782",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "not-a-map",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Carray\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/array\u003E\u003C/llsd\u003E",
+        "request_len": 50,
+        "request_sha256": "430eadfb56b0b0775f56b365293ec9fa9243485b328a9f268a30345309995782",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "not-a-map",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Carray\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/array\u003E\u003C/llsd\u003E",
+        "request_len": 50,
+        "request_sha256": "430eadfb56b0b0775f56b365293ec9fa9243485b328a9f268a30345309995782",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "non-uuid-element",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 87,
+        "request_sha256": "d5bb436dddcc80217f6820e88e458b2d1e0ca4b9edd7917c37062fd22dd040b8",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 24,
+        "body_sha256": "8c8341c0838bf2143a94ccbac2f94416bdbec6a09e176b386e8b76f0e3719c8c"
+      },
+      {
+        "name": "non-uuid-element",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 87,
+        "request_sha256": "d5bb436dddcc80217f6820e88e458b2d1e0ca4b9edd7917c37062fd22dd040b8",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000000\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e706879736963735f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c696e7465676572202f3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 298,
+        "body_sha256": "1453f3bcfad5af9ac8a4283d97594521488a3bd10bc4f8e2f888577e3fbc2c67"
+      },
+      {
+        "name": "non-uuid-element",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 91,
+        "request_sha256": "7fc26bc89602ab9879b619c9b923b7d5a79fce4bddc7f17fc69af338a14d925f",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e303c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 155,
+        "body_sha256": "7b9ecadf337974cc91b2562784e524492ce26ebca8ccedc66a34b3f85916d4e2"
+      },
+      {
+        "name": "not-post",
+        "cap": "GetObjectPhysicsData",
+        "method": "GET",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "9fb73a948d3941f25be171707b718aaab85306ca26285f4696f7f4680bf20f12",
+        "status": 404,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "not-post",
+        "cap": "GetObjectCost",
+        "method": "GET",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "9fb73a948d3941f25be171707b718aaab85306ca26285f4696f7f4680bf20f12",
+        "status": 404,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "not-post",
+        "cap": "ResourceCostSelected",
+        "method": "GET",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 113,
+        "request_sha256": "c0f9f3847816e7b1b5da411624660963c30ff3a8ed7835fb82ffbd582a76cd98",
+        "status": 404,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "bad-xml",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "not llsd at all",
+        "request_len": 15,
+        "request_sha256": "5fe177faaf103a5b1ce8adbdf79a188aa87a5128ddac945144100e1fac5d5b18",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "bad-xml",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "not llsd at all",
+        "request_len": 15,
+        "request_sha256": "5fe177faaf103a5b1ce8adbdf79a188aa87a5128ddac945144100e1fac5d5b18",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "empty-body",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "",
+        "request_len": 0,
+        "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "empty-body",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "",
+        "request_len": 0,
+        "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "empty-body",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "",
+        "request_len": 0,
+        "request_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "status": 400,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "selected-roots",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 113,
+        "request_sha256": "b52300fc031dc3122bb60a5bf4bda87e38c9f5b7e3c15299566d85fad3f5d226",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E2\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E1.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e323c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e312e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 167,
+        "body_sha256": "7c077d06917e4a1b2dcd0b82da3518328968c399e9ce7eb990f7dd7df850403b"
+      },
+      {
+        "name": "selected-roots-none-child",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000002\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 113,
+        "request_sha256": "9c550b9be0f759335d64f9cc48c7b67510243035717834ae93cf6bfcb807d954",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E2\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E1.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e323c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e312e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 167,
+        "body_sha256": "7c077d06917e4a1b2dcd0b82da3518328968c399e9ce7eb990f7dd7df850403b"
+      },
+      {
+        "name": "selected-prims",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_prims\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000002\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 113,
+        "request_sha256": "31acfe471b47ed2437ab2f5f3d6f21107aa46c3a3b921e7c77d22f77148ebe51",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 157,
+        "body_sha256": "28aba6289b1dc5e8341b21b4f7c4fc2f62158de9dcd4313d1ee907815f2bc49c"
+      },
+      {
+        "name": "selected-prims-mesh-root",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_prims\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 113,
+        "request_sha256": "1ef36f258c3bd83a953dbf21737df7fc2d7a421dc734cf3d8e0a05ebf41f661f",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 165,
+        "body_sha256": "ffd3d57a7be0795b07a2df21969ffd6934769ed6c3a8dcc3650a8f44e163d42e"
+      },
+      {
+        "name": "both-keys",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003Ckey\u003Eselected_prims\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000002\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 202,
+        "request_sha256": "fb8b83f8852709d415d392c4e5bb84e445e4d9a603707cacceec0ebd1830f8d3",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.1\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e313c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 159,
+        "body_sha256": "804bc93fd14c9859e624dcb20163f95b0322af23f229faaf7342f4991c064f90"
+      },
+      {
+        "name": "roots-twice",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 162,
+        "request_sha256": "6115faef329161039a111e47912f1920b3d7523c2290041be4a0ce3e008d130a",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.21599601\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E4\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E3\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e32313539393630313c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e343c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e333c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 164,
+        "body_sha256": "2bdfb26d1a4c695940bd2c4993e3ce9f1955be13bf8d3d39c2721d0dc51a2ffb"
+      },
+      {
+        "name": "roots-one-missing",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 162,
+        "request_sha256": "d4c752ffa1bbcea1ab5eb214dd9148e2af159424f22c405126c3f7481866e5c0",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E2\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E1.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e323c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e312e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 167,
+        "body_sha256": "7c077d06917e4a1b2dcd0b82da3518328968c399e9ce7eb990f7dd7df850403b"
+      },
+      {
+        "name": "prims-one-missing",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_prims\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000002\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 162,
+        "request_sha256": "3f60c98f9b511f95bccf50a28fdcacf1594f03282828eac516773c5f1cc6d340",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Ephysics\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Estreaming\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Esimulation\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e73656c65637465643c2f6b65793e3c6d61703e3c6b65793e706879736963733c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e73747265616d696e673c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e73696d756c6174696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 157,
+        "body_sha256": "28aba6289b1dc5e8341b21b4f7c4fc2f62158de9dcd4313d1ee907815f2bc49c"
+      },
+      {
+        "name": "roots-non-array",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_roots\u003C/key\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 71,
+        "request_sha256": "61c1b6187f1f05a6158962d14f2087ca1f67f701ac5d7c0a29f3a5c542a79f1c",
+        "status": 500,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "prims-non-array",
+        "cap": "ResourceCostSelected",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eselected_prims\u003C/key\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 71,
+        "request_sha256": "4fb99865ea103c02f4491a900e27e067b454db5075e158b9fb4247f185b72056",
+        "status": 500,
+        "content_type": null,
+        "raw_buffer_set": false,
+        "body": null,
+        "body_hex": null,
+        "body_len": 0,
+        "body_sha256": null
+      },
+      {
+        "name": "cost-complex-root",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "22ba030364c277ed5812d1742d577a96f99df338f35649905122e9a2440d2722",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E2\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e323c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 330,
+        "body_sha256": "c909491e2afbc821d248d66fda8e4f692eece5c71a4bd35ebac763f829826125"
+      },
+      {
+        "name": "cost-complex-child",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000002\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "a172f5de31f4a2cd4427177ee2061cb26566a0112fcc04d82592a6b98938ee64",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E2\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E0\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E0.107998006\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e323c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e303c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e302e3130373939383030363c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 320,
+        "body_sha256": "2776122cd5540346667d4708f46266d650d0c89ff40cbff74be39de99a465e65"
+      },
+      {
+        "name": "cost-simple",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000003\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "9fb73a948d3941f25be171707b718aaab85306ca26285f4696f7f4680bf20f12",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000003\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030333c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 310,
+        "body_sha256": "98f206e8cc99557bab4cbde4c39d7e2649ffd5db140304f82eed2e01a2e71f24"
+      },
+      {
+        "name": "cost-scaled-nonphysical",
+        "cap": "GetObjectCost",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000005\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "d5d12e7249e048e6a9fd931add7197619ee18a7c2c3e3ba9bb619cf950592186",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000005\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elinked_set_resource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Ephysics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Elinked_set_physics_cost\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003Eresource_limiting_type\u003C/key\u003E\u003Cstring\u003Elegacy\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030353c2f6b65793e3c6d61703e3c6b65793e6c696e6b65645f7365745f7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e6c696e6b65645f7365745f706879736963735f636f73743c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e7265736f757263655f6c696d6974696e675f747970653c2f6b65793e3c737472696e673e6c65676163793c2f737472696e673e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 310,
+        "body_sha256": "9e2a4720854ea7ec6fb4898061fe3694c918f5c72bae0f922189521aa8ae93d7"
+      },
+      {
+        "name": "physics-refused",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000006\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "8acc99d4ffe31693a28a08f2d8e7af8b6f29f796557d989c032e7043efd1ee6d",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000006\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030363c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 270,
+        "body_sha256": "c6c591187113be3bcf5318e0976357e9995098e88a8b003f801dbc8c078536d0"
+      },
+      {
+        "name": "physics-boundary",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000007\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "aa917afaa0086b4340b889c024bea4512f38564881dd583c69322dad2f3c4ce1",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000007\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E22587\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E255\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E-1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030373c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e32323538373c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e3235353c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e313c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e2d313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 270,
+        "body_sha256": "982309a218fb89aa39ae5a37777ffdd95cbfe9bd1bbe5604e8977742958da116"
+      },
+      {
+        "name": "physics-none-child",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000002\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "a172f5de31f4a2cd4427177ee2061cb26566a0112fcc04d82592a6b98938ee64",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 279,
+        "body_sha256": "652a1d1608ac5a4d8b546ddbb0fe98532a0e8842972619b4586aa8b36b516be3"
+      },
+      {
+        "name": "physics-mesh-root",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "22ba030364c277ed5812d1742d577a96f99df338f35649905122e9a2440d2722",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E100\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.25\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.75\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e3130303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e32353c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e37353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e312e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 273,
+        "body_sha256": "c4ad46c94656a84da1d451a47d8c971ada7bd89a0875ea9157cd50538eb67ef2"
+      },
+      {
+        "name": "physics-none-root",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000008\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 109,
+        "request_sha256": "50d50591af3714850936134257367b51d0284f75c35d25522d53c71320531d24",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000008\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030383c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 270,
+        "body_sha256": "b76322ab46bfa45bc33188a040efbf340c423912233fede8cf0e17a2da2fe551"
+      },
+      {
+        "name": "physics-complex-linkset",
+        "cap": "GetObjectPhysicsData",
+        "method": "POST",
+        "path_is_root_plus_uuid": true,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_ids\u003C/key\u003E\u003Carray\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000001\u003C/uuid\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000002\u003C/uuid\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request_len": 158,
+        "request_sha256": "d9d6e24ee41ba600c9541b15fb3562a229ac16b2e30151c1d7600c13f414ba66",
+        "status": 200,
+        "content_type": null,
+        "raw_buffer_set": true,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000001\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E100\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.25\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.75\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1.5\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-0000-0000-000000000002\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EPhysicsShapeType\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003EDensity\u003C/key\u003E\u003Creal\u003E1000\u003C/real\u003E\u003Ckey\u003EFriction\u003C/key\u003E\u003Creal\u003E0.6\u003C/real\u003E\u003Ckey\u003ERestitution\u003C/key\u003E\u003Creal\u003E0.5\u003C/real\u003E\u003Ckey\u003EGravityMultiplier\u003C/key\u003E\u003Creal\u003E1\u003C/real\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030313c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e7465676572202f3e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e3130303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e32353c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e37353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e312e353c2f7265616c3e3c2f6d61703e3c2f6d61703e3c6b65793e30303030303030302d303030302d303030302d303030302d3030303030303030303030323c2f6b65793e3c6d61703e3c6b65793e506879736963735368617065547970653c2f6b65793e3c696e74656765723e313c2f696e74656765723e3c6b65793e44656e736974793c2f6b65793e3c7265616c3e313030303c2f7265616c3e3c6b65793e4672696374696f6e3c2f6b65793e3c7265616c3e302e363c2f7265616c3e3c6b65793e5265737469747574696f6e3c2f6b65793e3c7265616c3e302e353c2f7265616c3e3c6b65793e477261766974794d756c7469706c6965723c2f6b65793e3c7265616c3e313c2f7265616c3e3c2f6d61703e3c2f6d61703e3c2f6c6c73643e",
+        "body_len": 534,
+        "body_sha256": "bcc20db16d49edb8103833da73699a2eeb075f681a51ccd5c1de25b50f2ed3d8"
+      }
+    ],
+    "mesh_upload_flag": {
+      "module": "OpenSim.Region.ClientStack.LindenCaps.MeshUploadFlagModule",
+      "cap_name": "MeshUploadFlag",
+      "handler_class": "SimpleStreamHandler (MeshUploadFlagModule.cs 111-112)",
+      "config_key": "[Mesh] AllowMeshUpload (MeshUploadFlagModule.cs 62-69)",
+      "configurations": [
+        {
+          "configuration": "no-section",
+          "allow_mesh_upload": null,
+          "mesh_section_present": false,
+          "initialise": "returned",
+          "enabled": true,
+          "registered": true,
+          "caps_paths": [
+            {
+              "name": "MeshUploadFlag",
+              "path_is_root_plus_uuid": true
+            },
+            {
+              "name": "UntrustedSimulatorMessage",
+              "path_is_root_plus_uuid": false
+            }
+          ],
+          "mesh_upload_flag_registered": true,
+          "handler_get": {
+            "status": 200,
+            "content_type": null,
+            "raw_buffer_set": true,
+            "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emesh_upload_status\u003C/key\u003E\u003Cstring\u003Evalid\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+            "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e6d6573685f75706c6f61645f7374617475733c2f6b65793e3c737472696e673e76616c69643c2f737472696e673e3c2f6d61703e3c2f6c6c73643e",
+            "body_len": 75,
+            "body_sha256": "027d834f5d38cee884bf81c9144e8c8c3c4adee773da6c7d7ebef448eaaf47c3"
+          },
+          "handler_post": {
+            "status": 404,
+            "content_type": null,
+            "raw_buffer_set": false,
+            "body": null,
+            "body_hex": null,
+            "body_len": 0,
+            "body_sha256": null
+          }
+        },
+        {
+          "configuration": "true",
+          "allow_mesh_upload": "true",
+          "mesh_section_present": true,
+          "initialise": "returned",
+          "enabled": true,
+          "registered": true,
+          "caps_paths": [
+            {
+              "name": "MeshUploadFlag",
+              "path_is_root_plus_uuid": true
+            },
+            {
+              "name": "UntrustedSimulatorMessage",
+              "path_is_root_plus_uuid": false
+            }
+          ],
+          "mesh_upload_flag_registered": true,
+          "handler_get": {
+            "status": 200,
+            "content_type": null,
+            "raw_buffer_set": true,
+            "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emesh_upload_status\u003C/key\u003E\u003Cstring\u003Evalid\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+            "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e6d6573685f75706c6f61645f7374617475733c2f6b65793e3c737472696e673e76616c69643c2f737472696e673e3c2f6d61703e3c2f6c6c73643e",
+            "body_len": 75,
+            "body_sha256": "027d834f5d38cee884bf81c9144e8c8c3c4adee773da6c7d7ebef448eaaf47c3"
+          },
+          "handler_post": {
+            "status": 404,
+            "content_type": null,
+            "raw_buffer_set": false,
+            "body": null,
+            "body_hex": null,
+            "body_len": 0,
+            "body_sha256": null
+          }
+        },
+        {
+          "configuration": "false",
+          "allow_mesh_upload": "false",
+          "mesh_section_present": true,
+          "initialise": "returned",
+          "enabled": false,
+          "registered": true,
+          "caps_paths": [
+            {
+              "name": "UntrustedSimulatorMessage",
+              "path_is_root_plus_uuid": false
+            }
+          ],
+          "mesh_upload_flag_registered": false,
+          "handler": "not registered"
+        },
+        {
+          "configuration": "yes",
+          "allow_mesh_upload": "yes",
+          "mesh_section_present": true,
+          "initialise": "threw",
+          "throw_type": "System.ArgumentException",
+          "throw_message": "Alias value not found: yes. Add it to the Alias property.",
+          "enabled": true,
+          "registered": true,
+          "caps_paths": [
+            {
+              "name": "MeshUploadFlag",
+              "path_is_root_plus_uuid": true
+            },
+            {
+              "name": "UntrustedSimulatorMessage",
+              "path_is_root_plus_uuid": false
+            }
+          ],
+          "mesh_upload_flag_registered": true,
+          "handler_get": {
+            "status": 200,
+            "content_type": null,
+            "raw_buffer_set": true,
+            "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emesh_upload_status\u003C/key\u003E\u003Cstring\u003Evalid\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+            "body_hex": "3c6c6c73643e3c6d61703e3c6b65793e6d6573685f75706c6f61645f7374617475733c2f6b65793e3c737472696e673e76616c69643c2f737472696e673e3c2f6d61703e3c2f6c6c73643e",
+            "body_len": 75,
+            "body_sha256": "027d834f5d38cee884bf81c9144e8c8c3c4adee773da6c7d7ebef448eaaf47c3"
+          },
+          "handler_post": {
+            "status": 404,
+            "content_type": null,
+            "raw_buffer_set": false,
+            "body": null,
+            "body_hex": null,
+            "body_len": 0,
+            "body_sha256": null
+          }
+        }
+      ]
+    }
+  },
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
 }
