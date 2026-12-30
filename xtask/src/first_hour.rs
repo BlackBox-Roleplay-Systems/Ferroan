@@ -64,6 +64,14 @@ const TABLE: &str = "first-hour-table.txt";
 ///
 /// Symlinks are counted and not followed, and the pin checkout is skipped by
 /// name; [`collect_within`] says which of the two the refusal came from.
+///
+/// The value is held by a test and not by a tree. A quarter of a million entries
+/// are a quarter of a million filesystem objects, which no test should have to
+/// write, so `the_production_scan_bound_is_the_one_the_limit_file_documents`
+/// compares this constant to the row in its own limit file -- a change to either
+/// without the other reddens -- and walks [`collect`] over a tree the size one
+/// run measured. The refusal itself is witnessed at an injected bound, twice: on a
+/// flat tree and on a chain of nested directories.
 const SCAN_ENTRIES: usize = 262_144;
 
 /// The route the scan's own refusal reports under, distinct from the recording's
@@ -170,6 +178,14 @@ fn collect(
 /// 42 of them directories, so a run's publish farm is a second door back into
 /// `src` from inside a run directory. A recording is a file the harness wrote
 /// into a directory it made, and never one behind a link.
+///
+/// The walk's own stack needs no second bound: every directory pushed onto it was
+/// itself an entry counted in the same pass, and the loop returns as soon as the
+/// count passes `bound`, so the stack holds at most `bound` paths however deep the
+/// tree is. A chain of nested directories is counted one entry per level, so it
+/// refuses at the ninth entry against a bound of eight;
+/// `a_chain_of_nested_directories_is_counted_and_refused_at_the_bound` holds that,
+/// against a scan that pushed a directory without counting it.
 fn collect_within(
     root: &Path,
     found: &mut Vec<(String, std::time::SystemTime, PathBuf)>,
@@ -393,8 +409,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::summary;
     use super::{
-        Lists, RECORDING, collect, collect_within, compare_with, gaps, lists, record_at,
-        recording_of, untried,
+        Lists, RECORDING, SCAN_ENTRIES, collect, collect_within, compare_with, gaps, lists,
+        record_at, recording_of, untried,
     };
     use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
 
@@ -533,6 +549,105 @@ mod tests {
             found.len(),
             1,
             "the recording inside the bound was not collected: {found:?}"
+        );
+        assert_eq!(found[0].0, "ferroan");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bound counts the directories the walk enters and not only the files it
+    /// finds, so a chain of nested directories is refused one level per entry and
+    /// the stack behind the walk never holds more paths than the bound allows. A
+    /// scan that pushed a directory without counting it would walk the whole chain
+    /// and then report that one side left no recording, which is the failure the
+    /// refusal exists to avoid; the chain below carries its recording at the
+    /// bottom, so a scan that stopped counting directories says "no recording"
+    /// instead of refusing and this test goes red.
+    #[test]
+    fn a_chain_of_nested_directories_is_counted_and_refused_at_the_bound() {
+        let dir = scratch("scan-chain");
+        let mut deep = dir.clone();
+        // Sixteen levels against a bound of eight: the chain is past the bound on
+        // its own directories, with no file in any level of it.
+        for level in 0..16 {
+            deep = deep.join(format!("d{level}"));
+        }
+        std::fs::create_dir_all(&deep).expect("the chain");
+        let log = deep.join("region.log");
+        std::fs::write(
+            log.with_extension(RECORDING),
+            recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the recording at the bottom of the chain");
+
+        let mut found = Vec::new();
+        let error = collect_within(&dir, &mut found, 8).expect_err("the chain is past its bound");
+        assert!(
+            error.contains("more than 8"),
+            "the refusal names neither the bound nor the count: {error}"
+        );
+        assert!(
+            found.is_empty(),
+            "a scan past its bound collects nothing rather than the part it reached: {found:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bound the compare's own call site runs at is `SCAN_ENTRIES`, and no
+    /// test builds a tree that big to watch it fire: a quarter of a million
+    /// entries measured 2.96 s to write and 262 145 inodes on this host, whose
+    /// `/tmp` is a tmpfs that every other test on a machine other lanes build on
+    /// shares. What a test can hold instead is the two facts that make the number
+    /// safe to change -- the figure the limit file documents is the figure the
+    /// scan runs at, so a change to one without the other reddens here, and the
+    /// production call walks a tree the size one grid run measured without
+    /// refusing and still finds the recording in it.
+    #[test]
+    fn the_production_scan_bound_is_the_one_the_limit_file_documents() {
+        let limit = include_str!("../../docs/limits/live.first-hour-scan-entries.md");
+        let row = limit
+            .lines()
+            .find(|line| {
+                line.trim_start().starts_with('|')
+                    && line.contains(ferroan_diag::LIVE_FIRST_HOUR_SCAN_ENTRIES)
+            })
+            .expect("the limit file holds a row for its own id");
+        let documented: usize = row
+            .split('|')
+            .nth(2)
+            .expect("the row holds a value cell")
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .expect("the value cell holds the bound");
+        assert_eq!(
+            documented,
+            SCAN_ENTRIES,
+            "the scan runs at {SCAN_ENTRIES} entries and {} documents {documented}",
+            ferroan_diag::LIVE_FIRST_HOUR_SCAN_ENTRIES
+        );
+
+        let dir = scratch("scan-real-size");
+        // 2 079 entries is what one grid run measured on this host, and a plain
+        // compare has both of its roots at `.scratch/live`, so the tree is walked
+        // twice. The recording among them is what proves the walk read the tree
+        // and did not merely stay inside the bound.
+        let log = dir.join("region.log");
+        std::fs::write(
+            log.with_extension(RECORDING),
+            recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the recording");
+        for index in 1..2_079 {
+            std::fs::write(dir.join(index.to_string()), b"# not a recording\n")
+                .expect("an entry of a run-sized tree");
+        }
+        let mut found = Vec::new();
+        collect(&dir, &mut found).expect("a tree one grid run leaves is inside the bound");
+        assert_eq!(
+            found.len(),
+            1,
+            "the recording in the run-sized tree was not collected: {found:?}"
         );
         assert_eq!(found[0].0, "ferroan");
         let _ = std::fs::remove_dir_all(&dir);
