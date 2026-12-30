@@ -47,10 +47,15 @@ byte-identical after `UserInfoCases.cs` joined the project.
 Four tests in `crates/ferroan-client/src/circuit_user_info.rs` read it through
 `include_str!` and none reads it back through Ferroan's own encoder.
 `the_forty_hundred_is_the_recorded_bytes_for_every_case` is the packet half: it
-drives all eleven through `send_user_info_reply` over real framing and compares the
-eight the two rules agree on byte for byte against the recording's `plain_hex`,
-header and coding included, and asserts the four fields that never part company —
-the asker's own id, the bool, the literal and its length — on all eleven.
+drives all eleven through `send_user_info_reply` and compares the eight the two
+rules agree on byte for byte against the recording's `plain_hex`, header and
+coding included, and asserts the four fields that never part company — the
+asker's own id, the bool, the literal and its length — on all eleven: off the
+bytes the circuit queued for the ten it admits, and off the reply the sender
+built for the eleventh. That eleventh is the 70000-unit row, whose framed form
+is 65573 bytes against `udp.datagram`'s 4096 and is therefore refused whole, so
+there are no bytes there to decode and no recorded body to compare; what it
+witnesses is the refusal and the four fields the sender filled before it.
 `the_no_subscriber_answer_is_the_recorded_one` binds the (9552) case to the three
 values the row is named for.
 `the_email_field_agrees_with_the_recorded_rule_on_nine_rows_and_parts_on_six`

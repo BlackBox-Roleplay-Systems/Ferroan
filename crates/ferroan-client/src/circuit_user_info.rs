@@ -88,6 +88,10 @@ impl State {
     /// whose report can never be reached is a bound that proves nothing.
     /// `EMail` is `Variable 2` and its text comes from the profile service, so
     /// it is bounded and reported under [`ferroan_diag::CLIENT_USER_INFO_EMAIL_BYTES`].
+    ///
+    /// A reply the circuit refuses is not an error here: `TooLarge` comes back
+    /// from `enqueue_task` with its own readout already reported, and this
+    /// answers `Ok` so the caller's profile queue carries on.
     pub(super) fn send_user_info_reply(
         &mut self,
         expect: &CircuitExpect,
@@ -95,12 +99,7 @@ impl State {
         visible: bool,
         email: &str,
     ) -> Result<(), CircuitError> {
-        let mut reply = UserInfoReply::default();
-        reply.agent_data.agent_id = expect.agent_id;
-        reply.user_data.im_via_e_mail = im_via_email;
-        reply.user_data.directory_visibility =
-            string_to_bytes_uncapped(if visible { "default" } else { "hidden" });
-        reply.user_data.e_mail = user_info_email(email);
+        let reply = user_info_reply(expect, im_via_email, visible, email);
         if let Err(error) = self.enqueue_task(&reply)
             && !matches!(error, CircuitError::TooLarge)
         {
@@ -110,20 +109,46 @@ impl State {
     }
 }
 
+/// The four fields [`State::send_user_info_reply`] writes, in the pin's order at
+/// 4457-4464, before the circuit decides whether to admit the datagram.
+///
+/// Split out so the one recorded case the circuit refuses can have those four
+/// read off the reply the sender built: nothing is queued there, so there are no
+/// bytes to decode, and the fills run before the refusal and not after it.
+fn user_info_reply(
+    expect: &CircuitExpect,
+    im_via_email: bool,
+    visible: bool,
+    email: &str,
+) -> UserInfoReply {
+    let mut reply = UserInfoReply::default();
+    reply.agent_data.agent_id = expect.agent_id;
+    reply.user_data.im_via_e_mail = im_via_email;
+    reply.user_data.directory_visibility =
+        string_to_bytes_uncapped(if visible { "default" } else { "hidden" });
+    reply.user_data.e_mail = user_info_email(email);
+    reply
+}
+
 /// The `EMail` of 4463: the one-argument `Utils.StringToBytes`, which sizes its
 /// array from the caller's whole text and caps nothing, narrowed to the width
 /// `Variable 2` gives the field and reported when the narrowing bites.
 ///
-/// The narrowing changes the allocation and not the wire. `Writer::var2` writes
-/// `min(len, 65535)` as the count and then that many bytes, so an array of 70000
-/// and the first 65535 of it put the same bytes on the wire; below the width the
-/// two agree whole. A text of 65535 bytes or more with no U+0000 in it is the
-/// only input that differs from the pin, and there the pin casts a length past
-/// u16 and writes a truncated count over a longer array — the same class of
-/// mismatch TB354 records for `Variable 1` and `RegionInfo.SimName`. This row
-/// cuts and reports rather than reproducing it, which is the decision AGENTS.md
-/// §1 asks to be recorded, and no account's email is within four orders of
-/// magnitude of the width.
+/// The narrowing changes the allocation, and what it allocates never reaches the
+/// wire. Below the width the bytes are the pin's bytes and the cut never fires.
+/// At or above it the cut caps the allocation and reports, and the framed reply —
+/// 65573 bytes for the recorded 70000-unit text — is past `udp.datagram`'s 4096,
+/// so `encode_payload` answers `TooLarge` with that limit already reported,
+/// `send_user_info_reply` lets it through and the circuit queues nothing: the
+/// viewer receives no (400) at all and not a truncated field. `udp.datagram`
+/// refuses the reply for any email long enough to push the framed packet past
+/// 4096 bytes, which is far below this width, so the bound's observable effect
+/// is the capped allocation and its own readout and not a different packet. The
+/// pin instead casts a length past u16 and writes a truncated count over a
+/// longer array — the same class of mismatch TB354 records for `Variable 1` and
+/// `RegionInfo.SimName` — and this row cuts and reports rather than reproducing
+/// it, which is the decision AGENTS.md §1 asks to be recorded, and no account's
+/// email is measured in tens of kilobytes.
 fn user_info_email(email: &str) -> Vec<u8> {
     if email.is_empty() {
         return Vec::new();
@@ -152,7 +177,10 @@ fn user_info_email(email: &str) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    use ferroan_protocol::{MsgId, packet::HEADER_SIZE};
+    use ferroan_protocol::{
+        Msg, MsgId,
+        packet::{HEADER_SIZE, MAX_DATAGRAM},
+    };
 
     /// The pin the recording was taken at, which is the pin this module's header
     /// names. Checked rather than assumed: a recording from another revision would
@@ -300,8 +328,10 @@ mod tests {
 
     /// The three cases whose `EMail` the two rules do not agree on. Named rather than
     /// filtered out of the loop, so the divergence stays a statement inside the test
-    /// and not an absence from it: eight cases are compared whole, and these three
-    /// are built, decoded and then named against their recorded bytes.
+    /// and not an absence from it. Eight cases are compared whole; two of these three
+    /// are decoded and then named against their recorded bytes; the third,
+    /// `email-past-the-width`, is the case the circuit refuses, so its email field is
+    /// never compared and that case witnesses the refusal alone.
     fn parts_on_the_email(name: &str) -> bool {
         matches!(
             name,
@@ -324,8 +354,10 @@ mod tests {
     /// sender that swapped the two literals, dropped the terminator, wrote the email
     /// as the text's raw UTF-8 or wrote the bot's id instead of the asker's goes red
     /// here and not in a comment. The four fields that never part company — the id,
-    /// the bool, the literal and its length — are asserted on all eleven cases; the
-    /// body and the email are asserted on the eight the two rules agree on.
+    /// the bool, the literal and its length — are asserted on all eleven cases: off
+    /// the bytes the circuit queued for the ten it admits, and off the reply the
+    /// sender built for the one it refuses, since nothing is queued there to decode.
+    /// The body and the email are asserted on the eight the two rules agree on.
     #[test]
     fn the_forty_hundred_is_the_recorded_bytes_for_every_case() {
         let recording = recording();
@@ -385,26 +417,35 @@ mod tests {
             state
                 .send_user_info_reply(&expect, case.im_via_email, case.visible, &email)
                 .expect("the (400) queued");
-            if case.name == "email-past-the-width" {
-                // The cut email is still a 65573-byte datagram, which the reliable
-                // window will not hold whole, so `enqueue_task` refuses it under
-                // `udp.unacked` and queues nothing. A refused packet is not an error
-                // on this path: `send_user_info_reply` lets `TooLarge` through and
-                // the readout is the limit's. The pin instead sends its 70039-byte
-                // body under a count that cannot hold it.
-                assert!(
-                    state.pending_task.is_empty(),
-                    "{}: the (400) was refused and not sent short",
-                    case.name
-                );
-                continue;
-            }
-            assert_eq!(state.pending_task.len(), 1, "{}: one packet", case.name);
-            let payload = &state.pending_task[0];
-            let (id, len) = MsgId::decode(&payload.bytes).expect("the packet id parses");
-            assert_eq!(id, UserInfoReply::ID, "{}: the packet id", case.name);
-            let decoded =
-                UserInfoReply::decode(&payload.bytes[len..]).expect("the queued packet decodes");
+            // The one case the circuit refuses, and the reason it is the only one.
+            // The cut email leaves a 65573-byte datagram against `udp.datagram`'s
+            // 4096, so `encode_payload` answers `TooLarge` with that limit already
+            // reported, `send_user_info_reply` lets it through and nothing is
+            // queued: the viewer gets no (400) at all, and not a truncated field.
+            // The pin instead sends its 70039-byte body under a `Variable 2` count
+            // that cannot hold it. It is not the reliable window and not
+            // `udp.unacked`, neither of which `enqueue_task` reads.
+            let refused = case.name == "email-past-the-width";
+            assert_eq!(
+                state.pending_task.len(),
+                if refused { 0 } else { 1 },
+                "{}: the (400) is queued whole, or refused whole and not sent short",
+                case.name
+            );
+            // The four fields that never part company. On the ten the circuit
+            // admits they come off the bytes it queued, which is the wire form; on
+            // the refused eleventh there are no bytes to decode, so they come off
+            // the reply the sender built and the same four fills are what is
+            // compared against the recording.
+            let queued = state.pending_task.front();
+            let decoded = match queued {
+                Some(payload) => {
+                    let (id, len) = MsgId::decode(&payload.bytes).expect("the packet id parses");
+                    assert_eq!(id, UserInfoReply::ID, "{}: the packet id", case.name);
+                    UserInfoReply::decode(&payload.bytes[len..]).expect("the queued packet decodes")
+                }
+                None => user_info_reply(&expect, case.im_via_email, case.visible, &email),
+            };
             assert_eq!(
                 decoded.agent_data.agent_id.to_string(),
                 reply.agent_id,
@@ -428,6 +469,13 @@ mod tests {
                 "{}: DirectoryVisibility's length",
                 case.name
             );
+            if refused {
+                // The body and the email stay out for this case: the fixture holds
+                // the two ends of the pin's 70001-byte array and not all of it, so
+                // there is no recorded body to compare, and what the case witnesses
+                // is the refusal and not a wire form.
+                continue;
+            }
             if parts_on_the_email(&case.name) {
                 let recorded = unhex(reply.email_hex.as_deref().expect("under the width"));
                 match case.name.as_str() {
@@ -450,6 +498,7 @@ mod tests {
                 }
                 continue;
             }
+            let payload = queued.expect("the ten the circuit admits carry one datagram");
             let want = unhex(reply.plain_hex.as_deref().expect("recorded whole"));
             assert_eq!(
                 payload.bytes,
@@ -643,6 +692,31 @@ mod tests {
             reply.plain_len - (38 + USER_INFO_EMAIL_MAX),
             4466,
             "so the pin's body is 4466 bytes longer than the one Ferroan would frame"
+        );
+        // And the number that puts it past the datagram bound, measured on the
+        // message rather than argued: the reply this sender builds for that input
+        // frames to 65573 bytes against `udp.datagram`'s 4096, so `encode_payload`
+        // answers `TooLarge`, the circuit queues nothing and the viewer receives no
+        // (400). The refusal itself is witnessed in
+        // `the_forty_hundred_is_the_recorded_bytes_for_every_case`, which is the one
+        // place it happens.
+        let expect = expect_for(&recording);
+        let datagrams = user_info_reply(&expect, case.im_via_email, case.visible, &email)
+            .split_datagrams()
+            .expect("the pin does not split this message");
+        assert_eq!(
+            datagrams.len(),
+            1,
+            "one datagram carrying the whole message, as the pin's sender sends it"
+        );
+        assert_eq!(
+            datagrams[0].len() + HEADER_SIZE,
+            38 + USER_INFO_EMAIL_MAX,
+            "the cut reply frames to 65573 bytes"
+        );
+        assert!(
+            datagrams[0].len() + HEADER_SIZE > MAX_DATAGRAM,
+            "which is past `udp.datagram`'s 4096, so the circuit refuses it whole"
         );
     }
 }
