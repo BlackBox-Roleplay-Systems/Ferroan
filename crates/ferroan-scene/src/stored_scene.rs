@@ -3625,11 +3625,19 @@ impl StoredScene {
             };
             overrides.record(part, next, after_root.flags);
             // `Stop()` (`SceneObjectPart.cs` 5948-5954) assigns
-            // `Acceleration = Vector3.Zero` through the property's setter, and
-            // both of its live call sites are transitions out of a physical
-            // actor: `DoPhysicsPropertyUpdate` 2517, inside the `pa.IsPhysical`
-            // arm the `UsePhysics != pa.IsPhysical` test above it admits, and
+            // `Acceleration = Vector3.Zero` through the property's setter. The
+            // pin calls it from four places and this loop carries the two that
+            // are transitions out of a physical actor:
+            // `DoPhysicsPropertyUpdate` 2517, inside the `pa.IsPhysical` arm the
+            // `UsePhysics != pa.IsPhysical` test above it admits, and
             // `UpdatePrimFlags` 4977, the branch that also removes the actor.
+            // The other two are crossings — `SceneObjectGroup.cs` 1857,
+            // `CrossAsyncCompleted`, and 1442, `CrossAsyncCore`'s `isTeleport`
+            // branch — and `end_crossing_kept` carries the first, writing the
+            // zero into the stored part and not into this overlay: the overlay
+            // holds a nonzero figure only while a physical actor holds the part,
+            // which is the state `has_physical_actor` sends the read to the
+            // worker, and this loop zeroes it on every way out.
             // A part whose actor was already nonphysical, or one that keeps one,
             // runs no `Stop()` and keeps its cache — which is what lets a
             // restored `AccelerationX/Y/Z` value stand until something moves it.

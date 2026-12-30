@@ -70,9 +70,9 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (Acceleration 1123-1149 with its getter's refresh at 1131 and its
 //       setter's non-finite guard at 1137-1141, m_acceleration 382, Stop()
-//       5948-5954 and its two live call sites 2517 and 4977, and
-//       DoPhysicsPropertyUpdate 2494-2525 with the PhysicalPrims return at
-//       2499)
+//       5948-5954 with its zero at 5952 and the two call sites of it in this
+//       file, 2517 and 4977, and DoPhysicsPropertyUpdate 2494-2525 with the
+//       PhysicalPrims return at 2499)
 //   OpenSim-NGC/OpenSim-Tranquillity @
 //     7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
@@ -125,9 +125,8 @@
 //! restored root that has never been physical carries its column and not zero.
 //! The getter's refresh (1131) then overwrites whatever the restore loaded the
 //! first time a physical actor is read, and `Stop()` (5948-5954) assigns
-//! `Vector3.Zero` from `DoPhysicsPropertyUpdate` 2517 and `UpdatePrimFlags`
-//! 4977 — the two transitions out of a physical actor. Ferroan carries the
-//! refresh and the stop in a `RuntimeObjects` overlay keyed by local id
+//! `Vector3.Zero` at 5952. Ferroan carries the refresh and the stop in a
+//! `RuntimeObjects` overlay keyed by local id
 //! ([`StoredScene::record_acceleration`] and
 //! [`StoredScene::track_actor_edits`]), because an admitted part's snapshot is
 //! immutable here and the snapshot is also what the restore's column lives in.
@@ -136,6 +135,22 @@
 //! it — a save stores the column again, which
 //! [docs/found/Q934.md](../../../docs/found/Q934.md) records as the divergence
 //! it is.
+//!
+//! `Stop()` is one writer and the pin calls it from **four** places, which this
+//! module's first draft called two. `DoPhysicsPropertyUpdate` 2517 and
+//! `UpdatePrimFlags` 4977 are the two transitions out of a physical actor and
+//! the two the overlay carries; `SceneObjectGroup.cs` 1857, `CrossAsyncCompleted`
+//! for a group whose crossing was refused, and 1442, `CrossAsyncCore`'s
+//! `isTeleport` branch, are the two crossings. Ferroan carries the first of
+//! those too — `StoredScene::end_crossing_kept` assigns `[0.0; 3]` to the kept
+//! root's stored velocity, angular velocity and acceleration — and the overlay
+//! needs no third writer for it: the overlay holds a nonzero figure only while a
+//! physical actor holds the part, which is the one state in which
+//! [`Scene::acceleration`] takes the worker route and never consults it, and
+//! every transition out of that state zeroes it
+//! ([`StoredScene::track_actor_edits`]). A kept root that is no longer physical
+//! therefore answers the zero the crossing wrote into the stored part, as the
+//! pin answers the zero `Stop()` wrote into the one field.
 //!
 //! [`Scene::acceleration`] below is the same pair over the same two sources and
 //! in the same order, and it selects between them the way the pin does: the

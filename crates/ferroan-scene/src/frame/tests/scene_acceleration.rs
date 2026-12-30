@@ -60,9 +60,11 @@
 //!   and the part's actor presence — the pair `scene_velocity_mass.rs` uses —
 //!   answers the falling body over the cache and reddens here.
 //! - `switching_physics_off_answers_the_zero_stop_leaves_behind`: `Stop()`
-//!   (5948-5954), reached from `DoPhysicsPropertyUpdate` 2517 and
-//!   `UpdatePrimFlags` 4977, assigning `Vector3.Zero` to the cache on the way out
-//!   of a physical actor, and the getter's refresh (1131) having filled it before
+//!   (5948-5954), reached from the two physics transitions —
+//!   `DoPhysicsPropertyUpdate` 2517 and `UpdatePrimFlags` 4977, of the pin's four
+//!   call sites; the other two are the crossings at `SceneObjectGroup.cs` 1442
+//!   and 1857 — assigning `Vector3.Zero` at 5952 to the cache on the way out of
+//!   a physical actor, and the getter's refresh (1131) having filled it before
 //!   that. A handler that answered the restore's column reddens on the second
 //!   half, and one that did not carry the refresh reddens on the first.
 //! - `a_read_with_no_worker_answers_the_stored_cache`: the `actor == null` arm
