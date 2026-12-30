@@ -1052,15 +1052,36 @@ const HELD: Duration = Duration::from_secs(2);
 /// So the helper does not close at once. It writes the answer, then waits for the
 /// client's end within [`HELD`], and only then lets go: the document is complete
 /// on the wire and taken before either side closes, and no order of the two
-/// sides' scheduling can lose it. [`Loopback::into_ends`] counts the connections
-/// that ended that way, which is what the test below witnesses.
+/// sides' scheduling can lose it. [`Loopback::into_record`] counts the connections
+/// that ended that way and the writes the kernel accepted, which is what the test
+/// below witnesses.
+///
+/// The write is recorded and not assumed. A write to a connection the client has
+/// already left fails, and a test that only asks whether the document linked
+/// cannot tell the two apart: the bytes behind the declaration were left unread
+/// in one case and never sent in the other, and only the first is the witness the
+/// test is for.
 struct Loopback {
     url: String,
     served: Arc<AtomicUsize>,
     client_ends: Arc<AtomicUsize>,
+    rest_written: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
     shutdown: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
+}
+
+/// What one server's connections recorded, read after its thread has been joined.
+///
+/// Both figures are final at that point and not before, for the reason
+/// [`Loopback::into_record`] gives.
+struct LoopRecord {
+    /// Connections that ended on the client's close or on a reset under the
+    /// server, and not on the bound's own timeout.
+    ends: usize,
+    /// Writes of the bytes behind a declaration that the kernel accepted, so
+    /// bytes that went out and were left unread rather than bytes never sent.
+    rest: usize,
 }
 
 impl Loopback {
@@ -1076,10 +1097,12 @@ impl Loopback {
         let shutdown = Arc::new(AtomicBool::new(false));
         let served = Arc::new(AtomicUsize::new(0));
         let client_ends = Arc::new(AtomicUsize::new(0));
+        let rest_written = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let flag = Arc::clone(&shutdown);
         let counted = Arc::clone(&served);
         let ended = Arc::clone(&client_ends);
+        let written = Arc::clone(&rest_written);
         let heads = Arc::clone(&requests);
         let thread = thread::spawn(move || {
             while !flag.load(Ordering::SeqCst) {
@@ -1111,7 +1134,14 @@ impl Loopback {
                         let _ = stream.write_all(head);
                         let _ = stream.flush();
                         thread::sleep(*pause);
-                        let _ = stream.write_all(behind);
+                        // Whether the kernel took these bytes is the difference
+                        // between a document whose rest was left unread and a
+                        // document with no rest at all, and only the write can
+                        // tell the two. A failure here is recorded as a zero and
+                        // the test below goes red on it.
+                        if stream.write_all(behind).is_ok() {
+                            written.fetch_add(1, Ordering::SeqCst);
+                        }
                         let _ = stream.flush();
                         if await_client_end(&mut stream, HELD) {
                             ended.fetch_add(1, Ordering::SeqCst);
@@ -1138,6 +1168,7 @@ impl Loopback {
             url: format!("http://127.0.0.1:{port}/link.xml"),
             served,
             client_ends,
+            rest_written,
             requests,
             shutdown,
             thread: Some(thread),
@@ -1154,18 +1185,21 @@ impl Loopback {
         self.served.load(Ordering::SeqCst)
     }
 
-    /// Stop the server and report how many connections it saw the client's end
-    /// on before it let go of its own.
+    /// Stop the server and report what its connections recorded.
     ///
-    /// The count is taken after the guard's join and not before. The server
-    /// records an end when its wait returns, which is after the client's close
-    /// and therefore after the command that read the answer has returned, so a
-    /// count read while the thread is still serving costs a race and reports
-    /// zero for a connection that did end.
-    fn into_ends(self) -> usize {
+    /// Both counts are taken after the guard's join and not before. The server
+    /// records an end when its wait returns and a write when the kernel accepts
+    /// it, both of which can happen after the command that read the answer has
+    /// returned, so a count read while the thread is still serving costs a race
+    /// and reports zero for something that did happen.
+    fn into_record(self) -> LoopRecord {
         let ends = Arc::clone(&self.client_ends);
+        let rest = Arc::clone(&self.rest_written);
         drop(self);
-        ends.load(Ordering::SeqCst)
+        LoopRecord {
+            ends: ends.load(Ordering::SeqCst),
+            rest: rest.load(Ordering::SeqCst),
+        }
     }
 
     /// The request heads the server has read, in order.
@@ -1207,7 +1241,7 @@ impl Drop for Loopback {
 /// The guard's shutdown flag is **not** consulted here, though the accept loop
 /// and the held connections both consult it. An in-flight wait is part of serving
 /// the connection it started, and cutting it short is what would make
-/// [`Loopback::into_ends`] report a connection that did end as one that did not:
+/// [`Loopback::into_record`] report a connection that did end as one that did not:
 /// the command that reads the answer returns long before the server has seen the
 /// client's end, so the guard is dropped, the flag is set, and a wait that
 /// watched it would leave at once and record nothing. Running to the bound keeps
@@ -1674,9 +1708,17 @@ async fn a_pause_between_the_document_and_the_rest_leaves_the_bytes_unread() {
     // stack that answers such a close with a reset the bytes the client had not
     // read yet are thrown away with it — the declared document among them, and the
     // fetch fails with nothing written, which is how this test's neighbour came to
-    // fail about every second run on one host. The count is read after the
-    // guard's join and so is final: a server that closes at once records no end
-    // at all, and this line goes red on that helper and not on this one.
+    // fail about every second run on one host. Both figures are read after the
+    // guard's join and so are final: a server that closes at once records no end
+    // at all, and both go red on that helper and not on this one.
+    //
+    // The write is recorded for the same reason the end is. "The bytes behind the
+    // declaration went out and were left unread" is the test's whole meaning, and
+    // a client that has already gone from the connection turns that write into a
+    // failure: the document still links, the cap still sees nothing, and every
+    // assertion above passes over a rest that was never sent. Recording what the
+    // kernel took separates the two, and the shape that forces the order is also
+    // what gives the rest a write of its own to record.
     let body = served_document();
     let mut declared = ok_declaring(body.len() as u64);
     declared.extend_from_slice(&body);
@@ -1702,11 +1744,16 @@ async fn a_pause_between_the_document_and_the_rest_leaves_the_bytes_unread() {
         "the decoder stopped at the declared length, so the cap saw no byte over \
          the allowance"
     );
+    let record = server.into_record();
     assert_eq!(
-        server.into_ends(),
-        1,
+        record.ends, 1,
         "the server saw the client's end before it let go of its own, so no close \
          raced the client's read"
+    );
+    assert_eq!(
+        record.rest, 1,
+        "the kernel took the 200 KiB behind the declaration, so they went out and \
+         were left unread rather than never sent at all"
     );
 }
 
