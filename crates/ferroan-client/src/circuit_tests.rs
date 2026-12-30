@@ -1268,6 +1268,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // Q753's group chat session dialogs are posts too: the module
             // answers them on the event queue, not with a scene reply.
             | SceneCall::GroupChat(_)
+            // Q943's private messages are posts too: the module's only reply is
+            // a packet the sender's own feed carries.
+            | SceneCall::PrivateMessage(_)
             | SceneCall::EstateChangeInfo(_)
             // Q726's estate commands answer `Applied` too: the restart is the
             // pin's void delegate, and the home and kick raises answer Applied
@@ -25309,6 +25312,205 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
              carried byte for byte"
         );
     }
+}
+
+/// Q943: a viewer's own private message, the two typing indicators and object
+/// mail — the five dialogs `InstantMessageModule.OnInstantMessage` (141-156 at
+/// Pin10) admits — each ride `ImprovedInstantMessage` as a group chat session
+/// line does, and the circuit's switch posts each as one
+/// [`SceneCall::PrivateMessage`].
+///
+/// The refused dialogs go first and the five admitted last, for the reason the
+/// group chat test above gives: a refusal that killed the circuit would show up
+/// as a short post list rather than passing. 9 and 14 are the neighbours the
+/// inventory and group chat arms take, and 16 is the session dialog a widening
+/// of `is_private_dialog` would admit and is not this module's.
+///
+/// The two values that decode rather than copy are set so a wrong decode shows:
+/// `fromAgentName` carries a second name past its NUL, which `Util.FieldToString`
+/// (9132) drops, and `Offline` is 2 rather than 1, which `!= 0` (9143) turns into
+/// the pin's 1. The name is the *claimed* name and the pin sends it to the
+/// recipient unchanged (`OnViewerInstantMessage`, which would replace it, is
+/// commented out at `InstantMessageModule.cs` 134-140), so the test pins the
+/// claim and not the sender's real name.
+#[tokio::test]
+async fn each_of_the_five_private_dialogs_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let posted: Arc<Mutex<Vec<crate::private_message::Packet>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posted = Arc::clone(&posted);
+        Arc::new(move |_agent, call| {
+            let mut posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::PrivateMessage(packet) = call {
+                posted.push(packet);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    // The recipient and the session the sender names. Both differ from the
+    // circuit's own agent id and session id, so the three id assertions below
+    // cannot pass for each other.
+    let recipient = Uuid::from_u128(0x943_0002);
+    let session = Uuid::from_u128(0x943_0006);
+    let mut sequence = 1;
+    let mut private_packet = |dialog: u8| {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.message_block.to_agent_id = recipient;
+        packet.message_block.id = session;
+        packet.message_block.region_id = expect.region_id;
+        packet.message_block.dialog = dialog;
+        packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+        packet.message_block.message = b"a private message\0".to_vec();
+        packet.message_block.from_group = true;
+        packet.message_block.offline = 2;
+        packet.message_block.position = glam::Vec3::new(96.0, 128.0, 20.0);
+        packet.message_block.binary_bucket = b"Object Mail\0".to_vec();
+        let bytes = wire(&packet, sequence, &[]);
+        sequence += 1;
+        bytes
+    };
+
+    for dialog in [9u8, 14, 16] {
+        handle_packet(&mut state, &io, &expect, &private_packet(dialog)).await;
+    }
+    let admitted = [
+        crate::private_message::DIALOG_MESSAGE_FROM_AGENT,
+        crate::private_message::DIALOG_MESSAGE_FROM_OBJECT,
+        crate::private_message::DIALOG_BUSY_AUTO_RESPONSE,
+        crate::private_message::DIALOG_START_TYPING,
+        crate::private_message::DIALOG_STOP_TYPING,
+    ];
+    for dialog in admitted {
+        handle_packet(&mut state, &io, &expect, &private_packet(dialog)).await;
+    }
+
+    let posts = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        posts.len(),
+        admitted.len(),
+        "only the five post; 9, 14 and 16 post nothing"
+    );
+    for (want, got) in admitted.iter().zip(posts.iter()) {
+        assert_eq!(
+            got.dialog, *want,
+            "the post carries the packet's own dialog"
+        );
+        assert_eq!(
+            got.from_agent, expect.agent_id,
+            "dialog {want}: im.fromAgentID is the validated AgentData.AgentID \
+             (9136), and MessageBlock carries no agent id of its own to spoof"
+        );
+        assert_eq!(
+            got.to_agent, recipient,
+            "dialog {want}: im.toAgentID is MessageBlock.ToAgentID (9138)"
+        );
+        assert_eq!(
+            got.session, session,
+            "dialog {want}: im.imSessionID is MessageBlock.ID (9142)"
+        );
+        assert_eq!(
+            got.from_agent_name, "Claimed",
+            "dialog {want}: im.fromAgentName is Util.FieldToString(9132), which \
+             cuts at the first NUL, and the pin sends the claim through"
+        );
+        assert_eq!(
+            got.message, "a private message",
+            "dialog {want}: im.message is BytesToString(MessageBlock.Message) (9133)"
+        );
+        assert!(
+            got.from_group,
+            "dialog {want}: im.fromGroup is MessageBlock.FromGroup (9140)"
+        );
+        assert_eq!(
+            got.offline, 1,
+            "dialog {want}: im.offline is MessageBlock.Offline != 0 (9143), so \
+             the viewer's 2 arrives as the pin's 1 and not as 2"
+        );
+        assert_eq!(
+            got.position,
+            [96.0, 128.0, 20.0],
+            "dialog {want}: im.Position is MessageBlock.Position (9144)"
+        );
+        assert_eq!(
+            got.bucket, b"Object Mail\0",
+            "dialog {want}: im.binaryBucket is MessageBlock.BinaryBucket (9145), \
+             carried byte for byte"
+        );
+    }
+}
+
+/// Q943's sender gate: `ImprovedInstantMessage` sets `NeedValidateIDs`, so the
+/// template's own id check (`valid_packet_ids`, which is `LLClientView.ValidIDs`)
+/// drops the packet before the dialog switch ever runs. That is what makes the
+/// pin's `im.fromAgentID` at `LLClientView.cs` 9136 the sender and not a claim,
+/// and this test is the witness for it: a message whose `AgentData.AgentID`
+/// belongs to somebody else posts nothing at all, so no module downstream is
+/// ever handed a sender it would have to distrust.
+///
+/// The admitted dialog is `MessageFromAgent` (0), the one the region module
+/// answers a failure for, so a packet that reached the switch would post.
+#[tokio::test]
+async fn a_private_message_naming_another_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let posted: Arc<Mutex<Vec<crate::private_message::Packet>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posted = Arc::clone(&posted);
+        Arc::new(move |_agent, call| {
+            let mut posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::PrivateMessage(packet) = call {
+                posted.push(packet);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    // The sender's own message on this circuit first, so a mismatch that dropped
+    // the circuit rather than the packet would show as one post and not none.
+    let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.message_block.to_agent_id = Uuid::from_u128(0x943_0002);
+    packet.message_block.id = Uuid::from_u128(0x943_0006);
+    packet.message_block.region_id = expect.region_id;
+    packet.message_block.dialog = crate::private_message::DIALOG_MESSAGE_FROM_AGENT;
+    packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+    packet.message_block.message = b"a private message\0".to_vec();
+    let mut sequence = 1;
+    handle_packet(&mut state, &io, &expect, &wire(&packet, sequence, &[])).await;
+    sequence += 1;
+
+    // The same message with both AgentData ids somebody else's, and again with
+    // only the agent id wrong. Each is dropped by the template's check. Each
+    // carries its own sequence, for the reason the group chat test above gives.
+    for (agent, session) in [
+        (Uuid::from_u128(0x943_0001), expect.session_id),
+        (expect.agent_id, Uuid::from_u128(0x943_0009)),
+    ] {
+        packet.agent_data.agent_id = agent;
+        packet.agent_data.session_id = session;
+        handle_packet(&mut state, &io, &expect, &wire(&packet, sequence, &[])).await;
+        sequence += 1;
+    }
+
+    let posts = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        posts.len(),
+        1,
+        "the two mismatched messages posted nothing: {posts:?}"
+    );
+    assert_eq!(
+        posts[0].from_agent, expect.agent_id,
+        "the sender's own message"
+    );
 }
 
 /// Q856's wire leg, read off the pin's own datagram: the 46 bytes
