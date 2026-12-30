@@ -56,18 +56,40 @@ method's item-type sensitivity is this one comparison.
 
 ## Ferroan's approach
 
-Ferroan does not port the clause, and Q897 (P5.103a) records why in
-`crates/ferroan-scene/src/object_permissions.rs`, beside
-`ActionPermissions::can_create_object_inventory`: `allowed_script_creators` is
-read nowhere in the workspace, so the field cannot move off its `UserSet.All`
-initializer and the clause is unreachable. Half-applying it would refuse an
-agent the pin admits, which is worse than the pin's own defect, and
-`docs/found/Q846.md` gives the same reading for this key. The ported method
-therefore takes no item type: `invType` decides nothing the gate can decide, and
-an argument it ignored would promise a decision it does not make. A row that
-reads the key adds the field, the clause and the argument together, and should
-carry the sibling's `!IsAdministrator` — or fix both gates at once, as a
-documented behaviour change.
+Q897 (P5.103a) ports the clause and reproduces the defect rather than repairing
+it. `crates/ferroan-scene/src/object_permissions.rs` carries
+`ActionPermissions::can_create_object_inventory`, which takes the inventory type
+and a `script_creators_admins_only` flag and refuses LSL creation under the
+Administrators setting with no `IsAdministrator` test beside it, as 2465 has
+none. `crates/ferroan-region/src/config.rs` reads the key that moves the field —
+`allowed_script_creators`, from both ini sections the pin reads (`Startup` and
+`Permissions`) with `gods` folded in — and `crates/ferroan-scene/src/frame/scene_rez_new_script.rs`
+carries the flag from the stored scene to the gate at the call site 2680 becomes.
+The pin's bypass order is preserved ahead of it: `PermissionMode::Bypass`
+returns `bypass_value` before the presence test 2450, and `NoModule` returns
+true, as 2448 does.
+
+The recommendation below is deliberately **not** followed. AGENTS.md section 1
+makes a behaviour change its own documented decision and not something a
+porting row takes in passing, and an operator who set the key to narrow script
+creation would see their Contents tab start admitting an agent the reference
+region refuses — a divergence from the pin in the direction nobody asked for.
+`docs/found/Q846.md` gives the same reading for this key. The disagreement is
+also the recorded evidence rather than an argument about it:
+`fixtures/permissions/script-creators.json`, written by `cargo xtask permissions
+generate` from the pin's own module, holds `gods-estate-owner-admin`,
+`administrators-estate-owner-admin` and `numeric-one-estate-owner-admin`, each of
+which puts an agent `IsAdministrator` (622-623) answers true for on a region
+with bypass off and records `lsl_owner` **false** beside `user_inventory_owner`
+**true** — the two doors, one agent, opposite answers, at the pin. A Rust gate
+that carried the sibling's exemption would disagree with all three rows.
+
+An earlier revision of this file said Ferroan did not port the clause, because
+`allowed_script_creators` was read nowhere in the workspace and the field could
+therefore not move off its `UserSet.All` initializer. Q897 reads the key, so
+that reasoning no longer describes the tree; the conclusion it reached — that
+the row should not repair the defect on the way past — is the one the row acted
+on.
 
 ## Upstream fix
 

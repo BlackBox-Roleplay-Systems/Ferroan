@@ -22,10 +22,22 @@
 //! `prim_before.inventory_serial` is the serial before the act and `state.serial`
 //! the same field after, and the two are compared so a write that stepped the
 //! serial twice, or none, would show. The gate's readings are recorded beside
-//! them because the pin's oracle could not seat a permissions module: it
-//! subscribed a mirror of 2445-2470 to `Scene.Permissions.OnCreateObjectInventory`
-//! so the case records what the gate was asked and what it answered. Ferroan's
-//! own gate is a real check — `can_create_object_inventory`, over
+//! them, and they are the region's own `DefaultPermissionsModule` and not a
+//! stand-in: the oracle installs one over an ini that sets nothing, so
+//! `Initialise` (142-176) leaves `m_bypassPermissions` false at 158 and
+//! `m_allowedScriptCreators` at its declared `UserSet.All` at 96, and
+//! `AddRegion`'s 300 is the subscription `RezNewScript` reaches at 2680. What the
+//! oracle adds is a handler on either side of the module's that decides nothing —
+//! one in front counts the entries and reads the scene, one behind is reached
+//! only when the façade's loop (`Scene.Permissions.cs` 1088-1097) did not return
+//! false — so `gate.calls` and `gate.allowed` are the module's answer and not a
+//! second opinion about it, and `gate.perms` and `gate.administrator` are the
+//! module's own `GetObjectPermissions` (933-985) and `IsAdministrator`
+//! (617-632), which are `protected` and reach an outside reader only through a
+//! subclass that answers nothing. An earlier revision of the oracle carried a
+//! copy of all three instead; the copy is gone and the figures below are the
+//! module's, which agreed with it on every one of the four scenes. Ferroan's own
+//! gate is a real check — `can_create_object_inventory`, over
 //! `ActionPermissions::can_create_object_inventory` — so the cases below reach
 //! the same two verdicts through it rather than through the recorded pair: the
 //! stored scene's bypass starts on, so every case turns it off first, and the
@@ -76,6 +88,13 @@ const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// pin's own test at 1088-1092 for the part's script map.
 const PRIM_SCRIPTED: u32 = 0x40;
 
+/// `PermissionMask.Move` (`Util.cs` 82, `Move = 1 << 19`): the bit 942's
+/// `denyOnLocked` test reads. Its presence in `gate.root_owner_mask` is what says
+/// the prim is unlocked, so 953-954's strip left `lockmask` at `AllEffective`
+/// (`Util.cs` 89, `0x9e000` = 647168) and 984's figure is `EffectiveEveryOnePerms`
+/// itself rather than that word with two bits taken out of it.
+const PERM_MOVE: u32 = 1 << 19;
+
 /// A cull setting with the viewer cache off, as Q856's replay uses: the cases
 /// below read the scene's own state and not a terse update.
 fn interest() -> crate::culling::CullSettings {
@@ -86,9 +105,12 @@ fn interest() -> crate::culling::CullSettings {
 // `tool`, `sources`, `agent`, `session`, `pattern`, `cases`, `inventory_cases`,
 // each case's `why` and `step.wire` describe the oracle's own world, its
 // reasoning beside the numbers and the inbound datagram, and `serde_json` skips
-// what a struct does not declare. `gate` is declared with the one field all four
-// cases carry and the four the two deciding cases carry beside it, so the case
-// that stops before the gate reads as the absence it is.
+// what a struct does not declare. `gate` is declared with the two fields all four
+// cases carry and the eleven the three deciding cases carry beside them, and every
+// one of the thirteen is asserted somewhere below: a field nothing reads is a
+// `dead_code` warning, and `cargo xtask check` runs clippy with `-D warnings`.
+// The case that stops before the gate carries the two counters alone, so it reads
+// as the absence it is.
 
 #[derive(serde::Deserialize)]
 struct Fixture {
@@ -158,17 +180,38 @@ struct Item {
 
 #[derive(serde::Deserialize)]
 struct Gate {
+    /// How many times the façade was entered. Zero is the witness for the case
+    /// whose part resolves to nothing: 2670-2678 answers before 2680.
     calls: u32,
-    answer: Option<bool>,
-    stop: Option<String>,
-    arm: Option<String>,
+    /// The module's own answer, read by the handler the façade reaches only when
+    /// every handler ahead of it — the module's among them — answered true.
+    allowed: bool,
+    /// 2463's type test: the clause opens on LSL and on nothing else, and this is
+    /// the figure it is handed.
+    inv_type: Option<i32>,
+    /// 2455's lookup argument, which is the part the case stored.
+    object_id: Option<String>,
+    /// 2455's answer: the group the lookup resolved to, whose uuid is the stored
+    /// prim's own because the prim is that group's root part.
+    group: Option<String>,
+    /// 2450's lookup argument, the asker.
+    user_id: Option<String>,
+    /// 2450-2453's question, answered by the scene and not by the handler that
+    /// asks it.
+    presence: Option<bool>,
+    /// 2455's answer's owner, whom 958 compares with `user_id`.
+    group_owner_id: Option<String>,
+    /// 942's `denyOnLocked` input: the root part's own owner mask.
+    root_owner_mask: Option<u32>,
+    /// 956's first conjunct, and 959's answer for an owner.
+    effective_owner_perms: Option<u32>,
+    /// 984's second operand, and the arm a non-owner falls to.
+    effective_everyone_perms: Option<u32>,
+    /// 2459's answer and 2460's test: the figure the module's
+    /// `GetObjectPermissions` (933-985) returned.
     perms: Option<u32>,
-    /// 2455-2457: the prim's group is nil, so the group arm is not taken and the
-    /// mask read is the everyone one.
-    not_group_owned: Option<bool>,
-    /// The friend grant. Ferroan wires none, as `no_friend_grant` in the gate's
-    /// own call site makes, so this is false on every case.
-    friend: Option<bool>,
+    /// 944's predicate, the arm ahead of 958.
+    administrator: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -447,16 +490,43 @@ fn the_new_script_lands_the_row_the_recording_carries() {
     let (scene, local_id, answer, _feeds) = door(case, false);
     let (items, serial, scripted) = after(&scene, local_id);
 
-    assert_eq!(
-        case.gate.answer,
-        Some(true),
-        "the recording: the gate allowed"
+    assert!(
+        case.gate.allowed,
+        "the recording: the region's own module let the call through"
     );
     assert_eq!(case.gate.calls, 1, "the recording: the gate was asked once");
     assert_eq!(
-        case.gate.arm.as_deref(),
-        Some("owner"),
-        "the recording: the requester owns the prim, so the owner arm answered"
+        case.gate.inv_type,
+        Some(crate::INV_TYPE_LSL),
+        "the recording: 2463's type test is handed the LSL figure, so the clause \
+         at 2465 is the one that could have refused and did not"
+    );
+    assert_eq!(
+        case.gate.object_id.as_deref(),
+        Some(case.prim_before.uuid.as_str()),
+        "the recording: 2455's lookup names the part the case stored"
+    );
+    assert_eq!(
+        case.gate.group.as_deref(),
+        Some(case.prim_before.uuid.as_str()),
+        "the recording: 2455 resolved that part to its own group, so the masks \
+         below are the stored prim's and not a neighbour's"
+    );
+    assert_eq!(
+        case.gate.user_id.as_deref(),
+        Some(case.prim_before.owner_id.as_str()),
+        "the recording: 2450's asker is the prim's owner"
+    );
+    assert_eq!(
+        case.gate.presence,
+        Some(true),
+        "the recording: the presence 2450 looks for is there"
+    );
+    assert_eq!(
+        case.gate.perms, case.gate.effective_owner_perms,
+        "the recording: the asker owns the prim, so 958's arm answered and the \
+         figure is the owner's effective mask and not the 8192 the refusing case \
+         carries"
     );
     let seed = answer.seed.expect("an allowed act answers a seed");
     assert_random_item_id(seed.item_id, "the allowed case");
@@ -828,14 +898,12 @@ fn a_taken_name_lands_suffixed_and_both_rows_survive() {
     let (scene, local_id, answer, _feeds) = door(case, true);
     let (items, serial, scripted) = after(&scene, local_id);
 
-    assert_eq!(
-        case.gate.answer,
-        Some(true),
-        "the recording: the gate allowed"
+    assert!(
+        case.gate.allowed,
+        "the recording: the region's own module let the call through"
     );
     assert_eq!(
-        case.gate.arm.as_deref(),
-        Some("owner"),
+        case.gate.perms, case.gate.effective_owner_perms,
         "the recording: the owner arm answered here too, so the rename is the \
          add's and not a second reading of the gate"
     );
@@ -902,39 +970,44 @@ fn a_prim_the_agent_cannot_modify_stores_nothing() {
     let (scene, local_id, answer, _feeds) = door(case, false);
     let (items, serial, scripted) = after(&scene, local_id);
 
-    assert_eq!(
-        case.gate.answer,
-        Some(false),
-        "the recording: the gate refused"
-    );
-    assert_eq!(
-        case.gate.stop.as_deref(),
-        Some("no_modify"),
-        "the recording: the refusal is the Modify test at 2459-2461"
+    assert!(
+        !case.gate.allowed,
+        "the recording: the region's own module refused"
     );
     assert_eq!(case.gate.calls, 1, "the gate was asked, and said no");
     assert_eq!(
         case.gate.perms,
         Some(8192),
         "the recording: the effective mask is PermissionMask.Transfer alone \
-         (Util.cs 78), which carries no Modify"
+         (Util.cs 78), which carries no Modify, and 2460-2461 tests exactly that"
     );
     assert_eq!(
-        case.gate.arm.as_deref(),
-        Some("everyone"),
-        "the recording: the requester is in no group the prim names, so the \
-         everyone arm answered"
+        case.gate.effective_everyone_perms, case.gate.perms,
+        "the recording: 984's figure is the everyone mask itself, because \
+         `root_owner_mask` carries Move and so the strip at 953-954 left \
+         `lockmask` at AllEffective"
+    );
+    assert_ne!(
+        case.gate.root_owner_mask.unwrap_or(0) & PERM_MOVE,
+        0,
+        "the recording: the prim is unlocked, which is the premise of the figure \
+         above and of `denyOnLocked` at 942"
     );
     assert_eq!(
-        case.gate.not_group_owned,
-        Some(true),
-        "2455-2457: the prim's group is nil, so the group arm was not taken"
+        case.gate.group_owner_id.as_deref(),
+        Some(case.prim_before.owner_id.as_str()),
+        "the recording: the prim belongs to the stranger, not to the asker"
+    );
+    assert_ne!(
+        case.gate.user_id.as_deref(),
+        case.gate.group_owner_id.as_deref(),
+        "2459 puts the asker to 958, and the two are different figures"
     );
     assert_eq!(
-        case.gate.friend,
+        case.gate.administrator,
         Some(false),
-        "the friend grant did not answer, which is what Ferroan's own gate \
-         wires as well"
+        "the recording: 944's predicate answered false, so the arm ahead of 958 \
+         is not the one that refused"
     );
     assert!(
         answer.seed.is_none(),
@@ -986,8 +1059,9 @@ fn a_folder_naming_no_part_stores_nothing_and_never_asks_the_gate() {
          lookup at 2670 comes before it"
     );
     assert!(
-        case.gate.answer.is_none(),
-        "and so the recording carries no answer for it"
+        case.gate.presence.is_none() && case.gate.perms.is_none(),
+        "and so the recording carries no reading of the scene for it: the two \
+         counters are all the façade produced"
     );
     assert!(answer.seed.is_none(), "2677 returns null");
 
