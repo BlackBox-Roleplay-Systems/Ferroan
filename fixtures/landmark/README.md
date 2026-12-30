@@ -193,10 +193,15 @@ marker to occur exactly once and the anchor to fall inside it.
 
 These are recordings against the reference and not behavioural ones: they witness the text
 and its position, and a pin move that rewrites, moves or duplicates a sentence or a category
-changes a recorded byte and fails `verify`. The three rows for the viewer's own handler and
-for its delivery category are the ones Q916's viewer tests read back out of this file rather
-than restate: the two sentences are what `LandmarkAssetOutcome`'s four failure answers must
-put on the wire, and the category is what the region-handle reply must leave through.
+changes a recorded byte and fails `verify`. Four rows have a circuit-side reader and two do
+not. Q916's viewer tests read back the two rows for its own handler and for its delivery
+rather than restate them: the two sentences are what `LandmarkAssetOutcome`'s four failure
+answers must put on the wire, and the category is what the region-handle reply must leave
+through. A fourth, `landmark-region-not-found`, is read by the destination door's case,
+which asserts its `line` is 1656 and its `sourceLine` carries the `sentence`, and then
+drives both a grid with no such region and the connector's outage through to that one
+sentence, the pin returning null for both. `landmark-region-not-found-hypergrid` and
+`llTeleportAgent-miss` stay recordings: neither has a Ferroan call site yet.
 
 ## Determinism
 
