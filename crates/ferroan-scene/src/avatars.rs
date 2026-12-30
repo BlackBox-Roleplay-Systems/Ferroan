@@ -623,6 +623,61 @@ pub enum AvatarPacket {
     /// `AgentData`, so there is no session to stamp. The file itself rides the
     /// feed as [`AvatarPacket::Xfer`] once the viewer asks for it by name.
     ReplyTaskInventory(Box<ferroan_protocol::msgs::ReplyTaskInventory>),
+    /// `LLClientView.SendAsset` (Q939, P5.103): the first of the two answers a
+    /// `TransferRequest` (153) earns, and the whole of `SendAssetNotFound`
+    /// (3810-3821) — the same packet with `Status` at -2 and `Size` at zero.
+    /// `SendAsset` (3726-3808) writes the literals `ChannelType` 2 (3741),
+    /// `Status` 0 (3742) and `TargetType` 0 (3743), then `Size` from the asset's
+    /// length (3755) and `TransferID` from the request's (3756), and picks
+    /// `Params` on `AssetRequestSource` alone (3744, 3751): source 2 gets a
+    /// **fresh twenty bytes** — `RequestAssetID` at 0..16 (3747) and
+    /// `Utils.IntToBytes(asset.Type)` at 16..20 (3748-3749) — and source 3 gets
+    /// the request's own block verbatim (3753). The covenant reaches this with
+    /// source 2 and a **zero** `RequestAssetID`, because `AssetReceived`
+    /// recomputes `requestID` for the two named sources only (13353-13362), so
+    /// its answer's first sixteen bytes name nothing. It is written on the
+    /// `Asset` category (3758), not on `Task`.
+    ///
+    /// `SendAssetNotFound` writes the same packet with `Status` -2 (3814) and
+    /// `Size` 0 (3817), and never reads `AssetRequestSource` or `RequestAssetID`,
+    /// so its parameters are the request's own copy whatever the source (3816).
+    ///
+    /// This is the packet the pin sends **once** per request; the chunks ride
+    /// [`AvatarPacket::TransferPacket`]. The template marks 154 `Zerocoded` and
+    /// the pin sets `Header.Zerocoded = true` at 3757 and 3819, so the circuit's
+    /// arm needs no coding override. The packet carries no `AgentData`, so there
+    /// is no session to stamp.
+    TransferInfo(Box<ferroan_protocol::msgs::TransferInfo>),
+    /// **One chunk of an asset**, and one feed entry per chunk. `SendAsset`
+    /// (3726-3808) sends each chunk as its own packet: the `NumPackets == 1` arm
+    /// (3760-3770) sends the whole asset with `Status` 1, and every other count
+    /// takes the loop at 3779-3806, which walks the data in
+    /// [`crate::asset_transfer::MAX_TRANSFER_BYTES_PER_PACKET`] pieces of 600
+    /// bytes and stamps each `TransferPacketPacket` with the request's
+    /// `TransferID` (3765, 3784), the literal `ChannelType` 2 (3764, 3783), the
+    /// chunk's number from zero (3763, 3782), `Status` 0 on every chunk but the
+    /// last and 1 on it (3767, 3795, 3799) and the chunk's own bytes (3766,
+    /// 3790), then calls `OutPacket` on the `Asset` category (3769, 3802). A
+    /// count of 0 — empty data, 13389 — runs the loop zero times and leaves the
+    /// [`AvatarPacket::TransferInfo`] alone.
+    ///
+    /// One entry per chunk is the pin's own shape and the one
+    /// [`AvatarPacket::Xfer`] already uses, and it is what lets the circuit's
+    /// reliable window be the bound: a split message is admitted against the
+    /// whole of that window at once and the window is 256
+    /// (`ferroan_protocol::reliability::MAX_UNACKED`), so a single entry carrying
+    /// a run of 257 chunks or more would be held for the life of the connection
+    /// and take every packet behind it with it. [`MAX_AVATAR_PACKETS`] is the
+    /// other bound, 4096 entries per viewer, and
+    /// [`crate::asset_transfer::TRANSFER_BYTES`] is the figure that keeps a run
+    /// inside it: 1 MiB is 1748 chunks, 43% of the feed.
+    ///
+    /// The template marks 17 `Unencoded` — the one of the four transfer messages
+    /// it does not mark `Zerocoded` — while the pin sets `Header.Zerocoded = true`
+    /// at 3768 and 3801, so the circuit's arm **overrides the coding** to zero,
+    /// the shape [`AvatarPacket::Xfer`] and Q856's `ReplyTaskInventory` already
+    /// use. The packet carries no `AgentData`, so there is no session to stamp.
+    TransferPacket(Box<ferroan_protocol::msgs::TransferPacket>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

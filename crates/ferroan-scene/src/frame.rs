@@ -83,7 +83,7 @@ use ferroan_diag::{
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
-    REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
+    REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, REGION_TRANSFER_JOBS,
     SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
     SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
     SCRIPT_REZ_REQUESTS, hit, refuse,
@@ -240,6 +240,7 @@ use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
 use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountInbox, AccountJob, AccountNames};
+use crate::asset_transfer::{TRANSFER_JOBS, TransferFetch, TransferInbox, TransferJob};
 use crate::notecard::{
     Card, NOTECARD_EOF, NOTECARD_NAK, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox,
     NotecardJob, NotecardQ376Answer, NotecardQ376Read, NotecardRead, count_miss_sleep,
@@ -334,6 +335,12 @@ mod scene_terrain_upload;
 // carries. The push wrapper is below and the `Inbound` post and its apply arm
 // are in `inbound.rs`.
 mod scene_task_inventory_file;
+// Q939's (P5.103) asset transfer: `HandleTransferRequest`'s three sources, the
+// inventory item's two gates, `MakeAssetRequest`'s two ids and the three
+// answers' admission, in their own file while this file is being split, as the
+// split's busy-file rule carries. The push wrappers and the fetch door are
+// below and the `Inbound` posts and their apply arms are in `inbound.rs`.
+mod scene_asset_transfer;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -1021,6 +1028,7 @@ use scene_state::NotecardSlot;
 use scene_state::RezTicket;
 use scene_state::Scene;
 use scene_state::TakeSlot;
+use scene_state::TransferSlot;
 
 // The face and link selectors the Q505 render-material bindings answer with
 // (`LSL_Constants.cs`; `ALL_SIDES` and `LINK_SET` share the value -1, as in
@@ -4442,6 +4450,14 @@ pub(crate) enum Request {
         job: NotecardJob,
         fetch: NotecardFetch,
     },
+    /// One transfer read's answer, posted by the region's transfer worker with
+    /// the job it took (Q939). The frame gates the item answer and sends the
+    /// asset answer. No answer: the worker does not wait on the delivery, as
+    /// [`Self::NotecardFetched`] does not.
+    TransferFetched {
+        job: TransferJob,
+        fetch: TransferFetch,
+    },
     /// `NPCModule.Say`, `Shout` and `Whisper` (`NPCModule.cs` 294–362) with
     /// `NPCAvatar.SendOnChatFromClient` (255–278) for one NPC (Q630). The
     /// answer is the module's verdict and the line the send raised, or the
@@ -6475,6 +6491,10 @@ pub struct TerrainFrame {
     /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
     /// Handed out once by [`Self::notecard_inbox`].
     notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
+    /// Asset-transfer reads the frame has accepted and the region's transfer
+    /// worker has not taken yet, bounded by [`TRANSFER_JOBS`] (Q939). Handed
+    /// out once by [`Self::transfer_inbox`].
+    transfer_rx: Mutex<Option<tokio::sync::mpsc::Receiver<TransferJob>>>,
     /// Account lookups the frame has accepted and the region's account worker
     /// has not taken yet, bounded by [`ACCOUNT_JOBS`] (Q484b). Handed out once
     /// by [`Self::account_inbox`].
@@ -6628,6 +6648,11 @@ pub struct TerrainFrame {
     /// with the frame's [`Scene::notecard_waiting`] and handed to
     /// [`Self::notecard_inbox`].
     notecard_waiting: Arc<AtomicUsize>,
+    /// Transfer jobs the frame has accepted and the transfer worker has not
+    /// taken yet — the `region.transfer-jobs` count, shared with the frame's
+    /// [`Scene::transfer_waiting`] and handed to [`Self::transfer_inbox`]
+    /// (Q939).
+    transfer_waiting: Arc<AtomicUsize>,
     /// The async-cap cell Q484b's two requests keep on this side
     /// ([`Self::name_request_stats`]): the places held for outstanding account
     /// lookups, of at most
@@ -8614,6 +8639,51 @@ impl TerrainFrame {
         self.push(Inbound::RequestTaskInventory { agent, local_id })
     }
 
+    /// [`Inbound::TransferRequest`] (Q939, P5.103): the viewer opened a notecard
+    /// or a script and asked for the asset behind an inventory item, a plain
+    /// asset or the region's covenant. `LLClientView::HandleTransferRequest`
+    /// (`LLClientView.cs` 10192-10221 at Pin10) reads `TransferInfo.SourceType`
+    /// and branches on it; the gate is
+    /// `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) and the
+    /// answers are `SendAsset` (3726-3808) or `SendAssetNotFound` (3810-3821).
+    /// The circuit hands over the packet's four fields and nothing else: the
+    /// ids come out of `params` on the frame thread, where the packet's own
+    /// layout is the pin's.
+    pub fn transfer_request(
+        &self,
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
+        source_type: i32,
+        params: Vec<u8>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::TransferRequest {
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            params,
+        })
+    }
+
+    /// [`Inbound::TransferAbort`] (Q939): the viewer sent a (155)
+    /// `TransferAbortPacket`. `HandleTransferAbort` (`LLClientView.cs`
+    /// 11586-11588 at Pin10) is empty and `SendTransferAbort` (3318-3325) has
+    /// no caller in the tree, so this posts to say so and the apply arm answers
+    /// nothing.
+    pub fn transfer_abort(
+        &self,
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::TransferAbort {
+            agent,
+            transfer_id,
+            channel_type,
+        })
+    }
+
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
     /// the module forward by `ms`, so a stalled transfer's resend fires on the
     /// very next frame instead of after the wall clock's waits — the pin's 30 s
@@ -9266,6 +9336,19 @@ impl TerrainFrame {
         fetch: NotecardFetch,
     ) -> Result<(), TerrainError> {
         self.request(Request::NotecardFetched { job, fetch })
+    }
+
+    /// One transfer read's answer, posted by the region's transfer worker with
+    /// the job it took (Q939). The frame runs the viewer's own inventory's gate
+    /// on an item answer and sends the asset — `SendAsset` (3726-3808) or
+    /// `SendAssetNotFound` (3810-3821) — on an asset answer; the worker does not
+    /// wait. A stopped frame refuses the post.
+    pub fn transfer_fetched(
+        &self,
+        job: TransferJob,
+        fetch: TransferFetch,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::TransferFetched { job, fetch })
     }
 
     /// One landmark fetch's answer, posted by the region's landmark worker with
@@ -14734,6 +14817,9 @@ fn answer(
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
         }
+        Request::TransferFetched { job, fetch } => {
+            scene.transfer_fetched(job, fetch);
+        }
         Request::NpcChat {
             agent,
             kind,
@@ -15242,6 +15328,14 @@ fn answer(
             // entry per live viewer, and a re-arrival stamps a fresh one over
             // the id the arrival reuses.
             scene.group_powers.remove(&agent);
+            // Q939: the two transfer figures die with their viewer, as
+            // `docs/limits/transfer.bytes.md` records. `transfer.inflight` is
+            // already zero here — a departure drops the read the viewer held
+            // open, and the worker's answer for it lands on a frame that no
+            // longer seats the viewer — so what goes is the session's byte
+            // figure, and a re-arrival is charged afresh rather than against
+            // the id the arrival reuses.
+            scene.transfers.remove(&agent);
             // Q571e: a departure takes the stored rows an arrival never drained
             // with the viewer and the presence beside it, so the map holds one
             // entry per attached agent that has not arrived.
@@ -42906,6 +43000,7 @@ mod tests {
     mod agent_rot_replay;
     mod animation_replay;
     mod apparent_time_replay;
+    mod asset_transfer_replay;
     mod attach;
     mod attach_copy_handoff;
     mod attach_gates;
@@ -43205,6 +43300,12 @@ mod tests {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        // Q939's transfer queue, held by the scene as the notecard one is: a
+        // scene built by hand has no transfer worker behind it, so a job posted
+        // here stays queued. The gate paths are synchronous and the answer paths
+        // are driven by calling `Scene::transfer_fetched` with the job and the
+        // answer both built by hand, which is what the Q939 tests do.
+        let (transfer_tx, transfer_rx) = tokio::sync::mpsc::channel(TRANSFER_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let (group_powers_tx, group_powers_rx) =
@@ -43402,6 +43503,10 @@ mod tests {
             set_home_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            transfer_tx,
+            _transfer_hold: Some(transfer_rx),
+            transfer_waiting: Arc::new(AtomicUsize::new(0)),
+            transfers: HashMap::new(),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
             landmark_tx,
@@ -66644,6 +66749,18 @@ mod tests {
                 // inventory tests read all three straight off the feed, which
                 // `take_avatar_packets` hands them whole.
                 | AvatarPacket::ReplyTaskInventory(_) => None,
+                // The asset transfer's two answers (Q939) fall on the viewer
+                // whose `TransferRequest` (153) earned them, never on an
+                // arrival, and neither carries an `AgentData`: 154's
+                // `TransferID` is the request's own, and each chunk reports the
+                // same id under a second letter so a test can pair the two on one
+                // feed. Both read straight off the feed.
+                AvatarPacket::TransferInfo(packet) => {
+                    Some(('T', packet.transfer_info.transfer_id.as_u128()))
+                }
+                AvatarPacket::TransferPacket(packet) => {
+                    Some(('V', packet.transfer_data.transfer_id.as_u128()))
+                }
                 // The dialog family's four sends (Q368) fall on the one viewer
                 // the handler named, never on an arrival, and none of the four
                 // carries an `AgentData`, so there is no session to stamp and
@@ -68564,6 +68681,12 @@ mod tests {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        // Q939's transfer queue, held by the scene as the notecard one is: a
+        // scene built by hand has no transfer worker behind it, so a job posted
+        // here stays queued. The gate paths are synchronous and the answer paths
+        // are driven by calling `Scene::transfer_fetched` with the job and the
+        // answer both built by hand, which is what the Q939 tests do.
+        let (transfer_tx, transfer_rx) = tokio::sync::mpsc::channel(TRANSFER_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let (group_powers_tx, group_powers_rx) =
@@ -68768,6 +68891,10 @@ mod tests {
             set_home_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            transfer_tx,
+            _transfer_hold: Some(transfer_rx),
+            transfer_waiting: Arc::new(AtomicUsize::new(0)),
+            transfers: HashMap::new(),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
             landmark_tx,

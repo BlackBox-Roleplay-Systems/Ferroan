@@ -880,6 +880,35 @@ pub(super) fn scene_call_with_address(
         SceneCall::RequestTaskInventory { local_id } => {
             queued(frame.request_task_inventory(agent, local_id))
         }
+        // Q939's asset transfer (P5.103): the viewer opened a notecard or a
+        // script. `HandleTransferRequest` (`LLClientView.cs` 10192-10221 at
+        // Pin10) reads the packet's source and branches on it, and the gate is
+        // `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332); both
+        // run on the frame, so this arm carries the packet's four fields and the
+        // agent the packet arrived on. The answer is a `TransferInfo` and one or
+        // more `TransferPacket`s on that viewer's feed, or silence: every
+        // refusal in the gate is a bare `return`. This arm carries no reply, as
+        // Q735's and Q856's do.
+        SceneCall::TransferRequest {
+            transfer_id,
+            channel_type,
+            source_type,
+            params,
+        } => queued(frame.transfer_request(
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            params,
+        )),
+        // Q939's (155) abort: `HandleTransferAbort` (11586-11588) is registered
+        // at 8530 and empty, and `SendTransferAbort` (3318-3325) has no caller
+        // in the tree. The post carries the packet to a frame arm that answers
+        // nothing, so the packet is recognised rather than dropped unexamined.
+        SceneCall::TransferAbort {
+            transfer_id,
+            channel_type,
+        } => queued(frame.transfer_abort(agent, transfer_id, channel_type)),
         // Q885's viewer profile row (P5.47d): the (169)
         // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
         // **not answer** this call, unlike Q758's four group requests and Q860's

@@ -133,7 +133,8 @@ use ferroan_protocol::msgs::{
     RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
+    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, TransferAbort, TransferRequest,
+    UUIDGroupNameReply,
     UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
     avatar_interests_reply, avatar_properties_reply, force_object_select, group_profile_reply,
     group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
@@ -1495,6 +1496,30 @@ pub enum SceneCall {
     /// its own — the region's inventory-edit check sets the two figures the
     /// file's asset ids and its privileged mask are built from.
     RequestTaskInventory { local_id: u32 },
+    /// `TransferRequest` (153, Q939, P5.103): a viewer opened a notecard or a
+    /// script and asked for the asset behind it.
+    /// `HandleTransferRequest` (`LLClientView.cs` 10192-10221) branches on
+    /// `TransferInfo.SourceType`, and the packet's four fields are all that
+    /// reaches the region. One post, and the answer is not a reply to this post:
+    /// the region runs the gate and sends the viewer a `TransferInfo` and one or
+    /// more `TransferPacket`s, which come back on the feed as
+    /// `AvatarPacket::TransferInfo` and `AvatarPacket::TransferPacket` — or
+    /// nothing at all, since every refusal in
+    /// `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) is a bare
+    /// `return`. The packet carries no `AgentData`, so `valid_packet_ids` above
+    /// had nothing to check.
+    TransferRequest {
+        transfer_id: Uuid,
+        channel_type: i32,
+        source_type: i32,
+        params: Vec<u8>,
+    },
+    /// `TransferAbort` (155, Q939): the packet `SendTransferAbort`
+    /// (3318-3325) would build, which nothing in the tree builds.
+    /// `HandleTransferAbort` (11586-11588) is registered at 8530 and empty, so
+    /// this post carries the packet's two fields to a frame arm that answers
+    /// nothing. One post, no answer.
+    TransferAbort { transfer_id: Uuid, channel_type: i32 },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit
@@ -4394,6 +4419,35 @@ impl State {
             AvatarPacket::ReplyTaskInventory(packet) => {
                 encode_payload(packet.as_ref())?.set_coding(Coding::Plain)
             }
+            // `SendAsset` and `SendAssetNotFound` (Q939, `LLClientView.cs`
+            // 3740-3758, 3810-3821): the answer a `TransferRequest` (153) earns
+            // when a viewer opens a notecard or a script. The template marks 154
+            // `Zerocoded` and the pin sets `Header.Zerocoded = true` at 3757 and
+            // 3819, which is `encode_payload`'s own default for a `Zerocoded`
+            // message, so this arm forces nothing. The pin writes it on the
+            // `Asset` category (3758, 3820) and this circuit models one task
+            // bucket for every avatar packet but the dwell reply, so the category
+            // is the one figure the wire does not carry. The packet carries no
+            // `AgentData`, so there is no session to stamp.
+            AvatarPacket::TransferInfo(packet) => encode_payload(packet.as_ref())?,
+            // One chunk of an asset (3779-3806), and one feed entry per chunk —
+            // the pin's own shape, one `OutPacket` per chunk at 3769 and 3802,
+            // and the shape `AvatarPacket::Xfer` already uses.
+            //
+            // The template marks 17 `Unencoded` while the pin sets
+            // `Header.Zerocoded = true` at 3768 and 3801, so the coding is
+            // overridden to zero here. One entry is one datagram at 600 bytes of
+            // data, well inside `MAX_DATAGRAM`, so nothing splits and the override
+            // writes a single flags byte.
+            //
+            // Keeping one chunk per entry is what makes the reliable window the
+            // bound rather than a stall: the hold above is all-or-nothing per
+            // message and `bucket_room` cannot exceed `MAX_UNACKED`, 256, so a
+            // single entry carrying a run of 257 chunks or more would never be
+            // admitted and would take every packet behind it with it.
+            AvatarPacket::TransferPacket(packet) => {
+                encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
+            }
         })
     }
 
@@ -7284,6 +7338,48 @@ impl State {
                     expect.agent_id,
                     SceneCall::RequestTaskInventory {
                         local_id: request.inventory_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == TransferRequest::ID {
+            // `HandleTransferRequest` (`LLClientView.cs` 10192-10221 at Pin10),
+            // registered at 8520. It reads `TransferInfo.SourceType` and
+            // branches on the three sources it names, and `MakeAssetRequest`
+            // (13295-13301) picks the asset id out of `Params` by that source —
+            // so the four fields the packet carries are all that reaches the
+            // region and the three ids come out of `params` on the frame thread,
+            // at the offsets 10225-10227 names. The packet carries no
+            // `AgentData`, so `valid_packet_ids` above has nothing to check and
+            // `expect.agent_id` is the only identity; every refusal in
+            // `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) is
+            // a bare `return` and the packet is never answered.
+            if let Ok(request) = packet.decode::<TransferRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::TransferRequest {
+                        transfer_id: request.transfer_info.transfer_id,
+                        channel_type: request.transfer_info.channel_type,
+                        source_type: request.transfer_info.source_type,
+                        params: request.transfer_info.params,
+                    },
+                );
+            }
+        } else if packet.id == TransferAbort::ID {
+            // `HandleTransferAbort` (`LLClientView.cs` 11586-11588 at Pin10),
+            // registered at 8530, and **empty**. `SendTransferAbort`
+            // (3318-3325) — the one method that builds a `TransferAbortPacket` —
+            // has no caller anywhere in the tree, a missing asset going through
+            // `SendAssetNotFound` (3810-3821) instead. The post exists so the
+            // packet is recognised rather than falling out of this chain, and
+            // the frame's apply arm sends nothing, logs nothing and changes
+            // nothing, which is what the pin does. As with 153 above the packet
+            // carries no `AgentData`.
+            if let Ok(abort) = packet.decode::<TransferAbort>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::TransferAbort {
+                        transfer_id: abort.transfer_info.transfer_id,
+                        channel_type: abort.transfer_info.channel_type,
                     },
                 );
             }
@@ -12028,6 +12124,13 @@ mod tests {
                 // reply is a `ReplyTaskInventory` packet the region sends to the
                 // viewer that asked.
                 | SceneCall::RequestTaskInventory { .. }
+                // Q939's asset transfer is a post with no answer too: the reply
+                // is a `TransferInfo` and one or more `TransferPacket`s the
+                // region sends to the viewer that asked, or silence, and the
+                // (155) abort's handler is empty at the pin so its post answers
+                // nothing either way.
+                | SceneCall::TransferRequest { .. }
+                | SceneCall::TransferAbort { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }

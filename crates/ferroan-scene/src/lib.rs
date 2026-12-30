@@ -86,6 +86,7 @@
 
 pub mod animation;
 pub mod arrival;
+pub mod asset_transfer;
 pub mod attachment_save;
 pub mod attachments;
 pub mod avatars;

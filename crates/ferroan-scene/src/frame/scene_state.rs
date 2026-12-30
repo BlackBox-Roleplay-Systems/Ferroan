@@ -25,6 +25,7 @@ use super::*;
 
 use std::collections::VecDeque;
 
+use crate::asset_transfer::{TRANSFER_JOBS, TransferJob};
 use ferroan_scripting::ListenManager;
 
 /// The three words one `llTakeControls` call arrived with, the Ferroan home of
@@ -1175,6 +1176,26 @@ pub(super) struct Scene {
     /// before the frame queues the job; [`NotecardInbox`] frees one as the
     /// worker takes it.
     pub(super) notecard_waiting: Arc<AtomicUsize>,
+    /// Asset-transfer reads bound for the region's transfer worker (Q939): the
+    /// item read `HandleSimInventoryTransferRequestWithPermsCheck` runs off its
+    /// own thread (10203-10207, the item read at 1345) and `MakeAssetRequest`'s
+    /// `m_assetService.Get` (13307).
+    pub(super) transfer_tx: tokio::sync::mpsc::Sender<TransferJob>,
+    /// Keeps the transfer channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _transfer_hold: Option<tokio::sync::mpsc::Receiver<TransferJob>>,
+    /// Transfer jobs accepted and not yet taken by the worker — the
+    /// `region.transfer-jobs` count. A [`TransferSlot`] is reserved before the
+    /// frame queues the job, beside the viewer's own `transfer.inflight` slot;
+    /// [`TransferInbox`] frees one as the worker takes it.
+    pub(super) transfer_waiting: Arc<AtomicUsize>,
+    /// The two figures the transfer bounds keep per viewer: `transfer.inflight`,
+    /// the reads one viewer holds open, and `transfer.bytes`, what one arrival
+    /// may be sent (`docs/limits/transfer.inflight.md`,
+    /// `docs/limits/transfer.bytes.md`). The map holds one entry per viewer that
+    /// has either, and a departure removes the last
+    /// (`frame.rs` 15244, beside the group-service copy).
+    pub(super) transfers: HashMap<Uuid, TransferTally>,
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     pub(super) notecard_cfg: NotecardConfig,
@@ -1734,6 +1755,70 @@ impl NotecardSlot {
 }
 
 impl Drop for NotecardSlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The two figures one viewer's transfer bounds keep, (Q939). They are separate
+/// because they are spent in a different order and die at a different time:
+/// `inflight` is taken per request before the queue and released when the read
+/// lands or the queue refuses it, so it counts reads **open**; `bytes` is
+/// charged once at the answer, on the data's own length, and never comes back
+/// down — it is a session figure and dies with the viewer
+/// (`docs/limits/transfer.bytes.md`). Neither is a rate.
+///
+/// The pin has neither figure. It spawns a thread per gated request
+/// (10203-10207) with no bound on how many a viewer may hold open, and it reads
+/// an asset of any size `m_assetService.Get` will return. Both are the
+/// residual the two rows name.
+#[derive(Debug, Default)]
+pub(super) struct TransferTally {
+    /// Reads this viewer holds open, `transfer.inflight`.
+    pub(super) inflight: usize,
+    /// Bytes this arrival has been charged, `transfer.bytes`. Cumulative, and
+    /// reset only when the viewer leaves.
+    pub(super) bytes: usize,
+}
+
+/// One `region.transfer-jobs` slot, the [`NotecardSlot`] pattern for the
+/// transfer queue (Q939). The frame reserves it after the viewer's own
+/// `transfer.inflight` slot and before it queues the job, so a viewer refused
+/// at either bound spends neither and allocates nothing. Dropping it — the job
+/// sent nothing, or the queue dropped the job — frees the slot;
+/// [`TransferSlot::keep`] hands it to the queued job, whose region-side
+/// transfer worker's inbox frees it on receipt.
+pub(super) struct TransferSlot(Option<Arc<AtomicUsize>>);
+
+impl TransferSlot {
+    /// Take a slot, or refuse and report when [`TRANSFER_JOBS`] jobs are
+    /// already accepted and untaken.
+    pub(super) fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < TRANSFER_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_TRANSFER_JOBS,
+            Kind::Hard,
+            TRANSFER_JOBS as u64,
+            held as u64 + 1,
+            "transfer",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the transfer worker's inbox frees it on
+    /// receipt, so the frame keeps nothing.
+    pub(super) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TransferSlot {
     fn drop(&mut self) {
         if let Some(waiting) = self.0.as_ref() {
             waiting.fetch_sub(1, Ordering::AcqRel);

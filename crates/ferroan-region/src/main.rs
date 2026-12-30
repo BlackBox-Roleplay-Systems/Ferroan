@@ -2797,6 +2797,16 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ReplyTaskInventory(packet) => {
                     out.push(ferroan_client::AvatarPacket::ReplyTaskInventory(packet));
                 }
+                // The asset transfer's two answers (Q939, P5.103): the frame
+                // built both whole from the request and the asset the region's
+                // transfer worker read, and neither carries `AgentData`, so as
+                // the one above there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::TransferInfo(packet) => {
+                    out.push(ferroan_client::AvatarPacket::TransferInfo(packet));
+                }
+                ferroan_scene::AvatarPacket::TransferPacket(packet) => {
+                    out.push(ferroan_client::AvatarPacket::TransferPacket(packet));
+                }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
                 }

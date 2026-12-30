@@ -44,6 +44,10 @@ using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Agent.Xfer;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
+using Nini.Config;
+using OpenSim.Region.CoreModules.Framework.InventoryAccess;
+using OpenSim.Region.Framework.Interfaces;
+using OpenSim.Services.Interfaces;
 // The OpenMetaverse package carries its own TokenBucket, so the client
 // stack's throttle bucket needs a name of its own here.
 using ThrottleBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
@@ -101,6 +105,63 @@ public static class Program
     const int TiLocalIdBase = 720_000;
 
     const uint LastPacketBit = 0x8000_0000;
+
+    // Q939 (P5.103): the asset-transfer cases' fixed ids, continuing the
+    // task-inventory block above. Every figure a recorded file carries is fixed
+    // here and nothing a case runs draws a random UUID, so every byte of every
+    // recorded datagram reproduces.
+    /// The transfer id the viewer puts in every request it sends.
+    static readonly UUID XferTransfer = UUID.Parse("00000000-0000-4000-8000-0000000000d1");
+
+    /// A 1500-byte texture: three chunks of 600, 600 and 300 under
+    /// `MaxTransferBytesPerPacket` (347), so this is the case that needs more
+    /// than one `TransferPacket`.
+    static readonly UUID XferPlainAsset = UUID.Parse("00000000-0000-4000-8000-0000000000d2");
+
+    /// An LSLText asset, the one type `AssetReceived` refuses on a direct
+    /// request (13364-13366).
+    static readonly UUID XferScriptAsset = UUID.Parse("00000000-0000-4000-8000-0000000000d3");
+
+    /// An id nothing stored: the null `AssetService.Get` answers and
+    /// `SendAssetNotFound` (3810-3821) is for.
+    static readonly UUID XferMissingAsset = UUID.Parse("00000000-0000-4000-8000-0000000000d4");
+
+    /// A notecard in the viewer's own inventory, with its asset.
+    static readonly UUID XferAgentItem = UUID.Parse("00000000-0000-4000-8000-0000000000d5");
+    static readonly UUID XferAgentCardAsset = UUID.Parse("00000000-0000-4000-8000-0000000000d6");
+
+    /// A script in the viewer's own inventory, with its asset.
+    static readonly UUID XferAgentScriptItem = UUID.Parse("00000000-0000-4000-8000-0000000000d7");
+    static readonly UUID XferAgentScriptAsset = UUID.Parse("00000000-0000-4000-8000-0000000000d8");
+
+    /// The estate covenant's asset (`RegionSettings.Covenant`, read at 10213).
+    static readonly UUID XferCovenantAsset = UUID.Parse("00000000-0000-4000-8000-0000000000d9");
+
+    /// A texture item in the prim: the one type that reaches the `else` arm at
+    /// 10289-10311, whose last check is `tii.AssetID != requestID` (10306).
+    static readonly UUID XferOtherItem = UUID.Parse("00000000-0000-4000-8000-0000000000da");
+    static readonly UUID XferOtherAsset = UUID.Parse("00000000-0000-4000-8000-0000000000db");
+
+    /// A prim id nothing stored, for the `GetSceneObjectPart` null at 10240.
+    static readonly UUID XferMissingPrim = UUID.Parse("00000000-0000-4000-8000-0000000000dc");
+
+    /// An item id the prim does not hold, for `GetInventoryItem`'s null at
+    /// 10249.
+    static readonly UUID XferMissingItem = UUID.Parse("00000000-0000-4000-8000-0000000000dd");
+
+    /// `FULL_MASK_PERMISSIONS_GENERAL` (`TaskInventoryItem.cs` 40, private), the
+    /// default the pin's own test helpers leave on every item's five permission
+    /// fields. `CanGetAgentInventoryItem` reads no permission of its own, but the
+    /// `else` arm at 10300-10305 reads `tii.CurrentPermissions` and a case that
+    /// reaches it needs the field to carry Modify, Copy and Transfer together.
+    const uint XferFullPermissions = 2147483647;
+
+    /// The plain asset's byte count and pattern modulus. 1500 bytes over a
+    /// modulus of 251 is the figure that makes `CalculateNumPackets` (13387-13399)
+    /// answer 3 and leaves the last chunk short, so the recorded statuses are
+    /// 0, 0 and 1 rather than three alike.
+    const int XferPlainBytes = 1500;
+    const int XferPlainModulus = 251;
 
     public static int Main(string[] args)
     {
@@ -171,7 +232,15 @@ public static class Program
                 "Source/OpenSim.Framework/Util.cs",
                 "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
                 "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs",
-                "Tests/OpenSim.Tests.Common/Helpers/TaskInventoryHelpers.cs"),
+                "Tests/OpenSim.Tests.Common/Helpers/TaskInventoryHelpers.cs",
+                "Source/OpenSim.Framework/InventoryItemBase.cs",
+                "Source/OpenSim.Framework/InventoryNodeBase.cs",
+                "Source/OpenSim.Region.CoreModules.Framework.InventoryAccess/InventoryAccessModule.cs",
+                "Source/OpenSim.Region.CoreModules.ServiceConnectorsOut/Asset/LocalAssetServiceConnector.cs",
+                "Source/OpenSim.Region.CoreModules.ServiceConnectorsOut/Inventory/LocalInventoryServiceConnector.cs",
+                "Source/OpenSim.Services.AssetService/AssetService.cs",
+                "Source/OpenSim.Services.Interfaces/IInventoryService.cs",
+                "Tests/OpenSim.Tests.Common/Helpers/AssetHelpers.cs"),
             ["agent"] = Agent.ToString(),
             ["session"] = Session.ToString(),
             // The file pattern every case fills with: byte i is i % modulus,
@@ -184,6 +253,33 @@ public static class Program
             // `RequestTaskInventory` (289) with. Kept in its own array so the
             // seventeen download cases and their replay are untouched.
             ["inventory_cases"] = new JsonArray(),
+            // Q939 (P5.103) records the asset transfer beside the download
+            // machine: what `HandleTransferRequest` (`LLClientView.cs`
+            // 10191-10220) and the three sources under it answer a viewer's
+            // `TransferRequest` (153) with, and what `HandleTransferAbort`
+            // (11586-11588) answers a `TransferAbort` (155). Kept in its own
+            // array so the seventeen download cases, the seven task-inventory
+            // cases and their two replays are untouched.
+            ["transfer_cases"] = new JsonArray(),
+            // The two enums the cases name by member and record by value, read
+            // off OpenMetaverse 1.2.9's own assemblies rather than typed here:
+            // `SourceType` is what the request carries and what `AssetReceived`
+            // switches on (13351-13360), and the `AssetType` figures are what
+            // `AssetBase.Type` holds and what `AssetReceived`'s one refusal
+            // (13365) and `CanGetAgentInventoryItem`'s two gates (1361, 1370)
+            // compare against.
+            ["transfer_types"] = new JsonObject
+            {
+                ["source_asset"] = (int)SourceType.Asset,
+                ["source_sim_inventory_item"] = (int)SourceType.SimInventoryItem,
+                ["source_sim_estate"] = (int)SourceType.SimEstate,
+                ["asset_texture"] = (sbyte)AssetType.Texture,
+                ["asset_notecard"] = (sbyte)AssetType.Notecard,
+                ["asset_lsl_text"] = (sbyte)AssetType.LSLText,
+                ["inventory_type_texture"] = (int)InventoryType.Texture,
+                ["inventory_type_notecard"] = (int)InventoryType.Notecard,
+                ["inventory_type_lsl"] = (int)InventoryType.LSL,
+            },
         };
         var cases = (JsonArray)document["cases"];
         foreach (Func<JsonObject> build in new Func<JsonObject>[]
@@ -222,6 +318,28 @@ public static class Program
         })
         {
             inventoryCases.Add(build());
+        }
+        var transferCases = (JsonArray)document["transfer_cases"];
+        foreach (Func<JsonObject> build in new Func<JsonObject>[]
+        {
+            TransferAssetPlain,
+            TransferAssetScript,
+            TransferAssetNotFound,
+            TransferPrimNotecard,
+            TransferPrimNotecardDenied,
+            TransferPrimScript,
+            TransferPrimScriptDenied,
+            TransferPrimMissing,
+            TransferPrimTypeMismatch,
+            TransferAgentItem,
+            TransferAgentItemUnknown,
+            TransferAgentItemScriptDenied,
+            TransferEstateCovenant,
+            TransferBypassInventoryItem,
+            TransferAbortIgnored,
+        })
+        {
+            transferCases.Add(build());
         }
         return document;
     }
@@ -750,10 +868,434 @@ public static class Program
             }
             return (int)field.GetValue(transfer);
         }
+
+        #region Q939: the asset transfer on the same world
+
+        /// The pin's own "run the queued callback here" switch. Two things
+        /// inside a transfer request leave the calling thread at the pin: the
+        /// permissions check `HandleTransferRequest` spawns (10203-10207, whose
+        /// comment is that "the permissions check can block this thread") and
+        /// the `AssetReceived` callback `LocalAssetServiceConnector.Get` queues
+        /// (243 for the cache arm and 263 for the service arm). Under
+        /// `FireAndForgetMethod.None` both are invoked inline
+        /// (`Util.cs` 3434-3440), so one `ProcessInPacket` call runs the whole
+        /// request-to-answer path and [`DrainTransfers`] sees the answer with no
+        /// polling and no sleep.
+        ///
+        /// The field is a process-wide static (`Util.cs` 194), so the guard puts
+        /// it back the way it found it; the download and task-inventory cases
+        /// never open one and run under the shipped default.
+        public SyncGuard Synchronous() => new();
+
+        public sealed class SyncGuard : IDisposable
+        {
+            readonly FireAndForgetMethod saved = Util.FireAndForgetMethod;
+
+            public SyncGuard() => Util.FireAndForgetMethod = FireAndForgetMethod.None;
+
+            public void Dispose() => Util.FireAndForgetMethod = saved;
+        }
+
+        /// The pin's own permissions facade, subscribed the way
+        /// `PermissionsModule` subscribes it (`PermissionsModule.cs` 252-253,
+        /// whose `OnBypassPermissions` handler answers the module's own
+        /// `m_bypassPermissions`, false under the shipped
+        /// `serverside_object_permissions = true` at 158).
+        ///
+        /// The test scene carries no permissions module at all — `SceneHelpers`
+        /// adds only the `GodsModule` (`SceneHelpers.cs` 160-162) — and every
+        /// reader the facade has answers **true** when nothing is subscribed
+        /// (`Scene.Permissions.cs` 222-234, 644-702), so `BypassPermissions()`
+        /// at 10199 is true and the gate is skipped. These five handlers are
+        /// what stands in for the module; everything from the gate on is the
+        /// pin's. A `null` leaves that one unsubscribed, which is the state
+        /// [`TransferBypassInventoryItem`] records.
+        public void PreparePermissions(
+            bool bypass, bool? editScript, bool? editNotecard, bool? viewScript, bool? viewNotecard)
+        {
+            Scene.Permissions.OnBypassPermissions += () => bypass;
+            if (editScript is bool script)
+                Scene.Permissions.OnEditScript += (item, prim, user) => script;
+            if (editNotecard is bool notecard)
+                Scene.Permissions.OnEditNotecard += (item, prim, user) => notecard;
+            if (viewScript is bool viewS)
+                Scene.Permissions.OnViewScript += (item, prim, user) => viewS;
+            if (viewNotecard is bool viewN)
+                Scene.Permissions.OnViewNotecard += (item, prim, user) => viewN;
+        }
+
+        /// The pin's own `InventoryAccessModule`, registered so the agent branch
+        /// at 10315-10321 reaches `CanGetAgentInventoryItem`
+        /// (`InventoryAccessModule.cs` 1343-1389) instead of the `else { return; }`
+        /// the bare test scene answers, because `SceneHelpers.SetupScene` adds no
+        /// inventory-access module. `Initialise` needs the key at 76-95 to enable
+        /// itself and `AddRegion` (107-115) is what registers the interface and
+        /// sets `m_Scene`; both are the module's own, and nothing here replaces
+        /// any of it.
+        public void PrepareInventoryAccess()
+        {
+            IConfigSource config = new IniConfigSource();
+            config.AddConfig("Modules");
+            config.Configs["Modules"].Set("InventoryAccessModule", "BasicInventoryAccessModule");
+            BasicInventoryAccessModule access = new BasicInventoryAccessModule();
+            access.Initialise(config);
+            access.AddRegion(Scene);
+        }
+
+        /// One item in the viewer's own inventory, through the scene's inventory
+        /// service — the read `CanGetAgentInventoryItem` makes at 1345. The
+        /// service is the pin's own: `SceneHelpers` registers
+        /// `LocalInventoryServicesConnector` (`SceneHelpers.cs` 185-187), which
+        /// implements `IInventoryService`, and `CreateUserInventory`
+        /// (`XInventoryService.cs` 121-126, 146-160) needs no account, only the
+        /// folder tree. The item's five permission fields carry
+        /// [`XferFullPermissions`], the pin's own default, and its `ID` and
+        /// `AssetID` are the two the gate compares (1379).
+        public InventoryItemBase AddAgentItem(UUID itemId, UUID assetId, AssetType type, string name)
+        {
+            IInventoryService inventory = Scene.RequestModuleInterface<IInventoryService>()
+                ?? throw new InvalidOperationException("the test scene registered no inventory service");
+            inventory.CreateUserInventory(Agent);
+            InventoryFolderBase root = inventory.GetRootFolder(Agent)
+                ?? throw new InvalidOperationException("the inventory service answered no root folder");
+            InventoryItemBase item = new()
+            {
+                ID = itemId,
+                Owner = Agent,
+                AssetID = assetId,
+                Name = name,
+                AssetType = (int)type,
+                InvType = (int)InventoryTypeOf(type),
+                Folder = root.ID,
+                CreatorId = Agent.ToString(),
+                GroupID = UUID.Zero,
+                BasePermissions = XferFullPermissions,
+                CurrentPermissions = XferFullPermissions,
+                EveryOnePermissions = XferFullPermissions,
+                GroupPermissions = XferFullPermissions,
+                NextPermissions = XferFullPermissions,
+                CreationDate = (int)TiCreationDate,
+            };
+            if (!inventory.AddItem(item))
+                throw new InvalidOperationException($"the inventory service would not take {itemId}");
+            return inventory.GetItem(Agent, itemId)
+                ?? throw new InvalidOperationException($"{itemId} did not read back");
+        }
+
+        /// One item stored in the prim's inventory. `AddInventoryItem`
+        /// (`SceneObjectPartInventory.cs` 1069-1095) sets `ParentID`,
+        /// `ParentPartID`, `Name` and `GroupID` and bumps the serial; it does
+        /// **not** set `OwnerID`, which `TaskInventoryItem` leaves at zero, so a
+        /// case that reaches the `else` arm at 10289-10311 — whose third check is
+        /// `tii.OwnerID != m_agentId` (10299) — sets the owner itself and the
+        /// recording says it did.
+        public TaskInventoryItem AddPrimItem(UUID itemId, UUID assetId, AssetType type, string name, UUID owner)
+        {
+            TaskInventoryItem item = new()
+            {
+                ItemID = itemId,
+                AssetID = assetId,
+                Name = name,
+                Type = (int)type,
+                InvType = (int)InventoryTypeOf(type),
+                OwnerID = owner,
+                LastOwnerID = owner,
+                CreatorID = owner,
+                CreationDate = TiCreationDate,
+            };
+            Prim.Inventory.AddInventoryItem(item, true);
+            return item;
+        }
+
+        /// The item as the pin stored it, on the four fields the gate reads and
+        /// the four `AddInventoryItem` set.
+        public static JsonObject PrimItemRecord(TaskInventoryItem item) => new()
+        {
+            ["item_id"] = item.ItemID.ToString(),
+            ["asset_id"] = item.AssetID.ToString(),
+            ["name"] = item.Name,
+            ["type"] = item.Type,
+            ["inv_type"] = item.InvType,
+            ["owner_id"] = item.OwnerID.ToString(),
+            ["current_permissions"] = item.CurrentPermissions,
+            ["group_id"] = item.GroupID.ToString(),
+        };
+
+        /// The viewer's `TransferRequest` (153) through `ProcessInPacket`.
+        /// `HandleTransferRequest` is registered `false` at 8520, so the pin
+        /// dispatches it synchronously and no reflection is needed — unlike the
+        /// two xfer handlers and `HandleRequestTaskInventory`, which the client
+        /// queues on its JobEngine.
+        ///
+        /// `zerocode` selects the header bit the template's `Zerocoded` column
+        /// gives the message (3454). `ToBytes` does not compress, so the bit and
+        /// an uncompressed body are what OpenMetaverse writes and [`WireForm`] is
+        /// what turns that into the datagram a sender puts on the socket.
+        public byte[] TransferRequest(
+            UUID transferId, int channelType, int sourceType, byte[] parameters, bool zerocode)
+        {
+            var packet = new TransferRequestPacket();
+            packet.TransferInfo.TransferID = transferId;
+            packet.TransferInfo.ChannelType = channelType;
+            packet.TransferInfo.SourceType = sourceType;
+            packet.TransferInfo.Priority = 1.0f;
+            packet.TransferInfo.Params = parameters;
+            packet.Header.Zerocoded = zerocode;
+            byte[] wire = WireForm(packet.ToBytes());
+            View.ProcessInPacket(packet);
+            return wire;
+        }
+
+        /// The viewer's `TransferAbort` (155). `HandleTransferAbort`
+        /// (11586-11588) is registered `false` at 8530 and its body is empty, so
+        /// this records that: [`DrainTransfers`] after it is empty.
+        public byte[] TransferAbort(UUID transferId, int channelType, bool zerocode)
+        {
+            var packet = new TransferAbortPacket();
+            packet.TransferInfo.TransferID = transferId;
+            packet.TransferInfo.ChannelType = channelType;
+            packet.Header.Zerocoded = zerocode;
+            byte[] wire = WireForm(packet.ToBytes());
+            View.ProcessInPacket(packet);
+            return wire;
+        }
+
+        /// The datagrams a transfer request put on the wire, in the order the pin
+        /// sent them.
+        ///
+        /// [`Drain`] is the download machine's and its layout check (674-678)
+        /// would reject every one of these, so the transfer drain is its own —
+        /// and it has to do one thing [`Drain`] need not: put the packets through
+        /// the encoder first. `SendAsset`, `SendAssetNotFound` end at `OutPacket`
+        /// (3757, 3805, 3820), which is `LLUDPServer.SendPacket` (687-709), and
+        /// `TestLLUDPServer` overrides *that* to record the `Packet` and stop
+        /// (Mock/TestLLUDPServer.cs 66-71) — written for the object-update tests,
+        /// where the packet is the observation. The download cases never reach
+        /// it: `SendXferPacket` builds its own datagram and ends at the
+        /// three-argument `SendUDPPacket` (912-923), which the test server does
+        /// not override. Without this step every transfer case records nothing at
+        /// all, which is what the first run of this drain did.
+        ///
+        /// So each recorded packet is run through the pin's own public
+        /// `SendPacketData` (763-834), the step `SendPacket` would have called:
+        /// the zero encoding, the zerocode bit cleared when the encoding grows
+        /// the packet or the encoder runs off the end, and the enqueue into
+        /// `m_packetOutboxes` at `(int)category` (LLUDPClient.cs 156, 513-519).
+        /// The datagram then comes back off that outbox, so what is recorded is
+        /// the pin's bytes and not a transcription of them. The packet's own
+        /// `ToBytes()` is kept beside it because the field readings are taken at
+        /// the offsets an *unencoded* header puts them at, and the encoded form's
+        /// offsets move with every zero run the encoder wrote.
+        ///
+        /// The two are paired by order within one category, which is exact: the
+        /// flush enqueues in recorded order and the outbox is first in first out.
+        /// A count that does not match throws, because a silent mispairing would
+        /// read one packet's fields off another's datagram.
+        ///
+        /// `SendPacket`'s `PacketPool.Instance.ReturnPacket` (708) is not
+        /// repeated. The pin hands these two packet types back to a pool it never
+        /// took them from — `SendAsset` builds both with `new` (3739, 3761) — and
+        /// returning them would put a mutated instance where a later case's
+        /// `GetPacket` could pick it up.
+        public JsonArray DrainTransfers()
+        {
+            var sent = new JsonArray();
+            List<Packet> packets = Udp.PacketsSent;
+            List<ThrottleOutPacketType> categories = Udp.CategoriesSent;
+            if (packets.Count != categories.Count)
+                throw new InvalidOperationException(
+                    "the test server recorded a packet with no category beside it");
+
+            // Acks would arrive through SendAckImmediate into the same two lists
+            // with the category Unknown (Mock/TestLLUDPServer.cs 62-66); this
+            // drain never runs the outgoing handler and an ack carries no
+            // transfer, so one is skipped rather than misfiled.
+            var byCategory = new Dictionary<ThrottleOutPacketType, List<(Packet Packet, byte[] Plain)>>();
+            for (int i = 0; i < packets.Count; i++)
+            {
+                Packet packet = packets[i];
+                if (packet.Type == PacketType.PacketAck)
+                    continue;
+                if (!byCategory.TryGetValue(categories[i], out List<(Packet Packet, byte[] Plain)> queued))
+                    byCategory[categories[i]] = queued = new List<(Packet, byte[])>();
+                queued.Add((packet, packet.ToBytes()));
+            }
+            packets.Clear();
+            categories.Clear();
+
+            Array boxes = (Array)outboxes.GetValue(Client);
+            foreach ((ThrottleOutPacketType category, List<(Packet Packet, byte[] Plain)> queued) in byCategory)
+            {
+                int slot = (int)category;
+                var queue = (DoubleLocklessQueue<OutgoingPacket>)boxes.GetValue(slot);
+                foreach ((Packet packet, byte[] plain) in queued)
+                {
+                    // A copy, because SendPacketData clears the zerocode bit on
+                    // the array it is handed when the encoding grows the packet
+                    // (786-789) and `plain` is read again below.
+                    Udp.SendPacketData(Client, (byte[])plain.Clone(), packet.Type, category, null);
+                }
+
+                int seen = 0;
+                while (queue.Dequeue(out OutgoingPacket outgoing))
+                {
+                    if (seen >= queued.Count)
+                        throw new InvalidOperationException(
+                            $"the {category} outbox holds more datagrams than this drain put into it");
+                    byte[] data = new byte[outgoing.Buffer.DataLength];
+                    Array.Copy(outgoing.Buffer.Data, data, data.Length);
+                    sent.Add(TransferRecord(slot, category, queued[seen].Plain, data));
+                    seen++;
+                }
+                if (seen != queued.Count)
+                    throw new InvalidOperationException(
+                        $"the pin's encoder queued {queued.Count} {category} datagrams and the outbox gave back {seen}");
+            }
+            return sent;
+        }
+
+        /// One packet the pin sent, read two ways: the fields off the packet's own
+        /// serialisation and the whole datagram off the outbox beside them, so a
+        /// disagreement between the two shows as both rather than as one figure
+        /// that cannot be checked.
+        ///
+        /// The header is ten bytes on a `Low` message — flags, a four-byte
+        /// sequence, one extra byte and the four-byte id `FF FF hi lo` — and the
+        /// body starts at ten. `TransferPacket` is a `High` message, whose id is a
+        /// single byte, so its body starts at seven. The message number is read by
+        /// that rule and not by `PacketPool.GetType` (PacketPool.cs 145-172),
+        /// whose zero-coded arm (155-158) recovers a `Low` id's low byte from
+        /// position 10 to undo a one-byte zero run the encoder wrote over the id;
+        /// that arm is correct for exactly the runs of one.
+        ///
+        /// The fields are read off `plain` and not off the datagram because the
+        /// datagram is zero-encoded: every run of zeros from byte six on has been
+        /// replaced by a two-byte run marker, so the body's offset moves with the
+        /// data. `SendPacketData` clears the zerocode bit on the array it is given
+        /// when the encoding grows the packet (786-789), which is why the caller
+        /// hands it a copy — `flags` below is what the packet said and `wire_flags`
+        /// what went out, and the two differing is the encoding having refused.
+        static JsonObject TransferRecord(
+            int slot, ThrottleOutPacketType category, byte[] plain, byte[] datagram)
+        {
+            int idLen = plain[6] == 0xFF ? (plain[7] == 0xFF ? 4 : 2) : 1;
+            ushort id = plain[6] == 0xFF
+                ? (plain[7] == 0xFF ? (ushort)((plain[8] << 8) | plain[9]) : (ushort)plain[7])
+                : plain[6];
+            string kind = id switch
+            {
+                154 => "transfer_info",
+                17 => "transfer_packet",
+                155 => "transfer_abort",
+                _ => "other",
+            };
+            var record = new JsonObject
+            {
+                ["slot"] = slot,
+                ["category"] = (int)category,
+                ["flags"] = (int)plain[0],
+                ["wire_flags"] = (int)datagram[0],
+                ["sequence"] = (long)ReadBe32(plain, 1),
+                ["extra"] = (int)plain[5],
+                ["id"] = Convert.ToHexString(plain, 6, idLen).ToLowerInvariant(),
+                ["message"] = (int)id,
+                ["kind"] = kind,
+                ["plain_len"] = plain.Length,
+                ["datagram_len"] = datagram.Length,
+                ["datagram"] = Convert.ToHexString(datagram).ToLowerInvariant(),
+            };
+            int at = 6 + idLen;
+            if (kind == "transfer_info")
+            {
+                // SendAsset (3739-3757) and SendAssetNotFound (3810-3821): the
+                // transfer id, the channel, the target, the status, the size,
+                // then the parameters — the request's own block on the two
+                // inventory arms and a fresh twenty bytes on the asset arm.
+                record["transfer_id"] = Convert.ToHexString(plain, at, 16).ToLowerInvariant();
+                record["channel_type"] = (int)ReadLe32(plain, at + 16);
+                record["target_type"] = (int)ReadLe32(plain, at + 20);
+                record["status"] = ReadLe32Signed(plain, at + 24);
+                record["size"] = (int)ReadLe32(plain, at + 28);
+                int len = plain[at + 32] | plain[at + 33] << 8;
+                record["params_len"] = len;
+                record["params"] = Convert.ToHexString(plain, at + 34, len).ToLowerInvariant();
+                record["body_len"] = at + 34 + len;
+                // The declared length has to account for the whole packet. A wrong
+                // offset above reads some other field as the length and this is
+                // where it shows, rather than as hex that merely looks plausible.
+                if (record["body_len"]!.GetValue<int>() != plain.Length)
+                    throw new InvalidOperationException(
+                        $"the transfer_info body accounts for {record["body_len"]} of {plain.Length} bytes");
+            }
+            else if (kind == "transfer_packet")
+            {
+                // SendAsset's two arms (3759-3805): the transfer id, the channel,
+                // the packet number, the status — 0 while more come and 1 on the
+                // last — then the chunk.
+                record["transfer_id"] = Convert.ToHexString(plain, at, 16).ToLowerInvariant();
+                record["channel_type"] = (int)ReadLe32(plain, at + 16);
+                record["packet"] = (long)ReadLe32(plain, at + 20);
+                record["status"] = (int)ReadLe32(plain, at + 24);
+                int len = plain[at + 28] | plain[at + 29] << 8;
+                record["data_len"] = len;
+                record["data"] = Convert.ToHexString(plain, at + 30, len).ToLowerInvariant();
+                record["body_len"] = at + 30 + len;
+                if (record["body_len"]!.GetValue<int>() != plain.Length)
+                    throw new InvalidOperationException(
+                        $"the transfer_packet body accounts for {record["body_len"]} of {plain.Length} bytes");
+            }
+            else
+            {
+                // TransferAbort carries two fields and nothing else (3494-3507);
+                // an `other` is whatever else the refusal put on the wire — an
+                // `AgentAlertMessage` from `CanGetAgentInventoryItem`'s two
+                // refusals (1366, 1373) — and is recorded whole.
+                record["body"] = Convert.ToHexString(plain, at, plain.Length - at).ToLowerInvariant();
+            }
+            return record;
+        }
+
+        /// `SendPacketData`'s zerocode step (766-791) applied to bytes
+        /// OpenMetaverse already serialised: encode with the pin's own
+        /// `ZeroEncode` (711-745) into a buffer the size the server hands it,
+        /// keep the result only while it does not grow, and clear the header's
+        /// zerocode bit when it does or when the encoder runs off the end. The
+        /// rule is transcribed because the viewer's side of the wire has no
+        /// server here to run it; the encoder itself is the pin's.
+        static byte[] WireForm(byte[] plain)
+        {
+            if ((plain[0] & 0x80) == 0)
+                return plain;
+            byte[] dest = new byte[plain.Length + 64];
+            int encoded;
+            try
+            {
+                encoded = LLUDPServer.ZeroEncode(plain, plain.Length, dest);
+            }
+            catch (IndexOutOfRangeException)
+            {
+                encoded = -1;
+            }
+            if (encoded > 0 && encoded <= plain.Length)
+            {
+                byte[] wire = new byte[encoded];
+                Array.Copy(dest, wire, encoded);
+                return wire;
+            }
+            byte[] bare = (byte[])plain.Clone();
+            bare[0] &= 0x7F;
+            return bare;
+        }
+
+        #endregion
     }
 
     static uint ReadLe32(byte[] data, int offset) =>
         data[offset] | (uint)(data[offset + 1] << 8) | (uint)(data[offset + 2] << 16) | (uint)(data[offset + 3] << 24);
+
+    static int ReadLe32Signed(byte[] data, int offset) =>
+        (int)((uint)(data[offset] | (uint)(data[offset + 1] << 8) | (uint)(data[offset + 2] << 16) |
+                  (uint)(data[offset + 3] << 24)));
 
     static uint ReadBe32(byte[] data, int offset) =>
         (uint)(data[offset] << 24 | data[offset + 1] << 16 | data[offset + 2] << 8 | data[offset + 3]);
@@ -1425,6 +1967,527 @@ public static class Program
             items,
             new JsonArray { TaskInventoryStep(world) });
     }
+
+    #endregion
+
+    #region The asset transfer (Q939)
+
+    /// The 96-byte parameter block a viewer sends. `MakeAssetRequest` reads the
+    /// request id out of it at 80 for an inventory item and at 0 for a plain
+    /// asset (13295-13301), `HandleSimInventoryTransferRequestWithPermsCheck`
+    /// reads the task at 48 and the item at 64 (10224-10226), and `SendAsset`'s
+    /// source-3 arm hands the whole block back (3752-3754) — so every byte of it
+    /// is in the recording. The block is 96 bytes because that is what the
+    /// viewer's packet carries; the pin reads no length and checks none.
+    ///
+    /// The request id goes in at **both** 0 and 80, because the two roads read
+    /// different offsets and neither reads the other's: a source-2 request
+    /// takes 0 and ignores 48, 64 and 80, and a source-3 request takes 48, 64
+    /// and 80 and ignores 0. One helper therefore serves both, and a case that
+    /// means one road passes the id that road reads. Putting it at 80 alone is
+    /// what the first run of this did, and every source-3 case then asked
+    /// `LocalAssetServiceConnector.Get` for `UUID.Zero` — which 249-250 refuses
+    /// without calling the handler — so all ten of them recorded nothing.
+    static byte[] TransferParams(UUID taskId, UUID itemId, UUID requestId)
+    {
+        byte[] parameters = new byte[96];
+        Array.Copy(requestId.GetBytes(), 0, parameters, 0, 16);
+        Array.Copy(taskId.GetBytes(), 0, parameters, 48, 16);
+        Array.Copy(itemId.GetBytes(), 0, parameters, 64, 16);
+        Array.Copy(requestId.GetBytes(), 0, parameters, 80, 16);
+        return parameters;
+    }
+
+    /// Store one asset in the scene's asset service, the way
+    /// `TaskInventoryHelpers.AddNotecard` (69-77) stores a card's text:
+    /// `AssetHelpers.CreateAsset` (`AssetHelpers.cs` 155-160) builds the
+    /// `AssetBase` with the type and the creator it is given and the data it
+    /// holds, and `Scene.AssetService.Store` (`AssetService.cs` 170-186) puts it
+    /// in the test store `LocalAssetServiceConnector` reads back.
+    static void Store(World world, UUID id, AssetType type, byte[] data)
+    {
+        AssetBase asset = AssetHelpers.CreateAsset(id, type, data, UUID.Zero);
+        UUID stored = UUID.Parse(world.Scene.AssetService.Store(asset));
+        if (stored != id)
+            throw new InvalidOperationException($"the asset service stored {id} as {stored}");
+    }
+
+    /// The `InventoryType` a case's `AssetType` goes with, the pairing the pin's
+    /// own helpers make (`TaskInventoryHelpers.cs` 76-78 notecard with notecard,
+    /// 143-146 LSLText with LSL) and the only other pairing the transfer cases
+    /// need.
+    static InventoryType InventoryTypeOf(AssetType type) => type switch
+    {
+        AssetType.Notecard => InventoryType.Notecard,
+        AssetType.LSLText => InventoryType.LSL,
+        AssetType.Texture => InventoryType.Texture,
+        _ => throw new InvalidOperationException($"{type} has no inventory type here"),
+    };
+
+    static JsonObject AssetRecord(UUID id, AssetType type, int bytes) => new()
+    {
+        ["asset_id"] = id.ToString(),
+        ["type"] = (sbyte)type,
+        ["bytes"] = bytes,
+    };
+
+    /// The figures every transfer case shares: who the viewer is, the region,
+    /// the transfer id and the channel the request carries, and the prim when
+    /// the case stored one.
+    static JsonObject TransferSetup(World world)
+    {
+        var setup = new JsonObject
+        {
+            ["agent"] = Agent.ToString(),
+            ["session"] = Session.ToString(),
+            ["region"] = Region.ToString(),
+            ["transfer_id"] = XferTransfer.ToString(),
+            ["channel_type"] = 2,
+            ["params_len"] = 96,
+        };
+        if (world.Prim is not null)
+        {
+            setup["prim"] = new JsonObject
+            {
+                ["uuid"] = world.Prim.UUID.ToString(),
+                ["local_id"] = (long)world.Prim.LocalId,
+                ["owner_id"] = world.Prim.OwnerID.ToString(),
+                ["owner_mask"] = (long)world.Prim.OwnerMask,
+            };
+        }
+        return setup;
+    }
+
+    /// The four permissions-façade readings the request takes, read the way
+    /// `HandleTransferRequest` (10199) and `HandleSimInventoryTransferRequestWithPermsCheck`
+    /// (10259, 10264) read them, plus whether the inventory-access module is
+    /// registered at all — the `else { return; }` at 10319-10321 that a bare
+    /// test scene answers.
+    ///
+    /// `CanGetAgentInventoryItem` is deliberately **not** read here: it sends an
+    /// `AgentAlertMessage` on both of its refusals (1366, 1373), so probing it
+    /// before a step would put a packet in the outbox that the step's drain then
+    /// recorded as though the request had sent it. The step's own `sent` array
+    /// carries that alert.
+    static JsonObject TransferGate(World world, UUID itemId, UUID primId) => new()
+    {
+        ["bypass_permissions"] = world.Scene.Permissions.BypassPermissions(),
+        ["can_edit_script"] = world.Scene.Permissions.CanEditScript(itemId, primId, Agent),
+        ["can_edit_notecard"] = world.Scene.Permissions.CanEditNotecard(itemId, primId, Agent),
+        ["can_view_script"] = world.Scene.Permissions.CanViewScript(itemId, UUID.Zero, Agent),
+        ["can_view_notecard"] = world.Scene.Permissions.CanViewNotecard(itemId, UUID.Zero, Agent),
+        ["inventory_access_registered"] =
+            world.Scene.RequestModuleInterface<IInventoryAccessModule>() is not null,
+        ["inventory_service_registered"] =
+            world.Scene.RequestModuleInterface<IInventoryService>() is not null,
+    };
+
+    /// One step: the viewer's `TransferRequest` through `ProcessInPacket` under
+    /// the synchronous switch, then the datagrams the outboxes hold. The request
+    /// is recorded in the form a sender puts on the socket, which for a
+    /// zerocoded message is not the form OpenMetaverse's `ToBytes` writes.
+    static JsonObject TransferRequestStep(
+        World world, int sourceType, UUID taskId, UUID itemId, UUID requestId, bool zerocode)
+    {
+        byte[] parameters = TransferParams(taskId, itemId, requestId);
+        byte[] wire;
+        using (world.Synchronous())
+            wire = world.TransferRequest(XferTransfer, 2, sourceType, parameters, zerocode);
+        var step = new JsonObject
+        {
+            ["op"] = "transfer_request",
+            ["source_type"] = sourceType,
+            ["task_id"] = taskId.ToString(),
+            ["item_id"] = itemId.ToString(),
+            ["request_id"] = requestId.ToString(),
+            ["params"] = Convert.ToHexString(parameters).ToLowerInvariant(),
+            ["zerocoded"] = zerocode,
+            ["request"] = Convert.ToHexString(wire).ToLowerInvariant(),
+        };
+        step["sent"] = world.DrainTransfers();
+        return step;
+    }
+
+    /// The same step for a `TransferAbort` (155), whose handler is empty.
+    static JsonObject TransferAbortStep(World world, bool zerocode)
+    {
+        byte[] wire;
+        using (world.Synchronous())
+            wire = world.TransferAbort(XferTransfer, 2, zerocode);
+        var step = new JsonObject
+        {
+            ["op"] = "transfer_abort",
+            ["transfer_id"] = XferTransfer.ToString(),
+            ["channel_type"] = 2,
+            ["zerocoded"] = zerocode,
+            ["request"] = Convert.ToHexString(wire).ToLowerInvariant(),
+        };
+        step["sent"] = world.DrainTransfers();
+        return step;
+    }
+
+    /// The case's own document: what the world was set up with, the gate
+    /// readings, and the steps with what each one sent.
+    static JsonObject TransferCase(
+        World world, string name, string why, JsonObject setup, JsonArray steps) =>
+        new()
+        {
+            ["name"] = name,
+            ["why"] = why,
+            ["setup"] = setup,
+            ["steps"] = steps,
+        };
+
+    static JsonObject TransferAssetPlain()
+    {
+        using World world = World.Open();
+        Store(world, XferPlainAsset, AssetType.Texture, Pattern(XferPlainModulus, XferPlainBytes));
+        JsonObject setup = TransferSetup(world);
+        setup["asset"] = AssetRecord(XferPlainAsset, AssetType.Texture, XferPlainBytes);
+        setup["gate"] = TransferGate(world, UUID.Zero, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_asset_plain",
+            "Source Asset (2), the one source with no permission gate at all: `HandleTransferRequest` tests SimInventoryItem at 10198 and SimEstate at 10212 and Asset falls through to `MakeAssetRequest` at 10220 with `requestID` read from `Params[0..16]` (13296). The asset is a 1500-byte texture, so `CalculateNumPackets` (13387-13399) answers 3 and `SendAsset`'s splitting arm (3767-3805) writes three chunks of 600, 600 and 300 with statuses 0, 0 and 1 — the last-packet bit is the only thing that says the transfer is over. `TransferInfo` goes first with `Size` 1500 and, on this arm, a fresh twenty-byte parameter block: the requested asset id at 0-16 and `Utils.IntToBytes(asset.Type)` at 16-20 (3745-3751). The body is the pattern, so the recorded `data` ranges concatenate to it.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.Asset, UUID.Zero, UUID.Zero, XferPlainAsset, true),
+            });
+    }
+
+    static JsonObject TransferAssetScript()
+    {
+        using World world = World.Open();
+        Store(world, XferScriptAsset, AssetType.LSLText,
+            Pattern(XferPlainModulus, 400));
+        JsonObject setup = TransferSetup(world);
+        setup["asset"] = AssetRecord(XferScriptAsset, AssetType.LSLText, 400);
+        setup["gate"] = TransferGate(world, UUID.Zero, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_asset_script",
+            "The same source over an LSLText asset, and the one refusal `AssetReceived` makes on its own: 13364-13366 returns when the request's source is Asset and the asset's type is LSLText, before `SendAsset` is reached, so nothing goes on the wire and no `TransferInfo` says so either. The asset is stored and readable — `MakeAssetRequest` fetched it — which is what makes this a refusal of the *source* and not of the asset: the same id asked for through source 3 is delivered (transfer_prim_script).",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.Asset, UUID.Zero, UUID.Zero, XferScriptAsset, true),
+            });
+    }
+
+    static JsonObject TransferAssetNotFound()
+    {
+        using World world = World.Open();
+        // Every shipped region config registers an inventory-access module —
+        // Standalone.ini 22 and Grid.ini 24 with `BasicInventoryAccessModule`,
+        // the two hypergrid configs with `HGInventoryAccessModule` — so the
+        // module is there in a real region and the case records one. Without it
+        // the null arm below throws and the viewer is left with nothing, which
+        // is why this case registers it and says so.
+        world.PrepareInventoryAccess();
+        JsonObject setup = TransferSetup(world);
+        setup["missing_asset"] = XferMissingAsset.ToString();
+        setup["gate"] = TransferGate(world, UUID.Zero, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_asset_not_found",
+            "Source Asset over an id nothing stored. `LocalAssetServiceConnector.Get` (229-264) has no cache in this scene — `SceneHelpers()` passes null (78-81), so `m_Cache` is null and the cache arm at 233-245 is never taken — and calls `AssetService.Get(id, sender, handler)`, which invokes the handler inline with the null `Get(id)` answers (147-154). `AssetReceived` then takes the `asset is null` arm at 13323-13350: `IsForeignUser` (InventoryAccessModule.cs 1392-1396) sets the URL to the empty string and answers false, so the retry at 13327-13335 never runs, and `SendAssetNotFound` (3810-3821) writes a `TransferInfo` with `Status` -2, `Size` 0 and the request's own ninety-six-byte parameter block verbatim — not the twenty bytes the two success arms write. Note the arm's first line, 13325: `Scene.RequestModuleInterface<IInventoryAccessModule>()` is dereferenced with no null check, and the test scene carries no such module until this case registers one. Run without it the null-reference exception is raised inside the `Util.FireAndForget` callback and swallowed by that wrapper's `catch (Exception e)` (Util.cs 3411-3414), which logs it and returns — so the viewer is left with no packet at all rather than the -2. Every shipped region config registers the module, so this is a test-scene artefact and not a wire behaviour; it is recorded here because the difference between the two runs is the whole of the case's setup.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.Asset, UUID.Zero, UUID.Zero, XferMissingAsset, true),
+            });
+    }
+
+    static JsonObject TransferPrimNotecard()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, null, true, null, null);
+        world.AddPrim(Agent, "notecard box");
+        Store(world, TiCardAsset, AssetType.Notecard, Pattern(251, 700));
+        TaskInventoryItem card = world.AddPrimItem(TiCardItem, TiCardAsset, AssetType.Notecard, "notes", Agent);
+        JsonObject setup = TransferSetup(world);
+        setup["item"] = World.PrimItemRecord(card);
+        setup["asset"] = AssetRecord(TiCardAsset, AssetType.Notecard, 700);
+        setup["gate"] = TransferGate(world, TiCardItem, TiPrim);
+        return TransferCase(
+            world,
+            "transfer_prim_notecard",
+            "Source SimInventoryItem (3) with a task id, so the item lies in an object (10236). The prim exists, the item exists, its type is Notecard, and `CanEditNotecard(itemID, taskID, agentId)` at 10264 answers true because the case subscribed the façade's handler — the test scene carries no permissions module and every reader answers true when nothing is subscribed (Scene.Permissions.cs 689-701), so this is the gate the pin's own module would run. `MakeAssetRequest` then reads `requestID` from `Params[80..96]` (13297), not from the item, and `SendAsset`'s source-3 arm (3752-3754) hands the viewer's whole ninety-six-byte block back as the `TransferInfo`'s parameters. 700 bytes is two chunks: 600 and 100.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, TiPrim, TiCardItem, TiCardAsset, true),
+            });
+    }
+
+    static JsonObject TransferPrimNotecardDenied()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, null, false, null, null);
+        world.AddPrim(Agent, "notecard box");
+        Store(world, TiCardAsset, AssetType.Notecard, Pattern(251, 700));
+        TaskInventoryItem card = world.AddPrimItem(TiCardItem, TiCardAsset, AssetType.Notecard, "notes", Agent);
+        JsonObject setup = TransferSetup(world);
+        setup["item"] = World.PrimItemRecord(card);
+        setup["asset"] = AssetRecord(TiCardAsset, AssetType.Notecard, 700);
+        setup["gate"] = TransferGate(world, TiCardItem, TiPrim);
+        return TransferCase(
+            world,
+            "transfer_prim_notecard_denied",
+            "The same request with `CanEditNotecard` answered false, which is `PermissionsModule.CanEditNotecard` (1443-1518) for an agent who may not edit the object. 10264-10266 returns with no log line and no packet: the refusal is silent, and the only thing in the recording that says which of the two silences this is — the gate's or a missing item's — is the `can_edit_notecard` reading beside it.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, TiPrim, TiCardItem, TiCardAsset, true),
+            });
+    }
+
+    static JsonObject TransferPrimScript()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, true, null, null, null);
+        world.AddPrim(Agent, "script box");
+        Store(world, TiScriptAsset, AssetType.LSLText, Pattern(251, 380));
+        TaskInventoryItem script =
+            world.AddPrimItem(TiScriptItem, TiScriptAsset, AssetType.LSLText, "main", Agent);
+        JsonObject setup = TransferSetup(world);
+        setup["item"] = World.PrimItemRecord(script);
+        setup["asset"] = AssetRecord(TiScriptAsset, AssetType.LSLText, 380);
+        setup["gate"] = TransferGate(world, TiScriptItem, TiPrim);
+        return TransferCase(
+            world,
+            "transfer_prim_script",
+            "Source 3 over an LSLText item with `CanEditScript` (10259-10261) answered true. This is the same asset `transfer_asset_script` refused on source 2, and the two together are what witnesses that `AssetReceived`'s refusal at 13364-13366 is on the request's source and not on the asset's. 380 bytes is one chunk under `MaxTransferBytesPerPacket`, so `SendAsset` takes the `NumPackets == 1` arm at 3759-3766 and writes a single `TransferPacket` with `Status` 1.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, TiPrim, TiScriptItem, TiScriptAsset, true),
+            });
+    }
+
+    static JsonObject TransferPrimScriptDenied()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, false, null, null, null);
+        world.AddPrim(Agent, "script box");
+        Store(world, TiScriptAsset, AssetType.LSLText, Pattern(251, 380));
+        TaskInventoryItem script =
+            world.AddPrimItem(TiScriptItem, TiScriptAsset, AssetType.LSLText, "main", Agent);
+        JsonObject setup = TransferSetup(world);
+        setup["item"] = World.PrimItemRecord(script);
+        setup["asset"] = AssetRecord(TiScriptAsset, AssetType.LSLText, 380);
+        setup["gate"] = TransferGate(world, TiScriptItem, TiPrim);
+        return TransferCase(
+            world,
+            "transfer_prim_script_denied",
+            "The same request with `CanEditScript` answered false: 10259-10261 returns, silently, as the notecard arm does.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, TiPrim, TiScriptItem, TiScriptAsset, true),
+            });
+    }
+
+    static JsonObject TransferPrimMissing()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, null, true, null, null);
+        world.AddPrim(Agent, "notecard box");
+        Store(world, TiCardAsset, AssetType.Notecard, Pattern(251, 700));
+        TaskInventoryItem card = world.AddPrimItem(TiCardItem, TiCardAsset, AssetType.Notecard, "notes", Agent);
+        JsonObject setup = TransferSetup(world);
+        setup["item"] = World.PrimItemRecord(card);
+        setup["missing_prim"] = XferMissingPrim.ToString();
+        setup["missing_item"] = XferMissingItem.ToString();
+        setup["gate"] = TransferGate(world, XferMissingItem, XferMissingPrim);
+        return TransferCase(
+            world,
+            "transfer_prim_missing",
+            "Two silences with log lines, in one world. The first step names a prim the region does not hold, so `GetSceneObjectPart` answers null and 10240-10247 logs \"prim does not exist\" and returns. The second names the prim that is there but an item it does not hold, so `GetInventoryItem` answers null and 10249-10256 logs \"item does not exist\". Neither reaches `MakeAssetRequest`, and neither sends a packet — the viewer waits. Both readings are the same shape on the wire and the two log lines are the only thing that tells them apart, which is why the case records both steps against one world.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem,
+                    XferMissingPrim, XferMissingItem, TiCardAsset, true),
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, TiPrim, XferMissingItem, TiCardAsset, true),
+            });
+    }
+
+    static JsonObject TransferPrimTypeMismatch()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, null, null, null, null);
+        world.AddPrim(Agent, "texture box");
+        Store(world, XferOtherAsset, AssetType.Texture, Pattern(251, 200));
+        TaskInventoryItem other =
+            world.AddPrimItem(XferOtherItem, XferOtherAsset, AssetType.Texture, "layer", Agent);
+        JsonObject setup = TransferSetup(world);
+        setup["item"] = World.PrimItemRecord(other);
+        setup["asset"] = AssetRecord(XferOtherAsset, AssetType.Texture, 200);
+        setup["requested_asset"] = XferPlainAsset.ToString();
+        setup["gate"] = TransferGate(world, XferOtherItem, TiPrim);
+        return TransferCase(
+            world,
+            "transfer_prim_type_mismatch",
+            "A texture item, so the request takes the `else` arm at 10289-10311 — the one the TODO comment above it says should move into an IPermissionsModule. Four checks pass before the fifth fires: the prim is the agent's (10290), its `OwnerMask` carries Modify (10299 — `_ownerMask` defaults to `PermissionMask.All | PermissionMask.Export`, SceneObjectPart.cs 556), the item's `OwnerID` is the agent's (10299, set by the case because `AddInventoryItem` does not set it) and `CurrentPermissions` carries Modify, Copy and Transfer together (10300-10305, the helpers' default). Then `tii.AssetID != requestID` at 10306-10310 logs the mismatch and returns: the viewer asked for one asset and named another, and the item's own asset is not what it gets.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, TiPrim, XferOtherItem, XferPlainAsset, true),
+            });
+    }
+
+    static JsonObject TransferAgentItem()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, null, null, null, true);
+        world.PrepareInventoryAccess();
+        Store(world, XferAgentCardAsset, AssetType.Notecard, Pattern(251, 900));
+        InventoryItemBase item =
+            world.AddAgentItem(XferAgentItem, XferAgentCardAsset, AssetType.Notecard, "own notes");
+        JsonObject setup = TransferSetup(world);
+        setup["agent_item"] = AgentItemRecord(item);
+        setup["asset"] = AssetRecord(XferAgentCardAsset, AssetType.Notecard, 900);
+        setup["gate"] = TransferGate(world, XferAgentItem, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_agent_item",
+            "Source 3 with a **nil** task id, so the item lies in the viewer's own inventory and the branch at 10313-10321 runs. That branch needs an `IInventoryAccessModule`; the bare test scene has none and answers the `else { return; }` at 10319-10321, so the case registers the pin's own `InventoryAccessModule` and `CanGetAgentInventoryItem` (1343-1389) is the pin's. It reads the item through `GetItem(remoteClient.AgentId, itemID)` at 1345 — the scene's own inventory service, `SceneHelpers.cs` 185-187 — finds no library service to fall back to, takes the Notecard arm at 1369-1377 where `CanViewNotecard` answers true, and matches `assetRequestItem.AssetID != requestID` at 1379-1388. 900 bytes is two chunks: 600 and 300.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, UUID.Zero, XferAgentItem, XferAgentCardAsset, true),
+            });
+    }
+
+    static JsonObject TransferAgentItemUnknown()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, null, null, null, null);
+        world.PrepareInventoryAccess();
+        JsonObject setup = TransferSetup(world);
+        setup["missing_item"] = XferMissingItem.ToString();
+        setup["gate"] = TransferGate(world, XferMissingItem, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_agent_item_unknown",
+            "Source 3 with a nil task id and an item the viewer's inventory does not hold. `CanGetAgentInventoryItem` reads it at 1345, finds nothing, tries `ILibraryService.LibraryRootFolder.FindItem` at 1349-1352 — the test scene registers no library service, so that is null — and answers false at 1355 with no log line. 10316-10317 returns, silently. This is the second of the two silences `transfer_prim_missing` records, and the one a viewer's own inventory produces.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, UUID.Zero, XferMissingItem, XferPlainAsset, true),
+            });
+    }
+
+    static JsonObject TransferAgentItemScriptDenied()
+    {
+        using World world = World.Open();
+        world.PreparePermissions(false, null, null, false, null);
+        world.PrepareInventoryAccess();
+        Store(world, XferAgentScriptAsset, AssetType.LSLText, Pattern(251, 300));
+        InventoryItemBase item =
+            world.AddAgentItem(XferAgentScriptItem, XferAgentScriptAsset, AssetType.LSLText, "own script");
+        JsonObject setup = TransferSetup(world);
+        setup["agent_item"] = AgentItemRecord(item);
+        setup["asset"] = AssetRecord(XferAgentScriptAsset, AssetType.LSLText, 300);
+        setup["gate"] = TransferGate(world, XferAgentScriptItem, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_agent_item_script_denied",
+            "A script in the viewer's own inventory with `CanViewScript` answered false. This is the one refusal in the whole path that is **not** silent: `CanGetAgentInventoryItem` calls `remoteClient.SendAgentAlertMessage(\"Insufficient permissions to view script\", false)` at 1366 before it returns false, and `SendAgentAlertMessage` (3232-3244) prepends the slash and puts an `AgentAlertMessage` on the task category. The recorded `sent` array therefore carries that packet and no transfer, and the alert's text is what a Ferroan port has to reproduce byte for byte. The Notecard arm at 1373 sends the same sentence with \"notecard\" for it.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, UUID.Zero, XferAgentScriptItem, XferAgentScriptAsset, true),
+            });
+    }
+
+    static JsonObject TransferEstateCovenant()
+    {
+        using World world = World.Open();
+        Store(world, XferCovenantAsset, AssetType.Texture, Pattern(251, 130));
+        world.Scene.RegionInfo.RegionSettings.Covenant = XferCovenantAsset;
+        JsonObject setup = TransferSetup(world);
+        setup["asset"] = AssetRecord(XferCovenantAsset, AssetType.Texture, 130);
+        setup["covenant"] = world.Scene.RegionInfo.RegionSettings.Covenant.ToString();
+        setup["gate"] = TransferGate(world, UUID.Zero, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_estate_covenant",
+            "Source SimEstate (4). The viewer cannot name the asset: 10211-10214 reads `RegionInfo.RegionSettings.Covenant` into `taskID` and falls through to `MakeAssetRequest`, whose switch takes the SimEstate arm (13299) and uses that id. No permission gate runs — the branch is `else if` and the covenant is the region's own. What is worth recording is what comes back: `AssetReceived` sets `source` to Asset and leaves `requestID` at `UUID.Zero` unless the request's source is 2 or 3 (13321, 13348-13357), so a covenant answer takes `SendAsset`'s **source-2** arm at 3744-3751 and its parameters are a fresh twenty bytes — sixteen zeros where the requested asset id would go, then the asset's type code. The viewer is told nothing about which asset it got beyond the type.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimEstate, UUID.Zero, UUID.Zero, UUID.Zero, true),
+            });
+    }
+
+    static JsonObject TransferBypassInventoryItem()
+    {
+        using World world = World.Open();
+        world.AddPrim(Agent, "notecard box");
+        Store(world, TiCardAsset, AssetType.Notecard, Pattern(251, 700));
+        TaskInventoryItem card = world.AddPrimItem(TiCardItem, TiCardAsset, AssetType.Notecard, "notes", Agent);
+        Store(world, XferPlainAsset, AssetType.Texture, Pattern(XferPlainModulus, XferPlainBytes));
+        JsonObject setup = TransferSetup(world);
+        setup["item"] = World.PrimItemRecord(card);
+        setup["asset"] = AssetRecord(XferPlainAsset, AssetType.Texture, XferPlainBytes);
+        setup["gate"] = TransferGate(world, TiCardItem, TiPrim);
+        return TransferCase(
+            world,
+            "transfer_bypass_inventory_item",
+            "The same request `transfer_prim_missing`'s second step asks — a task id whose item does not exist — with **no permissions subscription at all**, which is what the test scene carries and what `PermissionsModule`'s `m_bypassPermissions` is false under only when the module is absent. `Scene.Permissions.BypassPermissions()` (222-234) then answers true, the gate at 10198-10209 is skipped, `HandleSimInventoryTransferRequestWithPermsCheck` never runs, and `MakeAssetRequest` at 10220 reads `Params[80..96]` — the id the **viewer** named — and delivers it. Nothing checked that the item exists, that it is the one named, or that the viewer may read it. `serverside_object_permissions = true` (PermissionsModule.cs 158) is what stands between a region and this, and it is configuration rather than code.",
+            setup,
+            new JsonArray
+            {
+                TransferRequestStep(
+                    world, (int)SourceType.SimInventoryItem, TiPrim, XferMissingItem, XferPlainAsset, true),
+            });
+    }
+
+    static JsonObject TransferAbortIgnored()
+    {
+        using World world = World.Open();
+        JsonObject setup = TransferSetup(world);
+        setup["gate"] = TransferGate(world, UUID.Zero, UUID.Zero);
+        return TransferCase(
+            world,
+            "transfer_abort",
+            "`HandleTransferAbort` (11586-11588) is registered `false` at 8530 so the pin dispatches it synchronously, and its body is empty. A viewer that abandons a transfer — closes the notecard panel mid-walk, the way `abort_mid_walk` does for a download — gets no answer and no abort: `SendTransferAbort` (3318-3326) exists and writes a `TransferAbort` on the **task** category, but nothing in the transfer path calls it. The recorded `sent` array is empty.",
+            setup,
+            new JsonArray { TransferAbortStep(world, true) });
+    }
+
+    /// The agent-inventory item as the pin stored it, on the fields the gate and
+    /// `SendAsset` read: the two ids it compares (1379), the type its two view
+    /// gates switch on (1361, 1370), and the owner the service's own read
+    /// carries.
+    static JsonObject AgentItemRecord(InventoryItemBase item) => new()
+    {
+        ["item_id"] = item.ID.ToString(),
+        ["asset_id"] = item.AssetID.ToString(),
+        ["name"] = item.Name,
+        ["asset_type"] = item.AssetType,
+        ["inv_type"] = item.InvType,
+        ["owner"] = item.Owner.ToString(),
+        ["current_permissions"] = item.CurrentPermissions,
+        ["group_id"] = item.GroupID.ToString(),
+    };
 
     #endregion
 }

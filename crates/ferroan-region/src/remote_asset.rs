@@ -113,6 +113,45 @@ impl AssetClient {
         Ok(Some(decoded.asset.data))
     }
 
+    /// `AssetService.Get` for an asset transfer (Q939), which needs three
+    /// things [`Self::get_asset`] does not carry.
+    ///
+    /// The **type code**, because `AssetReceived` refuses a direct script read
+    /// on it (`LLClientView.cs` 13364-13366 at Pin10) and the refusal is on the
+    /// request's source and not on the asset's, so the same asset read by two
+    /// roads answers differently.
+    ///
+    /// And the service's null answer told apart from an asset whose `Data` is
+    /// nil, because the two take different answers: `Ok(None)` is the null the
+    /// pin's `try`/`catch` around the GET produces and `AssetReceived` sends
+    /// `SendAssetNotFound` (3810-3821) for, while `Ok(Some((type, None)))` is an
+    /// asset that exists with nil data and `SendAsset` refuses at 3734-3738 with
+    /// a log line and no packet. An asset with **empty** data is neither: it is
+    /// `Ok(Some((type, Some(vec![]))))`, and `SendAsset` answers `TransferInfo`
+    /// alone with `Size` 0 (3760). [`Self::get`] collapses the empty case and
+    /// [`Self::get_asset`] does not carry the type, so neither serves the
+    /// transfer.
+    pub async fn get_transfer_asset(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(i8, Option<Vec<u8>>)>, AssetFailure> {
+        let response = self
+            .http
+            .get(format!("{}/assets/{id}", self.base))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| AssetFailure)?;
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+        let bytes = read_limited(response).await?;
+        let decoded = decode_asset(&bytes).map_err(|_| AssetFailure)?;
+        let type_code = decoded.asset.type_code;
+        let data = (!decoded.data_nil).then_some(decoded.asset.data);
+        Ok(Some((type_code, data)))
+    }
+
     /// POST an `AssetBase` document. Success requires the service to echo the id.
     ///
     /// `Ok(false)` is a **refusal**: the exchange completed and the service
