@@ -500,10 +500,13 @@ mod tests {
     /// and the two pcodes are the two the region sends: a prim and an avatar.
     fn object_update_with(pcode: u8) -> IncomingPacket {
         let mut update = ObjectUpdate::default();
-        let mut block = object_update::ObjectData::default();
-        block.p_code = pcode;
-        block.object_data = vec![1; 16];
-        update.object_data.push(block);
+        update.object_data.push(object_update::ObjectData {
+            p_code: pcode,
+            // Sixteen bytes, the shortest form `position_in_object_data` reads:
+            // the witness never looks at the position, only at the pcode.
+            object_data: vec![1; 16],
+            ..Default::default()
+        });
         let mut writer = Writer::new();
         update.encode_body(&mut writer);
         IncomingPacket {

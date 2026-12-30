@@ -417,8 +417,7 @@ pub fn judge(csharp: &[Observed], ferroan: &[Observed], gaps: &[Gap]) -> Vec<Str
         }
     }
     for step in STEPS {
-        let listed = gaps.iter().any(|gap| gap.step == step.id);
-        if listed {
+        if listed(step.id) {
             continue;
         }
         let on_csharp = csharp.iter().any(|row| row.step == step.id);
