@@ -11633,6 +11633,19 @@ impl TerrainFrame {
         self.push(Inbound::NowWearing { agent, rows })
     }
 
+    /// The save worker's asset resolutions for one agent (Q917 FIX 4), posted
+    /// from its own task once [`Self::now_wearing`]'s job has resolved them: the
+    /// item ids the inventory named an asset for and the assets it named. A
+    /// missing viewer is left alone, as every door here is. One inbound slot, no
+    /// answer.
+    pub fn appearance_resolved(
+        &self,
+        agent: Uuid,
+        resolved: Vec<(Uuid, Uuid)>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::AppearanceResolved { agent, resolved })
+    }
+
     /// `RegionInfo.RegionLocX` and `RegionLocY`, in region units, for the
     /// `SimStats` region block. A fresh frame reports 0 and 0.
     pub fn set_region_location(&self, location: [u32; 2]) -> Result<Pending<()>, TerrainError> {
@@ -21308,6 +21321,64 @@ impl Scene {
             save: None,
         });
         timing.save = Some(now + APPEARANCE_SAVE_DELAY);
+    }
+
+    /// The save worker's asset resolutions for one agent (Q917 FIX 4): the item
+    /// ids the inventory service named an asset for, and the assets it named.
+    ///
+    /// `SetAppearanceAssets` (`AvatarFactoryModule.cs` 940-1002) mutates the
+    /// appearance the presence holds — `SaveAppearance`'s 921 hands it
+    /// `sp.Appearance` — so an asset the inventory named stays on the presence
+    /// and the next save reads it back from there: `AvatarWearable.Add`
+    /// (155-159) takes it in place for an item the inventory answers again, and
+    /// the "KEEP the slot" leg (974-991) keeps it for one it no longer does.
+    /// Ferroan's job is a snapshot taken at queue time, so without this the
+    /// frame's copy stays at the zero asset the viewer sent and a later save
+    /// writes that zero over the good stored asset — the one the pin's own
+    /// comment at 974-991 says the slot must not lose.
+    ///
+    /// An item the frame's copy no longer lists is left alone rather than added:
+    /// the viewer may have taken it off between the queueing and this report,
+    /// and the pin reads its live presence, where a wearable the viewer took off
+    /// is gone from the list `Add` would write to. Nothing here bounds, refuses,
+    /// truncates, drops or delays, so `docs/LIMITS.md` ties no limit id to it:
+    /// the pairs are the ones [`Self::queue_save`] sent out on a job whose rows
+    /// `avatar.rows` bounds, and they reach the scene over the inbound queue
+    /// [`crate::frame::push_inbound`] bounds and reports.
+    fn appearance_resolved(&mut self, agent: Uuid, resolved: &[(Uuid, Uuid)]) {
+        if resolved.is_empty() {
+            return;
+        }
+        let Some(rows) = self.now_wearing.get(agent) else {
+            return;
+        };
+        let named: std::collections::HashMap<Uuid, Uuid> = resolved.iter().copied().collect();
+        let mut changed = false;
+        let mut next = rows;
+        for row in &mut next {
+            // Collected first: `add` takes the layer's mutable borrow, and a
+            // layer holds at most five items (`AvatarWearable.Add` 160-161).
+            let stamps: Vec<ferroan_services::avatar::AppearanceItem> = row
+                .items()
+                .iter()
+                .filter_map(|worn| {
+                    named.get(&worn.item).map(|asset| ferroan_services::avatar::AppearanceItem {
+                        item: worn.item,
+                        asset: *asset,
+                    })
+                })
+                .collect();
+            if stamps.is_empty() {
+                continue;
+            }
+            for stamp in stamps {
+                row.add(stamp);
+            }
+            changed = true;
+        }
+        if changed {
+            self.now_wearing.set(agent, next);
+        }
     }
 
     /// The update timer's appearance half (`HandleAppearanceUpdateTimer`, 830):

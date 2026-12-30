@@ -128,6 +128,16 @@ pub(super) enum Inbound {
         agent: Uuid,
         rows: Vec<crate::now_wearing::Wearing>,
     },
+    /// The appearance-save worker's asset resolutions for one agent (Q917 FIX
+    /// 4): the item ids the inventory named an asset for and the assets it
+    /// named. The pin's `SetAppearanceAssets` writes them onto the presence's
+    /// own appearance (940-1002, called at 921), so they have to reach the map
+    /// the frame holds the outfit in; a worker keeps them to itself and the next
+    /// save writes the zero asset the viewer sent over the stored one.
+    AppearanceResolved {
+        agent: Uuid,
+        resolved: Vec<(Uuid, Uuid)>,
+    },
     /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
@@ -1410,6 +1420,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
         Inbound::NowWearing { agent, rows } => scene.now_wearing(agent, rows, Instant::now()),
+        Inbound::AppearanceResolved { agent, resolved } => {
+            scene.appearance_resolved(agent, &resolved)
+        }
         Inbound::PropertiesFamily {
             agent,
             object_id,

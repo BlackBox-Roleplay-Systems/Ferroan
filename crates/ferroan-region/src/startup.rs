@@ -1618,6 +1618,11 @@ async fn stage_workers(
                     inbox,
                     config.avatar_server_uri.clone(),
                     inventory,
+                    // Q917 FIX 4: the frame takes the resolutions the worker's
+                    // inventory lookups named, the way the pin's
+                    // `SetAppearanceAssets` writes them onto the presence it
+                    // resolves (AvatarFactoryModule.cs 921, 970).
+                    Arc::clone(frame),
                 ));
             }
             Some(_inbox) => {

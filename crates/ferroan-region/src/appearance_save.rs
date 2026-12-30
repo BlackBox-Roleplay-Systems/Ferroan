@@ -67,6 +67,7 @@ use ferroan_services::avatar::{
     AppearanceItem, AvatarAppearance, AvatarData, DEFAULT_ITEMS, WearableLayers,
 };
 use ferroan_services::parse_i32;
+use std::sync::Arc;
 
 use crate::grid::{GridError, service_fields, service_form};
 use crate::inventory::InventoryClient;
@@ -90,32 +91,59 @@ pub enum SaveError {
 /// URI: the worker then writes the stored outfit and none of what the viewer
 /// listed, because resolving nothing would store an item with no asset and the
 /// row would draw nothing.
+///
+/// `frame` takes the resolutions back (Q917 FIX 4). The pin's
+/// `SetAppearanceAssets` writes them onto the presence's own appearance, so they
+/// outlive the save that resolved them; a worker that kept them to itself left
+/// the frame holding the zero asset the viewer sent, and the next save wrote
+/// that zero over the stored one. The handle is the same one
+/// [`crate::set_home_drive::spawn`] takes, and the post rides the frame's
+/// bounded inbound queue, which refuses and reports (`region.scene-inbound`).
 pub fn spawn(
     inbox: tokio::sync::mpsc::Receiver<AppearanceSave>,
     uri: String,
     inventory: Option<InventoryClient>,
+    frame: Arc<ferroan_scene::TerrainFrame>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move { run(inbox, uri, inventory).await })
+    tokio::spawn(async move { run(inbox, uri, inventory, frame).await })
 }
 
 async fn run(
     mut inbox: tokio::sync::mpsc::Receiver<AppearanceSave>,
     uri: String,
     inventory: Option<InventoryClient>,
+    frame: Arc<ferroan_scene::TerrainFrame>,
 ) {
     while let Some(job) = inbox.recv().await {
-        if let Err(error) = save(&uri, &job, inventory.as_ref()).await {
+        // Filled by the resolution whether or not the write is accepted, as the
+        // pin's 921 runs before its 923 and mutates the presence either way.
+        let mut resolved: Vec<(uuid::Uuid, uuid::Uuid)> = Vec::new();
+        if let Err(error) = save(&uri, &job, inventory.as_ref(), &mut resolved).await {
             tracing::warn!("ferroan-region: appearance save for {}: {error}", job.agent);
+        }
+        if !resolved.is_empty()
+            && let Err(error) = frame.appearance_resolved(job.agent, resolved)
+        {
+            tracing::warn!(
+                "ferroan-region: the resolved assets for {} could not reach the frame: {error}",
+                job.agent
+            );
         }
     }
 }
 
 /// `SaveAppearance` for one agent: read the stored row, apply the change, write
 /// it back. The endpoint is the same `/avatar` the login `getavatar` uses.
+///
+/// `resolved` collects the item-to-asset pairs the inventory named an asset for,
+/// in the resolution's own order, and is left empty by every leg that resolves
+/// nothing. It is an out parameter rather than part of the `Result` because the
+/// pairs are reported to the frame even when the write itself is refused.
 async fn save(
     uri: &str,
     job: &AppearanceSave,
     inventory: Option<&InventoryClient>,
+    resolved: &mut Vec<(uuid::Uuid, uuid::Uuid)>,
 ) -> Result<(), SaveError> {
     let endpoint = format!("{}/avatar", uri.trim_end_matches('/'));
     let mut appearance = stored(&endpoint, job.agent).await?;
@@ -134,7 +162,10 @@ async fn save(
                 agent = job.agent
             ),
             Some(inventory) => {
-                appearance.wearables = resolve_assets(job.agent, &job.wearables, inventory).await;
+                let (wearables, named) =
+                    resolve_assets(job.agent, &job.wearables, inventory).await;
+                appearance.wearables = wearables;
+                resolved.extend(named);
             }
         }
     }
@@ -190,27 +221,39 @@ async fn save(
 /// it catches one level down, which `MakePostDicRequest` turns into the empty
 /// reply `CheckReturn` refuses (844 and 862), and the client maps a transport
 /// failure to the same leg as `get_item`'s, so both are this branch.
+///
+/// The answer carries the resolved layers and, beside them, every pair the
+/// inventory named an asset for (Q917 FIX 4). The pin keeps that pair on the
+/// presence — `appearance.Wearables[i].Add(itemID, baseItem.AssetID)` at 970
+/// writes into `sp.Appearance` itself — so the next save reads it back from the
+/// presence and the "KEEP the slot" leg keeps a good asset where this port's
+/// snapshot would keep the zero the viewer sent. The pairs are what
+/// [`crate::appearance_save::run`] hands the frame so its copy holds the same
+/// asset. Nothing here bounds the count: it is one pair per item the job listed,
+/// and the job's rows are the ones `avatar.rows` bounds.
 async fn resolve_assets(
     agent: uuid::Uuid,
     wearables: &[WearableLayers],
     inventory: &InventoryClient,
-) -> Vec<WearableLayers> {
+) -> (Vec<WearableLayers>, Vec<(uuid::Uuid, uuid::Uuid)>) {
     match inventory.root_folder(agent).await {
         Ok(Some(_)) => {}
         Ok(None) => {
             tracing::warn!(
                 "ferroan-region: user {agent} has no inventory, appearance isn't going to work"
             );
-            return wearables.to_vec();
+            return (wearables.to_vec(), Vec::new());
         }
         Err(error) => {
             tracing::warn!(
                 "ferroan-region: user {agent} has no inventory, appearance isn't going to work: {error}"
             );
-            return wearables.to_vec();
+            return (wearables.to_vec(), Vec::new());
         }
     }
     let mut resolved = Vec::with_capacity(wearables.len());
+    // The pairs the inventory named an asset for, in the resolution's own order.
+    let mut named: Vec<(uuid::Uuid, uuid::Uuid)> = Vec::new();
     for (slot, layer) in wearables.iter().enumerate() {
         let mut next = WearableLayers::default();
         for (index, worn) in layer.items().iter().enumerate() {
@@ -227,10 +270,13 @@ async fn resolve_assets(
             // 966: `invService.GetItem(userID, ...)`, whose null is a refusal,
             // a caught exception and a transport failure alike.
             match inventory.get_item(agent, worn.item).await {
-                Ok(Some(found)) => next.add(AppearanceItem {
-                    item: worn.item,
-                    asset: found.asset_id,
-                }),
+                Ok(Some(found)) => {
+                    next.add(AppearanceItem {
+                        item: worn.item,
+                        asset: found.asset_id,
+                    });
+                    named.push((worn.item, found.asset_id));
+                }
                 Ok(None) | Err(_) => {
                     tracing::warn!(
                         "ferroan-region: agent {agent} slot {slot} names item {item}, which this region cannot resolve; keeping the wearable already in the slot and leaving it out of this save's asset resolution",
@@ -242,7 +288,7 @@ async fn resolve_assets(
         }
         resolved.push(next);
     }
-    resolved
+    (resolved, named)
 }
 
 /// `GetAvatar` (`AvatarServicesConnector.GetAvatar`) read back as the appearance
@@ -470,6 +516,13 @@ mod tests {
         /// The `setavatar` reply it serves instead of the built-in forms: the
         /// capture's `write_reply`.
         write_reply: Option<String>,
+        /// `getavatar` reads back the row the last `setavatar` wrote instead of
+        /// `STORED_XML` (Q917 FIX 4). `AvatarService.SetAvatar` deletes every row
+        /// before rewriting it (`AvatarService.cs` 93, quoted by the "KEEP the
+        /// slot" comment at `AvatarFactoryModule.cs` 981-984), so a service that
+        /// answered a fixed row would let a save write a zero asset over one it
+        /// had just resolved without the read-back ever showing it.
+        echo: bool,
     }
 
     /// A stub avatar service on loopback. `getavatar` reads back
@@ -518,7 +571,10 @@ mod tests {
                         }
                         "setavatar" => {
                             let user = value("UserID");
-                            state.posts.push(fields);
+                            state.posts.push(fields.clone());
+                            if state.echo {
+                                state.stored_reply = Some(echoed_row(&fields));
+                            }
                             let refused = state.refuse.contains(&user);
                             let resultless = state.resultless.contains(&user);
                             let write = state.write_reply.clone();
@@ -678,7 +734,7 @@ mod tests {
                 ..Default::default()
             };
             let (uri, stub, task) = spawn_stub(stub).await;
-            save(&uri, &job, None)
+            save(&uri, &job, None, &mut Vec::new())
                 .await
                 .unwrap_or_else(|error| panic!("{name}: the save failed: {error}"));
             task.abort();
@@ -794,11 +850,11 @@ mod tests {
             wearables: Vec::new(),
         };
         assert!(matches!(
-            save(&uri, &job(REFUSED), None).await,
+            save(&uri, &job(REFUSED), None, &mut Vec::new()).await,
             Err(SaveError::Refused)
         ));
         assert!(matches!(
-            save(&uri, &job(RESULTLESS), None).await,
+            save(&uri, &job(RESULTLESS), None, &mut Vec::new()).await,
             Err(SaveError::Refused)
         ));
         task.abort();
@@ -829,7 +885,7 @@ mod tests {
                 ..Default::default()
             };
             let (uri, stub, task) = spawn_stub(stub).await;
-            let result = save(&uri, &job, None).await;
+            let result = save(&uri, &job, None, &mut Vec::new()).await;
             task.abort();
             assert!(
                 matches!(result, Err(SaveError::Record)),
@@ -868,7 +924,7 @@ mod tests {
         tx.send(job(WRITTEN)).await.unwrap();
         drop(tx);
         // `run` returns once the frame's sender is gone.
-        run(rx, uri, None).await;
+        run(rx, uri, None, test_frame()).await;
         task.abort();
 
         let posts = stub
@@ -890,6 +946,14 @@ mod tests {
         };
         assert_eq!(user(&posts[0]), uuid::Uuid::from_u128(REFUSED).to_string());
         assert_eq!(user(&posts[1]), uuid::Uuid::from_u128(WRITTEN).to_string());
+    }
+
+    /// A frame the worker can post its resolutions to (Q917 FIX 4). No viewer is
+    /// attached, so a post reaches a scene that holds no outfit for the agent and
+    /// the scene leaves it alone; the tests below that observe a resolution build
+    /// their own attached frame.
+    fn test_frame() -> Arc<ferroan_scene::TerrainFrame> {
+        Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap())
     }
 
     /// `fixtures/viewer-bakes/cases.json`, held to the pin this crate's reader
@@ -989,13 +1053,17 @@ mod tests {
     /// under test. The written row is the witness instead, and it is enough —
     /// a guard that did not `continue` before the lookup at 966 writes the
     /// table's asset for a default item where the pin writes the stored one.
+    ///
+    /// The table is shared rather than moved in (Q917 FIX 4) so a test can take
+    /// an item out of it between two saves, which is the "an inventory service
+    /// that answered late or not at all" leg the pin's own comment at
+    /// `AvatarFactoryModule.cs` 974-991 names as one of the causes of a miss.
     async fn spawn_inventory(
-        assets: Vec<(uuid::Uuid, uuid::Uuid)>,
+        assets: Arc<Mutex<Vec<(uuid::Uuid, uuid::Uuid)>>>,
         rooted: Vec<uuid::Uuid>,
     ) -> (String, tokio::task::JoinHandle<()>) {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = socket.local_addr().unwrap().port();
-        let assets = Arc::new(assets);
         let rooted = Arc::new(rooted);
         let app = axum::Router::new().route(
             "/xinventory",
@@ -1019,12 +1087,15 @@ mod tests {
                         }
                         "GETITEM" => {
                             let id = uuid::Uuid::parse_str(&value("ID")).ok();
+                            let held = assets
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
                             let asset = id.and_then(|item| {
-                                assets
-                                    .iter()
+                                held.iter()
                                     .find(|(known, _)| *known == item)
                                     .map(|(_, asset)| *asset)
                             });
+                            drop(held);
                             inventory_reply(true, asset)
                         }
                         _ => inventory_reply(false, None),
@@ -1110,7 +1181,7 @@ mod tests {
 
             let (uri, stub, task) = spawn_stub(Stub::default()).await;
             let (inventory_uri, inventory_task) = spawn_inventory(
-                assets.clone(),
+                Arc::new(Mutex::new(assets.clone())),
                 if rooted { vec![agent] } else { Vec::new() },
             )
             .await;
@@ -1121,7 +1192,7 @@ mod tests {
                 height: 1.9,
                 wearables: before,
             };
-            save(&uri, &job, Some(&inventory))
+            save(&uri, &job, Some(&inventory), &mut Vec::new())
                 .await
                 .unwrap_or_else(|error| panic!("{name}: the save failed: {error}"));
             task.abort();
@@ -1141,6 +1212,289 @@ mod tests {
                 "{name}: the row written is not the row the pin resolved to"
             );
         }
+    }
+
+    /// `ServerUtils.BuildXmlData`'s `XmlConvert.EncodeLocalName` (441) for the
+    /// two characters a wearable key carries, so a form the stub received can be
+    /// written back as the document `parse_xml_response` decodes.
+    fn encode_key(name: &str) -> String {
+        let mut out = String::with_capacity(name.len());
+        for character in name.chars() {
+            match character {
+                ' ' => out.push_str("_x0020_"),
+                ':' => out.push_str("_x003a_"),
+                _ => out.push(character),
+            }
+        }
+        out
+    }
+
+    /// The `getavatar` document the stub serves when [`Stub::echo`] is set: the
+    /// row the last `setavatar` wrote, in the form the pinned handler answers
+    /// with (`AvatarServerPostHandler.GetAvatar` 114 puts
+    /// `avatar.ToKeyValuePairs()` in a `result` element typed `List`).
+    fn echoed_row(fields: &[(String, String)]) -> String {
+        let value = |name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        let mut document = String::from("<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">");
+        for name in ["AvatarType", "Serial", "AvatarHeight", "VisualParams"] {
+            let text = value(name);
+            if !text.is_empty() {
+                document.push_str(&format!("<{name}>{text}</{name}>"));
+            }
+        }
+        for (key, text) in fields {
+            if key.starts_with("Wearable ") {
+                document.push_str(&format!("<{key}>{text}</{key}>", key = encode_key(key)));
+            }
+        }
+        document.push_str("</result></ServerResponse>");
+        document
+    }
+
+    /// The asset one write carries for a slot, read off the `Wearable <slot>:0`
+    /// field the pinned writer puts on the form (`IAvatarService.cs` 231, whose
+    /// loop runs the array's own length). The field is `item:asset`, so the asset
+    /// is the second half.
+    fn worn_asset(post: &[(String, String)], slot: usize) -> Option<uuid::Uuid> {
+        post.iter()
+            .find(|(key, _)| key == &format!("Wearable {slot}:0"))
+            .and_then(|(_, value)| value.split(':').nth(1))
+            .and_then(|asset| uuid::Uuid::parse_str(asset).ok())
+    }
+
+    /// The nth `setavatar` form the stub received, polled to a deadline. The row
+    /// write fires at the first frame tick past `APPEARANCE_SAVE_DELAY` on the
+    /// frame's own thread and the worker's write follows it over HTTP, so neither
+    /// lands at an instant a test can name.
+    async fn next_write(stub: &Arc<Mutex<Stub>>, index: usize) -> Vec<(String, String)> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let posts = stub
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .posts
+                .clone();
+            if posts.len() > index {
+                return posts[index].clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {}th appearance write reached the avatar service in 30 s; {} arrived",
+                index + 1,
+                posts.len()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Poll the frame's live outfit map until `item` holds `asset`, which is the
+    /// resolution the worker reported back (Q917 FIX 4). The map is the one the
+    /// region's circuits read for the wearables reply, so what it holds is also
+    /// what the next reply names.
+    async fn wait_for_outfit(
+        frame: &ferroan_scene::TerrainFrame,
+        agent: uuid::Uuid,
+        item: uuid::Uuid,
+        asset: uuid::Uuid,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let held = frame.outfit_window().get(agent);
+            if held.is_some_and(|rows| {
+                rows.iter().any(|layer| {
+                    layer
+                        .items()
+                        .iter()
+                        .any(|worn| worn.item == item && worn.asset == asset)
+                })
+            }) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the frame never held {item} at the asset the save resolved; the resolution did not reach it"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Attach a viewer so the frame holds a viewer link, which `queue_save` reads
+    /// the look off and `now_wearing` refuses a post without
+    /// (`attachment_save.rs`'s helper, which `buy_drive.rs`'s tests copy too).
+    async fn attach(frame: &ferroan_scene::TerrainFrame, agent: uuid::Uuid) {
+        use ferroan_scene::{AvatarLook, DeleteRights, ViewerLink};
+        use std::sync::atomic::AtomicBool;
+
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Wearer".to_owned(),
+                last_name: "Outfit".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+        };
+        let _local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
+    }
+
+    /// Q917 FIX 4. A save that resolved an item's asset leaves it on the outfit
+    /// the frame holds, the way `SetAppearanceAssets` leaves it on the presence
+    /// it mutates (`AvatarFactoryModule.cs` 921 and 970), or the next save writes
+    /// the zero the viewer sent over the good stored asset.
+    ///
+    /// The walk is the frame's own and not a job built by hand: a viewer attached
+    /// and logged in, the stored outfit seeded, a shirt change folded and queued
+    /// at `APPEARANCE_SAVE_DELAY`, the write read off the wire, then a pants
+    /// change with the inventory no longer holding the shirt — the "an inventory
+    /// service that answered late or not at all, or an item from another grid" leg
+    /// the pin's own comment at 974-991 names — and the second write read off the
+    /// wire beside the first.
+    ///
+    /// The two assertions are the pinned C#'s. The shirt's asset survives the
+    /// second save because the pin's presence holds it and the "KEEP the slot" leg
+    /// keeps "the wearable the agent already has" (974-991); the pants keep the
+    /// zero the viewer sent, because nothing ever resolved them and the fold's own
+    /// `GetAsset` (1402-1404) answers zero for an item the slot did not hold. A
+    /// worker that kept the resolution to itself reddens the first assertion and
+    /// leaves the second green, which is why both are here.
+    #[tokio::test]
+    async fn a_later_save_keeps_the_asset_an_earlier_one_resolved() {
+        let agent = uuid::Uuid::from_u128(0x0917_0004);
+        let shirt = uuid::Uuid::from_u128(0x5171);
+        let shirt_asset = uuid::Uuid::from_u128(0xa557);
+        let pants = uuid::Uuid::from_u128(0x9a05);
+
+        let (uri, stub, stub_task) = spawn_stub(Stub {
+            echo: true,
+            ..Default::default()
+        })
+        .await;
+        let table: Arc<Mutex<Vec<(uuid::Uuid, uuid::Uuid)>>> =
+            Arc::new(Mutex::new(vec![(shirt, shirt_asset)]));
+        let (inventory_uri, inventory_task) =
+            spawn_inventory(Arc::clone(&table), vec![agent]).await;
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let inventory = InventoryClient::new(&inventory_uri, http).unwrap();
+
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        // The worker the region's own startup installs, over the frame's queue:
+        // the job the first change queues is taken here and not by this test.
+        let worker = spawn(
+            frame
+                .appearance_inbox()
+                .expect("the frame hands out its save inbox"),
+            uri,
+            Some(inventory),
+            Arc::clone(&frame),
+        );
+        attach(&frame, agent).await;
+        // `arrive` and not `post_login`: the login hold's body is not an actor
+        // (`motion.rs` 645-647, `is_child` is `child || !actor`), and both the
+        // fold's child guard and `queue_save`'s authoritative write barrier read
+        // that. The region seats the arrival the same way
+        // (`circuit_dispatch.rs`'s `Request::Arrive`).
+        frame
+            .arrive(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                [0.0, 0.0, 0.0],
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // The seed rides the request queue and the fold the inbound one, so a
+        // reply-bearing door between them is the barrier: the loop drains the
+        // inbound queue before it answers a request ("A call sees every post its
+        // caller made before it", `run.rs` 662), so awaiting `frames()` here puts
+        // the seed in the scene before the first change is posted.
+        frame
+            .stored_wearables(agent, AvatarAppearance::default().wearables)
+            .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+
+        frame
+            .now_wearing(
+                agent,
+                vec![ferroan_scene::now_wearing::Wearing {
+                    item: shirt,
+                    slot: 4,
+                }],
+            )
+            .unwrap();
+        let first = next_write(&stub, 0).await;
+        assert_eq!(
+            worn_asset(&first, 4),
+            Some(shirt_asset),
+            "the first save resolved the shirt through the inventory"
+        );
+
+        // The inventory no longer holds the shirt: a late answer, an answer that
+        // never comes, or an item from another grid, the three the pin's own
+        // comment at 974-991 names as the causes of a miss.
+        table
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .retain(|(item, _)| *item != shirt);
+
+        frame
+            .now_wearing(
+                agent,
+                vec![ferroan_scene::now_wearing::Wearing {
+                    item: pants,
+                    slot: 5,
+                }],
+            )
+            .unwrap();
+        // No barrier between the two changes and the second write: the job is
+        // built when the timer fires five seconds after the fold, not at the
+        // fold, so the resolution the first save reported — posted as its write
+        // completed — has reached the frame's copy by then in either order.
+        let second = next_write(&stub, 1).await;
+        assert_eq!(
+            worn_asset(&second, 4),
+            Some(shirt_asset),
+            "the second save wrote a zero asset over the one the first resolved, which is the erasure the pin's own presence cannot make"
+        );
+        assert_eq!(
+            worn_asset(&second, 5),
+            Some(uuid::Uuid::nil()),
+            "the pants the inventory never named an asset for keep the zero the viewer sent, as 974-991 keeps"
+        );
+        // The frame's copy holds the resolution too, which is the pin's presence
+        // holding it at 970 and what the next job and the next wearables reply
+        // carry. This is the same map the region's circuits read.
+        wait_for_outfit(&frame, agent, shirt, shirt_asset).await;
+
+        // The worker holds the frame's `Arc`, so it goes first: dropping it is
+        // what lets the frame stop and join.
+        worker.abort();
+        stub_task.abort();
+        inventory_task.abort();
     }
 
     /// A region with no inventory service stores the rows it read back and
@@ -1195,7 +1549,7 @@ mod tests {
                     height: 1.9,
                     wearables,
                 };
-                save(uri, &job, None)
+                save(uri, &job, None, &mut Vec::new())
                     .await
                     .unwrap_or_else(|error| panic!("{name}: the save failed: {error}"));
             }
