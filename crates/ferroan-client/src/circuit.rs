@@ -134,10 +134,10 @@ use ferroan_protocol::msgs::{
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode, agent_group_data_update,
-    avatar_interests_reply, avatar_properties_reply, force_object_select, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode, ViewerEffect,
+    agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
+    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
+    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -715,6 +715,19 @@ pub enum SceneCall {
     /// waits on the circuit (the latest only) and is posted again, because a
     /// viewer sends its bake once and does not resend.
     SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
+    /// `ViewerEffect` (packet 17, Q865): the sender's effect blocks, in packet
+    /// order, which the frame walks the presences to decide who sees.
+    /// `HandleViewerEffect` (`LLClientView.cs` 9026-9048) copies each block's
+    /// six fields into a `ViewerEffectEventHandlerArg` and fires
+    /// `OnViewerEffect`; `Scene.ProcessViewerEffect`
+    /// (`Scene.PacketHandlers.cs` 493-529) is the walk, subscribed at
+    /// `Scene.cs` 3720. One post, no answer, as the handler returns void — a
+    /// full inbound queue drops it, the shape [`Self::PropertiesFamily`] takes,
+    /// not the animation family's retry: an effect the viewer meant once is not
+    /// owed again. The packet's `AgentData` carries both ids, so the general id
+    /// check already covered the agent and the session, and the sender the frame
+    /// excludes from its own walk is the circuit's authenticated one.
+    ViewerEffect(Vec<ferroan_protocol::msgs::viewer_effect::Effect>),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
     /// The `u32` is `RegionInfo.Flags`.
@@ -4460,6 +4473,34 @@ impl State {
             AvatarPacket::ScriptTeleportRequest(packet) => {
                 encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
             }
+            // `SendViewerEffect` (Q865, `LLClientView.cs` 3367-3378) ends
+            // with `OutPacket(packet, ThrottleOutPacketType.Task)` (3377)
+            // and sets no header field, and the template marks 17
+            // `NotTrusted Zerocoded` (`message_template.msg` 8488), which
+            // the generated packet carries — so `encode_payload`'s two rules
+            // both apply as written and the task outbox carries it. The
+            // packet's `AgentData` is the one field the pin does not fill:
+            // both assignments are commented out (3371-3372), the frame
+            // builds the packet fresh and this side stamps no session, so
+            // the two UUIDs go out zero.
+            //
+            // A long effect list leaves the pin as several datagrams: the
+            // `Effect` block is the packet's variable block, the two-argument
+            // `OutPacket` asks for automatic splitting (`LLClientView.cs`
+            // 12901) and `LLUDPServer.SendPacket` (691-694) writes one whose
+            // `HasVariableBlocks` length plus 20 passes the 1400 MTU as
+            // several datagrams of at most `Packet.MTU` 1200. The shared
+            // splitter gives the same now: 17 carries one Variable section
+            // and nothing after it, so it is split-capable and
+            // `encode_payload` answers a payload per datagram, each
+            // datagram's section under its own 255 count byte. Q865 recorded
+            // this crate's refusal of a long list as a divergence and Q884
+            // closes it, as it does for the `AccessListReply` arm above;
+            // what still refuses is what no split carries — a fixed part at
+            // the split size, a section or a message past the split budget —
+            // and that refusal is the serve loop's central `continue`, with
+            // `encode_payload`'s readout and the batch behind it kept.
+            AvatarPacket::ViewerEffect(packet) => encode_payload(packet.as_ref())?,
             // `SendTaskInventory` (Q856, P5.103): the prim's task inventory.
             // C# does not build a packet class for it. It copies a
             // hand-written ten-byte header whose first byte is
@@ -5762,6 +5803,16 @@ impl State {
         } else if packet.id == AgentAnimation::ID {
             if let Ok(animation) = packet.decode::<AgentAnimation>() {
                 self.forward_agent_animation(expect, &animation);
+            }
+        } else if packet.id == ViewerEffect::ID {
+            // `HandleViewerEffect` (`LLClientView.cs` 9026-9048) reads the
+            // blocks and nothing else: the sender is the client's own
+            // authenticated agent, which the general id check already matched
+            // against the packet's `AgentData`, and `Scene.ProcessViewerEffect`
+            // is the walk the event reaches (`Scene.PacketHandlers.cs`
+            // 493-529, subscribed at `Scene.cs` 3720).
+            if let Ok(effect) = packet.decode::<ViewerEffect>() {
+                self.post_scene(expect.agent_id, SceneCall::ViewerEffect(effect.effect));
             }
         } else if packet.id == SetAlwaysRun::ID {
             if let Ok(update) = packet.decode::<SetAlwaysRun>() {
@@ -12275,6 +12326,10 @@ mod tests {
                 // presences: it answers the way a region whose scene holds no such
                 // bot answers, and the arm sends nothing.
                 SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+                // Q865's `ViewerEffect` is the frame's walk and not this
+                // stub's poses: the pin's `ProcessViewerEffect`
+                // (`Scene.PacketHandlers.cs` 493-529) returns void.
+                SceneCall::ViewerEffect(_) => Ok(SceneReply::Applied),
             };
             result.into()
         }));
