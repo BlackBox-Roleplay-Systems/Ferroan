@@ -1923,4 +1923,315 @@ mod tests {
             "the frame answered the batch's plan request within ten seconds"
         );
     }
+
+    /// The captured Robust `CreateAgent` body, which `simulation.rs`'s own
+    /// admission tests post. [`serve_agent`] takes an `AcceptedAgent`, and the
+    /// only way to mint one is the region's admission, so the login here is the
+    /// capture and not a hand-built argument.
+    const CREATE_AGENT_REQUEST: &str =
+        include_str!("../../../fixtures/region-login/create-agent.request.json");
+
+    /// The grid's `VerifyUserPresence` answer, spelled as `simulation.rs`'s own
+    /// admission tests spell it.
+    fn served_presence_reply(user: Uuid) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><UserID>{user}</UserID></result></ServerResponse>"
+        )
+    }
+
+    /// One row of the pin's `Friends` table, written the way the store writes it:
+    /// both ids as the canonical text the join binds and `Flags` as the number in
+    /// text. One direction only, which is the shape the store's own `left join`
+    /// answers a missing reverse row from (`crates/ferroan-services/src/friends/
+    /// store.rs` 134 spells that row's `TheirFlags` as `-1`).
+    async fn seed_store_friend(pool: &ferroan_db::Pool, principal: Uuid, friend: Uuid) {
+        sqlx::query(
+            "insert into Friends (PrincipalID, Friend, Flags, Offered) values (?, ?, '1', '0')",
+        )
+        .bind(principal.to_string())
+        .bind(friend.to_string())
+        .execute(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the row went into the store");
+    }
+
+    /// **Q914's two ends of the pin's friends module, through the region's own
+    /// per-agent session.**
+    ///
+    /// `FriendsModule.OnNewClient` (352-373) ends with `CacheFriends(client)`
+    /// (371) and `OnClientClosed` (408-424) spends the refcount that call raised.
+    /// Both are calls in [`serve_agent`], and a test that reaches
+    /// [`Friendships`](ferroan_region::friends::Friendships) itself cannot see
+    /// either one: `crates/ferroan-region/tests/friendships.rs` calls
+    /// `cache_friends` and `client_closed` on the module directly, so deleting
+    /// the arrival fill or the departure release in the session leaves every one
+    /// of them green — and the entry's claim that the fill at arrival is what
+    /// keeps the offer's duplicate test at 679-687 able to fire is untested.
+    ///
+    /// So this case drives the whole path. The login is the captured Robust
+    /// `CreateAgent` posted to `SimulationState::router` with the grid's presence
+    /// answered by a stub, which is the admission `simulation.rs`'s own tests
+    /// drive; the region's ini names a `[FriendsService]`, so `config.friends` is
+    /// a real connector; the service behind it is the pin's own SQLite schema on
+    /// a loopback port, seeded with two rows for the captured agent before the
+    /// login; and the `DispatchCtx` is built the way `dispatch_circuits` builds
+    /// it, so the session that runs is the session the region runs.
+    ///
+    /// What is read is the module's cache at the two moments the pin has. The
+    /// first wait is the arrival fill: deleting `cache_friends` at 1226 reddens
+    /// it, because nothing else enters an agent — `begin` is `CacheFriends`'s own
+    /// first half and no door calls it. The absence after the serve ends is the
+    /// departure release: deleting `client_closed` at 1503 reddens it. The last
+    /// two steps are the refcount's witness and not the list's, which the entry
+    /// above cannot otherwise make: the store gains a third row while the serve is
+    /// over and the cache holds nothing, so the departure fetched nothing to put
+    /// back, and the next arrival answers `true` and holds all three. `begin`
+    /// answers `false` and fetches nothing for an agent the cache still holds, so
+    /// `true` there is only available to an entry whose refcount was really spent
+    /// and whose list really went with it.
+    ///
+    /// The viewer never connects, which is the shape this witnesses best: the
+    /// circuit's deadline is the pin's zero default (`login_connect_wait`), so the
+    /// session parks in its `select` and the two ends are the only two moments the
+    /// case can read. Nothing else on the path reaches the grid — `settle` answers
+    /// `Ok(())` for a session that never became root on a zero wait
+    /// (`main.rs` 2943-2954) — so the case cannot hang on a neighbour.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_served_agent_is_cached_at_arrival_and_released_at_departure() {
+        use std::io::Write as _;
+
+        // --- the friends service: the pin's schema, one loopback port ---
+        let dir = ferroan_testkit::TempDir::new("q914-served-friends");
+        let store = dir.path().join("FriendsStore.db");
+        std::fs::copy(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/FriendsStore.db"),
+            &store,
+        )
+        .expect("the store fixture copied");
+        let connection = format!("Data Source={};Version=3;", store.display());
+        let mut service_config = ferroan_config::Config::default();
+        service_config.set(
+            "FriendsService",
+            "LocalServiceModule",
+            "OpenSim.Services.FriendsService.dll:FriendsService",
+        );
+        service_config.set(
+            "FriendsService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        service_config.set("FriendsService", "ConnectionString", &connection);
+        service_config.set("FriendsService", "Realm", "Friends");
+        let http = ferroan_services::FriendsHttp::open(&service_config)
+            .await
+            .expect("the friends service opened");
+        let pool = ferroan_db::Pool::connect(ferroan_db::Backend::Sqlite, &connection)
+            .await
+            .expect("the test's own connection to the store");
+        let friends_listener =
+            tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                .await
+                .expect("a loopback port");
+        let service_uri = format!(
+            "http://{}",
+            friends_listener.local_addr().expect("the bound address")
+        );
+        let friends_router = http.clone().into_router();
+        let serving_friends = tokio::spawn(async move {
+            axum::serve(friends_listener, friends_router)
+                .await
+                .expect("the friends service served")
+        });
+
+        // --- the three friends the served agent holds, and a fourth ---
+        let captured: serde_json::Value =
+            serde_json::from_str(CREATE_AGENT_REQUEST).expect("the captured login is JSON");
+        let served = Uuid::parse_str(captured["agent_id"].as_str().expect("an agent id"))
+            .expect("the captured agent id");
+        let region = Uuid::parse_str(captured["destination_uuid"].as_str().expect("a region id"))
+            .expect("the captured region id");
+        let first = Uuid::from_u128(0x914_0201);
+        let second = Uuid::from_u128(0x914_0202);
+        let third = Uuid::from_u128(0x914_0203);
+        seed_store_friend(&pool, served, first).await;
+        seed_store_friend(&pool, served, second).await;
+
+        // --- the region, its admission and the circuit it serves on ---
+        let grid = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", grid.local_addr().expect("the bound address"));
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[FriendsService]\nFriendsServerURI={service_uri}\n"
+        ))
+        .expect("the server section");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Served Region]\nRegionUUID={region}\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n"
+        ))
+        .expect("the region section");
+        let config = RegionConfig::from_configs(&server, &regions).expect("the region config");
+        let circuit = ferroan_client::CircuitServer::bind()
+            .await
+            .expect("the region's circuit");
+        let caps = ferroan_client::CapsRegistry::new(&base).expect("the caps registry");
+        let (sender, mut admitted) = mpsc::channel(1);
+        let state = SimulationState::new(&config, caps.clone(), sender);
+        state.bind_circuit(circuit.clone());
+        let hop = ferroan_region::source_hop::HopEnv::from_region(
+            &config,
+            caps.clone(),
+            ferroan_region::source_hop::HopPresence::live(state.clone()),
+        );
+        let grid_names: Arc<dyn ferroan_client::NameSource> = ferroan_region::names::GridNames::new(
+            &config.user_account_server_uri,
+            config.scope_id,
+            &config.grid_user_server_uri,
+            config.grid_home.clone(),
+        );
+        let owners = ferroan_region::owners::RegionOwners::new(
+            &config,
+            ferroan_client::RegionNames::start(Arc::clone(&grid_names)),
+        );
+        let app = state.router().merge(caps.router()).route(
+            "/presence",
+            axum::routing::post(move || async move { served_presence_reply(served) }),
+        );
+        let serving_grid = tokio::spawn(async move {
+            axum::serve(
+                grid,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .expect("the grid served")
+        });
+        let mut compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        compressed
+            .write_all(CREATE_AGENT_REQUEST.as_bytes())
+            .expect("the captured login compressed");
+        let answer = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .expect("a client")
+            .post(format!("{base}/agent/{served}/"))
+            .header("content-type", "application/json")
+            .header("x-content-encoding", "gzip")
+            .body(compressed.finish().expect("the gzip stream closed"))
+            .send()
+            .await
+            .expect("the captured login reached the region");
+        assert_eq!(
+            answer.status().as_u16(),
+            200,
+            "the region admitted the captured login"
+        );
+        let accepted = tokio::time::timeout(Duration::from_secs(20), admitted.recv())
+            .await
+            .expect("the admission answered within twenty seconds")
+            .expect("the dispatch queue was open");
+
+        // --- the session's own context, built as `dispatch_circuits` builds it ---
+        let cache = Arc::new(std::sync::Mutex::new(
+            ferroan_region::friends::FriendsCache::default(),
+        ));
+        let friendships = Arc::new(ferroan_region::friends::Friendships::new(
+            config.friends.clone(),
+            Arc::clone(&cache),
+            ferroan_region::grid::LaneAccountNames::new(&config.user_account_server_uri),
+            config.id,
+        ));
+        assert!(
+            friendships.registered(),
+            "the region's own `[FriendsService]` opened the connector, which is \
+             the gate `OnNewClient` is only reached through"
+        );
+        let staff = ferroan_region::staff::StaffGate::from_config(&config);
+        let (stop_sender, stop) = watch::channel(false);
+        let ctx = DispatchCtx {
+            circuit: circuit.clone(),
+            clients: LifecycleClients {
+                grid_user: GridUserClient::new(&config.grid_user_server_uri),
+                presence: PresenceClient::new(&config.presence_server_uri),
+            },
+            config,
+            terrain: None,
+            stop: stop.clone(),
+            started: StartGate::new(),
+            hop,
+            owners,
+            staff,
+            attachment_walks: Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default()),
+            friendships: Arc::clone(&friendships),
+        };
+        let session = tokio::spawn(serve_agent(ctx, accepted));
+
+        // --- arrival: the fill `OnNewClient` 371 runs ---
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let cached = loop {
+            let rows = friendships.cached_friends(served);
+            if rows.len() == 2 {
+                break rows;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the arrival never filled the friends cache: the session's \
+                 `cache_friends` is the only call that enters an agent, and \
+                 `begin` is `CacheFriends`'s own first half"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let mut held: Vec<String> = cached.iter().map(|row| row.friend.clone()).collect();
+        held.sort();
+        let mut wanted = vec![first.to_string(), second.to_string()];
+        wanted.sort();
+        assert_eq!(held, wanted, "the cache holds the store's two rows");
+        assert!(
+            cached.iter().all(|row| row.principal_id == served
+                && row.my_flags == 1
+                && row.their_flags == -1),
+            "every row is the served agent's own, read through the connector and \
+             not defaulted: {cached:?}"
+        );
+
+        // --- departure: the refcount `OnClientClosed` 418-424 spends ---
+        stop_sender.send(true).expect("the region's stop is live");
+        tokio::time::timeout(Duration::from_secs(30), session)
+            .await
+            .expect("the session ended when the region stopped")
+            .expect("the session task did not panic");
+        assert!(
+            !cache.lock().expect("the cache lock").is_cached(served),
+            "the entry is gone: `client_closed` spent the refcount `cache_friends` \
+             raised and the last client holding it takes the list with it"
+        );
+        assert!(
+            friendships.cached_friends(served).is_empty(),
+            "and the list went with the entry"
+        );
+
+        // --- the refcount, and not the list ---
+        seed_store_friend(&pool, served, third).await;
+        assert!(
+            friendships.cached_friends(served).is_empty(),
+            "the store changed while the serve was over and the cache stayed empty"
+        );
+        assert!(
+            friendships.cache_friends(served).await,
+            "the next arrival fetched again, which `begin` answers `true` for only \
+             when the entry is not held"
+        );
+        assert_eq!(
+            friendships.cached_friends(served).len(),
+            3,
+            "and the list is the store's now, the third row and all"
+        );
+
+        serving_grid.abort();
+        let _ = serving_grid.await;
+        serving_friends.abort();
+        let _ = serving_friends.await;
+        pool.close().await;
+        http.closer().close().await;
+        dir.assert_removed();
+    }
 }
