@@ -2640,12 +2640,17 @@ fn a_forced_release_with_nothing_taken_still_tells_the_viewer() {
 // is the skipped object's mask and granter — which a group the region no longer
 // holds has nothing left to answer with.
 //
-// Two recorded expectations have no Ferroan counterpart and are named rather
-// than compared: `scriptControlsReleased` (6569-6570) and
+// Three recorded expectations are named rather than compared. Two have no
+// Ferroan counterpart: `scriptControlsReleased` (6569-6570) and
 // `scriptPermissionsRemoved` (`SceneObjectPartInventory.cs` 967 over 974-983)
-// are the pin's `EventManager` triggers, whose home Q475 has not built. What
-// the release leaves behind is the observable both describe, and the `items`
-// rows below compare it.
+// are the pin's `EventManager` triggers, whose home Q475 has not built, and
+// what the release leaves behind is the observable both describe, which the
+// `items` rows below compare. The third is `isSatOnObject`, false on all
+// nineteen rows: the oracle cannot seat a presence, so no recorded case drives
+// the stand-up at 6574-6575. The cases here post at a `TerrainFrame` and cannot
+// seat one; `force_release_stand_up.rs` beside this file holds a `&mut Scene`
+// and drives the button over both sit pipelines and the ground sit the guard
+// refuses. The entry file beside `scene_force_release.rs` carries the figures.
 
 /// The recorded rows this file drives, and the six it does not. Both lists are
 /// checked against the fixture, so a recording that gains or loses a row reddens
@@ -2843,9 +2848,12 @@ fn force_recorded_grant(frame: &TerrainFrame, part: Uuid, item: Uuid) -> (Uuid, 
 /// The pin's own recording of the forced release, matched by Ferroan over the
 /// whole way: the recorded world built from the fixture, the recorded
 /// registrations placed through the script's own call, the button driven through
-/// the frame's door, and the recording's three observables compared — the
-/// packets the viewer is told, the dictionary and ignored word left behind, and
-/// the grant each recorded item keeps.
+/// the frame's door, and the recording's four figures compared — the
+/// dictionary and ignored word the takes left, the packets the viewer is told,
+/// the dictionary and ignored word the release left, and the grant each
+/// recorded item keeps. The first is the setup the other three are read
+/// against, and it is the pin's own `controlsBefore` and not a re-derivation
+/// from the row's input.
 #[test]
 fn the_recorded_force_release_rows_match_ferroan() {
     let fixture = force_release_fixture();
@@ -2865,10 +2873,12 @@ fn the_recorded_force_release_rows_match_ferroan() {
         let feed = rooted(&frame, agent);
 
         // The setup: every recorded registration placed through the door a real
-        // script reaches, and the dictionary read back before the button. This
-        // is what makes the run non-vacuous — a row whose registration did not
-        // land would pass the "after" half by having nothing to release.
-        let mut before: Vec<Uuid> = Vec::new();
+        // script reaches, and the dictionary and ignore word read back before the
+        // button. This is what makes the run non-vacuous — a row whose
+        // registration did not land would pass the "after" half by having nothing
+        // to release — and both words are read off the recording's own
+        // `controlsBefore` and not re-derived from the row's input, so what the
+        // pin held is what Ferroan is matched against.
         for row in force_rows(case, "registrations") {
             let object = row["objectName"].as_str().expect("an object name");
             let part = match object {
@@ -2877,13 +2887,6 @@ fn the_recorded_force_release_rows_match_ferroan() {
                 other => panic!("the recording names an object this file has no part for: {other}"),
             };
             force_recorded_take(&frame, part, row);
-            before.push(
-                row["item"]
-                    .as_str()
-                    .expect("an item id")
-                    .parse()
-                    .expect("a UUID"),
-            );
         }
         let state = ctrl_state(&frame, agent).expect("the agent is logged in");
         let placed: Vec<Uuid> = state
@@ -2891,9 +2894,26 @@ fn the_recorded_force_release_rows_match_ferroan() {
             .iter()
             .map(|(item, _, _)| *item)
             .collect();
+        let recorded_before: Vec<Uuid> = case["expected"]["controlsBefore"]["keys"]
+            .as_array()
+            .expect("controlsBefore.keys")
+            .iter()
+            .map(|key| key.as_str().expect("a key").parse().expect("a UUID"))
+            .collect();
         assert_eq!(
-            placed, before,
-            "{name}: the recorded registrations landed in the recording's order"
+            placed, recorded_before,
+            "{name}: the recorded registrations landed, in the pin's enumeration order"
+        );
+        // 6474-6503: the ignore word the takes left, which is not the union of
+        // their controls on every row. `release-registration-with-pass-on` takes
+        // with `pass_on == 1 && accept == 1`, the leg that clears the whole word
+        // (6487), so the recording holds 0 there and not the 5 the take carried.
+        assert_eq!(
+            state.ignored_controls,
+            case["expected"]["controlsBefore"]["ignoredControls"]
+                .as_u64()
+                .expect("ignoredControls") as u32,
+            "{name}: the ignored word the recorded takes left"
         );
         feed.take_avatar_packets(usize::MAX);
 

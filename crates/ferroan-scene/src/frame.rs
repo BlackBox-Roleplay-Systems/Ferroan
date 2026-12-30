@@ -42956,6 +42956,7 @@ mod tests {
     mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
+    mod force_release_stand_up;
     mod forced_link_refusals;
     mod forced_link_replay;
     mod forces;
