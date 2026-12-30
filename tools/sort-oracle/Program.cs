@@ -10,7 +10,7 @@
 // decided by the pivot choice and not by the input order. A stable sort therefore
 // answers a different document from the pin's on a mixed tie, which is the
 // divergence the cap's own `titles-mixed-tie` recording row measures. The port is
-// `crates/ferroan-region/src/dotnet_sort.rs`; this probe records the order that
+// `crates/ferroan-scene/src/dotnet_sort.rs`; this probe records the order that
 // port must reproduce, over a deterministic battery of inputs. New Ferroan code;
 // it does not build Tranquillity and it reads no pin source, because the sort it
 // measures belongs to the runtime and not to the grid.
@@ -52,8 +52,8 @@ document.AppendLine("# A role is three characters — its two-digit index in the
 document.AppendLine("# one-digit member count — so `in` and `out` are read by slicing and a role");
 document.AppendLine("# that moves is recognised by its index. The generator is a fixed LCG, so a");
 document.AppendLine("# re-run reaches the same inputs and any difference is the sort's.");
-document.AppendLine("# cargo test -p ferroan-region replays every line through the port in");
-document.AppendLine("# crates/ferroan-region/src/dotnet_sort.rs.");
+document.AppendLine("# cargo test -p ferroan-scene replays every line through the port in");
+document.AppendLine("# crates/ferroan-scene/src/dotnet_sort.rs.");
 foreach (string line in lines)
 {
     document.AppendLine(line);

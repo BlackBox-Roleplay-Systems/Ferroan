@@ -10,8 +10,8 @@
 # one-digit member count — so `in` and `out` are read by slicing and a role
 # that moves is recognised by its index. The generator is a fixed LCG, so a
 # re-run reaches the same inputs and any difference is the sort's.
-# cargo test -p ferroan-region replays every line through the port in
-# crates/ferroan-region/src/dotnet_sort.rs.
+# cargo test -p ferroan-scene replays every line through the port in
+# crates/ferroan-scene/src/dotnet_sort.rs.
 tag=rand1 n=0 in= out=
 tag=rand1 n=1 in=000 out=000
 tag=rand1 n=2 in=000010 out=000010
