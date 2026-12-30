@@ -1025,7 +1025,8 @@ mod tests {
         let found = avatar_packets(&records, &[owner, chat]).unwrap();
         // Each agent's blocks in recording order, the position and the velocity the
         // 76-byte avatar block carries at `LLClientView.cs` 7527-7530.
-        let mut per_agent: Vec<(Uuid, Vec<([f32; 3], [f32; 3])>)> = Vec::new();
+        type Block = ([f32; 3], [f32; 3]);
+        let mut per_agent: Vec<(Uuid, Vec<Block>)> = Vec::new();
         for seen in &found.fulls {
             let block = &seen.message.object_data[0];
             let data = &block.object_data;
