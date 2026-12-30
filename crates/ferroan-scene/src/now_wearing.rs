@@ -76,15 +76,22 @@ pub struct Wearing {
     /// `AvatarWearable.Add` (153) gives it.
     pub item: Uuid,
     /// `WearableData.WearableType`, an `AvatarWearable` slot index. The
-    /// template types it `U8`, so a slot is at most 255 and the merged set is
-    /// bounded by the template rather than by the packet's row count.
+    /// template types it `U8`, so a slot is at most 255 and the slots a list can
+    /// name are bounded by the template rather than by the packet's row count.
+    /// The merged set can be wider than that when the stored set is: the avatar
+    /// service's reader grows it to the packed array's length within
+    /// `avatar.rows` (4,096), and every slot past 255 is one a packet cannot
+    /// name and the fold keeps (Q917 FIX 5).
     pub slot: u8,
 }
 
 /// Every slot a viewer can name. `AgentIsNowWearingPacket`'s
 /// `WearableDataBlock.WearableType` is a byte in the template, so the pin's
-/// `HashSet<int>` is dense here and the merged set is bounded by the template
-/// rather than by the packet's row count.
+/// `HashSet<int>` is dense here and the slots a list can name are bounded by the
+/// template rather than by the packet's row count. A stored set wider than this
+/// table is not a second bound of the same kind: the rows past it are unlisted
+/// by definition and [`merge_now_wearing`] copies them, so the table's width
+/// says nothing about the merged set's.
 const SLOTS: usize = u8::MAX as usize + 1;
 
 /// `AvatarFactoryModule.MergeNowWearing` (1370-1410).
@@ -110,7 +117,15 @@ pub fn merge_now_wearing(
 
     let mut merged = vec![WearableLayers::default(); length];
     for (index, layer) in merged.iter_mut().enumerate() {
-        if listed[index] {
+        // A slot the viewer listed. The table is dense over the slot space the
+        // packet's byte can reach, and a stored row can be wider than that: the
+        // avatar service's own reader grows the wearables to the packed array's
+        // length, which `avatar.rows` bounds at 4,096
+        // (`docs/limits/avatar.rows.md`). Every slot past the packet's reach is
+        // unlisted by definition — `MergeNowWearing` 1391-1396 keeps what the
+        // agent already has — so the index is tested against the table's end
+        // rather than assuming the two widths meet (Q917 FIX 5).
+        if index < SLOTS && listed[index] {
             continue;
         }
         // Unlisted slot: keep what the agent already has.
@@ -359,6 +374,52 @@ mod tests {
         assert_eq!(merged.len(), 17);
         assert!(merged[1..16].iter().all(|layer| layer.items().is_empty()));
         assert_eq!(merged[16].items()[0].item, item(16));
+    }
+
+    /// Q917 FIX 5. The stored-row reader grows the wearables to the packed
+    /// array's length and bounds that width by `avatar.rows` at 4,096
+    /// (`docs/limits/avatar.rows.md`, `ferroan-services`' `to_appearance`), so a
+    /// stored set can be far wider than the 256 slots the packet's `WearableType`
+    /// byte can name. The dense `listed` table covers the packet's reach only,
+    /// and every stored slot past it is unlisted by definition: it keeps what the
+    /// agent already has (`MergeNowWearing` 1391-1396) instead of indexing past
+    /// the table's end.
+    #[test]
+    fn a_stored_set_wider_than_the_slot_table_keeps_every_unlisted_slot() {
+        const WIDTH: usize = 4_096;
+        let existing: Vec<WearableLayers> = (0..WIDTH)
+            .map(|slot| {
+                let mut layer = WearableLayers::default();
+                if slot != 5 {
+                    layer.add(AppearanceItem {
+                        item: item(slot as u128 + 1),
+                        asset: item(slot as u128 + 2),
+                    });
+                }
+                layer
+            })
+            .collect();
+        let now = [Wearing {
+            item: item(9_000),
+            slot: 5,
+        }];
+        let (merged, changed) = merge_now_wearing(&existing, &now);
+        assert!(changed);
+        assert_eq!(merged.len(), WIDTH);
+        assert_eq!(
+            merged[5].items(),
+            &[AppearanceItem {
+                item: item(9_000),
+                asset: Uuid::nil()
+            }]
+        );
+        for slot in [0usize, 4, 255, 256, 300, WIDTH - 1] {
+            assert_eq!(
+                merged[slot].items(),
+                existing[slot].items(),
+                "slot {slot} kept what the agent already had"
+            );
+        }
     }
 
     /// An empty existing set and an empty list merge to nothing, and the pin's
