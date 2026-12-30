@@ -1535,10 +1535,15 @@ mod tests {
     /// their fields produce the same script fields, so none of those fields is read
     /// off the session either.
     ///
-    /// What no region-free test can witness is which `origin` [`walk_course`] is
-    /// handed - the arrival its own `wait_arrival` read - so a change there would
-    /// leave this green. [docs/found/Q909.md](../../../../docs/found/Q909.md) names
-    /// that gap and does not claim it closed.
+    /// What this test does not reach is [`walk_course`] itself. Two things about
+    /// it are not packets and no test that drives [`script_update`] can see them:
+    /// whether it hands the arrival's own `origin` to both call sites, and which
+    /// `origin` its caller read. The first is witnessed by
+    /// `the_production_half_aims_every_update_at_the_arrival` below, which reads
+    /// this file's own source, because `walk_course` needs two live circuits and
+    /// no region-free test can call it. The second is a fact about the spawn and
+    /// is the subject of Q910's row. [docs/found/Q909.md](../../../../docs/found/Q909.md)
+    /// records both and which of them is closed.
     #[test]
     fn the_script_advances_by_a_fixed_stride_and_off_nothing_else() {
         let origin = Vec3::new(128.0, 128.0, 26.06);
@@ -1662,6 +1667,159 @@ mod tests {
             reach >= far_face,
             "the script carries the field {reach} m down the walk line and the course \
              ends at {far_face} m, so the script is what limits how far a side gets"
+        );
+    }
+
+    /// The text of one top-level function of this file, its signature and its
+    /// body.
+    ///
+    /// A source witness reads the file as text, so it has to say where one
+    /// function ends and the next begins. This file is rustfmt's output and no
+    /// line inside a body opens at column zero, so the first line that does
+    /// closes the function it belongs to. The caller names a marker that has to
+    /// lie inside the span, which turns a signature that stopped matching - a
+    /// rename, a move, a second function of the same name - into a failure here
+    /// rather than into a witness reading a span that is the wrong one.
+    fn function_source<'a>(source: &'a str, signature: &str, marker: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("no `{signature}` in the source this witness reads"));
+        let close = source[start..]
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("`{signature}` has no closing brace at column zero"));
+        let span = &source[start..start + close + 3];
+        assert!(
+            span.contains(marker),
+            "the span read for `{signature}` does not carry {marker}, so this \
+             witness is reading a span that is not that function"
+        );
+        span
+    }
+
+    /// The same text with every run of whitespace taken out, so a count below is
+    /// of the tokens and not of the layout: rustfmt is free to wrap a call over
+    /// lines, and the claim is about the call and not about where its commas
+    /// fall.
+    fn squashed(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// The production half builds every update in one place and aims it at the
+    /// arrival, and the file says so in a form a compiler reads.
+    ///
+    /// [`the_script_advances_by_a_fixed_stride_and_off_nothing_else`] drives
+    /// [`script_update`] and proves the packet it builds reads nothing off the
+    /// server. It cannot prove that [`walk_course`] hands that function the
+    /// arrival's own origin, and the fault Q909's first item repaired was
+    /// exactly there: a `walk_course` that aimed each update at
+    /// `walker.seen.own_position`, the position the region had last reported, so
+    /// that the two servers were given different packets and differed by however
+    /// far each had got. A test that drives the function `walk_course` calls
+    /// stays green while `walk_course` does that, so this is the repository's
+    /// answer for a production path no test can call - the source-structure
+    /// witness `xtask`'s `grid.rs` and `ferroan-region`'s `smtp.rs` use. The
+    /// file reads its own source, splits it at this test module, and counts what
+    /// the production half carries.
+    ///
+    /// Three deliberate mutations are the witness that it can fail, each run
+    /// over the whole crate and reverted with the file's checksum read back.
+    /// Each compiles, so a red test below is a witness and not a build error,
+    /// and each reddens this test and no other: the count of builders answers 3
+    /// against 1 with both call sites as the merge base wrote them, 1 against 0
+    /// with `walker.seen.own_position.unwrap_or(origin)` put back into the loop's
+    /// argument and the packet still built by `script_update`, and 2 against 1
+    /// with a packet built inside `walk_course` and no report anywhere in the
+    /// file. The first is the fault this row repaired, the second the fault in
+    /// the one argument the review named, and the third the way back to the
+    /// first; none of the three is a change to a packet either circuit sends.
+    ///
+    /// What the witness cannot see is named rather than left to be found. It
+    /// reads text, so a rename of `walker`, of `origin` or of either argument
+    /// reddens it for the right reason, and a change that keeps passing `origin`
+    /// but computes that `origin` somewhere else does not redden it at all: the
+    /// count is of the argument being the one the caller handed in, and where the
+    /// caller read it is above this function. Which origin that is - the arrival
+    /// its own `wait_arrival` took - stays the subject of Q910's row.
+    #[test]
+    fn the_production_half_aims_every_update_at_the_arrival() {
+        let source = include_str!("physics_course.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let walk = function_source(
+            production,
+            "async fn walk_course(",
+            "for index in 0..SCRIPT_STEPS",
+        );
+        let script = function_source(production, "fn script_update(", "world::agent_update(");
+        let production = squashed(production);
+        let walk = squashed(walk);
+        let script = squashed(script);
+
+        // One builder of an agent update in the whole production half. The two
+        // call sites used to build their own and had to agree on the position and
+        // on the flags; a second builder is a second rule for what the course
+        // sends, and the packet test above would then read a function the course
+        // does not call.
+        assert_eq!(
+            production.matches("world::agent_update(").count(),
+            1,
+            "the production half of this file builds an agent update {} times and \
+             not once, so what the course sends is decided in more than one place \
+             and the packet test may be reading a builder the course never calls",
+            production.matches("world::agent_update(").count()
+        );
+        // And the one is the one `script_update` holds, which is what puts it on
+        // the path both call sites take.
+        assert_eq!(
+            script.matches("world::agent_update(").count(),
+            1,
+            "the one builder of an agent update is not inside `script_update`, so \
+             `walk_course` sends something no packet test reads"
+        );
+
+        // The field the region reports. `own_position` is what the walker's own
+        // avatar block writes, and reading it for the script is the fault Q909's
+        // first item repaired: `walk_course` aimed each update at the position
+        // the region had last reported for the walker. The count is over the
+        // whole production half and not only over `walk_course`, so the read
+        // cannot have moved to another function of the module instead.
+        assert_eq!(
+            production.matches("own_position").count(),
+            0,
+            "the production half reads `own_position`, the position the region \
+             reported for the walker, so the course's input carries a server's \
+             own answer again and the two sides are handed different packets. A \
+             change that genuinely needs the region's report of the walker \
+             belongs outside the course's input, and this witness has to be \
+             narrowed to say so rather than left to fail on every run",
+        );
+
+        // Both updates the course sends are built here, from the arrival's own
+        // `origin` and nothing the region said. A call site passing some other
+        // position - the walker's own block, the watcher's view of it, a literal -
+        // reddens the first count, and a third call site reddens it too.
+        assert_eq!(
+            walk.matches("script_update(walker.session.agent(),origin,facing,")
+                .count(),
+            2,
+            "`walk_course` builds {} updates through `script_update` and not two, \
+             or one of them is aimed at something other than the arrival's own \
+             `origin`. The loop and the stop are the only two the course sends, \
+             and a position the region reported reddens this count",
+            walk.matches("script_update(walker.session.agent(),origin,facing,")
+                .count()
+        );
+        // The stop is the point the script would have reached next and no other:
+        // a stop naming some other point is a second input for the two sides to
+        // interpret differently.
+        assert_eq!(
+            walk.matches("script_update(walker.session.agent(),origin,facing,SCRIPT_STEPS)")
+                .count(),
+            1,
+            "the stop update is not the one `script_update` builds at the script's \
+             last index, so the two sides can be handed a stop that names a point \
+             the script never reached"
         );
     }
 
