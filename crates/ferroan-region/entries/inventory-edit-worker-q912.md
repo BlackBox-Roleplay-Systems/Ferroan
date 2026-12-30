@@ -62,9 +62,12 @@ and `createNextPermitions` (`AnimationSet.cs` 39-40) and `CustomInventoryType.An
 (`CustomTypes.cs` 36-40, an `sbyte` and so 96), adds the item at 1775, answers
 with `SendInventoryItemCreateUpdate(item, callbackID)` at 1777 and raises the
 dialog module's "Failed to create item" alert at 1781 when the add was refused.
-The alert is not a payload of the item's: the worker raises it through
-`TerrainFrame::viewer_alert` as `ViewerAlert::Dialog(text, false)`, which is
-`DialogModule.SendAlertToUser` (`DialogModule.cs` 83-86) and the door every
+The alert **is** a delivery of the job's own and not a second door (Q912 FIX 5):
+the worker answers `OpDelivery::FailedToCreate`, which carries no text, and the
+frame builds the packet from `ferroan_scene::inventory_ops::CREATE_FAILED_ALERT`
+— the wording the recording holds for 1781. What the pin calls is
+`DialogModule.SendAlertToUser(remoteClient, …)` (`DialogModule.cs` 84-87), whose
+body is `client?.SendAgentAlertMessage(message, false)` and is the door every
 other module's alert already takes.
 
 `Scene.HandleLinkInventoryItem` (1804-1848, `private`) runs two gates before the
@@ -115,7 +118,7 @@ and frees its place in the worker instead.
 The door in front of the worker is `scene_call.rs`'s three arms
 (`SceneCall::InventoryUpdate`, `InventoryCopy` and `InventoryLink`), the
 admissions are `crates/ferroan-scene/src/frame/scene_inventory_ops.rs`'s and the
-delivery is `Scene::deliver_op_delivery` in the same file; the scene's
+delivery is `Scene::deliver_op_answer` in the same file; the scene's
 [inventory edits entry](../../ferroan-scene/entries/inventory-update-copy-link-q912.md)
 holds them and the frame's
 [module entry](../../ferroan-scene/entries/frame-scene_inventory_ops.md) holds

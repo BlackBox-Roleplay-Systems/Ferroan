@@ -33,19 +33,24 @@ compared by the worker and not to be trusted as an agent. Each packet is one
 
 The frame's half is a door, an admission and a bound, and the bound is Q854's.
 `TerrainFrame::inventory_update_items`, `inventory_copy_items` and
-`inventory_link_items` each post `Request::InventoryEdit`, and the frame thread's
-`Scene::admit_inventory_edit` — not the circuit task that posted the door — takes
-the job's place, reads the circuit attached to `agent` **at that moment** and
-stamps it into the job, then queues it through `send_inventory_op`. The admission
-runs there for one reason: `Scene::viewers` is that thread's own state (D39) and
-the frame keeps one source of truth for it and no thread-safe mirror, so the only
-moment the arriving circuit can be read is the moment of admission. The bound is
-`INVENTORY_OP_JOBS` (16), reported as
-[`region.inventory-op-jobs`](../../../docs/limits/region.inventory-op-jobs.md): a
-`MoveSlot` reserved before the job is built, counting jobs admitted *and not yet
-answered*, freed when the frame applies the job's last delivery — and an alert
-counts as an answer (Q912 FIX 5). A move, a removal, an edit, a copy and a link
-compete for the same places, so neither starves the other's queue. A full bound
+`inventory_link_items` each **take the job's place** — a `MoveSlot::take` on the
+posting thread, before the packet is built into a job — and post
+`Request::InventoryEdit` carrying that slot; the frame thread's
+`Scene::admit_inventory_edit` reads the circuit attached to `agent` **at that
+moment**, stamps it into the job the carried slot has already reserved a place
+for, and queues it through `send_inventory_op`. The two halves split on one
+asymmetry: the counter is an `Arc<AtomicUsize>` any thread may take, while
+`Scene::viewers` is that thread's own state (D39) and the frame keeps one source
+of truth for it and no thread-safe mirror — so the only moment the arriving
+circuit can be read is the moment of admission, and the only moment the place can
+be held is the moment of the post. A place taken only on the far side would leave
+the queue in front of the frame unbilled, `TerrainFrame::request` being an
+unbounded send. The bound is `INVENTORY_OP_JOBS` (16), reported as
+[`region.inventory-op-jobs`](../../../docs/limits/region.inventory-op-jobs.md):
+the `MoveSlot` counts jobs admitted *and not yet answered*, freed when the frame
+applies the job's last delivery — and an alert counts as an answer (Q912 FIX 5).
+A move, a removal, an edit, a copy and a link compete for the same places, so
+neither starves the other's queue. A full bound
 refuses the job with the readout and a closed one drops it with a log line naming
 the actor and the count, and neither tells the viewer. The bound counts the
 packet and not its blocks, as it counts a move's packet and not its rows. No

@@ -9,15 +9,18 @@
 //! The module is written into `frame/` from the start, as Q795c's split asks of
 //! a feature and as `scene_forced_link_counts` and `scene_item_running` above
 //! are: `frame.rs` carries this `mod` line, the `Request` declarations and their
-//! dispatch arms, the three arms [`TerrainFrame::enqueue_inventory_op`]'s job
-//! match grows, and no body.
+//! dispatch arms, and `send_inventory_op` — the free function every job of the
+//! bound is queued through, which the three doors below reach from
+//! `admit_inventory_edit` and Q854's and Q855's doors reach directly — and no
+//! body.
 //!
 //! The jobs and their payloads are `crate::inventory_ops`' — the same module
 //! Q854's move and Q855's removals travel in, under the same bound
 //! (`region.inventory-op-jobs`) and on the same one queue — and the worker is
 //! `crates/ferroan-region/src/inventory_ops_drive.rs`. This file holds only what
-//! the frame owns: the admission of a job and the circuit it rides, the one post
-//! a worker of these jobs makes back, and the seating of the three replies
+//! the frame owns: the taking of a job's place on the posting thread and the
+//! admission of the circuit it rides on the frame's own, the one door a worker of
+//! these jobs posts back through, and the seating of the three replies
 //! `Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` makes from these
 //! packets.
 //!
