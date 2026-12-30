@@ -167,6 +167,13 @@ use uuid::Uuid;
 #[path = "circuit_avatar_properties.rs"]
 mod circuit_avatar_properties;
 
+/// The three builders a waiting viewer's pair goes through, exported because the
+/// region builds the same two for a client on another circuit and the same event
+/// for it (`UserProfileModule.cs` 200-215). Q921.
+pub use circuit_avatar_properties::{
+    avatar_groups_reply_event, avatar_interests_packet, avatar_properties_packet,
+};
+
 // Q758's groups bridge (row P5.24a): the four group requests a viewer posts,
 // the spawns that take them off this loop and the packets their answers become.
 // New methods of this row land there and not in this file, which is busy; the
@@ -4164,6 +4171,14 @@ impl State {
             // `SendInstantMessage` builds the packet by hand, so the
             // template's zero coding does not apply (Q625).
             AvatarPacket::InstantMessage(packet) => im_payload(packet.as_ref())?,
+            // Q921: the two packets `UserProfileModule.ProcessRequest` (200-215)
+            // sends to a viewer that was waiting on an avatar another viewer
+            // asked about. The region built both for this circuit's own agent, so
+            // the default `encode_payload` gives -- reliable, and the coding the
+            // template says -- is the whole of the work here, as it is for
+            // `SimStats` above.
+            AvatarPacket::AvatarPropertiesReply(packet) => encode_payload(packet.as_ref())?,
+            AvatarPacket::AvatarInterestsReply(packet) => encode_payload(packet.as_ref())?,
             // `SendPayPrice` writes the reply on the task category
             // (2339–2371). The packet class defaults the reliable flag
             // on and the template leaves it unencoded, so the default

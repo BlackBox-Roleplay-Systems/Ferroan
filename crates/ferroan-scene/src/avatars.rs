@@ -206,6 +206,27 @@ pub enum AvatarPacket {
     /// packets on the task outbox, as it does `CreateUpdate` above whose pin
     /// category is `Asset`.
     InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
+    /// `LLClientView.SendAvatarProperties` (3380-3397), for a viewer who was
+    /// waiting on an avatar another viewer asked about
+    /// (`UserProfileModule.cs` 200-215's `foreach (IClientAPI cli in clients)`).
+    /// The packet is built for the resolved recipient — its `AgentData.AgentID`
+    /// is that viewer's own id and its `AgentData.AvatarID` the asked-about one —
+    /// because the region builds it and the circuit only frames it. Written on
+    /// the task category (`OutPacket(avatarReply, ThrottleOutPacketType.Task)`,
+    /// 3396), as the circuit does for every packet on its task outbox.
+    ///
+    /// Q921, and the reason it is on the feed at all rather than on the circuit
+    /// that posted the (169): the pin's `SendAvatarProperties` takes an
+    /// `IClientAPI`, and a region that answers a waiting client on another
+    /// viewer's circuit has no handle on that circuit. The asker's own two come
+    /// back on the bridge channel; these are the others'.
+    AvatarPropertiesReply(Box<ferroan_protocol::msgs::AvatarPropertiesReply>),
+    /// `LLClientView.SendAvatarInterestsReply` (13422-13436), the (172) beside
+    /// [`AvatarPacket::AvatarPropertiesReply`] and for the same reason, on the
+    /// same task category (13435). The two are sent in the pin's order — 186-189,
+    /// 205-207 and 211-213 — and one request carries both so the feed keeps that
+    /// order.
+    AvatarInterestsReply(Box<ferroan_protocol::msgs::AvatarInterestsReply>),
     /// `SendPayPrice` (Q615): the money module's pay price reply, written
     /// on the task category (`LLClientView.cs` 2339–2371). The packet class
     /// defaults the reliable flag on and the template leaves it unencoded,

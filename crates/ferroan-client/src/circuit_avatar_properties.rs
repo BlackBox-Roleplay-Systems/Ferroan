@@ -368,7 +368,7 @@ impl State {
 /// (`UserProfileModule.cs` 200-215's `foreach (IClientAPI cli in clients)`), and
 /// that viewer's circuit is not this one. Both doors write through here, so the
 /// eleven fields exist once.
-pub(super) fn avatar_properties_packet(
+pub fn avatar_properties_packet(
     agent: Uuid,
     profile: &SceneAvatarProfile,
 ) -> AvatarPropertiesReply {
@@ -398,10 +398,7 @@ pub(super) fn avatar_properties_packet(
 /// hand it (187-189, 1653-1654).
 ///
 /// A free function for [`avatar_properties_packet`]'s reason.
-pub(super) fn avatar_interests_packet(
-    agent: Uuid,
-    profile: &SceneAvatarProfile,
-) -> AvatarInterestsReply {
+pub fn avatar_interests_packet(agent: Uuid, profile: &SceneAvatarProfile) -> AvatarInterestsReply {
     let mut reply = AvatarInterestsReply::default();
     reply.agent_data.agent_id = agent;
     reply.agent_data.avatar_id = profile.agent;
@@ -442,11 +439,7 @@ pub(super) fn avatar_interests_packet(
 /// [`super::circuit_groups::agent_group_data_update_event`] already records. And
 /// the template's `AcceptNotices` and `NewGroupData` are written by nothing: the
 /// pin's own comment at 4183-4184 says viewers ignore both, and it does not.
-pub(super) fn avatar_groups_reply_event(
-    agent: Uuid,
-    avatar: Uuid,
-    rows: &[SceneGroupMembership],
-) -> Llsd {
+pub fn avatar_groups_reply_event(agent: Uuid, avatar: Uuid, rows: &[SceneGroupMembership]) -> Llsd {
     let mut agent_data = Llsd::new_map();
     agent_data.insert("AgentID", agent);
     agent_data.insert("AvatarID", avatar);

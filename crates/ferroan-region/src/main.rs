@@ -2604,6 +2604,18 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::InstantMessage(packet) => {
                     out.push(ferroan_client::AvatarPacket::InstantMessage(packet));
                 }
+                // Q921: the profile pair a waiting viewer gets for an avatar
+                // another viewer asked about. The region's profile worker built
+                // both from the resolved recipient's own profile
+                // (`UserProfileModule.ProcessRequest` 200-215), so nothing is
+                // missing here and no session is stamped -- as for the parcel
+                // dwell and info replies above.
+                ferroan_scene::AvatarPacket::AvatarPropertiesReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::AvatarPropertiesReply(packet));
+                }
+                ferroan_scene::AvatarPacket::AvatarInterestsReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::AvatarInterestsReply(packet));
+                }
                 ferroan_scene::AvatarPacket::PayPriceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::PayPriceReply(packet));
                 }
