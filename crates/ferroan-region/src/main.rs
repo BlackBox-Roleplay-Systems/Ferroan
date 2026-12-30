@@ -10022,15 +10022,59 @@ mod tests {
     /// not of the library, so the walk has to live here and bring its own listener
     /// with it.
     ///
-    /// `serving` is the first field so that it is also the first thing dropped,
-    /// and [`FriendsStore::stop`] aborts **and** joins, so nothing is still
-    /// serving the store while the temp directory removes it.
+    /// `serving` is the first field so that it is also the first thing dropped:
+    /// the listener stops before [`ferroan_testkit::TempDir`] takes the store
+    /// with it. A case that fails an assertion before its `stop` gets
+    /// [`Serving`]'s abort rather than nothing, which is the ordering
+    /// `tests/friendships.rs`'s own `Serving` exists to prevent, and the one
+    /// that left the store file behind there.
+    ///
+    /// [`FriendsStore::stop`] is the path a case that reaches its end takes, and
+    /// it aborts **and** joins, so nothing is still serving the store while the
+    /// temp directory removes it.
     struct FriendsStore {
-        serving: Option<tokio::task::JoinHandle<()>>,
+        serving: Serving,
         uri: String,
         http: ferroan_services::FriendsHttp,
         pool: ferroan_db::Pool,
         dir: ferroan_testkit::TempDir,
+    }
+
+    /// The task serving the friends listener, which a case stops through
+    /// [`Serving::stop`] and which this stops on the way out too.
+    ///
+    /// `Drop` cannot await, so it aborts and leaves the task to finish
+    /// cancelling. [`Serving::stop`] is the path a case that reaches its end
+    /// takes, and it aborts **and** joins, so nothing is still serving the store
+    /// while the temp directory removes it. A case that failed an assertion
+    /// before its `stop` gets the abort alone — still before the directory goes,
+    /// which is the ordering that left the store file behind in
+    /// `tests/friendships.rs`.
+    ///
+    /// The handle sits in an `Option` because `JoinHandle`'s future takes it by
+    /// value and a type with a `Drop` cannot be moved out of: [`Serving::stop`]
+    /// takes the handle out and joins it, and `Drop` then finds an empty slot.
+    /// That is also why the guard is a type of its own and not an `impl Drop` on
+    /// [`FriendsStore`], whose `stop` moves `pool` and `dir` out of `self` and
+    /// cannot exist on a type that implements `Drop`.
+    struct Serving(Option<tokio::task::JoinHandle<()>>);
+
+    impl Serving {
+        /// Aborts the listener and joins it.
+        async fn stop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+    }
+
+    impl Drop for Serving {
+        fn drop(&mut self) {
+            if let Some(handle) = &self.0 {
+                handle.abort();
+            }
+        }
     }
 
     impl FriendsStore {
@@ -10063,7 +10107,7 @@ mod tests {
             let router = http.clone().into_router();
             let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
             Self {
-                serving: Some(serving),
+                serving: Serving(Some(serving)),
                 uri: format!("http://{addr}"),
                 http,
                 pool,
@@ -10095,10 +10139,7 @@ mod tests {
         async fn stop(mut self) {
             // The listener first, so the store behind it is not being served while
             // the pool closes and the temp directory is removed.
-            if let Some(handle) = self.serving.take() {
-                handle.abort();
-                let _ = handle.await;
-            }
+            self.serving.stop().await;
             self.pool.close().await;
             self.http.closer().close().await;
             self.dir.assert_removed();
