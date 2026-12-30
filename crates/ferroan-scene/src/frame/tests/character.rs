@@ -1391,6 +1391,97 @@ fn two_arrivals_with_no_heartbeat_between_them_stack_the_second() {
     );
 }
 
+/// Q910's review FIX 2: **an existing root re-arriving on its own capsule.**
+///
+/// The review measured it with one resident settled at `[128, 128, 26.050009]`
+/// and the scene arrival repeated for that same agent with the login flags
+/// still attached: the reply was `[128, 128, 28.142712]`, a rise of 2.09 m in an
+/// otherwise empty region. The arm reads the presence it already holds, but it
+/// ran the landing query unconditionally and wrote the self-hit height onto the
+/// record, the packet and the spawn.
+///
+/// **The pin never casts here.** `MakeRootAgent` opens with
+/// `if (!IsChildAgent) return false;` (`ScenePresence.cs` 1441-1442 at Pin10),
+/// which sits **above** the ground read at 1536, the first lift at 1548-1550,
+/// the landing ray at 1552-1613, the write-back at 1615 and `AddToPhysicalScene`
+/// at 1628-1633; `CompleteMovement` then logs "Aborting CompleteMovement call
+/// for {0} in {1} as they are already root" and returns (2376-2381). So an
+/// already-root agent has no landing block and no character created by this
+/// path, and the position it holds is the one it keeps.
+///
+/// The newcomer in the test above cannot meet this case, and neither could the
+/// old deferred create: a character is created **after** its own arrival's ray,
+/// so the only presence whose capsule that ray can find is one an earlier
+/// heartbeat published. An existing root is exactly that presence, which is why
+/// FIX 1 and FIX 2 are one round and not two — the create moved into the
+/// arrival, and the arrival now has to refuse to cast at a presence it already
+/// holds.
+///
+/// `a_rearrival_on_a_root_presence_keeps_the_camera_the_viewer_sent`
+/// (`frame/tests/viewer_effect.rs` 780) already exercises root re-arrival, on a
+/// stand-in region where the lift answers the pose it was given and so cannot
+/// show a rise. This is the characters-region half of the same 1441 line.
+#[test]
+fn an_existing_root_re_arrival_keeps_the_position_it_holds() {
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let (physics, mut scene, walker, mut map) = q910_rig(0x910_00f5);
+    let walker_viewer = super::open_stored_viewer_with_flags(&mut scene, walker, Q910_LOGIN_FLAGS);
+    let _ = walker_viewer.take_avatar_packets(usize::MAX);
+
+    assert_eq!(
+        q910_arrive(&physics, &mut scene, walker, &map, seat),
+        centre,
+        "the first arrival is told the centre"
+    );
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let settled = scene.presences[&walker].pose.position;
+    assert_eq!(settled[0], centre[0], "the walker kept its own x");
+    assert_eq!(settled[1], centre[1], "the walker kept its own y");
+    assert!(
+        (centre[2] - settled[2]).abs() <= Q910_SETTLE,
+        "the walker settled on the centre, {settled:?}"
+    );
+
+    // The same agent, the same link, the same flags: a second `Request::Arrive`
+    // for a presence the scene already holds as root. Nothing else is posted
+    // between the two, so this is the review's case and not a crossing.
+    let again = q910_arrive(&physics, &mut scene, walker, &map, seat);
+    assert_eq!(
+        again, settled,
+        "a re-arrival on an existing root raised it onto its own capsule, \
+         {again:?} against the {settled:?} it was settled at: 1441 sits above \
+         the landing ray at 1552-1613, so the pin casts nothing here. The review \
+         measured this rise at 2.09 m, [128, 128, 28.142712] over a resident at \
+         [128, 128, 26.050009]"
+    );
+    assert_eq!(
+        scene.presences[&walker].pose.position, settled,
+        "and the record is the position it held, which is what the packet, the \
+         `GridUser` row and the spawn carry"
+    );
+
+    // The frames still run, and the character the first arrival created is
+    // still the one the worker steps: a refused landing block is not a refused
+    // reconcile, and the presence never stopped stepping.
+    for frame in 4..8u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let after = scene.presences[&walker].pose.position;
+    assert!(
+        (after[0] - settled[0]).abs() <= Q910_STACK_PUSH
+            && (after[1] - settled[1]).abs() <= Q910_STACK_PUSH,
+        "four more frames: the re-arrival left the walker where it stood, {after:?}"
+    );
+    assert!(
+        (centre[2] - after[2]).abs() <= Q910_SETTLE,
+        "and it is still standing on the centre and not having fallen or risen, {after:?}"
+    );
+}
+
 /// Q910 step 1's fourth case: a login right after a logout of the same agent.
 /// The second session is posted 6 m away in x, so a record the frame kept from
 /// the first session would show as an x the answer did not carry.

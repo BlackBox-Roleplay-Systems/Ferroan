@@ -13501,6 +13501,31 @@ fn answer(
             let promoted = presences
                 .get(&agent)
                 .is_some_and(|avatar| avatar.body.is_child());
+            // The same 1441 line read for the other half, and Q910's review FIX 2
+            // is what gives it a reader. `MakeRootAgent` opens with
+            // `if (!IsChildAgent) return false;` (`ScenePresence.cs` 1441-1442 at
+            // Pin10), which sits **above** the ground read at 1536, the first lift
+            // at 1548-1550, the landing ray at 1552-1613, the write-back at 1615
+            // and `AddToPhysicalScene` at 1628-1633, so an agent the region
+            // already holds as root gets none of them and keeps the position it
+            // holds. `promoted` above is that predicate read as "was a child";
+            // this is it read as "was not one and was there to be read", which is
+            // not the same as `!promoted` -- an arrival for an agent the scene
+            // does not hold has neither, and that is the newcomer the landing
+            // block below exists for.
+            //
+            // Ferroan does not port the abort itself (2376-2381), for the reason
+            // the comment below the `entry` gives: a re-arrival still seats,
+            // announces and answers here. What it ports is the half of 1441 that
+            // writes a number, and the number it would have written is the
+            // self-hit height -- a resident's own capsule is under its own
+            // landing ray, so the cast answers the top of the body it is cast
+            // from and the arm raised it 2.09 m onto itself. The review measured
+            // `[128, 128, 28.142712]` over a resident at `[128, 128, 26.050009]`
+            // in an otherwise empty region.
+            let already_root = presences
+                .get(&agent)
+                .is_some_and(|avatar| !avatar.body.is_child());
             let teleport_flags = scene
                 .viewers
                 .get(&agent)
@@ -13706,13 +13731,25 @@ fn answer(
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
-            avatar.pose.position = character::arrival_seated(
-                scene.pose_owner,
-                map,
-                physics,
-                teleport_flags,
-                avatar.pose.position,
-            );
+            // Q910's review FIX 2 gates this on the presence the region already
+            // holds. The block reads `carried` and `position_changed` off an
+            // arrival that has not happened yet and casts at the world under a
+            // newcomer, and 1441 keeps both away from an agent already root --
+            // above the ground read at 1536, so the pin does not even lift here.
+            // `arrival_centre_lifted` is inside `CreateAvatar`'s `ArrivalCentreZ`
+            // (`JoltScene.cs` 1189), which is reached only from
+            // `AddToPhysicalScene` at 1628, so the centre goes with it. The
+            // record keeps the position it holds and the reply, the parcel
+            // stamp, the broadcast and the spawn all carry that one number.
+            if !already_root {
+                avatar.pose.position = character::arrival_seated(
+                    scene.pose_owner,
+                    map,
+                    physics,
+                    teleport_flags,
+                    avatar.pose.position,
+                );
+            }
             // Q865: `MakeRootAgent`'s branch on the flags, after
             // `AbsolutePosition = pos` (1615) has run and with `pos` the landing
             // position the record now holds. A teleport that is not
@@ -13755,18 +13792,27 @@ fn answer(
             // Q910's review FIX 1, and the pin's own order: `AddToPhysicalScene`
             // runs at `ScenePresence.cs` 1628 and 1633, inside `MakeRootAgent`
             // and after `AbsolutePosition = pos` at 1615, so the character and
-            // the query marker it inserts with it (`JoltPhysicsBackend.cs`
-            // 3052-3064) are in the scene before the parcel lookup reads the
-            // position back at 2485 and before any send at 2492. Ferroan deferred
-            // the create to the next heartbeat, which is a frame boundary the pin
-            // does not have, and a second login answering the first's reply cast
-            // its landing ray at a worker that did not yet know the first avatar
-            // was there.
+            // its query marker are in the scene before the parcel lookup reads
+            // the position back at 2485 and before any send at 2492. Ferroan
+            // deferred the create to the next heartbeat, which is a frame
+            // boundary the pin does not have, and a second login answering the
+            // first's reply cast its landing ray at a worker that did not yet
+            // know the first avatar was there.
+            //
+            // FIX 2's gate is here too, and for the pin's reason rather than
+            // Ferroan's: 1441 returns before 1628, so an agent already root is
+            // not added to the physical scene by this path either. A presence
+            // the reconcile had already seated is refused inside
+            // `character::create_at_arrival` on its own, so the only case this
+            // gate closes is the one 1441 closes -- a root whose character is
+            // gone, which the next heartbeat's reconcile asks for anyway.
             //
             // After `let pose` and not before it because the create takes
             // `&mut Scene` and `avatar` borrows it; `stamp_arrival_parcel` below
             // does the same, so the borrow has ended here either way.
-            character::create_at_arrival(physics, scene, map, agent);
+            if !already_root {
+                character::create_at_arrival(physics, scene, map, agent);
+            }
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
