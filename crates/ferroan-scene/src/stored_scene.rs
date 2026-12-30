@@ -204,6 +204,48 @@ fn lsl_item_ids(items: &[InventoryItem]) -> Vec<Uuid> {
         .collect()
 }
 
+/// What the pin's name scan answers for one script name (Q509a's review NIT),
+/// the three shapes [`StoredScene::script_state_row`] returns and the three
+/// name-taking bodies branch on.
+///
+/// The pin's two lookups are separate and answer differently. `m_host` is null
+/// before `FindInventoryItem` runs — `LSLSystemAPI.cs` 2839, 2924 and 2943 at
+/// Pin10, the first line of all three bodies — and a name the scan misses is a
+/// null item after it (2845, 2931 and 2949), which is the miss the three shout
+/// for. A null host raises no shout and answers the call's own value, so the
+/// two cannot be one `Option`: [`StoredScene::script_part`]'s `None` is both,
+/// and that is the shape this read exists to replace.
+pub(crate) enum ScriptNameScan {
+    /// The part is hidden or the store holds no such part: the pin's null host,
+    /// whose caller answers its own value and raises no shout.
+    NoHost,
+    /// The part is held and holds no `AssetType.LSLText` row under the name:
+    /// the pin's null item, whose caller shouts and answers as a miss. A name
+    /// the UTF-8 boundary cannot carry lands here too — the pin's C# string
+    /// never holds one and it matches no row either.
+    NoItem,
+    /// The row the scan found, as the two figures the three bodies read off it:
+    /// its item id, and its stored `ScriptRunning` flag
+    /// (`TaskInventoryItem.cs` 140-146 at Pin10) the pin's third arm answers
+    /// where no engine holds the item (2936-2938).
+    Row(Uuid, bool),
+}
+
+/// One row of the scan [`StoredScene::script_state_row`] runs (Q509a): the
+/// first `AssetType.LSLText` row whose name matches, as its two figures. The
+/// scan is [`crate::remote_load::src_script_item`]'s and not a second spelling
+/// of it — Q452's port of the pin's `FindInventoryItem`
+/// (`LSLSystemAPI.cs` 19519-19527 at Pin10) — so the type test, the stored
+/// order and the name match are the ones the row's own entry describes.
+fn script_state_row_of(items: &[InventoryItem], name: &[u8]) -> ScriptNameScan {
+    match std::str::from_utf8(name).ok().and_then(|name| {
+        crate::remote_load::src_script_item(items, name).map(|item| (item.item_id, item.running))
+    }) {
+        Some(row) => ScriptNameScan::Row(row.0, row.1),
+        None => ScriptNameScan::NoItem,
+    }
+}
+
 /// The OSSL gate's item facts off the row the given item id names (Q533's
 /// review round): the four `TaskInventoryItem` fields the pin's
 /// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
@@ -5689,6 +5731,51 @@ impl StoredScene {
             }
         }
         script_item_name(&entry.snapshot.items, item_id)
+    }
+
+    /// The two figures the three name-taking script calls read off one
+    /// inventory row (Q509a's review NIT): the row the pin's
+    /// `FindInventoryItem` names under a script name
+    /// (`LSLSystemAPI.cs` 19519-19527 at Pin10, over the three bodies at 2837,
+    /// 2922 and 2941) and nothing else — not the part's geometry, not its other
+    /// rows. The read resolves with [`Self::script_part`]'s order, runtime
+    /// first, then the posed overlay over the admitted snapshot, then the
+    /// snapshot, and copies neither the part nor any row.
+    ///
+    /// The clone this replaces is [`Self::script_part`]'s, and the reason it
+    /// goes is the call's own shape: `llGetScriptState` is what the SL wiki's
+    /// crash monitor polls from inside its handler, and `StoppedScriptResetTests.cs`
+    /// 181-206 at Pin10 is the pin's own test of that monitor, polling and
+    /// resetting in one event. A poll here took the whole stored part — every
+    /// inventory row of it, bounded by `object.task-items` — to read two words
+    /// out of one row. [`Self::script_item_ids`], [`Self::part_item_grant`] and
+    /// [`Self::script_item_name`] take the same resolution for the same reason;
+    /// this is the one that scans by name rather than by id, so the scan is
+    /// [`script_state_row_of`]'s and the three answers are
+    /// [`ScriptNameScan`]'s.
+    pub(crate) fn script_state_row(&self, local_id: u32, name: &[u8]) -> ScriptNameScan {
+        if self.hidden(local_id) {
+            return ScriptNameScan::NoHost;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return script_state_row_of(&prim.part.items, name);
+            }
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return ScriptNameScan::NoHost;
+        };
+        let Some(entry) = self.parts.get(index) else {
+            return ScriptNameScan::NoHost;
+        };
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return script_state_row_of(&posed.part.items, name);
+            }
+        }
+        script_state_row_of(&entry.snapshot.items, name)
     }
 
     /// The OSSL gate's item facts for one inventory row of the addressed
