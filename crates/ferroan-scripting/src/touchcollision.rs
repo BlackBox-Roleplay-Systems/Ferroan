@@ -562,15 +562,16 @@ mod tests {
     use uuid::Uuid;
 
     use crate::detect::{
-        DETECT_TYPE_AGENT, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
-        TOUCH_INVALID_TEXCOORD,
+        DETECT_TYPE_AGENT, DETECT_ZERO_ROTATION, DetectRecord, DetectVars, NIL_KEY,
+        TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
     };
     use crate::events::ObjectEvent;
     use crate::routing::EngineLayout;
     use crate::{
-        CHANGED_REGION_START, ObjectPost, ObjectTouchPart, ObjectTouchRoute, POST_DETECT_KEY_BYTES,
-        POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POSTED_EVENTS, PostedObjectEvent,
-        PostedOutcome, RanEvent, RegionNote, RegionSink, ScheduleError, ScriptThread, StartRouting,
+        CHANGED_REGION_START, ObjectCollisionRoot, ObjectCollisionRoute, ObjectPost,
+        ObjectTouchPart, ObjectTouchRoute, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+        POST_DETECT_RECORDS, POSTED_EVENTS, PostedObjectEvent, PostedOutcome, RanEvent, RegionNote,
+        RegionSink, ScheduleError, ScriptThread, StartRouting,
     };
 
     /// The recording's digest-checked file, its five sections and its six
@@ -1934,6 +1935,27 @@ mod tests {
         assert!(start.finished && start.ran_state_entry);
     }
 
+    /// Start one held session from a source the test writes itself, as the
+    /// subscription-implication test does. The recording's six scripts
+    /// are fixed by its digest and carry no `collision` handler, and the
+    /// continuing kind is the one the two-array route posts.
+    fn start_inline_script(thread: &mut ScriptThread, id: Uuid, source: &str) {
+        let (sink, _notes) = channel_sink();
+        let start = thread
+            .region_start(
+                id,
+                asset(id.as_u128()),
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+    }
+
     /// One session's log as the (event, outcome) pairs the assertions read.
     fn log_pairs(thread: &ScriptThread, id: Uuid) -> Vec<(ObjectEvent, PostedOutcome)> {
         read_log(thread, id)
@@ -2234,6 +2256,480 @@ mod tests {
         assert!(
             matches!(error, ScheduleError::Engine(_)),
             "the refusal is the cap's: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    // ── Q928's collision route: the pin's SendCollisionEvent rule ────────────
+
+    /// One collider's detect record as `CreateDetObject(SceneObjectPart)`
+    /// (`SceneObjectPart.cs` 2848-2862 at Pin10 `7dbaf74dd6`) writes it: the
+    /// part's key and name, its owner, its world position and rotation, its
+    /// velocity, the kind physics left on it (zero for a part that is neither
+    /// an agent nor an NPC) and the link number of **the struck part** —
+    /// `LinkNum` is `this`'s on both of `CreateColliderArgs`'s two calls, so a
+    /// root's event carries the child's link number (2860, 2877, 2899).
+    fn collision_det(key: &str, name: &str, pos: [f32; 3], link: i32) -> DetectRecord {
+        DetectRecord {
+            key: key.to_owned(),
+            owner: key.to_owned(),
+            group: NIL_KEY.to_owned(),
+            name: name.to_owned(),
+            kind: 0,
+            pos,
+            rot: DETECT_ZERO_ROTATION,
+            vel: [0.0; 3],
+            grab: [0.0; 3],
+            link_number: link,
+            ..DetectRecord::default()
+        }
+    }
+
+    /// The two collider keys the collision routes name, in the recording's
+    /// key form: the canonical text `UUID.ToString()` writes and
+    /// `ConvertDetectParams` stores (`PhloxEngine.cs` 2486-2490).
+    const COLLIDER_A: &str = "00000000-0000-0000-0000-0000000000aa";
+    const COLLIDER_B: &str = "00000000-0000-0000-0000-0000000000bb";
+
+    /// The struck part's local id and its root's, the shape the routing tests
+    /// hand the seam: a child at 7 and the root of its group at 3, so the
+    /// pin's `rootID != LocalId` (2954) is true and the second branch runs.
+    const STRUCK_PART: u32 = 7;
+    const STRUCK_ROOT: u32 = 3;
+
+    /// Q928's gate, the pin's first branch: the struck part's scripts take the
+    /// collision and carry no `llPassCollisions`, so the walk stops before the
+    /// root (`SceneObjectPart.cs` 2942-2949 at Pin10). Unlike the touch route
+    /// this is where the walk *ends* — there the root takes the post when the
+    /// touched part did not handle it, and here a destination with a handler
+    /// that does not pass reaches the root never.
+    #[test]
+    fn a_collision_the_child_part_handled_stops_before_the_root() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92800), &sources, "collide");
+        start_recording_script(&mut thread, item(92801), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: false,
+            items: vec![item(92800)],
+            detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92801)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(92800)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "the struck part's script ran the collision"
+        );
+        assert!(
+            read_log(&thread, item(92801)).is_empty(),
+            "the root took nothing: the part handled the collision and carries no llPassCollisions"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The pin's fall-through, and the fact the row's evidence names first: a
+    /// struck part whose scripts take no hand for the event posts nothing of
+    /// its own, and the root branch still runs on the root's own mask alone
+    /// (`rootID != LocalId && (root.ScriptEvents & ev) != 0`, 2954). The pass
+    /// flag is not read at all on this path — 2948 stands inside the mask
+    /// branch — so a route carrying `pass_collisions: false` reaches the root
+    /// exactly as one carrying `true` does.
+    #[test]
+    fn the_root_takes_a_collision_the_child_did_not_handle() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92802), &sources, "idle");
+        start_recording_script(&mut thread, item(92803), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: false,
+            items: vec![item(92802)],
+            detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92803)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert!(
+            read_log(&thread, item(92802)).is_empty(),
+            "the struck part's scripts subscribe no collision event: the pin's gate posts nothing"
+        );
+        assert_eq!(
+            log_pairs(&thread, item(92803)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "the root took the collision the child did not handle"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// `llPassCollisions` carries a collision the part handled to the root as
+    /// well (2948-2957: the `return` stands down only when the part does not
+    /// pass). The two posts are separate notifications — `notify(LocalId, …)`
+    /// and then `notify(rootID, …)` — so both parts' scripts run.
+    #[test]
+    fn ll_pass_collisions_carries_a_handled_collision_to_the_root_too() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92804), &sources, "collide");
+        start_recording_script(&mut thread, item(92805), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: true,
+            items: vec![item(92804)],
+            detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92805)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(92804)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "the struck part still takes its own"
+        );
+        assert_eq!(
+            log_pairs(&thread, item(92805)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "and the root takes the passed collision"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The pin gates each notification on the array *that part's own filter*
+    /// left (2945, 2957), so a part whose array came back empty is not
+    /// notified — and a destination that handled the event still reads its
+    /// `PassCollisions` before returning, so an empty array with no pass stops
+    /// the walk at the destination rather than falling through to the root.
+    #[test]
+    fn an_empty_destination_array_stops_at_the_pass_flag() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92806), &sources, "collide");
+        start_recording_script(&mut thread, item(92807), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: false,
+            items: vec![item(92806)],
+            detect: DetectVars::empty(),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92807)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert!(
+            read_log(&thread, item(92806)).is_empty(),
+            "2945: the destination's own array decides whether it is notified"
+        );
+        assert!(
+            read_log(&thread, item(92807)).is_empty(),
+            "and the pass flag was read anyway: no llPassCollisions returns before the root branch"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The same empty destination array with the flag set: the walk falls
+    /// through and the root takes the event on its own array and its own mask.
+    /// This is the pair with the test above — together they say the flag is
+    /// read inside the mask branch and not after it.
+    #[test]
+    fn an_empty_destination_array_still_reaches_a_passing_root() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92808), &sources, "collide");
+        start_recording_script(&mut thread, item(92809), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: true,
+            items: vec![item(92808)],
+            detect: DetectVars::empty(),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92809)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert!(read_log(&thread, item(92808)).is_empty());
+        assert_eq!(
+            log_pairs(&thread, item(92809)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "the root's notification rides the root's own array"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The mirror of the two above, and the one that witnesses the root's own
+    /// gate: the destination handled the event, passed it through and was
+    /// notified on its own array, but the root's filter left **its** array
+    /// empty, so 2957 withholds the root's notification. Without this the
+    /// root's empty-array test and the destination's are the same line of
+    /// code to a mutation, and lifting either passes the other.
+    #[test]
+    fn a_passing_root_whose_own_array_is_empty_is_not_notified() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92813), &sources, "collide");
+        start_recording_script(&mut thread, item(92814), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: true,
+            items: vec![item(92813)],
+            detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92814)],
+                detect: DetectVars::empty(),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(92813)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "the destination took the event on its own array"
+        );
+        assert!(
+            read_log(&thread, item(92814)).is_empty(),
+            "2957: the root's own array decides whether the root is notified, and a passing \
+             destination does not carry it past an empty one"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The two notifications are not one post with two destinations: each part
+    /// is handed the array `CreateColliderArgs` built **for it** (2943, 2956),
+    /// so a collider the struck part's filter dropped is still in the root's.
+    /// The count a script sees is the count its own array allowed, which is
+    /// what `FilteredColliders`'s doc says the second consult is for
+    /// (`PhloxEngine.cs` 1250-1256).
+    #[test]
+    fn the_two_notifications_carry_the_arrays_built_for_each_part() {
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        // The continuing kind, which the recording's six scripts carry no
+        // handler for: the source is the test's own, as the
+        // subscription-implication test above writes one.
+        let source = "default { state_entry() { llSay(0, \"entry\"); } \
+collision(integer n) { llSay(0, \"collide\"); } }";
+        start_inline_script(&mut thread, item(92810), source);
+        start_inline_script(&mut thread, item(92811), source);
+
+        // Two colliders the struck part's filter lets through and one the
+        // root's filter drops, so the two counts differ and a route that handed
+        // one array to both notifications answers 2 and 2 where the pin answers
+        // 2 and 1.
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: true,
+            items: vec![item(92810)],
+            detect: DetectVars::many(vec![
+                collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7),
+                collision_det(COLLIDER_B, "crate", [13.5, 40.0, 23.0], 7),
+            ]),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92811)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::Collision, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        let dest = read_log(&thread, item(92810));
+        assert_eq!(dest.len(), 1, "the struck part's log holds one event");
+        assert_eq!(dest[0].event, ObjectEvent::Collision);
+        assert_eq!(dest[0].count, 2, "the struck part's own count");
+        assert_eq!(dest[0].detect.len(), 2);
+        assert_eq!(
+            dest[0].detect.key(0),
+            COLLIDER_A,
+            "the first record is the collider both arrays kept"
+        );
+
+        let root = read_log(&thread, item(92811));
+        assert_eq!(root.len(), 1, "the root's log holds one event");
+        assert_eq!(root[0].event, ObjectEvent::Collision);
+        assert_eq!(
+            root[0].count, 1,
+            "the root's count is its own array's, not the struck part's"
+        );
+        assert_eq!(root[0].detect.len(), 1);
+        assert_eq!(
+            root[0].detect.link_number(0),
+            7,
+            "the root's event carries the struck part's link number, as 2860 stamps it"
+        );
+        // The six kinds post the record count and no position, and no
+        // collision post is a grab update.
+        assert_eq!(
+            root[0].pos, [0.0; 3],
+            "a collision post carries no position"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// `rootID != LocalId` (2954): the struck part *is* the root of its group,
+    /// so the second branch never runs and the root is notified once, through
+    /// the first. A route that posted to both branches would log two events on
+    /// the one session.
+    #[test]
+    fn a_root_that_is_the_destination_gets_no_second_notification() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92812), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_ROOT,
+            pass_collisions: true,
+            items: vec![item(92812)],
+            detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 3)),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92812)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 3)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(92812)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "one notification, from the part's own branch"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The seam takes the three collision kinds and nothing else: the pin's
+    /// three call sites are `PhysicsCollision`'s started, continuing and ended
+    /// (3103, 3105, 3111), and the three land kinds go out through
+    /// `SendLandCollisionEvent` with an empty detect array and their own
+    /// handlers. A touch kind on this seam is a caller fault and is refused
+    /// before the queue, as `validate_object_post`'s `grab_update` test is.
+    #[test]
+    fn a_collision_post_refuses_a_kind_that_is_not_a_collision() {
+        let mut thread = ScriptThread::start().unwrap();
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: false,
+            items: vec![],
+            detect: DetectVars::empty(),
+            root: None,
+        };
+        for event in [
+            ObjectEvent::TouchStart,
+            ObjectEvent::Touch,
+            ObjectEvent::TouchEnd,
+            ObjectEvent::LandCollisionStart,
+        ] {
+            let error = thread
+                .post_object_collision(event, clone_empty_route(&route))
+                .unwrap_err();
+            assert!(
+                matches!(error, ScheduleError::Engine(_)),
+                "{event:?} is not a collision kind and the refusal is the shape's: {error}"
+            );
+        }
+        thread.stop().unwrap();
+    }
+
+    /// The route is moved by the call, so the kind refusal test hands each of
+    /// its four events a fresh copy of the same empty route.
+    fn clone_empty_route(route: &ObjectCollisionRoute) -> ObjectCollisionRoute {
+        ObjectCollisionRoute {
+            dest: route.dest,
+            pass_collisions: route.pass_collisions,
+            items: route.items.clone(),
+            detect: route.detect.clone(),
+            root: route.root.clone(),
+        }
+    }
+
+    /// The route rides `post_object`'s caps over **both** arrays: as far as the
+    /// queue is concerned one route carries two posts, and a refusal before the
+    /// queue drops both with one readout under `script.object-post-detect`. The
+    /// root's array is the one walked here, so the walk is proved to reach
+    /// past the destination's.
+    #[test]
+    fn a_collision_post_walks_the_caps_over_both_arrays() {
+        let mut thread = ScriptThread::start().unwrap();
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: false,
+            items: vec![],
+            detect: DetectVars::empty(),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![],
+                detect: DetectVars::many(vec![DetectRecord::default(); POST_DETECT_RECORDS + 1]),
+            }),
+        };
+        let error = thread
+            .post_object_collision(ObjectEvent::CollisionEnd, route)
+            .unwrap_err();
+        assert!(
+            matches!(error, ScheduleError::Engine(_)),
+            "the refusal is the cap's, on the root's array: {error}"
         );
         thread.stop().unwrap();
     }

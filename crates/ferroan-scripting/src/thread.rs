@@ -138,12 +138,12 @@ use crate::detect::DetectVars;
 use crate::detect::DetectRecord;
 use crate::events::{
     ControlPost, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue,
-    HttpRequestPost, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost, ObjectEvent,
-    ObjectPost, ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
-    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
-    POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES,
-    POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef, Posted, PostedEvent, PostedQueue,
-    RemoteDataPost, SensorEvent, SensorPost, SessionPost, TargetEvent, TargetPost,
+    HttpRequestPost, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost,
+    ObjectCollisionRoute, ObjectEvent, ObjectPost, ObjectTouchRoute, POST_DATA_BYTES,
+    POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
+    POST_HTTP_BODY_BYTES, POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
+    POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef, Posted, PostedEvent,
+    PostedQueue, RemoteDataPost, SensorEvent, SensorPost, SessionPost, TargetEvent, TargetPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -1246,6 +1246,19 @@ enum Command {
     PostObjectTouch {
         route: ObjectTouchRoute,
         post: ObjectPost,
+    },
+    /// Route one collision event through the pin's `SendCollisionEvent` rule
+    /// (Q928, P4.20d3d): the region's collision door posts one of the three
+    /// collision kinds through here, with the two parts' own detect records
+    /// beside them. The arm runs the destination's mask test before its
+    /// `PassCollisions` and then the root (`SceneObjectPart.cs` 2937-2961 at
+    /// Pin10 `7dbaf74dd6`), then the pin's queue rules for every post it
+    /// admits, as `PostObjectTouch` does. Like the never-wait posts this
+    /// carries no reply: the frame posts from inside the frame's own walk, so
+    /// a wait for admission would deadlock it.
+    PostObjectCollision {
+        event: ObjectEvent,
+        route: ObjectCollisionRoute,
     },
     /// The posted-object-event log of the held region-start session `item`,
     /// if it is held (Q272's observation seam): what each touch or collision
@@ -8162,6 +8175,67 @@ impl ScriptThread {
         self.submit(Command::PostObjectTouch { route, post })
     }
 
+    /// Route one collision event to the scripts of the two parts the pin's
+    /// `SendCollisionEvent` names (Q928's collision seam): the region's
+    /// collision door posts one of the three collision kinds through here with
+    /// the detect array each of the two parts built for it beside it, and the
+    /// arm runs the pin's own rule over them (`SceneObjectPart.cs` 2937-2961 at
+    /// Pin10 `7dbaf74dd6`) — the destination's `ScriptEvents & ev` first (2942),
+    /// its `PassCollisions` read only inside that branch (2948), and then the
+    /// root on `rootID != LocalId && (root.ScriptEvents & ev) != 0` (2954) with
+    /// no pass rule of its own. Each part that takes the event posts to every
+    /// held item of it in inventory order, as [`ScriptThread::post_object_touch`]
+    /// does and `DrainPrimLane` does (`PhloxEngine.cs` 2036-2044).
+    ///
+    /// The two parts post different records, which is why this takes the arrays
+    /// on the route and not one [`ObjectPost`]: `CreateColliderArgs` asks the
+    /// part it is handed of every collider and stamps every record's link number
+    /// with the link number of the part the update named (2860, 2877, 2899), so
+    /// the root's event carries the child's link number.
+    ///
+    /// The pin gates the whole method on the collider list it was handed being
+    /// non-empty (2939) and reads the destination's `PassCollisions` only inside
+    /// its mask branch, so an empty array still reaches the root when the
+    /// destination carries no handler. A caller that holds the list — the frame
+    /// does — applies the first gate itself and posts nothing: the two answers
+    /// are the same, and the gate stays where the list is. The second the caller
+    /// cannot answer, so this carries the array each part's own filter left and
+    /// posts nothing of a part whose array came back empty (2945, 2957).
+    ///
+    /// As [`ScriptThread::post_object_touch`] this never waits: the frame posts
+    /// from inside the frame's own walk of the deliveries the physics worker
+    /// left, so a wait for admission would deadlock it; the send is the queue's
+    /// own `try_send`, and a full queue is [`ScheduleError::Backlog`] the caller
+    /// logs and drops, as the touch post's refusal is. The caps are
+    /// [`ScriptThread::post_object`]'s and reported under the same
+    /// `script.object-post-detect` id, walked once over each of the two arrays:
+    /// as far as the queue is concerned one route carries two posts, and a
+    /// refusal before the queue drops both with one readout.
+    pub fn post_object_collision(
+        &self,
+        event: ObjectEvent,
+        route: ObjectCollisionRoute,
+    ) -> Result<(), ScheduleError> {
+        if !matches!(
+            event,
+            ObjectEvent::CollisionStart | ObjectEvent::Collision | ObjectEvent::CollisionEnd
+        ) {
+            // `SendCollisionEvent` is raised with the three collision kinds and
+            // nothing else (3103, 3105, 3111); the land kinds go out with an
+            // empty detect array and their own handlers, and a touch kind is a
+            // caller fault. The check carries no readout, the shape the
+            // `grab_update` test in `validate_object_post` takes.
+            return Err(ScheduleError::Engine(
+                "a collision post carries one of the three collision events".to_owned(),
+            ));
+        }
+        detect_records_within_caps(&route.detect, SCRIPT_OBJECT_POST_DETECT, "object-post")?;
+        if let Some(root) = route.root.as_ref() {
+            detect_records_within_caps(&root.detect, SCRIPT_OBJECT_POST_DETECT, "object-post")?;
+        }
+        self.submit(Command::PostObjectCollision { event, route })
+    }
+
     /// The posted-object-event log of the held region-start session `item`,
     /// or `None` when the item is not held (Q272's observation seam): what
     /// each touch or collision event became — ran, dropped or folded — with
@@ -11621,6 +11695,106 @@ fn script_main(
                                     &mut region_host,
                                     runtime.now_ms(),
                                     post.clone(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Command::PostObjectCollision { event, route } => {
+                // The pin's `SendCollisionEvent` rule (Q928, P4.20d3d), which is
+                // the touch route's inverted. The destination's aggregate of the
+                // held items' masks is tested first (`SceneObjectPart.cs` 2942 at
+                // Pin10 `7dbaf74dd6`), and only inside that branch is its
+                // `PassCollisions` read (2948) and only there does the flag decide
+                // anything: a destination carrying no handler for the event is
+                // asked past without the flag being read at all, and the root then
+                // takes the event on its own mask alone (2954). The touch arm
+                // above inverts the two — there the root takes the post when the
+                // touched part did not handle it *or* the part carries
+                // `llPassTouches` — so a destination with no handler and one with
+                // a handler that passes reach the root the same way here, and a
+                // destination with a handler that does not pass reaches it never.
+                //
+                // The gate reads the same aggregate over the same held sessions
+                // (D256) and each part that takes the post posts to every held
+                // item of it in inventory order, as `DrainPrimLane` does
+                // (`PhloxEngine.cs` 2036-2044); an item the thread does not hold
+                // is skipped, as the pin's `PostScriptEvent` answers false and the
+                // lane moves on.
+                let bit = 1u64 << (event.index() as u64 - 1);
+                let mut dest_handled = false;
+                for item in &route.items {
+                    if let Some(held) = started.get(item)
+                        && session_subscription_mask(&held.session) & bit != 0
+                    {
+                        dest_handled = true;
+                        break;
+                    }
+                }
+                // The six kinds post the record count and not a position
+                // (`ObjectPost::count`, citing the pin's
+                // `new object[] { det.Length }`, `PhloxEngine.cs` 1229-1248), and
+                // no collision post is a grab update, so `grab_update` is false
+                // on both.
+                let dest_post = ObjectPost {
+                    event,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: route.detect.clone(),
+                };
+                // 2945: the destination's own array decides whether it is notified,
+                // and an empty one notifies nothing while still reading the pass
+                // flag below.
+                if dest_handled && !route.detect.is_empty() {
+                    for item in &route.items {
+                        if let Some(held) = started.get_mut(item) {
+                            // `object_post` always answers Ok: the queue's own
+                            // refusals land in the posted log.
+                            let _ = object_post(
+                                held,
+                                &mut region_host,
+                                runtime.now_ms(),
+                                dest_post.clone(),
+                            );
+                        }
+                    }
+                }
+                // 2948 inside the mask branch, and unread outside it: the pin's
+                // `return` leaves the root branch when the destination handles the
+                // event and does not pass, and falls through to it otherwise.
+                let to_root = if dest_handled {
+                    route.pass_collisions
+                } else {
+                    true
+                };
+                if to_root
+                    && let Some(root) = &route.root
+                    && root.local_id != route.dest
+                {
+                    let mut root_handled = false;
+                    for item in &root.items {
+                        if let Some(held) = started.get(item)
+                            && session_subscription_mask(&held.session) & bit != 0
+                        {
+                            root_handled = true;
+                            break;
+                        }
+                    }
+                    if root_handled && !root.detect.is_empty() {
+                        let root_post = ObjectPost {
+                            event,
+                            grab_update: false,
+                            pos: [0.0; 3],
+                            detect: root.detect.clone(),
+                        };
+                        for item in &root.items {
+                            if let Some(held) = started.get_mut(item) {
+                                let _ = object_post(
+                                    held,
+                                    &mut region_host,
+                                    runtime.now_ms(),
+                                    root_post.clone(),
                                 );
                             }
                         }
