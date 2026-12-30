@@ -248,10 +248,10 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
     );
 
     // 286-290: every other verb the recording carries is the 404 with no body.
-    // A verb an HTTP client cannot send — the empty one and the absent one — is
-    // not driven here; `the_map_layer_cap_refuses_a_verb_a_client_cannot_send`
-    // covers the handler's comparison for both. So is OPTIONS, which is not an
-    // answer any HTTP request gets; the branch below says why.
+    // Four rows are not driven here, because the listener answers them before it
+    // forwards them or no request line carries them at all;
+    // `the_map_layer_handler_refuses_the_verbs_the_listener_never_forwards`
+    // drives each through the service and compares it with its own recorded row.
     for row in verbs {
         // The recording's absent-verb row is a JSON null, which no request line
         // carries and which the test below drives through the handler instead.
@@ -265,22 +265,19 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
         if text.is_empty() || text == "POST" {
             continue;
         }
-        // OPTIONS is the one row the recording does not witness at this layer,
-        // so comparing it here would compare a server against a handler.
-        // `tools/world-map-oracle/LayerCases.cs` 83 builds every request through
-        // `Verb(WorldMapModule module, string verb, string note)` and hands it to
-        // the handler itself, so the row's 404 is `WorldMapModule.cs` 286-290's
-        // own `HttpMethod != "POST"` comparison. A real request never reaches
-        // that: `BaseHttpServer.cs` 622-637 answers every OPTIONS with 200 and
-        // the three CORS headers and returns at 636, ahead of the 704 trim and
-        // the 706 handler lookup, and 605 is the only declaration of
-        // `HandleRequest` in the pin — no class overrides it.
-        //
-        // `registered_caps` answers the preflight for the same reason, and
+        // OPTIONS is the listener's answer and not the handler's, so comparing
+        // it here would compare a server against a handler.
+        // `BaseHttpServer.cs` 622-637 answers every OPTIONS with 200 and the
+        // three CORS headers and returns at 636, ahead of the 704 trim and the
+        // 706 handler lookup, and 605 is the only declaration of
+        // `HandleRequest` in the pin — no class overrides it. The row is a true
+        // fact about `WorldMapModule.cs` 286-290's own `HttpMethod != "POST"`
+        // comparison, which `tools/world-map-oracle/LayerCases.cs` 83 witnesses
+        // by handing the verb to the handler itself, so the test below compares
+        // it with the handler rather than dropping it. The preflight the
+        // listener does answer is witnessed on a granted cap URL by
         // `a_granted_path_answers_a_preflight_and_a_trailing_slash`
-        // (`tests/simulator_features.rs` 981) already witnesses the 200 and the
-        // three headers over a real listener on a granted cap URL, so the
-        // behavior is covered there rather than duplicated on a second cap.
+        // (`tests/simulator_features.rs` 981), against `registered_caps`.
         if text == "OPTIONS" {
             continue;
         }
@@ -322,11 +319,27 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
     );
 }
 
-/// The two verbs an HTTP request line cannot carry: an empty one and one the
-/// request carries no method for. Both are the 404 at 286-290, and the
-/// comparison there is ordinal, so a lower-case `post` is one of them too.
+/// The recorded verb rows whose answer is the handler's own and not the
+/// listener's, each driven through the service and compared with its own row.
+///
+/// Four of them. OPTIONS is the one a client can send: `BaseHttpServer.cs`
+/// 622-637 answers every OPTIONS with the preflight and the three CORS headers
+/// and returns at 636, ahead of the 704 trim and the 706 handler lookup, and 605
+/// is the only declaration of `HandleRequest` in the pin, so no capability
+/// server intercepts before it and the handler never sees the verb. The empty
+/// verb and the request that carries no method are the two no request line can
+/// send at all. The lower-case `post` is a fifth row the listener does answer,
+/// with the same 404; it is driven here too, because the comparison at 286-290
+/// is ordinal and case-sensitive and that is the fact the row records.
+///
+/// Every one is a true fact about `WorldMapModule.cs` 286-290's own
+/// `HttpMethod != "POST"` comparison, which
+/// `tools/world-map-oracle/LayerCases.cs` 83 witnesses by handing each verb to
+/// the handler itself. Comparing each with the row the recording took from the
+/// pin is what keeps a recorded row asserted; dropping one would leave the
+/// pin's comparison checked by nothing but the rows a client can send.
 #[tokio::test]
-async fn the_map_layer_cap_refuses_a_verb_a_client_cannot_send() {
+async fn the_map_layer_handler_refuses_the_verbs_the_listener_never_forwards() {
     let (base, listener) = bind().await;
     let grants = caps_policy::cap_grants(&config()).expect("grants");
     let registry =
@@ -340,18 +353,6 @@ async fn the_map_layer_cap_refuses_a_verb_a_client_cannot_send() {
             .expect("serve");
     });
 
-    let recorded = fixture("layer.json");
-    for row in recorded["map_layer"]["verbs"].as_array().expect("verbs") {
-        let text = row["verb"].as_str().unwrap_or("");
-        if text == "POST" || !text.is_empty() {
-            // The sendable verbs are driven by the test above.
-            continue;
-        }
-        let status = row["status"].as_i64().expect("status");
-        assert_eq!(status, 404, "the recording answers {text:?} with {status}");
-    }
-    // The empty and absent verbs are the handler's own comparison, driven
-    // directly because no request line carries either.
     let exchange = |method: &str| ferroan_client::CapExchange {
         name: MAP_LAYER_CAP.to_owned(),
         path: format!("/{}", Uuid::new_v4()),
@@ -362,13 +363,42 @@ async fn the_map_layer_cap_refuses_a_verb_a_client_cannot_send() {
         agent_id: Uuid::nil(),
         peer: None,
     };
+
+    let recorded = fixture("layer.json");
+    let verbs = recorded["map_layer"]["verbs"].as_array().expect("verbs");
+    // The row a verb belongs to. A row the recording lost is a failure and not
+    // an empty comparison, so the loop below cannot run over nothing.
+    let row_for = |verb: Option<&str>| {
+        verbs
+            .iter()
+            .find(|row| row["verb"].as_str() == verb)
+            .unwrap_or_else(|| panic!("the recording carries no {verb:?} row"))
+    };
+
     let service = map_layer_service();
-    for exchange in [exchange(""), exchange("post")] {
-        let answer = service(exchange).await;
-        assert!(answer.handled, "a matched name takes the no-handler branch");
-        assert_eq!(answer.status, StatusCode::NOT_FOUND);
-        assert!(answer.body.is_empty());
+    for (method, row) in [
+        ("OPTIONS", row_for(Some("OPTIONS"))),
+        ("", row_for(Some(""))),
+        ("", row_for(None)),
+        ("post", row_for(Some("post"))),
+    ] {
+        let recorded_status = row["status"].as_i64().expect("a recorded status");
+        let answer = service(exchange(method)).await;
+        assert!(
+            answer.handled,
+            "a matched name takes the no-handler branch, so {method:?} proves nothing"
+        );
+        assert_eq!(
+            answer.status.as_u16(),
+            u16::try_from(recorded_status).expect("a recorded status fits a u16"),
+            "the handler answered {method:?} with a status the pin's handler does not"
+        );
+        assert!(
+            answer.body.is_empty(),
+            "the handler answered {method:?} with a body the pin does not send"
+        );
     }
+
     // An unclaimed name is the chain's miss, not this cap's 404.
     let answer = service(ferroan_client::CapExchange {
         name: "OtherCap".to_owned(),
