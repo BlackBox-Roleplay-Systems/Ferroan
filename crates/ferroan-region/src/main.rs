@@ -3068,7 +3068,7 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 
 #[cfg(test)]
 mod tests {
-    use ferroan_client::SceneGroupTitle;
+    use ferroan_client::{SceneGroupMember, SceneGroupTitle};
 
     // Q648's full-channel shutdown test drives the send helper the process
     // shutdown's `finish_object_backup` calls, and Q805 moved that helper and
@@ -3076,7 +3076,9 @@ mod tests {
     // shutdown tests reach the one-message `send_backup` the same way.
     use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
-    use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+    use super::group_bridge::{
+        group_activate, group_members, group_names, group_profile, group_titles,
+    };
     use super::*;
 
     /// The serialization lock over this binary's reads of the process-global
@@ -22390,6 +22392,95 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
         groups.close().await;
         scratch.assert_removed();
+    }
+
+    /// Q762's behavioural witness for the (366): the registered bridge asks the
+    /// connector for the members of the group the packet named, on behalf of the
+    /// agent the circuit holds, and the answer is that group's members and no
+    /// other's.
+    ///
+    /// This replaces three source needles in `group_bridge.rs` that were
+    /// satisfied by the assertion text reading them — `include_str!` of a file
+    /// sees the test module inside it — so reversing the bridge's two arguments
+    /// at `group_bridge.rs` 182 was measured against both bridge tests and both
+    /// stayed green. Reversed, the connector is asked for the members of the
+    /// group whose id is the requester's uuid, which no row of the seed names,
+    /// and `GroupsService.GetGroupMembers` (302-380) answers an empty list for a
+    /// group it has no record of — so the bridge answers an empty list, the
+    /// circuit sends no (367) at all (11952), and the viewer's panel stays empty
+    /// for a group it is a member of.
+    ///
+    /// The seeded store makes the two ids distinguishable in a way the recorded
+    /// cases are not: East (`…000a`) holds two principals, `…0001` under its
+    /// Everyone role and `…0002` under its Owners role, and West (`…000b`) holds
+    /// only `…0001`. Every expectation below is read off
+    /// `fixtures/group-memberships/seed.sql` — the two membership inserts for
+    /// East and its one for West, the `SelectedRoleID` each points at and the
+    /// `Title` of the role it names, and East's `OwnerRoleID` — and not off
+    /// Ferroan's answer. `agent_powers` and `online_status` are left alone: the
+    /// first folds every role a principal holds and the second needs a grid-user
+    /// row, and neither is what the review's finding turns on.
+    #[tokio::test]
+    async fn the_members_bridge_answers_the_group_the_packet_named() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+
+        let mut rows = member_rows(&groups, first, east).await;
+        rows.sort_by_key(|row| row.agent_id);
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.agent_id).collect();
+        assert_eq!(
+            ids,
+            vec![first, second],
+            "East holds exactly the two principals the seed inserts, so a bridge \
+             that asked for another group — or for the group named by the \
+             requester's own id — answers a different list or none"
+        );
+        let owner = rows
+            .iter()
+            .find(|row| row.agent_id == second)
+            .expect("the owners member");
+        assert!(
+            owner.is_owner,
+            "East names the Owners role as its OwnerRoleID and the seed puts the \
+             second principal under it"
+        );
+        assert_eq!(owner.title, "Owner");
+        let member = rows
+            .iter()
+            .find(|row| row.agent_id == first)
+            .expect("the members member");
+        assert!(!member.is_owner);
+        assert_eq!(member.title, "Member");
+
+        // The same bridge over the other group answers the other group's one
+        // member. Without this the pair above could be a list the connector
+        // answers for any id it is given.
+        let west_rows = member_rows(&groups, first, west).await;
+        assert_eq!(
+            west_rows.iter().map(|row| row.agent_id).collect::<Vec<_>>(),
+            vec![first],
+            "West holds the one principal the seed inserts for it"
+        );
+
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The (366) through the registered bridge, answered. A bridge that refuses
+    /// is a failure here and not an empty list: [`SceneAnswer::refused`] is what
+    /// the circuit reads to send nothing, and the pin's handler sends the empty
+    /// document's (367) count of zero only after a successful read.
+    async fn member_rows(groups: &GroupsClient, agent: Uuid, group: Uuid) -> Vec<SceneGroupMember> {
+        let answer = group_members(groups.clone(), agent, group);
+        assert!(!answer.refused(), "the frame took the post");
+        match answer.reply().await {
+            Ok(SceneReply::GroupMembers(rows)) => rows,
+            other => panic!("the (366) was not answered with a member list: {other:?}"),
+        }
     }
 
     /// A groups read that fails at runtime refuses the bridge before any name
