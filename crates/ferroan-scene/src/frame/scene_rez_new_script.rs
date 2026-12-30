@@ -503,7 +503,19 @@ impl Scene {
                 } else {
                     PermissionMode::Enforce
                 },
+                // The by-id overload reads the group service and not the
+                // client's own membership cache, so `membership` stays empty and
+                // `service_group_powers` carries the login-groups map — the pair
+                // `can_edit_object_inventory` (`scene_task_inventory_file.rs`
+                // 1072-1091) carries for the same object and the same reason.
+                // `part_membership` stays empty with it: Q876 fills that slot
+                // for `can_select` alone, which reads the addressed part's own
+                // group (`object_permissions.rs` 145-154), and this gate asks
+                // `CanCreateObjectInventory`, which resolves the part with
+                // `GetGroupByPrim` (2455) and so reads the group the object
+                // belongs to and never selects.
                 membership: None,
+                part_membership: None,
                 presence,
                 administrator,
                 bypass_value: bypass,
