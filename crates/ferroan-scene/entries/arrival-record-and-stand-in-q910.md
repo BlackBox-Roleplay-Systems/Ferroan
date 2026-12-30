@@ -249,7 +249,17 @@ unfixed tree's magnitude stays recorded rather than asserted --
 [docs/found/Q910.md](../../../docs/found/Q910.md) keeps the measurement and the
 sweep -- because it is this rig's own depenetration output and no geometric bound
 stands in for it: the two capsules touch at 0.45 m of centre separation and the
-solver overshoots the measured gap to 0.489 m. The pin answers the same case at
+solver overshoots the measured gap to 0.489 m. It is also not run-to-run
+deterministic, which the round's last pass found by accident: two probes on the
+same mutated tree, differing only by two `eprintln!` lines, reached different
+four-frame outcomes, one passing and one reddening 0.4999 m out, because both of
+the reconcile's loops walk a `std::collections::HashMap` -- the removes at
+[`frame/character.rs`](../../../crates/ferroan-scene/src/frame/character.rs) 895
+and the creates at 924, over the fields at
+[`frame/scene_state.rs`](../../../crates/ferroan-scene/src/frame/scene_state.rs)
+89 and 1508 -- so the order the two characters are posted to the worker in can
+differ between processes. The fixed tree's own bound is not order-sensitive in
+twelve fresh processes. The pin answers the same case at
 [fixtures/avatars/README.md](../../../fixtures/avatars/README.md) -- the owner
 pushed 2 cm west to 127.98 and the newcomer stacked about two metres above it --
 which is what the fixed tree now meets. The live two-avatar landing comparison
