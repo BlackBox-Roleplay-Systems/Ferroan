@@ -1,0 +1,76 @@
+{
+  "objects": [
+    {
+      "id": "89500003-0000-4000-8000-000000000001",
+      "name": "corner 1 scripted object",
+      "position": [24.0, 24.0, 26.5],
+      "size": [1.0, 1.0, 1.0],
+      "owner": "estate",
+      "physics": false,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "corner-1-start",
+          "source": "corner-1.lsl",
+          "item": "89500003-0000-4000-8000-000000000101",
+          "asset": "89500003-0000-4000-8000-000000000201",
+          "witness": "ferroan scripted corner 1 started"
+        }
+      ]
+    },
+    {
+      "id": "89500003-0000-4000-8000-000000000002",
+      "name": "corner 2 scripted object",
+      "position": [24.0, 224.0, 26.5],
+      "size": [1.0, 1.0, 1.0],
+      "owner": "estate",
+      "physics": false,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "corner-2-start",
+          "source": "corner-2.lsl",
+          "item": "89500003-0000-4000-8000-000000000102",
+          "asset": "89500003-0000-4000-8000-000000000202",
+          "witness": "ferroan scripted corner 2 started"
+        }
+      ]
+    },
+    {
+      "id": "89500003-0000-4000-8000-000000000003",
+      "name": "corner 3 scripted object",
+      "position": [224.0, 24.0, 26.5],
+      "size": [1.0, 1.0, 1.0],
+      "owner": "estate",
+      "physics": false,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "corner-3-start",
+          "source": "corner-3.lsl",
+          "item": "89500003-0000-4000-8000-000000000103",
+          "asset": "89500003-0000-4000-8000-000000000203",
+          "witness": "ferroan scripted corner 3 started"
+        }
+      ]
+    },
+    {
+      "id": "89500003-0000-4000-8000-000000000004",
+      "name": "corner 4 scripted object",
+      "position": [224.0, 224.0, 26.5],
+      "size": [1.0, 1.0, 1.0],
+      "owner": "estate",
+      "physics": false,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "corner-4-start",
+          "source": "corner-4.lsl",
+          "item": "89500003-0000-4000-8000-000000000104",
+          "asset": "89500003-0000-4000-8000-000000000204",
+          "witness": "ferroan scripted corner 4 started"
+        }
+      ]
+    }
+  ]
+}

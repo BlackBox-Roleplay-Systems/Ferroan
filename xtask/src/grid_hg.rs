@@ -831,6 +831,10 @@ fn start_hg_region(
         objects_culling: false,
         probe_parts: false,
         sit_store: false,
+        // Q895: a set is installed into the first grid's home region only; the
+        // second grid's region carries none, the way it carries no physics
+        // selection.
+        scripted: None,
         physics_course: false,
         teleport_probe: None,
         remote_console: false,

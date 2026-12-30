@@ -635,8 +635,9 @@ fn the_refusals_send_nothing_but_the_take_alert() {
     assert_eq!(scene.attachments_count(wearer()), 0, "nothing is worn");
     assert!(alerts_of(&feed).is_empty(), "a missing part sends nothing");
 
-    // A group already worn is not takeable (1973–1975), so the refusal lands
-    // before 684's duplicate test and sends the one alert 1481 names.
+    // A group already worn is not takeable in the Enforce mode this scene runs
+    // (1973–1975), so the refusal lands before 684's duplicate test and sends
+    // the one alert 1481 names. The other two modes are the next case's.
     let (mut scene, feed, _save) = one_group_scene();
     let local = root_of_uuid(
         &scene,
@@ -654,11 +655,77 @@ fn the_refusals_send_nothing_but_the_take_alert() {
     assert_eq!(scene.attachments_count(wearer()), 1, "still one worn");
 }
 
+/// 1479's gate answers through the installed permission module, so the alert it
+/// sends answers with it (Q876). `PermissionsModule.CanTakeObject` returns
+/// `m_bypassPermissionsValue` at 1967, ahead of the `sog.IsAttachment` refusal
+/// at 1974, and `Scene.Permissions.CanTakeObject` with no handler registered
+/// answers true (`Scene.Permissions.cs` 339). A region running either therefore
+/// takes the group with no alert from 1481, and what stops the second wear is
+/// `AttachObject`'s duplicate refusal at 683–691, which logs nothing. Enforce
+/// keeps the alert, because there 1974 answers false ahead of the owner arm at
+/// 1977. The wearer is the owner in all three, so the case is not about
+/// ownership: it is about which module answers, and the alert is the only thing
+/// that differs.
+#[test]
+fn the_take_alert_follows_the_installed_permission_module() {
+    for (mode, alerts) in [
+        (PermissionMode::Enforce, 1usize),
+        (PermissionMode::Bypass, 0usize),
+        (PermissionMode::NoModule, 0usize),
+    ] {
+        let (mut scene, feed, _save) = one_group_scene();
+        let local = root_of_uuid(
+            &scene,
+            Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+        );
+        scene.permission_mode = mode;
+        drain(&feed);
+        attach_post(&mut scene, wearer(), local, 1);
+        assert_eq!(
+            scene.attachments_count(wearer()),
+            1,
+            "the first wear seats, {mode:?}"
+        );
+        assert!(
+            alerts_of(&feed).is_empty(),
+            "no alert on the first wear, {mode:?}"
+        );
+        let armed = scene
+            .appearance
+            .get(&wearer())
+            .and_then(|timing| timing.save);
+
+        attach_post(&mut scene, wearer(), local, 1);
+
+        assert_eq!(
+            alerts_of(&feed).len(),
+            alerts,
+            "{mode:?}: 1967's bypass answer and the facade's true skip the alert, \
+             and only Enforce reaches 1974's refusal of a worn group"
+        );
+        assert_eq!(
+            scene.attachments_count(wearer()),
+            1,
+            "the duplicate refusal at 683–691 holds in every mode, {mode:?}"
+        );
+        assert_eq!(
+            scene
+                .appearance
+                .get(&wearer())
+                .and_then(|timing| timing.save),
+            armed,
+            "a refused second wear arms no save, {mode:?}"
+        );
+    }
+}
+
 /// 1479–1483's gate answering false, which the already-worn case above cannot
-/// reach: the pin reads `IsAttachment` at 1973–1975 inside `CanTakeObject`, ahead
-/// of the owner arm at 1977, and Ferroan mirrors that read in
-/// `client_on_object_attach`, so a worn group returns before `can_take` is
-/// called. What answers false here is the requester. The pin's `CanTakeObject`
+/// reach: that one is refused inside `CanTakeObject` at 1973–1975, ahead of the
+/// owner arm at 1977, and what answers false here is the requester. Both refusals
+/// are read in one place since Q876 removed `client_on_object_attach`'s own
+/// `IsAttachment` pre-check — 1479 asks the installed module, whose bypass answer
+/// at 1967 precedes 1974 — so the gate below is the only reader of the flag.
+/// The pin's `CanTakeObject`
 /// (1964–2003) gives the owner 1977–1978 and a god 1980–1981 unconditionally, and
 /// past those the first test the stranger meets is the transfer test at
 /// 1983–1984, which `ActionPermissions::allows` mirrors: the fixture group is a
@@ -686,7 +753,7 @@ fn a_stranger_is_refused_at_the_gate_and_the_owner_is_told_nothing() {
     // not assumed from the refusal.
     assert!(
         !scene.objects.is_attachment(local),
-        "the group starts unworn, which is what keeps 550 from answering first"
+        "the group starts unworn, so 1974 does not answer first"
     );
     assert!(
         scene.presences.contains_key(&stranger),
@@ -919,12 +986,17 @@ fn a_temp_group_at_the_point_is_not_lifted() {
 
 /// [`attach_group`]'s box with the owner masks the take tests give their own
 /// box (`frame.rs`'s `part` helper, 73120–73129): a `blank_part` carries none,
-/// and 1198–1202's copy leg runs through `derez_objects`' `can_take`, whose
-/// `CanTakeCopyObject` arm needs `PERM_COPY` in the effective owner mask. A
-/// group the packet could not copy would answer the same "no job" as one that
-/// needed no copy, so both arms below use this shape and differ in nothing but
-/// the item id. The masks are set here and not in [`attach_group`] because
-/// twenty-odd cases read that fixture's plain part. `pub(super)` because Q512's
+/// and 1198–1202's copy leg narrows the group's `NextOwnerMask` off these
+/// (`crate::take::copy_next_owner_mask`, which is the pin's 538–544). They used
+/// to decide admission as well: the copy ran through `derez_objects`'
+/// `can_take`, whose `CanTakeCopyObject` arm needs `PERM_COPY` in the effective
+/// owner mask, so a group the packet could not copy answered the same "no job"
+/// as one that needed no copy. Q571g closed that — the pin tests nothing on the
+/// attachment copy, so the leg asks with [`crate::take::DerezGate::None`] and a
+/// `blank_part` group copies too — but both arms below still use this shape and
+/// differ in nothing but the item id, and the snapshot above still reads the
+/// masks. They are set here and not in [`attach_group`] because twenty-odd cases
+/// read that fixture's plain part. `pub(super)` because Q512's
 /// `attach_copy_handoff` wears and drops the same shape through the same two
 /// doors, and a case that rebuilt the masks would be reading its own copy of
 /// them and not this fixture's.
@@ -2041,7 +2113,7 @@ fn post_rows(scene: &mut Scene, rows: Vec<crate::attachments::StoredAttachment>)
     assert!(answer(
         Request::StoredAttachments {
             agent: wearer(),
-            rows,
+            rows: Some(rows),
         },
         scene,
         None,
@@ -2104,7 +2176,7 @@ fn an_arrival_drains_the_rows_the_region_posted() {
     );
     assert_eq!(
         scene.pending_attachments.get(&wearer()),
-        Some(&rows),
+        Some(&Some(rows.clone())),
         "the post holds the rows until an arrival drains them"
     );
 
@@ -2153,7 +2225,7 @@ fn a_departure_takes_the_rows_an_arrival_never_drained() {
     assert!(answer(
         Request::StoredAttachments {
             agent: stranger,
-            rows: vec![stored_row(5, 0x00a2)],
+            rows: Some(vec![stored_row(5, 0x00a2)]),
         },
         &mut scene,
         None,
@@ -2190,7 +2262,7 @@ fn a_departure_takes_the_rows_an_arrival_never_drained() {
     );
     assert_eq!(
         scene.pending_attachments.get(&stranger),
-        Some(&vec![stored_row(5, 0x00a2)]),
+        Some(&Some(vec![stored_row(5, 0x00a2)])),
         "the second attached agent's rows stand"
     );
 }
@@ -2207,7 +2279,7 @@ fn a_second_post_replaces_the_first() {
 
     assert_eq!(
         scene.pending_attachments.get(&wearer()),
-        Some(&vec![stored_row(5, 0x00a2)]),
+        Some(&Some(vec![stored_row(5, 0x00a2)])),
         "the second post replaces the first"
     );
 
@@ -2217,6 +2289,133 @@ fn a_second_post_replaces_the_first() {
         worn_rows(&scene, wearer()),
         vec![(5, stored_row_item(0x00a2), Uuid::nil())],
         "the presence wears the second post's rows and not the first's"
+    );
+}
+
+/// The scene above with the save queue's receiver kept, so a case can read the
+/// job the arriving presence arms and not only the presence it builds.
+fn pre_arrival_scene_with_save() -> (Scene, tokio::sync::mpsc::Receiver<AppearanceSave>) {
+    let mut scene = object_scene(vec![], attach_interest());
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(wearer(), 0)));
+    let (save_tx, save_rx) = appearance_channel();
+    scene.save_tx = Some(save_tx);
+    open_stored_viewer(&mut scene, wearer());
+    (scene, save_rx)
+}
+
+/// The save the presence arms, driven off 861's deadline and not off a direct
+/// call, because the rows are read when the save fires and not when it is
+/// queued.
+fn armed_save(
+    scene: &mut Scene,
+    mut save_rx: tokio::sync::mpsc::Receiver<AppearanceSave>,
+) -> AppearanceSave {
+    scene.queue_appearance_save(wearer(), Instant::now());
+    scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
+    save_rx.try_recv().expect("the save the presence arms")
+}
+
+/// A post of `None` is a login `getavatar` that failed, and the presence then
+/// wears nothing *because it knows nothing* (Q571g's third FIX). The arrival
+/// marks it, and the save the presence arms carries `None` and not an empty
+/// list: the service's write deletes every stored row the written appearance
+/// does not carry (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so an empty
+/// list here would take a resident's saved attachments off at the first save
+/// after one transient service failure at the login.
+#[test]
+fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
+    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+
+    assert!(answer(
+        Request::StoredAttachments {
+            agent: wearer(),
+            rows: None,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+
+    arrive(&mut scene);
+
+    assert!(worn_rows(&scene, wearer()).is_empty());
+    assert!(
+        scene.presences[&wearer()].attachments_unread,
+        "the presence remembers that its rows were never read"
+    );
+    assert_eq!(
+        armed_save(&mut scene, save_rx).attachments,
+        None,
+        "the job carries no list, which is not the same as an empty one"
+    );
+}
+
+/// The other two answers, side by side, because the distinction is the whole of
+/// the fix: a read that answered with no rows is a read, and its save writes an
+/// empty set over the stored ones exactly as the pin's does.
+#[test]
+fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
+    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+
+    post_rows(&mut scene, Vec::new());
+
+    arrive(&mut scene);
+
+    assert!(worn_rows(&scene, wearer()).is_empty());
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "a read that answered nothing was still a read"
+    );
+    assert_eq!(
+        armed_save(&mut scene, save_rx).attachments,
+        Some(Vec::new()),
+        "the stored rows go with the list this presence read"
+    );
+}
+
+/// A re-arrival clears the mark: the second login reads the rows and wears them,
+/// and its save must carry them rather than keep a stored set the resident has
+/// since changed.
+#[test]
+fn a_re_arrival_that_reads_the_rows_clears_the_unread_mark() {
+    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+
+    assert!(answer(
+        Request::StoredAttachments {
+            agent: wearer(),
+            rows: None,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    arrive(&mut scene);
+    assert!(scene.presences[&wearer()].attachments_unread);
+
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the second arrival read the rows"
+    );
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![(4, stored_row_item(0x00a1), Uuid::nil())]
+    );
+    assert_eq!(
+        armed_save(&mut scene, save_rx).attachments,
+        Some(vec![WornAttachment {
+            point: 4,
+            item: stored_row_item(0x00a1)
+        }]),
+        "and the save carries what it read"
     );
 }
 

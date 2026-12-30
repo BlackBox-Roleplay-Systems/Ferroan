@@ -1033,6 +1033,43 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// The mass of the actor this presence holds right now, and `0` while it
+    /// holds none. `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at
+    /// Pin10 `7dbaf74dd6`) reads `PhysicsActor.Mass` and returns
+    /// [`Self::last_known_mass`] when the actor is null, so the two fields are
+    /// the pin's two and [`Self::get_mass`] is the method's two arms.
+    ///
+    /// The actor's own mass is `JoltCharacter.Mass => _mass`
+    /// (`JoltCharacter.cs` 422), and `_mass` is written once, by the
+    /// constructor at 108 — `_mass = MassFor(size)` over the appearance's box
+    /// size, which `AddToPhysicalScene` hands `AddAvatar` at
+    /// `ScenePresence.cs` 5550-5552 — and again only by the `Size` setter
+    /// (411), which no path here reaches. [`Self::add_actor`] writes
+    /// [`ferroan_physics::mass_for`] of the box the wearer's stored height
+    /// builds ([`crate::sit::avatar_box_for_height`], the
+    /// `Appearance.AvatarBoxSize` `AddToPhysicalScene` hands `AddAvatar` at
+    /// `ScenePresence.cs` 5550-5552), which for the pin's default height is
+    /// [`ferroan_physics::DEFAULT_AVATAR_SIZE`] and the default mass, and
+    /// [`Self::new`] writes nothing because a fresh presence holds no actor:
+    /// the pin answers `0` to it until `AddToPhysicalScene` (1628, 1633) makes
+    /// one. Q465a's review round.
+    pub(super) mass: f32,
+    /// `ScenePresence.m_lastKnownMass` (`ScenePresence.cs` 569 at Pin10): the
+    /// last positive mass the actor this presence held carried, and the answer
+    /// `GetMass` gives once the actor is gone. Its two writers are
+    /// `RemoveFromPhysicalScene` (1821-1836, the write at 1826-1828, taken by
+    /// `MakeChildAgent` 1791 and by every sit, crossing and teleport that takes
+    /// the actor away) and `GetMass` itself (6288-6289, which reads the actor's
+    /// mass and keeps it when it is positive).
+    ///
+    /// This port writes it in [`Self::remove_actor`] alone. The second writer is
+    /// the same number in every path that reaches it: an actor's mass does not
+    /// change between two reads (`_mass` is written by the constructor and the
+    /// `Size` setter alone, and no path here reaches the setter), and every path
+    /// that takes the actor away goes through `RemoveFromPhysicalScene`, which
+    /// writes what [`Self::get_mass`] would have written on the read before it.
+    /// `docs/found/Q465a.md` records the narrowing. Q465a's review round.
+    pub(super) last_known_mass: f32,
     /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
     /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
     /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
@@ -1196,6 +1233,15 @@ pub(super) struct Avatar {
     /// detach's `DetachAttachment` (`AttachmentsModule.cs` 859).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
+    /// Whether this presence's stored `_ap_` rows were never read (Q571g). The
+    /// region posts them between the attach and the arrival
+    /// (`TerrainFrame::stored_attachments`), and a login `getavatar` that failed
+    /// posts nothing at all rather than an empty list: the rows are unknown, and
+    /// [`TerrainFrame::queue_save`] then sends the save with `None` so the
+    /// worker keeps the stored rows instead of replacing them with a list this
+    /// presence never saw. A successful post clears it, so a re-arrival that
+    /// reads the rows wears them and saves them.
+    pub(super) attachments_unread: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -1416,13 +1462,15 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // (`CreateItemForObject` 881), as it does for every admission but
             // the attachment copy. Nothing waits on a reply for an id the frame
             // never named, so the answer is discarded here and read only by
-            // `scene_attachments.rs` (Q512).
+            // `scene_attachments.rs` (Q512). The gate is the packet's own: 2960
+            // tests `CanDeleteObject` on every group before the enqueue.
             let _ = scene.derez_objects(
                 agent,
                 crate::take::DerezAction::Delete,
                 destination_id,
                 &local_ids,
                 None,
+                crate::take::DerezGate::Rights,
             );
         }
         Inbound::DeRezTake {
@@ -1437,10 +1485,25 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 crate::take::DerezAction::Take
             };
             // As the delete arm above: no named item, so no one reads the
-            // answer (Q512).
-            let _ = scene.derez_objects(agent, action, destination_id, &local_ids, None);
+            // answer (Q512), and the packet's gate — `CanTakeCopyObject` at 2937
+            // on the TakeCopy arm and `CanTakeObject` at 2946 on the Take one
+            // (Q571g).
+            let _ = scene.derez_objects(
+                agent,
+                action,
+                destination_id,
+                &local_ids,
+                None,
+                crate::take::DerezGate::Rights,
+            );
         }
         Inbound::DeleteRights { agent, rights } => {
+            // Q876: this push carries the group service's answer for the
+            // viewer, so it refreshes the copy the object-permission facts'
+            // service slot reads and not only the rights the delete and take
+            // gates read. The note keeps the push's own guard — an agent with
+            // no open viewer stores nothing, and so drops the rights below.
+            scene.note_group_powers(agent, &rights.groups);
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.link.rights = rights;
             }
@@ -1813,6 +1876,13 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `GetMass` (6281-6291) over a presence the pin has not made an
+            // actor for: `PhysicsActor` is null, so it answers
+            // `m_lastKnownMass`, whose field initialiser is the default `0f`.
+            // [`Self::add_actor`] writes both from the moment the actor exists.
+            // Q465a's review round.
+            mass: 0.0,
+            last_known_mass: 0.0,
             // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
             // Vector4.UnitW;`. Only the character leg writes anything else.
             collision_plane: crate::terse::UNIT_W,
@@ -1850,6 +1920,7 @@ impl Avatar {
             seat: None,
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
+            attachments_unread: false,
             got_attachments_data: false,
             viewer_address: None,
         }
@@ -1870,5 +1941,83 @@ impl Avatar {
         self.presence = presence;
         self.body
             .set_bot_client(presence == crate::npc::PresenceType::Npc);
+    }
+
+    /// `AddToPhysicalScene` (`ScenePresence.cs` 5527-5561 at Pin10): the actor
+    /// this presence holds, and the mass it carries. `MakeRootAgent` (1435, the
+    /// call `CompleteMovement` makes at 2375) reaches it twice, at 1628 and
+    /// 1633, and so do the sit and fly paths at 1888, 1905, 2789, 3418, 4981
+    /// and 5359; the actor's own `JoltCharacter` constructor (108) writes
+    /// `_mass = MassFor(size)` over the box `AddToPhysicalScene` hands
+    /// `AddAvatar` at 5550-5552.
+    ///
+    /// `stored_height` is the wearer's `AvatarAppearance.AvatarHeight` (the Z of
+    /// `AvatarSize`, carried by [`crate::avatars::AvatarLook::height`]). The pin
+    /// passes `Appearance.AvatarBoxSize` to `AddAvatar`; that box is built by
+    /// `AvatarAppearance.SetSize` (488-514): the height clamps to 0.1..32, gains
+    /// `AVBOXAJUST` 0.2, and floors at `AVBOXMINZ` 1.2. [`crate::sit::
+    /// avatar_box_for_height`] reproduces that computation, and
+    /// [`ferroan_physics::mass_for`] of the resulting box is the pin's `MassFor`
+    /// (134-138) over `DefaultAvatarMass` (125). A zero or non-finite height
+    /// takes the 1.9 default the pin takes at 5540-5542 (D210 for non-finite),
+    /// producing the default box `[0.45, 0.6, 2.1]` and the default mass
+    /// 1.954922.
+    ///
+    /// The box sizes the mass here and nothing else. The actor is still created
+    /// at [`ferroan_physics::DEFAULT_AVATAR_SIZE`], the size
+    /// `frame/character.rs`'s `MarkerRequest` passes at 663 and the character
+    /// descriptor derives the capsule from
+    /// (`crates/ferroan-physics/src/character.rs` 351-352), so a wearer shaped
+    /// off the default answers a height-scaled mass and a default capsule where
+    /// the pin's one box sizes both — `_size = size` (102) and
+    /// `CapsuleFromSize(size, …)` (107, 115-121) beside the `_mass` at 108. The
+    /// capsule is `crates/ferroan-physics`'s port of that constructor and not
+    /// this file's; `docs/found/Q465a.md` records what that leaves.
+    ///
+    /// The pin's error branch — an actor already held is logged and overwritten
+    /// (5533-5538) — has no counterpart: [`Body::new_actor`] writes the same
+    /// flag twice and clears the contact, as a new actor's does.
+    /// Q465a's review round, FIX 1.
+    pub(super) fn add_actor(&mut self, stored_height: f32) {
+        self.body.new_actor();
+        let box_size = crate::sit::avatar_box_for_height(stored_height);
+        self.mass = ferroan_physics::mass_for(box_size);
+    }
+
+    /// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836 at Pin10): the
+    /// actor goes, and a positive mass stays behind as
+    /// [`Self::last_known_mass`]. `MakeChildAgent` (1744, whose `RemoveFromPhysicalScene`
+    /// call is at 1791) is the call this port reaches; the sit, crossing and
+    /// teleport paths reach the same method at the pin (1289, 1885, 1901, 2776,
+    /// 3520, 3738, 3817, 3950, 4961, 5358) and Ferroan takes no actor away on
+    /// any of them, so nothing is lost by writing it here and not there.
+    ///
+    /// A presence that holds no actor keeps what it remembered: the pin's
+    /// `Interlocked.Exchange` finds null and the `if (pa != null)` body does not
+    /// run (1823-1824). Q465a's review round.
+    pub(super) fn remove_actor(&mut self) {
+        if self.body.has_actor() && self.mass > 0.0 {
+            self.last_known_mass = self.mass;
+        }
+        self.body.set_actor(false);
+        self.mass = 0.0;
+    }
+
+    /// `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at Pin10): "The
+    /// mass of the physics actor; while the avatar has no actor, the last mass
+    /// it had (0 if it never had one)." The two arms are [`Self::mass`] and
+    /// [`Self::last_known_mass`], and [`Body::has_actor`] is the pin's
+    /// `PhysicsActor is null`.
+    ///
+    /// The pin's own positive-mass write on read (6288-6289) is not here; the
+    /// field's comment says why that is the same number in every path this port
+    /// reaches. Q465a's review round.
+    #[must_use]
+    pub(super) fn get_mass(&self) -> f32 {
+        if self.body.has_actor() {
+            self.mass
+        } else {
+            self.last_known_mass
+        }
     }
 }

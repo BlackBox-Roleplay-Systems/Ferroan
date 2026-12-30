@@ -622,26 +622,6 @@ impl State {
         }
         Ok(())
     }
-
-    /// `LLClientView.SendAgentAlertMessage` (3232-3244) with `modal` false: the
-    /// (135) carrying the circuit's own agent id, the message through
-    /// `Util.StringToBytes256` and the flag. The slash rule and the bound are
-    /// [`agent_alert`]'s, which the (42) no-match alert already rides; the text
-    /// `GroupsModule.UpdateGroupInfo` (955-958) raises is the empty string, so
-    /// what reaches the wire is the single byte "/" the rule adds.
-    pub(super) fn send_agent_alert(
-        &mut self,
-        expect: &CircuitExpect,
-        text: &str,
-    ) -> Result<(), CircuitError> {
-        let alert = agent_alert(expect.agent_id, text, false);
-        if let Err(error) = self.enqueue_task(&alert)
-            && !matches!(error, CircuitError::TooLarge)
-        {
-            return Err(error);
-        }
-        Ok(())
-    }
 }
 
 /// The (340) `ReplyData.Message`: the one-argument `Utils.StringToBytes(str)`
@@ -1314,7 +1294,7 @@ mod tests {
             "the recording is not the non-modal alert"
         );
         let mut state = state(agent);
-        state.send_agent_alert(&expect(agent), "").unwrap();
+        state.send_agent_alert(&expect(agent), "", false).unwrap();
         let payload = &state.pending_task[0];
         assert_eq!(
             payload.bytes.as_slice(),

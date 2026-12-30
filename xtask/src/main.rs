@@ -513,6 +513,7 @@ mod grid_state;
 mod group_memberships;
 mod groups_mysql;
 mod host_names;
+mod host_uri;
 mod http_oracle;
 mod iar_save_crosscheck;
 mod inventory_compare;
@@ -557,6 +558,16 @@ mod region_split;
 mod regionstore;
 mod remote_admin;
 mod schema;
+// Q895: the scripted-object sets a grid run installs into the home region
+// before the servers start. Every caller is in `grid.rs` behind
+// `#[cfg(target_os = "linux")]`, the gate `store_handoff.rs` and
+// `memory_run.rs` already carry there, so the module carries it too rather
+// than a single `#[allow(dead_code)]`: ungated it compiles on every target and
+// is dead on the one with no live grid, which `cargo xtask check`'s Windows
+// leg reports as 54 `never used` errors on the bin and one on its test target
+// instead of as the gate it is.
+#[cfg(target_os = "linux")]
+mod scripted_objects;
 mod sculpt_j2k;
 mod session_zone;
 mod signal;
@@ -682,6 +693,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid service-generate|service-verify
        cargo xtask grid linker-generate|linker-verify
        cargo xtask grid host-names-generate|host-names-verify
+       cargo xtask grid host-uri-generate|host-uri-verify
        cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
@@ -838,6 +850,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>] [--rust login]
        cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
+       cargo xtask live run <scenario> grid --scripted <set>   (installs a scripted-object set into the home region before the servers start, Q895)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check [--rust login]
@@ -1470,6 +1483,8 @@ fn main() -> ExitCode {
         ["grid", "linker-verify"] => asset_oracle::grid_linker(false),
         ["grid", "host-names-generate"] => host_names::run(true),
         ["grid", "host-names-verify"] => host_names::run(false),
+        ["grid", "host-uri-generate"] => host_uri::run(true),
+        ["grid", "host-uri-verify"] => host_uri::run(false),
         ["world-map", "generate"] => {
             access_oracle::run_into("world-map", "WorldMapOracle", "world-map", true)
         }
@@ -2034,7 +2049,7 @@ mod tests {
         // manual-only condition, which already excludes drafts. In live.yml it
         // guards scope, the gate and the script oracle's compile step (Q810),
         // which a pull request starts only for a diff that touches the tool;
-        // the eleven work jobs instead carry `github.event_name !=
+        // the twelve work jobs instead carry `github.event_name !=
         // 'pull_request' &&`, so a pull request never starts them and the full
         // harness runs only in the merge queue, on the push a landing produces,
         // nightly or by hand.
@@ -2050,15 +2065,16 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 3);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        // Eleven, where this counted seven before Q591c split the `scenarios`
+        // Twelve, where this counted seven before Q591c split the `scenarios`
         // job into `scenarios_region`, `scenarios_services` and
-        // `scenarios_harness`, and Q591d split `scenarios_region` into
-        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`.
+        // `scenarios_harness`, Q591d split `scenarios_region` into
+        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`,
+        // and Q901 split `scenarios_parcel` into itself and `scenarios_scene`.
         // The count moves with the split, and that is the point of asserting
         // it: a work job that loses the guard drops the count and fails here
         // instead of running a live harness on a pull request, which is the
         // load Q793 cut.
-        assert_eq!(live.matches(work_guard).count(), 11);
+        assert_eq!(live.matches(work_guard).count(), 12);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
@@ -2232,6 +2248,10 @@ mod tests {
             "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run group-activate grid --region ferroan\n",
             "       cargo xtask live run group-activate grid --physics basicphysics\n",
+            "       cargo xtask live run temp-objects grid\n",
+            "       cargo xtask live run temp-objects grid --region ferroan\n",
+            "       cargo xtask live run attach grid --physics basicphysics\n",
+            "       cargo xtask live run attach grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
