@@ -13,9 +13,9 @@
 use ferroan_protocol::msgs::{
     AgentMovementComplete, AgentUpdate, AlertMessage, ChatFromSimulator, ChatFromViewer,
     DeRezObject, ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd,
-    ObjectDescription, ObjectDeselect, ObjectName, ObjectProperties, ObjectPropertiesFamily,
-    ObjectSelect, ObjectUpdate, RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish,
-    TeleportLocal, TeleportLocationRequest,
+    ObjectDescription, ObjectDeselect, ObjectFlagUpdate, ObjectName, ObjectProperties,
+    ObjectPropertiesFamily, ObjectSelect, ObjectUpdate, RequestObjectPropertiesFamily,
+    TeleportFailed, TeleportFinish, TeleportLocal, TeleportLocationRequest,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
 use glam::{Quat, Vec3};
@@ -41,6 +41,19 @@ const PROFILE_SQUARE: u8 = 1;
 const MATERIAL_WOOD: u8 = 3;
 /// `PrimFlags.CreateSelected`.
 const CREATE_SELECTED: u32 = 2;
+/// `PrimFlags.Physics`, the bit `ObjectFlagUpdate`'s `UsePhysics` writes
+/// (`SceneObjectPart.UpdatePrimFlags`, `SceneObjectPart.cs` 4951-4954 at Pin10
+/// `7dbaf74dd6`).
+const FLAG_PHYSICS: u32 = 1;
+/// `PrimFlags.Phantom`, the bit `IsPhantom` writes (4956-4959).
+const FLAG_PHANTOM: u32 = 0x400;
+/// `PrimFlags.CastShadows`. `HandleObjectFlagUpdate` reads neither this bit nor
+/// the packet's `CastsShadows` field (`LLClientView.cs` 9834-9836), so a flag
+/// update echoes the region's own word and never moves it.
+const FLAG_CAST_SHADOWS: u32 = 0x0080_0000;
+/// `PrimFlags.TemporaryOnRez`, the bit `IsTemporary` writes (4961-4964) and
+/// `Scene.CleanTempObjects` tests (`Scene.cs` 6022).
+pub const FLAG_TEMPORARY: u32 = 0x2000_0000;
 /// `MultipleObjectUpdate` position.
 pub const UPDATE_POSITION: u8 = 1;
 /// `MultipleObjectUpdate` rotation. The twelve data bytes are packed X, Y and Z.
@@ -188,6 +201,33 @@ pub fn transform(agent: Agent, local_id: u32, kind: u8, value: Vec3) -> Multiple
             type_: kind,
             data: vec3_bytes(value),
         });
+    message
+}
+
+/// `ObjectFlagUpdate`, the viewer's object-flag edit: the region's own last
+/// `UpdateFlags` word with one bit changed.
+///
+/// The pin reads `UsePhysics`, `IsPhantom` and `IsTemporary` off the agent
+/// block and treats an empty extra-physics block list as "no physics change",
+/// setting `PhysShapeType.invalid` and taking the flag branch rather than
+/// `UpdateExtraPhysics` (`LLClientView.cs` 9834-9851 and
+/// `SceneGraph.cs` 1777-1786 at Pin10 `7dbaf74dd6`). `omitted_trailing_blocks`
+/// stays at its default zero, so the body writes a zero count byte and the
+/// region sees an empty list.
+///
+/// `current` is echoed rather than guessed, because `UpdatePrimFlags` returns
+/// without scheduling anything when all four of its flags already hold
+/// (`SceneObjectPart.cs` 4937-4942), and a viewer that invented a physics or
+/// phantom bit would change the object it means only to mark temporary.
+pub fn flag_update(agent: Agent, current: u32, local_id: u32, temporary: bool) -> ObjectFlagUpdate {
+    let mut message = ObjectFlagUpdate::default();
+    message.agent_data.agent_id = agent.agent_id;
+    message.agent_data.session_id = agent.session_id;
+    message.agent_data.object_local_id = local_id;
+    message.agent_data.use_physics = current & FLAG_PHYSICS != 0;
+    message.agent_data.is_temporary = temporary;
+    message.agent_data.is_phantom = current & FLAG_PHANTOM != 0;
+    message.agent_data.casts_shadows = current & FLAG_CAST_SHADOWS != 0;
     message
 }
 
@@ -393,6 +433,25 @@ pub fn killed(packet: &IncomingPacket) -> Vec<u32> {
         return Vec::new();
     };
     kill.object_data.iter().map(|block| block.id).collect()
+}
+
+/// The `UpdateFlags` word a full `ObjectUpdate` carries for `local_id`.
+///
+/// This is where a viewer reads an object's flags back. `UpdatePrimFlags` ends
+/// by scheduling one for the whole group (`SceneObjectPart.cs` 5022-5026 at
+/// Pin10 `7dbaf74dd6`), so an edit to `TemporaryOnRez` comes back here and
+/// nowhere else; a packet that carries no block for `local_id` is not an
+/// answer about it.
+pub fn prim_flags(packet: &IncomingPacket, local_id: u32) -> Option<u32> {
+    if packet.id != ObjectUpdate::ID {
+        return None;
+    }
+    let update = packet.decode::<ObjectUpdate>().ok()?;
+    update
+        .object_data
+        .iter()
+        .find(|block| block.id == local_id && block.p_code == PCODE_PRIM)
+        .map(|block| block.update_flags)
 }
 
 pub fn teleport_failure(packet: &IncomingPacket) -> Option<String> {
