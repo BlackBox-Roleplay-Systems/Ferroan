@@ -415,10 +415,20 @@ fn byte_of_uint(value: Option<&Llsd>) -> u8 {
 /// negative value the rounding form answers one larger — `-1.2` is `-12000`
 /// here and `-11999` in the asset bytes.
 ///
-/// The cast is checked by neither language. C#'s `conv.i4` over a float leaves
-/// `int.MinValue` for an out-of-range value and Rust's `as` saturates; no field
-/// of a record that came off the wire can reach it, because the wire's own
-/// integer is already an `i32` divided by [`WIRE_SCALE`].
+/// The cast is checked by neither language, and the two saturate the same way.
+/// Measured on .NET 10 — the framework the pinned tree declares in its
+/// `Directory.Build.props` — `(int)(10000f * x)` answers `int.MaxValue` for
+/// `1e30f` and for positive infinity, `int.MinValue` for `-1e30f` and for
+/// negative infinity, and `0` for NaN, in both the truncating and the rounding
+/// form; each is what Rust's `as` answers, and
+/// `an_out_of_range_float_saturates_alike` holds it there.
+///
+/// The reach is real: a field need not have come off a wire map.
+/// `MaterialsStore::decode_asset` (`materials_store.rs` 311-342) parses an
+/// `osmaterial` asset out of the asset service and [`scaled`] reads whatever
+/// [`Llsd`] the document holds under the key, so a `<real>` arrives at this
+/// cast as an arbitrary float and not as an `i32` divided by [`WIRE_SCALE`].
+/// What makes that safe is the agreement above and not the input's origin.
 fn wire_int(value: f32, round: bool) -> i32 {
     let product = WIRE_SCALE * value;
     if round {
@@ -771,6 +781,27 @@ mod tests {
         let asset = ferroan_llsd::from_xml(&face.to_llsd_xml()).unwrap();
         assert_eq!(wire.get("NormOffsetX").as_i32(), -12000);
         assert_eq!(asset.get("NormOffsetX").as_i32(), -11999);
+    }
+
+    /// The two casts' agreement over the range, measured on .NET 10 rather than
+    /// assumed: each row below is the value a C# `(int)(10000f * x)` and
+    /// `(int)(10000f * x + 0.5f)` answer, taken from a run whose inputs arrived
+    /// through `float.Parse` so that nothing was folded at compile time. Rust's
+    /// saturating `as` answers all ten the same, which is what lets a `<real>`
+    /// key in a grid-supplied asset reach [`wire_int`] without the two caps
+    /// parting company.
+    #[test]
+    fn an_out_of_range_float_saturates_alike() {
+        for (value, expected) in [
+            (1e30f32, i32::MAX),
+            (f32::INFINITY, i32::MAX),
+            (-1e30f32, i32::MIN),
+            (f32::NEG_INFINITY, i32::MIN),
+            (f32::NAN, 0),
+        ] {
+            assert_eq!(wire_int(value, false), expected, "{value}");
+            assert_eq!(wire_int(value, true), expected, "{value}");
+        }
     }
 
     #[test]
