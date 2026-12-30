@@ -109,11 +109,11 @@
 //! sorted order.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
 use axum::body::Body;
@@ -128,10 +128,11 @@ use flate2::bufread::GzDecoder;
 use std::future::poll_fn;
 use std::io::{BufRead, Read};
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES,
+    self, Kind, REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES, REMOTE_ADMIN_ALERT_COUNT,
+    REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES, drop_bound,
 };
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
@@ -194,6 +195,9 @@ const ADMIN_CREATE_USER_EMAIL: &str = "admin_create_user_email";
 /// `XmlRpcUserExistsMethod` (1264–1301), registered as `admin_exists_user`
 /// (146). P5.76a1 (Q694a), the first of the five user bodies.
 const ADMIN_EXISTS_USER: &str = "admin_exists_user";
+/// `XmlRpcUpdateUserAccountMethod` (1345–1459), registered as
+/// `admin_update_user` (147). P5.76a4 (Q694d), ported in [`crate::update_user`].
+const ADMIN_UPDATE_USER: &str = "admin_update_user";
 /// `XmlRpcShutdownMethod` (558–625), registered as `admin_shutdown` (131).
 /// P5.75c (Q692).
 const ADMIN_SHUTDOWN: &str = "admin_shutdown";
@@ -499,7 +503,11 @@ pub struct AdminServices {
     /// module registered (`Scene.cs` 713–720): `XmlRpcAuthenticateUserMethod`
     /// then throws its own `no authentication module loaded` (1560–1565) and
     /// `CreateUser` skips its password step without even a warning (2585).
-    pub auth: Option<crate::authentication::AuthClient>,
+    ///
+    /// The client behind it is [`crate::authentication::AuthClient`] and the
+    /// trait is [`crate::authentication::AuthenticationService`], which exists so
+    /// a test can see the two arguments `SetPassword` is called with (Q694d).
+    pub auth: Option<Arc<dyn crate::authentication::AuthenticationService>>,
     /// `[GridService] GridServerURI`, behind [`crate::grid::GridClient`], which
     /// posts `METHOD=get_region_by_position` for the home (1201–1202) and
     /// `METHOD=get_default_regions` when the home is zero (2599). The pin reads
@@ -520,6 +528,32 @@ pub struct AdminServices {
     /// is zero and the grid's default regions are empty, so Teleport Home has a
     /// region rather than none (2593–2595).
     pub region_id: Uuid,
+    /// The region this process runs, as the pin's `RegionInfo.RegionHandle`
+    /// (`Util.UIntsToLong(RegionLocX, RegionLocY)`, `IGridService.cs`
+    /// 496–498) and as [`crate::config::RegionConfig::handle`] computes it: the
+    /// two base coordinates each shifted left by eight and packed, one per 32-bit
+    /// half.
+    ///
+    /// `RegionGridServicesConnector.AddRegion` caches a `GridRegion` built from
+    /// the running scene's own `RegionInfo` at `RegionGridServiceConnector.cs`
+    /// 152–153, keyed by `RegionHandle & 0xffffff00ffffff00`
+    /// (`RegionInfoCache.cs` 121 and 136), and `GetRegionByPosition` consults
+    /// that cache at 263–265 **before** it asks the local service at 267 or the
+    /// remote one at 276–278. A home move to the region the request was made to
+    /// therefore never reaches a grid service at all, and the id written is the
+    /// running region's own. [`crate::update_user`] reads this field for exactly
+    /// that comparison (Q694d); the position half of the key is
+    /// `HANDLECOORDMASK = 0xffffff00` per coordinate (`RegionInfoCache.cs` 43
+    /// and 422–424), so a sub-region offset inside a 256 m region masks away and
+    /// still hits.
+    ///
+    /// The field carries the handle and not the two coordinates because the pin's
+    /// cache is keyed by the packed handle, and because
+    /// [`crate::config::RegionConfig::handle`] is already that packing: masking
+    /// it again is a no-op the comparison below performs anyway, so the two sides
+    /// of the test agree on one representation rather than on two that happen to
+    /// agree.
+    pub region_handle: u64,
     /// `[MapImageService]`, behind [`crate::map_upload::MapImageService`], which
     /// is the pin's `MapImageServiceModule`: `XmlRpcRefreshMap` (2336–2363)
     /// asks the scene for its `IMapImageUploadModule` and uploads through it,
@@ -527,6 +561,195 @@ pub struct AdminServices {
     /// module's `m_enabled` (124), and a listener built without services is a
     /// scene holding none.
     pub map_image: crate::map_upload::MapImageService,
+    /// The account-name cache the configured connector carries across requests
+    /// (Q694d): `RemoteUserAccountServiceConnector`'s `m_Cache`, which its
+    /// `Initialise` builds when the connector starts
+    /// (`RemoteUserAccountServiceConnector.cs` 79) and its by-name override
+    /// consults before every post (149–151). [`Self::account_named`] is the whole
+    /// of the override.
+    ///
+    /// An `Arc` and not the cache itself because [`AdminServices`] is `Clone` and
+    /// [`RemoteAdmin`] with it: the pin holds one connector for the scene, so two
+    /// clones of these services must share the one cache and not start a second
+    /// behind the listener's router.
+    pub accounts_cache: Arc<AccountNameCache>,
+}
+
+/// Entries [`AccountNameCache`] keeps (`remote-admin.account-cache-entries`).
+/// The pin caps nothing: its cache is an `ExpiringCacheOS` over a dictionary
+/// (`UserAccountCache.cs` 44–45), so it holds however many distinct names the
+/// region's remote admin looked up. Four thousand and ninety-six is the count
+/// `presence.cache-entries` and `griduser.cache-entries` keep.
+pub const ACCOUNT_CACHE_ENTRIES: usize = 4096;
+
+/// `UserAccountCache.CACHE_EXPIRATION_SECONDS` (38 at Pin10 `7dbaf74dd6`): the
+/// hour an entry for an account on this grid lives.
+pub const ACCOUNT_CACHE_LOCAL: Duration = Duration::from_secs(3600);
+
+/// `UserAccountCache.CACHE_ALIEN_EXPIRATION_SECONDS` (37): the two days an entry
+/// for an account off this grid lives.
+pub const ACCOUNT_CACHE_ALIEN: Duration = Duration::from_secs(172_800);
+
+/// One entry's principal and the instant it expires.
+struct AccountEntry {
+    principal: Uuid,
+    expires_at: Instant,
+}
+
+/// The name-keyed account cache the configured connector carries across requests
+/// (Q694d), reproducing `UserAccountCache`'s name half at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+///
+/// `Grid.ini` 19 ships `RemoteUserAccountServicesConnector`, whose by-name
+/// override (`RemoteUserAccountServiceConnector.cs` 145–158) reads
+/// `m_Cache.Get(firstName + " " + lastName)` at 149 and returns on a hit at
+/// 150–151 **without calling the base**, so a scoped lookup and a zero-scope
+/// lookup for one name make one post between them however far apart in time the
+/// two requests are. The cache writes under the account's own name —
+/// `UserAccountCache.Cache` stores at `account.Name.ToLowerInvariant()` (86 and
+/// 91), and `UserAccount.Name` is `FirstName + " " + LastName`
+/// (`IUserAccountService.cs` 102–105) — and reads it lowercased too (116). The
+/// scope is not part of the key and neither is the principal id.
+///
+/// Two of the pin's three lifetimes belong to this half and both are carried: an
+/// hour for an account whose `LocalToGrid` is true and two days for one that is
+/// not (37–39, 86–91). The third, `CACHE_NULL_EXPIRATION_SECONDS` (39), belongs to
+/// the UUID half and is **not** carried: a null reaches the name cache never, 154–155
+/// guarding the write on the account, and no body in this row looks an account up
+/// by id. A miss therefore posts every time, as at the pin.
+///
+/// The pin's sweep is a `Timer` the connector owns, firing every 300 000 ms
+/// (44–45). Ferroan starts no task per call and holds no worker of its own here,
+/// so expiry runs where the entries are read and written: every [`get`] and every
+/// [`put`] retains the entries that have not reached their own lifetime and drops
+/// the rest. What a caller observes is the same — an expired name reads as a miss
+/// and posts — and what differs is only how long a dead entry's bytes stay
+/// allocated, which [`ACCOUNT_CACHE_ENTRIES`] caps.
+#[derive(Default)]
+pub struct AccountNameCache {
+    entries: Mutex<HashMap<String, AccountEntry>>,
+}
+
+impl AccountNameCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `UserAccountCache.Get(string name, out inCache)` (112–124): the principal
+    /// under the name, mapped with `ToLowerInvariant` (116), or none when expired.
+    pub fn get(&self, name: &str) -> Option<Uuid> {
+        let mut entries = self.lock();
+        let now = Instant::now();
+        entries.retain(|_, entry| now < entry.expires_at);
+        entries
+            .get(ferroan_config::grid_info::to_lower_invariant(name).as_ref())
+            .map(|entry| entry.principal)
+    }
+
+    /// `UserAccountCache.Cache(UUID, UserAccount)` (76–95) for its name half: the
+    /// principal under the account's own name, `ttl` long, keyed with the same
+    /// `ToLowerInvariant` (86, 91) [`get`] reads with. Past [`ACCOUNT_CACHE_ENTRIES`]
+    /// the soonest-to-expire entry goes and this limit is reported; the evicted
+    /// name's next read posts again, the miss the pin answers once its own expired.
+    pub fn put(&self, name: &str, principal: Uuid, ttl: Duration) {
+        let key = ferroan_config::grid_info::to_lower_invariant(name).into_owned();
+        let mut entries = self.lock();
+        let now = Instant::now();
+        entries.retain(|_, entry| now < entry.expires_at);
+        if !entries.contains_key(&key)
+            && entries.len() >= ACCOUNT_CACHE_ENTRIES
+            && let Some(victim) = soonest_to_expire(&entries)
+        {
+            entries.remove(&victim);
+            let configured = u64::try_from(ACCOUNT_CACHE_ENTRIES).unwrap_or(u64::MAX);
+            drop_bound(
+                REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES,
+                Kind::Hard,
+                configured,
+                configured.saturating_add(1),
+                "remote-admin",
+            );
+        }
+        entries.insert(
+            key,
+            AccountEntry {
+                principal,
+                // `Instant + Duration` panics past the clock's own range. A two-day
+                // lifetime cannot reach it on a monotonic clock, and the fallback
+                // keeps the entry the shortest-lived one rather than panicking a
+                // request that is already being answered from the wire.
+                expires_at: now.checked_add(ttl).unwrap_or(now),
+            },
+        );
+    }
+
+    /// The lock, recovered from a poison rather than answered with a panic. Both
+    /// methods are synchronous and hold the guard across no `await`, so no panic
+    /// can leave it poisoned; the recovery keeps the crate's no-`unwrap` rule.
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, AccountEntry>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The entry whose lifetime ends first, the one [`AccountNameCache::put`] drops
+/// past the cap; ties break on the key so the choice is the same every run.
+fn soonest_to_expire(entries: &HashMap<String, AccountEntry>) -> Option<String> {
+    entries
+        .iter()
+        .min_by(|(left_key, left), (right_key, right)| {
+            left.expires_at
+                .cmp(&right.expires_at)
+                .then_with(|| left_key.cmp(right_key))
+        })
+        .map(|(key, _)| key.clone())
+}
+
+impl AdminServices {
+    /// `RemoteUserAccountServiceConnector.GetUserAccount(scopeID, firstName,
+    /// lastName)` (145–158), the override `Grid.ini` 19 ships: the connector's
+    /// cache first and the base post only on a miss.
+    ///
+    /// A hit returns before [`crate::grid::account_row_by_name`] runs, so nothing
+    /// is posted — 150–151 — and the entry's lifetime is the pin's: an hour for an
+    /// account on this grid, two days for one off it
+    /// (`UserAccountCache.cs` 86–91). A miss posts and stores under the **reply's**
+    /// own name (153–155), so a service that answers a different name from the one
+    /// asked for keys the entry somewhere the next read never looks and the next
+    /// request posts again, exactly as the pin does. A null is not stored and the
+    /// caller reads it as the pin's null account.
+    ///
+    /// `scope` is the cell the base would post and the key does not carry, which is
+    /// why [`crate::update_user`]'s lookup at 1404 and the `ChangeUserPassword`
+    /// helper's at 2643 — made at the zero scope — agree on one principal from one
+    /// post.
+    pub async fn account_named(
+        &self,
+        scope: Uuid,
+        first: &str,
+        last: &str,
+    ) -> Result<Option<Uuid>, crate::grid::GridError> {
+        let asked = format!("{first} {last}"); // 149: raw, and `get` maps it as 116
+        // 149–151: the hit answers the interface call and the base is never called.
+        if let Some(principal) = self.accounts_cache.get(&asked) {
+            return Ok(Some(principal));
+        }
+        // 153–155: the base post, and the write guarded on the account being there.
+        let Some(row) =
+            crate::grid::account_row_by_name(&self.accounts_uri, scope, first, last).await?
+        else {
+            return Ok(None);
+        };
+        let ttl = if row.local_to_grid {
+            ACCOUNT_CACHE_LOCAL
+        } else {
+            ACCOUNT_CACHE_ALIEN
+        };
+        self.accounts_cache.put(&row.name_key(), row.principal, ttl);
+        Ok(Some(row.principal))
+    }
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
@@ -1228,6 +1451,27 @@ impl RemoteAdmin {
                 }
             }
             ADMIN_EXISTS_USER => self.user_exists(members).await,
+            // Q694d's (P5.76a4), the pin's registration 147, ported in
+            // `crate::update_user`. Like the create body it takes no request lock:
+            // the lock at 1353 guards a scene this body does not hold here
+            // (docs/found/Q694b.md), and its checks and its catch push the same two
+            // pre-throw members into `thrown`.
+            ADMIN_UPDATE_USER => {
+                let mut thrown = Vec::new();
+                let rows = crate::update_user::admin_update_user(
+                    self.services.as_ref(),
+                    members,
+                    &mut thrown,
+                )
+                .await;
+                match rows {
+                    Ok(rows) => Ok(rows),
+                    Err(message) => Err(Throw {
+                        members: thrown,
+                        message,
+                    }),
+                }
+            }
             // Q692's two, the pin's registrations 131 and 133. They are methods
             // of this type rather than functions beside it because each reaches
             // the region and the process's own doors, and neither takes the
@@ -11573,5 +11817,426 @@ mod p577a_rules {
         assert!(has_boolean(&reply, "accepted", true), "{reply}");
         assert!(has_boolean(&reply, "success", false), "{reply}");
         assert!(!file.exists(), "the null channel must not reach the writer");
+    }
+}
+
+/// Q694d, P5.76a4: the account name cache the configured connector carries, and
+/// the one bound this row adds to it.
+///
+/// The recording cannot reach it. Every replay builds a fresh
+/// [`AccountNameCache`] and looks up two or three names, so an eviction, the
+/// `drop_bound` report or the whole expiry sweep taken out of
+/// [`AccountNameCache::put`] and [`AccountNameCache::get`] would leave all 23
+/// recorded cases, the socket comparison and the production mount green. These
+/// four are what reddens that, and they are unit tests and not fixture tests
+/// because the cap is Ferroan's own: the pin's `ExpiringCacheOS` holds however
+/// many names the region looked up (`UserAccountCache.cs` 44–45) and records no
+/// eviction anywhere a fixture could read.
+#[cfg(test)]
+mod p576a4_rules {
+    use super::*;
+
+    /// The count `ferroan_diag::metrics()` carries for one limit id under one
+    /// action, the read `give_drive`'s and `response_drive`'s cap tests make.
+    ///
+    /// No serial lock is taken around the two reads the way the cap tests in
+    /// `ferroan-services` take one: this id is dropped from a single place,
+    /// [`AccountNameCache::put`], and the only test that fills the cache past its
+    /// cap is the one below, so nothing else in this binary can move the count
+    /// between them.
+    fn drop_count(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The entries the cache holds. A child module may read the private field, and
+    /// what is witnessed here is the count and not the internals: the cache is
+    /// bounded, so a full one stays full and the evicted name is replaced rather
+    /// than the map growing past the cap.
+    fn held(cache: &AccountNameCache) -> usize {
+        cache
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// A distinct principal per index, seeded out of the ranges the fixtures use.
+    fn principal(index: usize) -> Uuid {
+        Uuid::from_u128(0x694D_0000_0000_0000_0000_0000_0000_0000 | index as u128)
+    }
+
+    /// A distinct name per index. The cache keys on the lowercased name
+    /// (`UserAccountCache.cs` 86, 91, 116) and these are already lowercase, so the
+    /// key is the name as written.
+    fn name(index: usize) -> String {
+        format!("avatar {index:05}")
+    }
+
+    /// The figures `docs/limits/remote-admin.account-cache-entries.md` and
+    /// `crates/ferroan-region/entries/remote-admin.md` name are the figures the
+    /// code holds: the cap `presence.cache-entries` and `griduser.cache-entries`
+    /// keep, and the pin's own two name lifetimes,
+    /// `UserAccountCache.CACHE_EXPIRATION_SECONDS` 3600 (38) and
+    /// `CACHE_ALIEN_EXPIRATION_SECONDS` 172800 (37).
+    #[test]
+    fn the_documented_figures_are_the_ones_the_code_holds() {
+        assert_eq!(ACCOUNT_CACHE_ENTRIES, 4096);
+        assert_eq!(ACCOUNT_CACHE_LOCAL, Duration::from_secs(3600));
+        assert_eq!(ACCOUNT_CACHE_ALIEN, Duration::from_secs(172_800));
+    }
+
+    /// The key is the account's own name lowercased and read back lowercased, so
+    /// the scoped lookup at `RemoteAdminPlugin.cs` 1404 and the zero-scope one at
+    /// 2643 — which asks the same name through `ChangeUserPassword` — land on one
+    /// entry. `UserAccount.Name` spells the name `FirstName + " " + LastName`
+    /// (`IUserAccountService.cs` 102–105), one space, and nothing here
+    /// normalises a spelling the service did not answer.
+    #[test]
+    fn the_entry_is_keyed_on_the_lowercased_name_and_read_back_that_way() {
+        let cache = AccountNameCache::new();
+        let seeded = principal(7);
+        cache.put("Alpha Avatar", seeded, ACCOUNT_CACHE_LOCAL);
+        assert_eq!(cache.get("alpha avatar"), Some(seeded));
+        assert_eq!(cache.get("ALPHA AVATAR"), Some(seeded));
+        assert_eq!(
+            cache.get("alpha  avatar"),
+            None,
+            "one space, as `Name` spells it; a doubled space is another name"
+        );
+        assert_eq!(held(&cache), 1);
+    }
+
+    /// Expiry runs where the entries are read and written and not on the pin's
+    /// 300 s `Timer` (`UserAccountCache.cs` 44–45), because Ferroan starts no task
+    /// per call. What a caller observes is the pin's: an entry whose lifetime has
+    /// ended reads as a miss and the next request posts. A zero lifetime is the
+    /// one that has already ended, and both the read and the write sweep it.
+    #[test]
+    fn an_entry_whose_lifetime_ended_is_swept_by_the_next_read_and_write() {
+        let cache = AccountNameCache::new();
+        cache.put("gone avatar", principal(1), Duration::ZERO);
+        cache.put("staying avatar", principal(3), ACCOUNT_CACHE_ALIEN);
+        // The write's own retain has already swept the dead one: a lifetime that
+        // has ended does not survive the call that put it beside a living entry.
+        assert_eq!(held(&cache), 1);
+        assert_eq!(cache.get("gone avatar"), None);
+        assert_eq!(cache.get("staying avatar"), Some(principal(3)));
+        assert_eq!(held(&cache), 1, "the read leaves the living entry");
+        cache.put("also gone avatar", principal(2), Duration::ZERO);
+        assert_eq!(
+            held(&cache),
+            2,
+            "the entry just put is in beside the living one"
+        );
+        assert_eq!(cache.get("also gone avatar"), None);
+        assert_eq!(held(&cache), 1, "the next read swept the one just put");
+    }
+
+    /// `remote-admin.account-cache-entries`: past the cap the soonest-to-expire
+    /// entry goes, the drop is reported once, the cache stays at the cap and the
+    /// evicted name's next read posts again — which is the miss the pin answers
+    /// once its own entry expired.
+    ///
+    /// The entry that goes is neither the first nor the last one put: index 100
+    /// lives 30 s and every other name the hour `LocalToGrid` buys, so an
+    /// eviction taking the first inserted, the last inserted or the largest key
+    /// would drop a name this test still reads back.
+    #[test]
+    fn past_the_cap_the_soonest_entry_is_dropped_and_reported() {
+        let cache = AccountNameCache::new();
+        for index in 0..ACCOUNT_CACHE_ENTRIES {
+            let ttl = if index == 100 {
+                Duration::from_secs(30)
+            } else {
+                ACCOUNT_CACHE_LOCAL
+            };
+            cache.put(&name(index), principal(index), ttl);
+        }
+        assert_eq!(held(&cache), ACCOUNT_CACHE_ENTRIES);
+        assert_eq!(
+            cache.get(&name(100)),
+            Some(principal(100)),
+            "4096 entries fit under the cap"
+        );
+
+        let before = drop_count(REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES);
+        cache.put(
+            &name(ACCOUNT_CACHE_ENTRIES),
+            principal(ACCOUNT_CACHE_ENTRIES),
+            ACCOUNT_CACHE_ALIEN,
+        );
+        assert_eq!(
+            drop_count(REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES),
+            before + 1,
+            "one entry past the cap dropped one and reported it"
+        );
+        assert_eq!(
+            cache.get(&name(100)),
+            None,
+            "the soonest-to-expire entry is the one that went"
+        );
+        assert_eq!(
+            cache.get(&name(0)),
+            Some(principal(0)),
+            "the first entry stays"
+        );
+        assert_eq!(
+            cache.get(&name(ACCOUNT_CACHE_ENTRIES - 1)),
+            Some(principal(ACCOUNT_CACHE_ENTRIES - 1)),
+            "the last entry stays"
+        );
+        assert_eq!(
+            cache.get(&name(ACCOUNT_CACHE_ENTRIES)),
+            Some(principal(ACCOUNT_CACHE_ENTRIES)),
+            "the new name is in"
+        );
+        assert_eq!(held(&cache), ACCOUNT_CACHE_ENTRIES, "the cap is a cap");
+    }
+
+    /// The row the stub answers, carrying the three cells `Program.cs`
+    /// 5380–5389 writes and `crate::grid::account_row_by_name` reads.
+    fn recorded_row(first: &str, last: &str, seed: u128) -> String {
+        format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{principal}</PrincipalID>\
+             <FirstName>{first}</FirstName><LastName>{last}</LastName></result></ServerResponse>",
+            principal = Uuid::from_u128(seed)
+        )
+    }
+
+    /// A loopback accounts service answering every `getaccount` with one row and
+    /// holding the forms it was given, the stub `crate::grid`'s own account tests
+    /// stand up.
+    async fn accounts_stub(
+        reply: String,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&posts);
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move |body: String| {
+                seen.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(body);
+                let reply = reply.clone();
+                async move { (axum::http::StatusCode::OK, reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free loopback port");
+        let base = format!("http://{}", socket.local_addr().expect("the bound address"));
+        let serving =
+            tokio::spawn(async move { axum::serve(socket, app).await.expect("the stub served") });
+        (base, serving, posts)
+    }
+
+    /// The services `AdminServices::account_named` reads. Every client but the
+    /// account one stands on the same URI and is never reached: the override posts
+    /// to `accounts_uri` and touches nothing else.
+    fn body_services(base: &str, scope: Uuid) -> AdminServices {
+        AdminServices {
+            accounts_uri: base.to_owned(),
+            scope_id: scope,
+            grid_user: crate::grid::GridUserClient::new(base),
+            auth: None,
+            grid: crate::grid::GridClient::from_base(base),
+            inventory: None,
+            region_id: Uuid::nil(),
+            region_handle: 0,
+            map_image: crate::map_upload::MapImageService::off(),
+            accounts_cache: Arc::new(AccountNameCache::new()),
+        }
+    }
+
+    /// The entry is keyed on the **reply's** own name and not on the request's,
+    /// which is `UserAccountCache.Cache`'s key — `account.Name` spells
+    /// `FirstName + " " + LastName` (`IUserAccountService.cs` 102–105) and `Cache`
+    /// lowercases that spelling (`UserAccountCache.cs` 86 and 91) — and the reason
+    /// the oracle's row carries the two name cells beside the principal
+    /// (`Program.cs` 5369–5389).
+    ///
+    /// Every recorded case answers the name the request asked for, so a port that
+    /// stored under the requested name instead would leave all 23 replays, the
+    /// production mount and the four tests above green while diverging from the pin
+    /// whenever a service answers a different name: the pin's next read of the
+    /// requested pair misses and posts, and this one would answer from a cache the
+    /// pin never filled. The mismatched half is therefore the witness, and the
+    /// matching half is the control the fixture already carries.
+    #[tokio::test]
+    async fn the_entry_is_keyed_on_the_reply_s_name_and_a_different_one_costs_a_post() {
+        let scope = Uuid::from_u128(19);
+
+        // The control: the service answers the name the request asked for, so the
+        // second lookup of the pair — the one `ChangeUserPassword` makes at 2643 —
+        // is a hit and the two make one post between them.
+        let (base, serving, posts) = accounts_stub(recorded_row("Alpha", "Avatar", 1)).await;
+        let services = body_services(&base, scope);
+        let asked = Uuid::from_u128(1);
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the row"),
+            Some(asked)
+        );
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the hit"),
+            Some(asked)
+        );
+        assert_eq!(
+            posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            1,
+            "one form for the two lookups"
+        );
+        assert_eq!(services.accounts_cache.get("alpha avatar"), Some(asked));
+        serving.abort();
+
+        // A service answering another name keys the entry somewhere the next read
+        // of the requested pair never looks, and the pin posts again.
+        let (base, serving, posts) = accounts_stub(recorded_row("Beta", "Body", 2)).await;
+        let services = body_services(&base, scope);
+        let answered = Uuid::from_u128(2);
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the row"),
+            Some(answered)
+        );
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the miss"),
+            Some(answered)
+        );
+        assert_eq!(
+            posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            2,
+            "the pin's cache holds `Beta Body`, so the requested pair posts again"
+        );
+        assert_eq!(services.accounts_cache.get("beta body"), Some(answered));
+        assert_eq!(
+            services.accounts_cache.get("alpha avatar"),
+            None,
+            "the requested name was never keyed"
+        );
+        serving.abort();
+    }
+
+    /// The instant the entry under one name expires, read off the private field
+    /// the way [`held`] reads the count, and keyed as [`put`] keys it.
+    fn expiry(cache: &AccountNameCache, name: &str) -> Option<Instant> {
+        let entries = cache
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key: &str = &ferroan_config::grid_info::to_lower_invariant(name);
+        entries.get(key).map(|entry| entry.expires_at)
+    }
+
+    /// A `getaccount` row carrying one `LocalToGrid` cell beside the three cells
+    /// the oracle's row carries, its text spelled as the wire spells it. The XML
+    /// reply parser makes every text cell a `Field::Str` (`ferroan-http`'s
+    /// `xml.rs` 689–705 produce no `Bool`), so the cell reaches
+    /// `reply_local_to_grid`'s string arm, which is the one the pin's
+    /// `Boolean.TryParse` reads.
+    fn row_with_cell(cell: &str, seed: u128) -> String {
+        format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{principal}</PrincipalID>\
+             <FirstName>Alpha</FirstName><LastName>Avatar</LastName>{cell}</result></ServerResponse>",
+            principal = Uuid::from_u128(seed)
+        )
+    }
+
+    /// The entry's lifetime is the pin's and comes off the reply's own cell, which
+    /// no recorded case carries.
+    ///
+    /// `UserAccountCache.cs` 37–39 gives the two numbers, 3600 s and 172800 s, and
+    /// `Cache` 82–91 stores the hour under `account.LocalToGrid` and the two days
+    /// under its negation. The field is initialised `true` at
+    /// `IUserAccountService.cs` 93, so a reply carrying no such cell reads as a
+    /// local account exactly as the pin's dictionary constructor leaves it, and
+    /// 145–146's `Boolean.TryParse` writes `false` when the text is neither word —
+    /// the parse's own answer and not this port's, which is why the last case
+    /// below is a text that is neither.
+    ///
+    /// Every recorded case answers a row with no such cell, so the branch ran the
+    /// local arm in all 23 replays, the socket comparison, the production mount
+    /// and the five tests above, and a port that stored one lifetime for every
+    /// account would have left them green while the two-day arm went unwitnessed.
+    /// Each case here measures the stored entry against the clock the call started
+    /// on, so the expectation is the pin's number and not the code's, and the
+    /// 60 s of slack is the loopback post's own.
+    #[tokio::test]
+    async fn the_entry_lifetime_comes_from_the_reply_s_local_to_grid_cell() {
+        let scope = Uuid::from_u128(19);
+        let slack = Duration::from_secs(60);
+        for (cell, ttl, why) in [
+            ("", ACCOUNT_CACHE_LOCAL, "the field's own initialiser"),
+            (
+                "<LocalToGrid>True</LocalToGrid>",
+                ACCOUNT_CACHE_LOCAL,
+                "the cell spelled as the wire spells it",
+            ),
+            (
+                "<LocalToGrid>False</LocalToGrid>",
+                ACCOUNT_CACHE_ALIEN,
+                "the cell's negation",
+            ),
+            (
+                "<LocalToGrid>yes</LocalToGrid>",
+                ACCOUNT_CACHE_ALIEN,
+                "a text that is neither word, which the parse answers false",
+            ),
+        ] {
+            let (base, serving, posts) = accounts_stub(row_with_cell(cell, 3)).await;
+            let services = body_services(&base, scope);
+            let answered = Uuid::from_u128(3);
+            let started = Instant::now();
+            assert_eq!(
+                services
+                    .account_named(scope, "Alpha", "Avatar")
+                    .await
+                    .expect("the row"),
+                Some(answered),
+                "the principal the reply carries, {why}"
+            );
+            assert_eq!(
+                posts
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .len(),
+                1,
+                "one post for the one lookup, {why}"
+            );
+            let Some(expires_at) = expiry(&services.accounts_cache, "Alpha Avatar") else {
+                panic!("the post stored an entry under the reply's own name, {why}");
+            };
+            let remaining = expires_at.saturating_duration_since(started);
+            // `put` stamps the entry after `started`, so what remains is the pin's
+            // number plus the post's own microseconds and the slack is that and
+            // nothing else. The two numbers the pin gives are 47 h apart, so a
+            // branch taking either one for the other is red by three orders of
+            // magnitude and not by the slack.
+            assert!(
+                remaining.abs_diff(ttl) <= slack,
+                "the entry lives {remaining:?} and not the pin's {ttl:?}, {why}"
+            );
+            serving.abort();
+        }
     }
 }
