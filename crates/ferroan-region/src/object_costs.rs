@@ -115,7 +115,12 @@
 //!   every type but string and UUID, and `UUID.TryParse` answers false on text
 //!   that is not one; nothing in the three handlers throws on an id, so the 500
 //!   a reader might expect from a malformed element is not what either side
-//!   gives and the nil id simply names nothing.
+//!   gives and the nil id simply names nothing. The switch is on the element's
+//!   **type**, so a binary of exactly 16 bytes that spells an id the scene holds
+//!   is the nil id too and not that id: the pin treated the review's 16-byte
+//!   element as nil in all three handlers (Q919's fourth finding), which is why
+//!   the three reads go through [`crate::experience_caps::osd_as_uuid`] and not
+//!   through [`Llsd::as_uuid`], whose binary arm is the old crate's rule.
 
 use std::sync::Arc;
 
@@ -127,6 +132,17 @@ use ferroan_scene::{
     BuildGroupCosts, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList, TerrainFrame,
 };
 use uuid::Uuid;
+
+// `OSD.AsUUID()` on one requested id (`BunchOfCaps.cs` 1489, 1535 and 1903),
+// the conversion `crate::experience_caps::osd_as_uuid` already carries from the
+// pin's capture and this module's divergence note records: a uuid element is
+// its own id, a string element is `UUID.TryParse`'s acceptance and answers the
+// nil id on text that is not one, and every other element type — the binary of
+// exactly 16 bytes included — is the nil id, which names no part.
+// `Llsd::as_uuid` is not that conversion: it reads a 16-byte binary as the id
+// its bytes spell, which is the old crate's rule and the one Q919's fourth
+// finding measured against the pin.
+use crate::experience_caps::osd_as_uuid;
 
 /// The three names `RegisterRegionServiceHandlers` registers
 /// (`BunchOfCaps.cs` 192, 195, 198), each at a random path per agent.
@@ -230,7 +246,7 @@ impl ObjectCosts {
         let Some(ids) = id_list(value, route) else {
             return bad_request();
         };
-        let read = frame.object_physics_data(ids.iter().map(Llsd::as_uuid).collect());
+        let read = frame.object_physics_data(ids.iter().map(osd_as_uuid).collect());
         let rows = match read {
             Ok(pending) => match pending.wait().await {
                 Ok(rows) => rows,
@@ -247,7 +263,7 @@ impl ObjectCosts {
             return bad_request();
         };
         let requested = ids.len();
-        let read = frame.object_costs(ids.iter().map(Llsd::as_uuid).collect());
+        let read = frame.object_costs(ids.iter().map(osd_as_uuid).collect());
         let costs = match read {
             Ok(pending) => match pending.wait().await {
                 Ok(costs) => costs,
@@ -284,7 +300,7 @@ impl ObjectCosts {
         if ids.len() > MAX_IDS {
             return refuse_bound(RESOURCE_COST_SELECTED_CAP, ids.len());
         }
-        let read = frame.selected_costs(list, ids.iter().map(Llsd::as_uuid).collect());
+        let read = frame.selected_costs(list, ids.iter().map(osd_as_uuid).collect());
         let sums = match read {
             Ok(pending) => match pending.wait().await {
                 Ok(sums) => sums,
@@ -1172,6 +1188,93 @@ mod tests {
         assert_eq!(answer.status, StatusCode::OK);
         assert_eq!(
             body(&answer),
+            "<llsd><map><key>selected</key><map>\
+             <key>physics</key><real>0</real><key>streaming</key><real>0</real>\
+             <key>simulation</key><real>0</real></map></map></llsd>"
+        );
+    }
+
+    /// The 16 bytes the review's fourth finding supplied: an id the scene holds,
+    /// whose dashed form ends `0003`.
+    fn id_ending_0003() -> Uuid {
+        let mut bytes = [0u8; 16];
+        bytes[15] = 0x03;
+        Uuid::from_bytes(bytes)
+    }
+
+    /// Q919's fourth finding, answered the way the pin answers it. A binary
+    /// element carrying the 16 bytes of an id the scene **does** hold is the nil
+    /// id at all three handlers and not that id: `OSD.AsUUID` switches on the
+    /// element's type, and binary is neither of the two types it reads, so the
+    /// request names nothing and each handler gives its nil-id answer — the
+    /// stray-close document, the nil-UUID block, and three zeroes. The pin's
+    /// answer is the review's measurement at Pin10 over these same three
+    /// handlers (`BunchOfCaps.cs` 1489, 1535 and 1903); the element's spelling
+    /// is the LLSD XML binary form [`ferroan_llsd`]'s reader takes, and the
+    /// conversion is [`crate::experience_caps::osd_as_uuid`], measured in the
+    /// experience capture's `coercions` rather than written here.
+    ///
+    /// [`Llsd::as_uuid`] answered the part's own fields and costs for this
+    /// element, which is the divergence the finding measured: its binary arm is
+    /// the old crate's rule, and its own doc carried the difference.
+    #[tokio::test]
+    async fn a_binary_id_element_is_the_nil_id_and_names_no_part() {
+        use base64::Engine as _;
+        let wanted = id_ending_0003();
+        let costs = costs(frame(vec![held(wanted, 1)]));
+        let element = base64::engine::general_purpose::STANDARD.encode(wanted.as_bytes());
+        let binary = |key: &str| {
+            format!(
+                "<llsd><map><key>{key}</key><array><binary>{element}</binary></array></map></llsd>"
+            )
+        };
+
+        // The control: the same id written as a `<uuid>` element resolves, so
+        // the three answers below are the nil id's and not a part the scene
+        // never held.
+        let control = ask(
+            &costs,
+            PHYSICS_DATA_CAP,
+            "POST",
+            &list(OBJECT_IDS, &[wanted]),
+        )
+        .await;
+        assert_eq!(control.status, StatusCode::OK);
+        assert!(
+            body(&control).contains(&wanted.to_string()),
+            "the uuid control did not resolve: {}",
+            body(&control)
+        );
+
+        // One requested id, unresolved: the stray at 1504 still closes, so the
+        // document is the one an id the scene holds no part for gives.
+        let physics = ask(&costs, PHYSICS_DATA_CAP, "POST", &binary(OBJECT_IDS)).await;
+        assert_eq!(physics.status, StatusCode::OK);
+        assert_eq!(body(&physics), "<llsd><map></map></llsd>");
+
+        let cost = ask(&costs, OBJECT_COST_CAP, "POST", &binary(OBJECT_IDS)).await;
+        assert_eq!(cost.status, StatusCode::OK);
+        assert_eq!(
+            body(&cost),
+            "<llsd><map><key>00000000-0000-0000-0000-000000000000</key><map>\
+             <key>linked_set_resource_cost</key><integer />\
+             <key>resource_cost</key><integer />\
+             <key>physics_cost</key><integer />\
+             <key>linked_set_physics_cost</key><integer />\
+             <key>resource_limiting_type</key><string>legacy</string>\
+             </map></map></llsd>"
+        );
+
+        let selected = ask(
+            &costs,
+            RESOURCE_COST_SELECTED_CAP,
+            "POST",
+            &binary(SELECTED_ROOTS),
+        )
+        .await;
+        assert_eq!(selected.status, StatusCode::OK);
+        assert_eq!(
+            body(&selected),
             "<llsd><map><key>selected</key><map>\
              <key>physics</key><real>0</real><key>streaming</key><real>0</real>\
              <key>simulation</key><real>0</real></map></map></llsd>"
