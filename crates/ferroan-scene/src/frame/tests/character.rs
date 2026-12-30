@@ -906,10 +906,24 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     );
 }
 
-/// Q910 step 1's fourth case: a login right after a logout of the same agent,
-/// the shape a re-login from a stored `GridUser` row has. The second session is
-/// posted 6 m away in x, so a record the frame kept from the first session would
-/// show as an x the answer did not carry.
+/// Q910 step 1's fourth case: a login right after a logout of the same agent.
+/// The second session is posted 6 m away in x, so a record the frame kept from
+/// the first session would show as an x the answer did not carry.
+///
+/// Its z is the raw `StartPos` a client sends and not a stored row's height,
+/// because a stored row would leave the lift nothing to do. A row this rig has
+/// logged out of reads `26.050009` — the settle the frames above leave the
+/// record at — and `arrival_centre` compares an asked z against the seat
+/// `terrain + stand_half + feet_offset`, `26.05` here, the `ARRIVAL_LIFT` `0.01`
+/// going on to the answer and not into the seat (`frame/character.rs` 397-405).
+/// That compare is `try_compute_unbury` with `eps` `0.0` (400), which answers
+/// `Some` only below the seat and `None` at or above it
+/// (`crates/ferroan-physics/src/character.rs` 291-304), and `26.050009` is above
+/// `26.049999` by 8.8e-6 — 7 ULP, measured in f32 — so the row comes back
+/// unchanged and the second session would be told the number it was already
+/// given. The stand-in regime stores `27.1` instead and the same refusal answers
+/// it; Q833 measured both
+/// ([docs/found/Q833.md](../../../../../docs/found/Q833.md) 9).
 ///
 /// The logout is followed by a frame, which is the production order: the remove
 /// reaches the reconcile on the heartbeat the loop runs before the next arrival,
