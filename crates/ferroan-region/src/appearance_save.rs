@@ -201,8 +201,10 @@ pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// worker lowers and this task waits on — so no service I/O reaches the frame and
 /// no second writer reaches the scene (D6).
 ///
-/// The answer is whether the count reached zero inside the bound (Q917 FIX 6). A
-/// crossing reports `region.appearance-save-wait` and the login goes on, because
+/// The answer is whether the bound **ran out** before the count reached zero
+/// (Q917 FIX 6): `true` is a crossing, `false` a wait that ended inside it, and
+/// that is the reading the caller binds to its `crossed`. A crossing reports
+/// `region.appearance-save-wait` and the login goes on, because
 /// the login must not be refused on a service hiccup — the same divergence
 /// `set_appearance.rs` records for the attachment half of this save, and the one
 /// the pin has no cause to make because its close writes the row synchronously.
@@ -216,24 +218,33 @@ pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// it can no longer be written back over the write it waited for.
 pub async fn after_queued_writes(frame: &ferroan_scene::TerrainFrame, agent: uuid::Uuid) -> bool {
     let writes = frame.pending_writes();
-    if tokio::time::timeout(WAIT_BOUND, writes.wait(agent))
+    // `timeout` answers `Ok(())` when the count reached zero inside the bound and
+    // `Err(Elapsed)` when it did not, so the crossing is the error and the answer
+    // is whether it fired. The value is held in one name and returned from one
+    // place rather than spread over two exits, because two exits are two places to
+    // get the polarity wrong and the version this replaces got it wrong in both:
+    // it branched on `.is_ok()` and returned `true` from inside the branch, so the
+    // login that waited fine answered with the same `true` the caller reads as
+    // "the wait ran out". An agent with no write queued is waited for
+    // immediately, so every login in the region came back crossed, seeded the
+    // fold's baseline unreadable and dropped its attachment rows with it.
+    let crossed = tokio::time::timeout(WAIT_BOUND, writes.wait(agent))
         .await
-        .is_ok()
-    {
-        return true;
+        .is_err();
+    if crossed {
+        let millis = u64::try_from(WAIT_BOUND.as_millis()).unwrap_or(u64::MAX);
+        ferroan_diag::drop_bound(
+            ferroan_diag::REGION_APPEARANCE_SAVE_WAIT,
+            ferroan_diag::Kind::Hard,
+            millis,
+            millis,
+            "appearance-save-wait",
+        );
+        tracing::warn!(
+            "ferroan-region: the login for {agent} waited {millis} ms for its previous session's row write, which may still be inside its thirty second service budget; the row is read for the look the viewer arrives in and marked unreadable, so a later save writes only the slots the viewer names over it"
+        );
     }
-    let millis = u64::try_from(WAIT_BOUND.as_millis()).unwrap_or(u64::MAX);
-    ferroan_diag::drop_bound(
-        ferroan_diag::REGION_APPEARANCE_SAVE_WAIT,
-        ferroan_diag::Kind::Hard,
-        millis,
-        millis,
-        "appearance-save-wait",
-    );
-    tracing::warn!(
-        "ferroan-region: the login for {agent} waited {millis} ms for its previous session's row write, which may still be inside its thirty second service budget; the row is read for the look the viewer arrives in and marked unreadable, so a later save writes only the slots the viewer names over it"
-    );
-    false
+    crossed
 }
 
 /// `SaveAppearance` for one agent: read the stored row, apply the change, write
@@ -2486,5 +2497,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `after_queued_writes` answers whether `region.appearance-save-wait` ran
+    /// out, and the direction that costs nothing is the one no test reached: a
+    /// viewer who never changed its look has no write queued, `wait` ends at once
+    /// and the login's stored row is **read**.
+    ///
+    /// The regression test for the inversion the FIX 6 work introduced.
+    /// `tokio::time::timeout` answers `Ok` when the future it wrapped completed,
+    /// and the function returned `true` from that branch, so "did the wait run
+    /// out" was answered with the value the caller binds to `crossed` and acts on
+    /// as though it meant the opposite. An agent with no entry is waited for
+    /// immediately, so in a running region **every** login came back crossed: the
+    /// fold's baseline was seeded unreadable and the stored attachment rows went
+    /// with it under Q571g. No library test called this function at all, which is
+    /// why the workspace suite stayed green through the commit that inverted it,
+    /// and why the four failures surfaced in `ferroan-region`'s bin target --
+    /// `an_arriving_agent_wears_the_rows_the_avatar_service_stored` and the three
+    /// arrival-walk cases in that file -- on the first full run afterwards.
+    #[tokio::test]
+    async fn a_login_with_no_write_queued_reads_its_stored_row() {
+        let frame = test_frame();
+        let agent = uuid::Uuid::from_u128(9171);
+        assert!(
+            !after_queued_writes(&frame, agent).await,
+            "no write is queued for this agent, so the wait ended inside the bound"
+        );
+    }
+
+    /// The other direction: a write still queued holds the login past the bound,
+    /// and the crossing reports its own limit id.
+    ///
+    /// `start_paused` is what makes this leg cheap rather than five seconds of
+    /// wall clock -- the count never reaches zero, the runtime has nothing else to
+    /// do, and the clock advances to the deadline by itself. The limit assertion
+    /// is positive only, because `ferroan_diag`'s readout is process-wide and the
+    /// test above runs beside this one in the same binary, so a `!contains` here
+    /// would be a race against the crossing this test just caused.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_still_queued_at_the_bound_is_crossed_and_reports_its_limit() {
+        let frame = test_frame();
+        let agent = uuid::Uuid::from_u128(9172);
+        frame.pending_writes().begin(agent);
+        assert!(
+            after_queued_writes(&frame, agent).await,
+            "a queued write holds the login past WAIT_BOUND"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("region.appearance-save-wait"),
+            "the crossing reports the limit the row under docs/limits ties to it"
+        );
     }
 }
