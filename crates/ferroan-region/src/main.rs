@@ -103,6 +103,7 @@ use tokio::sync::watch;
 // of the map is in docs/found/Q795.md.
 mod circuit_dispatch;
 mod group_bridge;
+mod group_notices;
 mod presence_bridge;
 mod scene_call;
 mod startup;

@@ -114,12 +114,13 @@ use ferroan_protocol::msgs::{
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
     GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
-    GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupProfileReply,
-    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
-    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockReply,
-    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem,
-    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
-    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
+    GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupNoticeRequest,
+    GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest,
+    GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage,
+    KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest,
+    MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate,
+    ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink,
+    ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
     ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
     ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
@@ -132,12 +133,12 @@ use ferroan_protocol::msgs::{
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
-    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    avatar_interests_reply, avatar_properties_reply, force_object_select, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    SetAlwaysRun, SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
+    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
+    agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
+    group_notices_list_reply, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -1247,6 +1248,35 @@ pub enum SceneCall {
     /// echoes the packet's own `GroupID` and `RequestID`, which the circuit
     /// keeps, so neither rides here.
     GroupTitles(Uuid),
+    /// `GroupNoticesListRequest` (58): the group whose notices the packet asks
+    /// for. `HandleGroupNoticesListRequest` (`LLClientView.cs` 12135-12167)
+    /// reads `Data.GroupID` alone and invokes the module's
+    /// `GroupNoticesListRequest` (1024-1039), which tests no membership at all —
+    /// the pin's own un-actioned "ToDo: check if agent is a member of group and
+    /// is allowed to see notices?" at 1028 — so the post carries the group and
+    /// nothing else, and the (59) echoes the requester and the group back.
+    GroupNoticesList(Uuid),
+    /// `GroupNoticeRequest` (60): the notice the packet asks for.
+    /// `HandleGroupNoticeRequest` (12169-12176) reads `Data.GroupNoticeID` and
+    /// invokes `GroupsModule.GroupNoticeRequest` (1144-1151), which builds the
+    /// `GroupNoticeRequested` instant message and hands it to
+    /// `OutgoingInstantMessage` (1656-1665). The region answers this post with
+    /// no packet of its own: the message leaves on the instant-message door.
+    GroupNotice(Uuid),
+    /// `SetGroupAcceptNotices` (370): the member's own choice, in the two flags
+    /// the packet's `Data` and `NewData` blocks carry.
+    /// `HandleSetGroupAcceptNotices` (12105-12116) reads `Data.GroupID`,
+    /// `Data.AcceptNotices` and `NewData.ListInProfile` — it never reads
+    /// `AgentData.AgentID`, which `valid_packet_ids` has already checked — and
+    /// invokes `GroupsModule.SetGroupAcceptNotices` (960-967), which writes both
+    /// flags through `IGroupsData.UpdateMembership` under the service's own
+    /// same-agent test and no power test (`GroupsService.cs` 865-882). There is
+    /// no packet back, so the answer is [`SceneReply::Applied`].
+    SetGroupAcceptNotices {
+        group: Uuid,
+        accept_notices: bool,
+        list_in_profile: bool,
+    },
     /// `GroupAccountSummaryRequest` (353): the group the packet asks about.
     /// `HandleGroupAccountSummaryRequest` (`LLClientView.cs` 11833-11837)
     /// reads `AgentData.GroupID` alone — the `MoneyData` block's `RequestID`,
@@ -1847,6 +1877,34 @@ pub struct SceneGroupTitle {
     pub selected: bool,
 }
 
+/// One row of `GroupsModule.GroupNoticesListRequest`'s answer (1024-1039): the
+/// six fields `GroupsExtendedData.ExtendedGroupNoticeData.ToGroupNoticeData()`
+/// (`GroupsExtendedData.cs` 87-99) copies out of a stored notice, in the order
+/// `LLClientView.HandleGroupNoticesListRequest` (12152-12165) writes them into
+/// the (59) one `DataBlock` per row.
+///
+/// The row carries no group id and no request id, because the (59) echoes both
+/// from its own `AgentData` and the circuit keeps them. `Message` is not here:
+/// the list answer never carries it, and only `CreateGroupNoticeIM` (1177) joins
+/// it to the subject with a `|`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneGroupNotice {
+    /// `NoticeData.NoticeID`, and the id a following (60) asks for.
+    pub notice_id: Uuid,
+    /// `NoticeData.TMStamp`, the stored wall-clock second
+    /// (`GroupsService.cs` 1148).
+    pub timestamp: u32,
+    /// `NoticeData.FromName`, the sender's name as the notice was stored.
+    pub from_name: String,
+    /// `NoticeData.Subject`, the text before the first `|` of the posted body.
+    pub subject: String,
+    /// `NoticeData.HasAttachment`. The attachment's own item id and owner id
+    /// are stored (`GroupsService.cs` 1198-1216) and never reach the (59).
+    pub has_attachment: bool,
+    /// `NoticeData.AttachmentType`, which the (59) names `AssetType`.
+    pub asset_type: u8,
+}
+
 /// `GroupsModule.GroupProfileRequest`'s answer (891-924): the sixteen fields
 /// `LLClientView.HandleGroupProfileRequest` (11881-11939) copies into packet
 /// 352's `GroupData` block, each string cut to the pin's own length. A group
@@ -1955,6 +2013,14 @@ pub enum SceneReply {
     /// send broken data" case (11903-11904) reached from the region, and sends
     /// nothing.
     GroupProfile(SceneGroupProfile),
+    /// `GroupsModule.GroupNoticesListRequest` (1024-1039) answered: the rows the
+    /// (59) carries, in the order `GetGroupNotices` returned them. The pin sorts
+    /// nothing and caps nothing here; the cap is the region's own read, whose
+    /// bound is `groups.notice-list-rows`. A group with no notices answers the
+    /// empty list, which is the pin's `new DataBlock[0]` at 12150 reached with
+    /// `gn.Length` zero, and a region with no groups module answers
+    /// [`SceneReply::Missing`] and sends nothing (12137-12138).
+    GroupNotices(Vec<SceneGroupNotice>),
     /// `PresenceModule.OnRequestOnlineNotification` (116-146) answered (Q862):
     /// the (322) and (323) rows. A region with no presence service answers
     /// [`SceneReply::Missing`] instead, which is the pin's null
@@ -2122,6 +2188,15 @@ enum GroupRequest {
     Profile {
         group: Uuid,
         profile: SceneGroupProfile,
+    },
+    /// `GroupNoticesListRequest` (58): the group the (59) echoes and the rows it
+    /// carries. The id rides the answer because the serve loop holds no
+    /// per-request state, as the profile's does — but not because the pin tests
+    /// them: `HandleGroupNoticesListRequest` (12135-12167) echoes the request's
+    /// own group without comparing it with anything.
+    Notices {
+        group: Uuid,
+        notices: Vec<SceneGroupNotice>,
     },
 }
 
@@ -6729,6 +6804,31 @@ impl State {
             if let Ok(request) = packet.decode::<GroupTitlesRequest>() {
                 self.request_group_titles(expect, &request)?;
             }
+        } else if packet.id == GroupNoticesListRequest::ID {
+            // `HandleGroupNoticesListRequest` (LLClientView.cs 12135-12167):
+            // the module's null test is the region's, and the handler reads
+            // nothing from the packet beyond `Data.GroupID`. Registered async at
+            // 8691, so the bridge runs off this loop.
+            if let Ok(request) = packet.decode::<GroupNoticesListRequest>() {
+                self.request_group_notices_list(expect, &request)?;
+            }
+        } else if packet.id == GroupNoticeRequest::ID {
+            // `HandleGroupNoticeRequest` (12169-12176): the same module test,
+            // and the handler reads `Data.GroupNoticeID` alone. Registered async
+            // at 8692. The answer is not a packet — the region sends the (37)
+            // instant message itself — so this post carries the notice id and
+            // comes back with [`SceneReply::Applied`].
+            if let Ok(request) = packet.decode::<GroupNoticeRequest>() {
+                self.request_group_notice(expect, &request)?;
+            }
+        } else if packet.id == SetGroupAcceptNotices::ID {
+            // `HandleSetGroupAcceptNotices` (12105-12116): the same module test,
+            // and the handler reads `Data.GroupID`, `Data.AcceptNotices` and
+            // `NewData.ListInProfile`. Registered async at 8688. A write, with
+            // no packet back.
+            if let Ok(request) = packet.decode::<SetGroupAcceptNotices>() {
+                self.request_set_group_accept_notices(expect, &request)?;
+            }
         } else if packet.id == UUIDGroupNameRequest::ID {
             // `HandleUUIDGroupNameRequest` (8967-8981): the module's event test
             // is the region's, and the packet carries no agent ids, so
@@ -11073,6 +11173,14 @@ async fn serve_socket_reporting(
                             state.rewind_group_profile_quiet(group);
                         }
                     }
+                    Some(GroupRequest::Notices { group, notices }) => {
+                        // `HandleGroupNoticesListRequest` (12142-12166): one (59)
+                        // per request however many rows the module returned, out on
+                        // `ThrottleOutPacketType.Task` (12166). The group rides
+                        // because the reply echoes it and the serve loop holds no
+                        // per-request state beside this channel.
+                        state.send_group_notices(&expect, group, notices)?;
+                    }
                     None => group_request_rx = None,
                 }
                 continue;
@@ -12032,7 +12140,10 @@ mod tests {
                 SceneCall::ActivateGroup(_)
                 | SceneCall::GroupNames(_)
                 | SceneCall::GroupProfile(_)
-                | SceneCall::GroupTitles(_) => Ok(SceneReply::Missing),
+                | SceneCall::GroupTitles(_)
+                | SceneCall::GroupNoticesList(_)
+                | SceneCall::GroupNotice(_)
+                | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
                 // Q866's five group finance and vote requests answer Missing
                 // too: the pin's five handlers invoke events no module
                 // subscribes at Pin10, and this stub answers them the way the

@@ -1296,7 +1296,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::ActivateGroup(_)
             | SceneCall::GroupNames(_)
             | SceneCall::GroupTitles(_)
-            | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            | SceneCall::GroupProfile(_)
+            | SceneCall::GroupNoticesList(_)
+            | SceneCall::GroupNotice(_)
+            | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
             // Q866's five group finance and vote requests answer Missing too:
             // the pin's five handlers invoke events no module subscribes at
             // Pin10, and this stub answers them the way the region's own arm

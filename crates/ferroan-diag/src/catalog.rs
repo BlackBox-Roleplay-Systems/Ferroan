@@ -1007,6 +1007,17 @@ pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
 /// its cap is not a refusal but a readout beside a list of the newest notices,
 /// and one id carries one kind and one action.
 pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
+/// The stored attachment name a group notice's message bucket carries (Q767).
+/// `GroupsModule.CreateGroupNoticeIM` (Pin10 `7dbaf74dd6`, `GroupsModule.cs`
+/// 1185-1186) writes `Encoding.UTF8.GetBytes(info.noticeData.AttachmentName)`
+/// whole into a `19 + name.Length` array, so the name the notice was stored with
+/// decides the size of the instant message every recipient of that notice gets,
+/// and no cap stands between the stored row and the wire. Ferroan cuts the name
+/// at the 255 bytes `Util.StringToBytes256` gives the same message's two strings
+/// and answers the cut notice with a readout under this id rather than a message
+/// too large to queue; the bound is soft, because a name past it still describes
+/// a notice and a viewer is better served the truncated name than none.
+pub const GROUPS_NOTICE_ATTACHMENT_NAME: &str = "groups.notice-attachment-name";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:

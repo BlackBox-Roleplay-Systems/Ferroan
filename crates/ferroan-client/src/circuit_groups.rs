@@ -234,6 +234,72 @@ impl State {
         )
     }
 
+    /// `HandleGroupNoticesListRequest` (`LLClientView.cs` 12135-12167): the
+    /// handler reads `Data.GroupID` alone and answers with one (59) however many
+    /// rows the module returned, so the group rides the answer and the serve loop
+    /// needs no per-request state. The pin counts nothing; this circuit's own
+    /// [`MAX_GROUP_REQUESTS`] bound is what a viewer can have in flight, and the
+    /// rows one answer may name are bounded on the region's read by
+    /// `groups.notice-list-rows`.
+    pub(super) fn request_group_notices_list(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupNoticesListRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.data.group_id;
+        self.request_group(
+            expect,
+            SceneCall::GroupNoticesList(group),
+            move |result| match result {
+                Ok(SceneReply::GroupNotices(notices)) => {
+                    Some(GroupRequest::Notices { group, notices })
+                }
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleGroupNoticeRequest` (12169-12176): the handler reads
+    /// `Data.GroupNoticeID`, invokes the module, and the module's method
+    /// (1144-1151) sends the `GroupNoticeRequested` instant message itself
+    /// through `OutgoingInstantMessage` (1656-1665). Nothing comes back for this
+    /// circuit to queue — the handler is `void` and the pin's own answer to the
+    /// (60) is the message, not a packet — so the bridge carries the notice id to
+    /// the region and the answer is discarded.
+    pub(super) fn request_group_notice(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupNoticeRequest,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::GroupNotice(request.data.group_notice_id),
+            |_| None,
+        )
+    }
+
+    /// `HandleSetGroupAcceptNotices` (12105-12116): a write with no packet back.
+    /// The handler reads `Data.GroupID`, `Data.AcceptNotices` and
+    /// `NewData.ListInProfile` — never `AgentData.AgentID`, which
+    /// `valid_packet_ids` has already checked against the circuit's own agent —
+    /// and the module's method (960-967) is `void`, so the answer is
+    /// [`SceneReply::Applied`] and this bridge discards it like the (60)'s.
+    pub(super) fn request_set_group_accept_notices(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &SetGroupAcceptNotices,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::SetGroupAcceptNotices {
+                group: request.data.group_id,
+                accept_notices: request.data.accept_notices,
+                list_in_profile: request.new_data.list_in_profile,
+            },
+            |_| None,
+        )
+    }
+
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
     /// ten-second rule is this circuit's own state, read and written here
     /// before the bridge is spawned, as the pin reads and writes it in its
@@ -412,6 +478,40 @@ impl State {
                 title: string_to_bytes(&title.title, 255),
                 role_id: title.role_id,
                 selected: title.selected,
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupNoticesListRequest` (12142-12166): one (59) per
+    /// request, its `AgentData` the requester and the group the request asked
+    /// for, and one `Data` block per row in the order the region returned them —
+    /// the pin's `foreach` at 12153 sorts nothing and skips nothing, and a group
+    /// with no notices still answers, with no block. `FromName` and `Subject` go
+    /// through the same 255-byte rule as the titles', which is
+    /// `Util.StringToBytes256` at 12158-12159.
+    pub(super) fn send_group_notices(
+        &mut self,
+        expect: &CircuitExpect,
+        group: Uuid,
+        notices: Vec<SceneGroupNotice>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = GroupNoticesListReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.agent_data.group_id = group;
+        for notice in notices {
+            reply.data.push(group_notices_list_reply::Data {
+                notice_id: notice.notice_id,
+                timestamp: notice.timestamp,
+                from_name: string_to_bytes(&notice.from_name, 255),
+                subject: string_to_bytes(&notice.subject, 255),
+                has_attachment: notice.has_attachment,
+                asset_type: notice.asset_type,
             });
         }
         if let Err(error) = self.enqueue_task(&reply)
