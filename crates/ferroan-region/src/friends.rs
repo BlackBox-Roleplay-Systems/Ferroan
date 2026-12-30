@@ -1352,9 +1352,9 @@ mod tests {
         );
     }
 
-    /// **The five shapes the connector reads, and the one error it raises.**
-    /// `[Modules] FriendsModule` (152-166) loads the module when the key is
-    /// absent or names `FriendsModule`, and not otherwise;
+    /// **The six shapes the connector reads, and the two producers of its one
+    /// error.** `[Modules] FriendsModule` (152-166) loads the module when the
+    /// key is absent or names `FriendsModule`, and not otherwise;
     /// `FriendsServicesConnector.Initialise` (62-81) throws at 65-69 with no
     /// `[FriendsService]` section and at 74-78 with an empty URI, and
     /// `InitModule` (168-192) turns either throw into a region that does not
@@ -1362,7 +1362,11 @@ mod tests {
     /// narrowing this file's header records, and a URI that is present and will
     /// not parse is the one shape that stops the region here too. `tests/friendships.rs`
     /// witnesses the open shape against a real service and the off shape through
-    /// all three doors; the gate itself is what these five assert.
+    /// all three doors; the gate itself is what these six assert. The last of
+    /// the six is not the pin's. `check_uri` and the `Url::parse` behind it are
+    /// two producers of the same `Value`, a URI that will not parse reaches both
+    /// and they answer it with the same text, so only a URI that parses and is
+    /// still refused tells the two lines apart.
     #[test]
     fn the_connector_opens_for_a_service_uri_and_for_nothing_else() {
         /// A URI the pin's own two guards would pass.
@@ -1370,8 +1374,8 @@ mod tests {
 
         /// Whether `config` opens the connector. [`FriendsClient`] is not
         /// `Debug`, so the four shapes below go through here rather than through
-        /// an `expect` that would have to print one, and the fifth asserts the
-        /// error itself.
+        /// an `expect` that would have to print one, and the fifth and sixth
+        /// assert the error itself.
         fn opens(config: &Config) -> bool {
             match FriendsClient::from_config(config) {
                 Ok(client) => client.registered(),
@@ -1430,6 +1434,28 @@ mod tests {
             Ok(_) => panic!(
                 "a URI that is present and will not parse stops the region, as \
                  InitModule (168-192) does on the pin's throw, so no connector opens"
+            ),
+        }
+
+        // The sixth shape, and the only one that is not the pin's: a URI that
+        // parses and is still refused. `check_uri` and the parse below it are
+        // two producers of the same error and answer a URI that will not parse
+        // with the same text, so this is the shape that tells them apart.
+        let mut with_query = Config::default();
+        with_query.set(
+            "FriendsService",
+            "FriendsServerURI",
+            "http://127.0.0.1:914/?x=1",
+        );
+        match FriendsClient::from_config(&with_query) {
+            Err(RegionConfigError::Value { reason, .. }) => assert_eq!(
+                reason, "expected an HTTP service URI without credentials, query or fragment",
+                "`Url::parse` accepts a query, so this is the reason only `check_uri` gives"
+            ),
+            Err(why) => panic!("a URI that parses but is refused is still a config error: {why}"),
+            Ok(_) => panic!(
+                "`check_uri` refuses a query before `Url::parse` gets its turn, so no \
+                 connector opens"
             ),
         }
     }
