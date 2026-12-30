@@ -1019,9 +1019,18 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // and the count it waits on is the one the frame thread raised when it
         // queued the job (`pending_writes`), so no service I/O reaches the frame
         // and no second writer reaches the scene (D6).
+        // The answer says whether the deadline ran out. It does not refuse the
+        // admission — D6's own rule at `set_appearance.rs` 284 is that the login
+        // must not be refused on a service hiccup, and the pin seats the
+        // presence whatever the avatar service did (`LLLoginService.cs`
+        // 1070-1073) — but a row read after the deadline may be one the session
+        // before it had not finished writing, so everything taken from it is
+        // marked below as not having been read.
+        let mut crossed = false;
         if let Some(frame) = terrain.as_deref() {
-            ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
-                .await;
+            crossed =
+                ferroan_region::appearance_save::after_queued_writes(frame, agent.expect.agent_id)
+                    .await;
         }
         let (mut avatar, stored) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
@@ -1030,7 +1039,17 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             &agent.last_name,
         )
         .await;
-        let stored_attachments = stored.attachments;
+        // Q917 FIX 6: the attachment rows go with the wearables. A write still
+        // in flight is the previous session's `setavatar`, and `AvatarService`
+        // deletes every stored row the written appearance does not carry
+        // (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so a login that read
+        // them before it landed and wrote them back after it would take the
+        // attachments that session added. `None` is Q571g's "never read": the
+        // stored rows stand and the next save keeps them.
+        let mut stored_attachments = stored.attachments;
+        if crossed {
+            stored_attachments = None;
+        }
         // Q917 FIX 3: the baseline the viewer's first `AgentIsNowWearing` folds
         // into. This region's own read of the row is the one that can fail, and a
         // failure answers no rows, so the outfit is chosen here rather than posted
@@ -1041,6 +1060,15 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // slots the viewer did not name down with the slot it did.
         let stored_wearables =
             ferroan_region::avatar::login_outfit(&stored.wearables, agent.appearance.as_ref());
+        // Q917 FIX 3 and FIX 6: whether that baseline is a read of the row at
+        // all. A failed `getavatar` answers no rows, and a read that waited out
+        // `region.appearance-save-wait` may be one the session before it had not
+        // finished writing. In neither case does the pin's presence hold what the
+        // service holds, so the frame keeps the baseline beside the folded rows
+        // and the save a change queues protects every slot the viewer's own list
+        // did not name (`AvatarFactoryModule.cs` 1391-1396) rather than writing
+        // the constructor's defaults over the resident's stored pants.
+        let unreadable = stored.wearables.is_empty() || crossed;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
         let mut arrival = config.arrival(arrival_centre);
@@ -1148,7 +1176,9 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 // folding into an empty set, the shape a failed `getavatar`
                 // leaves the attachment half in, and the next login posts it
                 // again.
-                if let Err(error) = frame.stored_wearables(expect.agent_id, stored_wearables) {
+                if let Err(error) =
+                    frame.stored_wearables(expect.agent_id, stored_wearables, unreadable)
+                {
                     tracing::warn!("ferroan-region: the stored outfit was not posted: {error}");
                 }
                 let events = {

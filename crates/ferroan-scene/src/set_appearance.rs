@@ -312,6 +312,24 @@ pub struct AppearanceSave {
     /// sent since, in layer order. An `AgentSetAppearance`-only change carries an
     /// empty one, and the worker writes the stored rows back untouched.
     pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
+    /// The rows that fold started from, when it did not start from a stored read
+    /// (Q917 FIX 3), and `None` when it did.
+    ///
+    /// A login whose `getavatar` failed seeds the frame's outfit window with the
+    /// admitted appearance or the constructor's own (`LLLoginService.cs`
+    /// 1070-1073 gives a login whose avatar service returned null
+    /// `new AvatarAppearance()`), and the viewer's first `AgentIsNowWearing`
+    /// folds into that. Writing the folded set wholesale over the row the worker
+    /// reads at save time then takes every slot the viewer did not name down with
+    /// the one slot they did — the resident's stored custom pants replaced by the
+    /// constructor's defaults. The pin never starts a presence that way, because
+    /// the login service's own read is the baseline and it does not fail there;
+    /// where it does, `MergeNowWearing` 1391-1396 keeps every slot the viewer's
+    /// list did not name at what the agent already has. This is that rule applied
+    /// to the row Ferroan reads at save time: a slot whose layer equals the
+    /// baseline is one the viewer's list did not name, and the stored row's layer
+    /// stands for it.
+    pub seed: Option<Vec<ferroan_services::avatar::WearableLayers>>,
 }
 
 #[cfg(test)]

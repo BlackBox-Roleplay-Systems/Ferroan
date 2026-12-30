@@ -122,6 +122,25 @@ impl PendingWrites {
         let _ = bell.send(());
     }
 
+    /// How many of `agent`'s writes are queued or in flight, and zero for one no
+    /// entry holds.
+    ///
+    /// The count `wait` watches, read without watching it: a login's own bound is
+    /// the answer to "has it reached zero", and this is the answer to "how far
+    /// from it", which is what a test queueing a second job while the worker is
+    /// still inside the first needs in order to know the second is on the queue
+    /// rather than still on the frame's timer (Q917 FIX 4). The frame thread
+    /// raises it before `try_send`, so a count of two is two jobs the queue has
+    /// been handed and not two jobs the timer has armed.
+    #[must_use]
+    pub fn queued(&self, agent: Uuid) -> u32 {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .map_or(0, |(count, _)| *count)
+    }
+
     /// Wait until `agent` has no write queued or in flight.
     ///
     /// Returns as soon as the count reaches zero, or when nothing is held for

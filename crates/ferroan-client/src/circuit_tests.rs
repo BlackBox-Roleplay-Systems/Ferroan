@@ -21272,16 +21272,17 @@ async fn the_wearables_reply_names_the_shirt_the_viewer_changed_to() {
     let io = FakeIo::default();
     // The frame's side: the window it holds the outfit in, seeded with the
     // constructor appearance the pin's presence starts from, and the fold every
-    // post is applied to.
+    // post is applied to. The closure calls the window's own [`fold`] rather
+    // than reading the rows and replacing them, which is what the frame thread
+    // does and what a resolution the save worker stamps cannot be lost between
+    // (Q917 FIX 4).
     let outfit = OutfitWindow::new();
-    outfit.set(expect.agent_id, AvatarAppearance::default().wearables);
+    outfit.seed(expect.agent_id, AvatarAppearance::default().wearables, false);
     state.outfit = outfit.clone();
     let fold = outfit.clone();
     state.login_scene = Some(Arc::new(move |agent: Uuid, call: SceneCall| {
         if let SceneCall::NowWearing(rows) = call {
-            let existing = fold.get(agent).unwrap_or_default();
-            let (merged, _) = ferroan_scene::now_wearing::merge_now_wearing(&existing, &rows);
-            fold.set(agent, merged);
+            fold.fold(agent, &rows);
         }
         SceneAnswer::Ready(Ok(SceneReply::Applied))
     }) as LoginScene);
