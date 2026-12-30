@@ -20661,6 +20661,65 @@ mod detach_tests {
         );
     }
 
+    /// Q930 FIX 4's other half, and the one production reaches: the unfiltered
+    /// loop carries the same two statements at 903-909, and its two callers are
+    /// the ground detach (`frame/scene_detach.rs` 496) and the inventory detach
+    /// (`frame/scene_attachment_save.rs` 439), both over
+    /// `SCRIPT_PERMISSIONS_TO_REMOVE`. The case above cannot witness this loop —
+    /// it never enters it, and the granter filter at 943-944 is what makes the
+    /// denied row reachable there at all — so without this one the changed
+    /// behaviour would stay green if the early exit came back.
+    ///
+    /// The count is the second witness and not only the words: the worn row moves
+    /// a bit and the denied row moves its granter, so a clear that counts only
+    /// bits answers `1` and skips the write-back the granter needs.
+    #[test]
+    fn remove_scripts_permissions_clears_a_granter_the_bit_clear_did_not_move() {
+        let (scene, root_id, _child_id) = worn_group(9);
+        let mut root = (*part(&scene, root_id)).clone();
+        root.items.push(lsl_item(denied_item(), 0));
+        let update = Arc::clone(&scene.view(root_id).expect("the view").update);
+        scene.runtime().posed.insert(
+            root_id,
+            PosedPart {
+                part: Arc::new(root),
+                update,
+            },
+        );
+
+        assert_eq!(
+            scene.remove_scripts_permissions(root_id, TAKE_CONTROL),
+            2,
+            "the worn row's bit and the denied row's granter, and the child holds \
+             no script item"
+        );
+
+        let root = part(&scene, root_id);
+        let worn = root
+            .items
+            .iter()
+            .find(|item| item.item_id == script_item())
+            .expect("the script item");
+        assert_eq!(worn.perms_mask, 2048, "only the take bit goes");
+        assert_eq!(
+            worn.perms_granter,
+            granter(),
+            "906-907 keeps the granter while the mask is non-zero"
+        );
+        let denied = root
+            .items
+            .iter()
+            .find(|item| item.item_id == denied_item())
+            .expect("the denied item");
+        assert_eq!(denied.perms_mask, 0);
+        assert_eq!(
+            denied.perms_granter,
+            Uuid::nil(),
+            "906-907 clears the granter whenever the resulting mask is zero, \
+             including when it was already zero"
+        );
+    }
+
     /// One LSL task item carrying `mask`, granted by [`granter`].
     fn lsl_item(item_id: Uuid, mask: i32) -> InventoryItem {
         let mut item = crate::xml::blank_item(0);
