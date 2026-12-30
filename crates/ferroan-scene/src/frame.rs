@@ -100908,7 +100908,7 @@ mod tests {
 
         let mut inbox = frame
             .inventory_op_inbox()
-            .unwrap_or_else(|error| panic!("{name}: the inventory op inbox: {error}"));
+            .unwrap_or_else(|| panic!("{name}: the inventory op inbox"));
         frame
             .move_task_inventory(agent, local_id, item_id, folder)
             .unwrap();
