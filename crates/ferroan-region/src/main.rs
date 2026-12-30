@@ -10650,7 +10650,7 @@ mod tests {
         while let Some(c) = chars.next() {
             match c {
                 '/' if chars.peek() == Some(&'/') => {
-                    while let Some(next) = chars.next() {
+                    for next in chars.by_ref() {
                         if next == '\n' {
                             out.push('\n');
                             break;
@@ -10659,7 +10659,7 @@ mod tests {
                 }
                 '"' => {
                     let mut escaped = false;
-                    while let Some(next) = chars.next() {
+                    for next in chars.by_ref() {
                         if escaped {
                             escaped = false;
                         } else if next == '\\' {
