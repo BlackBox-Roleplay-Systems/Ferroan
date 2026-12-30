@@ -30,10 +30,23 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (GetResourcesCosts 2699-2755, GetSelectedCosts 2757-2774)
 //   Source/OpenSim.Framework/ExtraPhysicsData.cs (PhysShapeType 30-37)
-//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
-//     (ComplexityCount 273, PhysicsCost 276, PhysicsCostIsShapeCount 277)
 //   OpenSim-NGC/OpenSim-Tranquillity @
 //     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//
+// Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs (Copyright (c) 2026
+// Legion Builds, Mozilla Public License 2.0) is a behavioural reference here
+// and not a ported source: no code is taken from it, this file is not available
+// under the MPL, and it carries no part of that notice. What the reference
+// decides is what Ferroan's own engine record means — `ComplexityCount` 273 is
+// `_hullCount` for a shape that is not `none`, `PhysicsCost` 276 is that count
+// and `PhysicsCostIsShapeCount` 277 is true, so the count leaves
+// `SceneObjectPart.PhysicsCost`'s read at 1894-1895 untouched — and
+// `Physics::scene_prim_hull_count` answers the count Ferroan's engine stored
+// beside the part's body, which the accessor below reads. Six ranges of the
+// same file *are* ported, at crates/ferroan-physics/src/native.rs, whose header
+// does carry the MPL notice; notice/q465b-adds-joltprim-stepacceleration.md
+// records that one and this distinction.
+//
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
