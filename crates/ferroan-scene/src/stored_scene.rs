@@ -5518,9 +5518,13 @@ impl StoredScene {
     /// `Scene::controls_released_by_core` has to walk. The group is the recorded
     /// one resolved through [`Self::local_of_uuid`] and then read whole, so the
     /// answer survives a relink — the part is in whatever group it belongs to
-    /// now — and `None` is a group the region does not hold, a hidden part, or a
-    /// group whose rows hold no such script item: the pin's null item, whose
-    /// branches answer silent.
+    /// now. `None` is a group the region does not hold, a hidden part, a group
+    /// whose rows hold no such script item, and a part that has **left** the
+    /// group the registration recorded — a delink wraps that part in a new group
+    /// (`SceneObjectGroup.cs` 4630 at Pin10) and leaves the recorded UUID naming
+    /// the group it is no longer in, which is the state the pin's own resolution
+    /// never reaches for: [`Self::parts_holding_items`] answers it. The first
+    /// three are the pin's null item, whose branches answer silent.
     ///
     /// The walk is the group's part list, the bound [`Self::remove_scripts_permissions_for`]
     /// already carries, and one [`Self::part_item_grant`] per part. (Q930)
@@ -5529,6 +5533,122 @@ impl StoredScene {
         self.group_local_ids(local)?
             .into_iter()
             .find(|id| self.part_item_grant(*id, item).is_some())
+    }
+
+    /// The script rows of one part, read through the same three layers
+    /// [`Self::part_item_grant`] reads, in the same order and with no fallthrough
+    /// between them: a hidden part answers nothing, a runtime part its live rows,
+    /// and an admitted part its posed overlay's rows when the overlay holds one
+    /// and its admitted snapshot's rows otherwise. The rows are handed to `f` as
+    /// a slice and nothing is cloned, so a walk over many parts reads each one's
+    /// inventory once and not once per item it is asked about. `f` runs while the
+    /// layer's own guard is held and reads the slice only.
+    fn with_item_rows(&self, local_id: u32, f: impl FnOnce(&[InventoryItem])) {
+        if self.hidden(local_id) {
+            return;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                f(&prim.part.items);
+                return;
+            }
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return;
+        };
+        let Some(entry) = self.parts.get(index) else {
+            return;
+        };
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                f(&posed.part.items);
+                return;
+            }
+        }
+        f(&entry.snapshot.items);
+    }
+
+    /// The parts that hold any of `items`, as `(item, part)` pairs sorted by
+    /// item, for the ids [`Self::part_holding_item`] could not answer through the
+    /// group a registration recorded.
+    ///
+    /// The pin's engine half resolves a released item by its id alone and never
+    /// through a group: `PhloxExecutionScheduler.ProcessPermsEnds` answers
+    /// `m_Apis.TryGetValue(req.ItemId, …)` (2661 at Pin10 `7dbaf74dd6`) out of the
+    /// engine's own map of loaded instances, which holds no group, and the
+    /// instance then reads its host's task inventory (`LSLSystemAPI.cs` 531,
+    /// `GetInventorySelf`, over `m_host`). A part that has left the group its
+    /// registration recorded is still the host of its own item: a delink wraps
+    /// that same part in a new group (`SceneObjectGroup.cs` 4630) and a link
+    /// under another root replaces the group (4467-4469), and neither touches the
+    /// part's identity or its inventory. [`Self::part_holding_item`] is the
+    /// cheaper of the two and answers the object still linked as it was at the
+    /// take, so its caller tries it first and gives this only what it could not
+    /// answer — one walk for all of them, and not one per id.
+    ///
+    /// The walk is the region's kept population and nothing else: the admitted
+    /// parts in the store's own order, then the runtime layer's sorted ids for
+    /// the parts that live only there, each part visited once through
+    /// [`Self::with_item_rows`] and each row tested as [`Self::part_item_grant`]
+    /// tests it — `AssetType.LSLText` and the item id. A hidden part is absent,
+    /// as every live read here is. An id two parts hold comes back twice, once
+    /// per part and in that order; the caller keeps the first, which is how
+    /// [`Self::part_holding_item`] answers it too.
+    ///
+    /// The walk stops at the cap the caller passes and answers the pairs it found
+    /// either way; the second answer is the population when the cap cut it short,
+    /// the figure [`Self::local_prims`] answers the same way and the frame
+    /// reports on `region.release-host-walks`. `None` is a walk the cap carried
+    /// whole. (Q930)
+    pub(crate) fn parts_holding_items(
+        &self,
+        items: &[Uuid],
+        cap: usize,
+    ) -> (Vec<(Uuid, u32)>, Option<u64>) {
+        let mut found: Vec<(Uuid, u32)> = Vec::new();
+        if items.is_empty() {
+            return (found, None);
+        }
+        let wanted: HashSet<Uuid> = items.iter().copied().collect();
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut visited = 0usize;
+        let mut whole = true;
+        let mut visit = |local_id: u32| {
+            if !whole || !seen.insert(local_id) {
+                return;
+            }
+            // The cap counts the parts whose rows are read, so the walk stops
+            // *after* `cap` of them and not after `cap + 1`: the figure the
+            // second answer carries is the readout's, and the work the cap
+            // bounds is this one.
+            if visited == cap {
+                whole = false;
+                return;
+            }
+            visited += 1;
+            self.with_item_rows(local_id, |rows| {
+                for row in rows {
+                    if row.asset_type == ASSET_TYPE_LSL_TEXT && wanted.contains(&row.item_id) {
+                        found.push((row.item_id, local_id));
+                    }
+                }
+            });
+        };
+        for prepared in &self.parts {
+            visit(prepared.snapshot.local_id);
+        }
+        for local_id in self.runtime_ids() {
+            visit(local_id);
+        }
+        found.sort_unstable();
+        found.dedup();
+        // The population is read only where the cap cut the walk short, so a
+        // press that answers through the recorded group pays for no second pass
+        // over the region.
+        let past = (!whole).then(|| self.live_prim_count());
+        (found, past)
     }
 
     /// The name of the inventory row the addressed part holds under `item_id`,
@@ -6589,7 +6709,11 @@ impl StoredScene {
         self.object_cap.0.store(cap, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
+    /// The runtime layer's part ids, sorted: the live parts the session made,
+    /// which is where a part answers that the admitted store's order does not
+    /// reach — a delinked solo, or a prim rezzed this session. A part the store
+    /// also holds appears here as well, so a walk that reads both layers
+    /// deduplicates on the id. (Q930)
     pub(crate) fn runtime_ids(&self) -> Vec<u32> {
         let mut ids: Vec<_> = self.runtime().parts.keys().copied().collect();
         ids.sort_unstable();
@@ -21382,6 +21506,119 @@ mod local_prim_cap_tests {
             crate::objects::MAX_REGION_OBJECTS,
             "the two numbers docs/limits/email.local-prims.md rests on are one"
         );
+    }
+
+    /// One part in its own group holding one granted script row, `prim`'s shape
+    /// with the row the release's own resolution reads.
+    fn scripted_prim(uuid: u128, item: u128, mask: i32) -> ObjectGroup {
+        let mut group = prim(uuid);
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = Uuid::from_u128(item);
+        row.inv_type = crate::region_start::INV_TYPE_LSL;
+        row.asset_type = ASSET_TYPE_LSL_TEXT;
+        row.running = true;
+        row.perms_granter = Uuid::from_u128(0xA1);
+        row.perms_mask = mask;
+        group.parts[0].items.push(row);
+        group
+    }
+
+    /// A scene of `count` single-prim groups whose first holds the script item
+    /// `item`, admitted the way `admitted` admits one.
+    fn scripted(count: usize, item: u128) -> StoredScene {
+        let mut next = 1u32;
+        StoredScene::admit(
+            Arc::new(
+                (1..=count)
+                    .map(|n| {
+                        if n == 1 {
+                            scripted_prim(1, item, 4 | 2048)
+                        } else {
+                            prim(n as u128)
+                        }
+                    })
+                    .collect(),
+            ),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// The host walk is the one scene fact Q930's review round added that the pin
+    /// leaves unbounded — its engine answers a released item out of `m_Apis` and
+    /// walks no scene at all (`PhloxExecutionScheduler.cs` 2661 at Pin10
+    /// `7dbaf74dd6`) — so it carries a cap of its own at the region's object
+    /// ceiling and reports the population past it on `region.release-host-walks`.
+    /// Three parts under a cap of two is the boundary the frame's own call cannot
+    /// reach, `MAX_REGION_OBJECTS` being that ceiling, and the function takes the
+    /// cap as a parameter so the bound is testable at all: the same seam
+    /// `local_prims` holds, for the same reason.
+    ///
+    /// What the first pair of assertions pins is that the cap cuts the work and
+    /// not the answer the work already found. The part holding the item is the
+    /// first the store's own order visits, so a cap of two still answers it; a
+    /// walk that truncated its *output* rather than its remaining parts would
+    /// answer nothing here and still report the population, passing the second
+    /// pair alone.
+    #[test]
+    fn the_host_walk_stops_at_the_cap_and_reports_the_population_past_it() {
+        const ITEM: u128 = 0x5151_0001;
+        const OTHER: u128 = 0x5151_0002;
+        let item = Uuid::from_u128(ITEM);
+        let scene = scripted(3, ITEM);
+        let holder = scene
+            .local_id_of_uuid(Uuid::from_u128(1))
+            .expect("the scripted part resolved");
+
+        let (found, past) = scene.parts_holding_items(&[item], 2);
+        assert_eq!(
+            found,
+            vec![(item, holder)],
+            "the cap cut the work and not the answer"
+        );
+        assert_eq!(past, Some(3), "a population past the cap is not reported");
+
+        let (found, past) = scene.parts_holding_items(&[item], 3);
+        assert_eq!(
+            found,
+            vec![(item, holder)],
+            "a cap at the population takes all three"
+        );
+        assert_eq!(past, None, "a population at the cap is not past it");
+
+        let (found, past) = scene.parts_holding_items(&[Uuid::from_u128(OTHER)], 3);
+        assert!(
+            found.is_empty(),
+            "an id no part holds answers with nothing: {found:?}"
+        );
+        assert_eq!(past, None, "and the walk still ran whole");
+
+        let (found, past) = scene.parts_holding_items(&[], 0);
+        assert!(found.is_empty(), "no ids asks nothing");
+        assert_eq!(
+            past, None,
+            "and a cap of zero over no ids walks nothing and reports no population"
+        );
+
+        let (found, past) = scene.parts_holding_items(&[item], 0);
+        assert!(found.is_empty(), "a cap of zero answers with nothing");
+        assert_eq!(past, Some(3), "and still reports the population");
+
+        // The pairs are the store's own parts and no others, so a walk that
+        // reached past `parts` or repeated an entry cannot pass.
+        let (found, _) = scene.parts_holding_items(&[item, Uuid::from_u128(OTHER)], 3);
+        let mut sorted = found.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted, found, "the walk answered a part twice");
+        assert_eq!(found.len(), 1, "the id no part holds answered a pair");
     }
 }
 

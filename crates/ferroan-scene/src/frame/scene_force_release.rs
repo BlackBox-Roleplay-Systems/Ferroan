@@ -108,13 +108,22 @@
 //! to that count for the same reason — `EndPermissions`' holder scan (3505-3521)
 //! reads the dictionary the press has just emptied.
 //!
-//! No cap and no new limit id. The bound on the work is the presence's own
-//! registration dictionary, whose ceiling Q475's header states, and the bound on
-//! every group the path writes is that group's part count, which the frame
-//! already walks for every other group write: once per holder for the strip at
-//! 6566-6567, once for the seat's linkset at 3352-3354, and once per released
-//! item for `StoredScene::part_holding_item`'s walk, which resolves the row the
-//! pin's `GetInventorySelf()` (3532) reads.
+//! One bound is new and it carries a limit id. The bound on the work stays the
+//! presence's own registration dictionary, whose ceiling Q475's header states,
+//! and the bound on every group the path writes stays that group's part count,
+//! which the frame already walks for every other group write: once per holder for
+//! the strip at 6566-6567 and once for the seat's linkset at 3352-3354. What
+//! this round added is a walk of its own. The row the pin's `GetInventorySelf()`
+//! (3532) reads belongs to the script's own host and not to the group 6468
+//! recorded, and a part that has left that group — delinked, which wraps it in a
+//! new group at `SceneObjectGroup.cs` 4630 — is still the host of its own script.
+//! `StoredScene::parts_holding_items` therefore walks the region for the ids the
+//! recorded group could not answer, once per press and not once per id, and stops
+//! at the region's own object bound reporting on `region.release-host-walks`
+//! ([`docs/limits/region.release-host-walks.md`](../../../../docs/limits/region.release-host-walks.md)).
+//! A press whose registrations all still name the group their part belongs to
+//! walks no region at all: `StoredScene::part_holding_item` answers those, and
+//! the region walk runs only for the ids it cannot.
 
 use super::scene_detach::SCRIPT_PERMISSIONS_TO_REMOVE;
 use super::*;
@@ -329,6 +338,15 @@ impl Scene {
     /// Phlox itself makes (`LSLSystemAPI.cs` 3526-3528), and the button is the
     /// viewer's.
     ///
+    /// The host of each released item is resolved before the loop and not inside
+    /// it: from the group the registration recorded first, and then from the
+    /// region for whatever that could not answer. 6468 records the group the part
+    /// belonged to at the take, and a delink leaves that group while leaving the
+    /// part and its inventory where they are, so a resolution bound to the
+    /// recorded group skips the item and the script keeps all three bits. The
+    /// pin's own resolution reads no group at all
+    /// (`PhloxExecutionScheduler.cs` 2661, `m_Apis.TryGetValue(req.ItemId, …)`).
+    ///
     /// The three per-item guards are the pin's, in its order: the item's own host
     /// row and its granter (3532-3533), the `Control` record (3535-3536, "already
     /// ended here"), and "taken again since" (3538-3539). What follows is
@@ -344,12 +362,58 @@ impl Scene {
         {
             return;
         }
+        // The host of every released item, resolved before the loop and not
+        // inside it, and not through the group the registration recorded: 3532's
+        // `GetInventorySelf()` is the script's own host row, and the host a part
+        // has *now* is not the group 6468 named. A delink wraps that same part in
+        // a new group (`SceneObjectGroup.cs` 4630 at Pin10) and a link under
+        // another root replaces the group (4467-4469), so the recorded UUID can
+        // resolve to a group the part has left and the walk then finds nothing for
+        // the item and this leg skips it — the state the review's FIX names, and
+        // the one the holder loop's root-only skip above is *not* about: that skip
+        // guards the strip at 6566-6567, a different operation over the grants of
+        // the part the registration named, and the FIX leaves it as it is.
+        //
+        // The pin never resolves this way at all. `ProcessPermsEnds` answers
+        // `m_Apis.TryGetValue(req.ItemId, …)` (`PhloxExecutionScheduler.cs` 2661)
+        // out of the engine's map of loaded instances, which holds no group, and
+        // the instance reads its own host's inventory (3532, over `m_host`). The
+        // group walk is therefore the fast path and not the answer: it is bounded
+        // by the linkset, it answers every row of the recording, and the ids it
+        // cannot answer go to one walk over the region for all of them at once
+        // rather than one per id, because the pin's own resolution is a hash
+        // lookup and costs nothing per item.
+        let mut hosts: HashMap<Uuid, u32> = HashMap::new();
+        let mut elsewhere: Vec<Uuid> = Vec::new();
         for (item, object) in registered {
-            // 3532: `GetInventorySelf()` is the script's own host row. Ferroan
-            // keeps no item-to-part index, so the group the registration recorded
-            // is walked for it; the walk is the pin's answer and it survives a
-            // relink, which is the state the holder loop above skips.
-            let Some(local_id) = self.objects.part_holding_item(*object, *item) else {
+            match self.objects.part_holding_item(*object, *item) {
+                Some(local_id) => {
+                    hosts.insert(*item, local_id);
+                }
+                None => elsewhere.push(*item),
+            }
+        }
+        if !elsewhere.is_empty() {
+            let (found, population) = self
+                .objects
+                .parts_holding_items(&elsewhere, crate::objects::MAX_REGION_OBJECTS as usize);
+            if let Some(population) = population {
+                ferroan_diag::refuse(
+                    ferroan_diag::REGION_RELEASE_HOST_WALKS,
+                    ferroan_diag::Kind::Hard,
+                    crate::objects::MAX_REGION_OBJECTS,
+                    population,
+                    "region",
+                );
+            }
+            for (item, local_id) in found {
+                hosts.entry(item).or_insert(local_id);
+            }
+        }
+        for (item, _object) in registered {
+            // 3532: the script's own host row, whichever of the two resolutions
+            // above answered it and whatever group the part belongs to now.
+            let Some(local_id) = hosts.get(item).copied() else {
                 continue;
             };
             // 3533: only the permission holder's grant ends, so a strip that

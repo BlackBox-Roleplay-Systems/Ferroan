@@ -2851,6 +2851,169 @@ fn a_forced_release_skips_a_holder_linked_beneath_another_object() {
     );
 }
 
+/// A child prim to delink out of the linkset, and its own granted script.
+const FORCE_DELINK_CHILD: u128 = 0x4750_0121;
+const FORCE_DELINK_CHILD_ITEM: u128 = 0x4750_0122;
+
+/// Q930's review FIX, over the review's own scenario and the pin's own figures.
+/// Two prims are linked, the child's script takes the controls under
+/// `SEAT_PERMS` (`PermissionLifecycleTests.cs` 37, `TAKE_CONTROLS |
+/// TRIGGER_ANIMATION | CONTROL_CAMERA`, 2068), the child is delinked — which
+/// `SceneObjectGroup.cs` 4630 does by wrapping that same part in a *new* group
+/// — and the button is pressed with the registration still standing. The pin
+/// leaves `TRIGGER_ANIMATION` (16) on the item and forgets the record
+/// (`ReleaseKeysRevokesTakeControlsAndCamera`, 534-546), because 6569-6570 hands
+/// the engine the released *item ids* and the scheduler resolves each by its id
+/// (`PhloxExecutionScheduler.cs` 2661, `m_Apis.TryGetValue(req.ItemId, …)`),
+/// the script then reads its own host inventory (`LSLSystemAPI.cs` 531,
+/// `GetInventorySelf`) and ends both bits (3540).
+///
+/// The group id 6468 recorded beside the item names the group the part has
+/// *left*, so a resolution that walks the recorded group's current members finds
+/// nothing for a delinked child and the leg skips it: the item keeps all three
+/// bits. The case is the delinked half of the relink above, and the two differ
+/// in what the recorded UUID resolves to — a relink leaves the part's own UUID
+/// in the store, pointing at the group it now belongs to, while a delink leaves
+/// the *old root's* UUID pointing at a group the part is no longer in.
+#[test]
+fn a_forced_release_ends_a_delinked_child_script_permission() {
+    let mut root = crate::xml::blank_part();
+    root.uuid = part_uuid();
+    root.owner_id = Uuid::from_u128(CTRL_OWNER);
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(FORCE_DELINK_CHILD);
+    child.owner_id = Uuid::from_u128(CTRL_OWNER);
+    child.items.push(granted_item(
+        1,
+        Uuid::from_u128(FORCE_DELINK_CHILD_ITEM),
+        PERM_TAKE | PERM_CAMERA | PERM_ANIM,
+    ));
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![child],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame starts");
+
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+    let child_local = frame
+        .local_id_of_uuid(Uuid::from_u128(FORCE_DELINK_CHILD))
+        .expect("the child resolved");
+    let member = |id: u32| {
+        let view = frame.objects.view(id).expect("the live view");
+        LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: FULL_UPDATE,
+        }
+    };
+    // The link and the delink below commit through the store's own two calls,
+    // the way the case above's link does, and not through the frame's inbound
+    // door: this fixture carries no parcel and no limits reservation, and the
+    // two calls are what that door ends in.
+    assert!(
+        frame.objects.commit_link(
+            vec![member(part_local(&frame)), member(child_local)],
+            (Uuid::nil(), None)
+        ),
+        "the link committed"
+    );
+    assert_eq!(
+        frame.objects.group_local_ids(child_local),
+        Some(vec![part_local(&frame), child_local]),
+        "the child is a member, so the take records the root's group id"
+    );
+
+    // The registration, placed through the script's own call while the part is
+    // still a member: 6468 records `part.ParentGroup.UUID`, the root's own.
+    force_recorded_take(
+        &frame,
+        Uuid::from_u128(FORCE_DELINK_CHILD),
+        &serde_json::json!({
+            "item": Uuid::from_u128(FORCE_DELINK_CHILD_ITEM).to_string(),
+            "controls": 5,
+            "accept": true,
+            "passOn": false,
+        }),
+    );
+    assert!(
+        !ctrl_state(&frame, agent)
+            .expect("the agent is logged in")
+            .registrations
+            .is_empty(),
+        "the registration landed, so the press has an item to release"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    // The delink: the part leaves the group and stands as a solo of its own —
+    // `commit_solo` is the store's answer to `DelinkFromGroup` wrapping that
+    // same part in a new group — and the registration stands with it.
+    assert!(
+        frame
+            .objects
+            .commit_solo(member(child_local), (Uuid::nil(), None)),
+        "the delink committed"
+    );
+    assert_eq!(
+        frame.objects.group_local_ids(child_local),
+        Some(vec![child_local]),
+        "the part left the group the registration recorded"
+    );
+    assert_eq!(
+        frame.objects.local_of_uuid(part_uuid()),
+        Some(part_local(&frame)),
+        "the recorded UUID still resolves, to a root whose group no longer holds the \
+         item: the fast path is reached and answers nothing"
+    );
+    assert!(
+        !ctrl_state(&frame, agent)
+            .expect("the agent is logged in")
+            .registrations
+            .is_empty(),
+        "the registration survived the delink, which is the state the FIX names"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    force_release(&frame, agent);
+
+    let (granter, mask) = force_recorded_grant(
+        &frame,
+        Uuid::from_u128(FORCE_DELINK_CHILD),
+        Uuid::from_u128(FORCE_DELINK_CHILD_ITEM),
+    );
+    assert_eq!(
+        mask, PERM_ANIM,
+        "3540 ends both bits of the delinked child's item and keeps the third, \
+         the figure the pin's own case asserts"
+    );
+    assert_eq!(
+        granter, agent,
+        "3500-3501 keeps the granter while the mask is non-zero"
+    );
+    assert_eq!(
+        ctrl_record_of(&frame, Uuid::from_u128(FORCE_DELINK_CHILD_ITEM)),
+        None,
+        "3479-3485 forgot the record beside it"
+    );
+    assert_eq!(
+        ctrl_packets(&feed),
+        vec![(false, FORCE_RELEASE_ALL, false)],
+        "one packet: the engine leg's holder scan finds no registration"
+    );
+}
+
 /// One granted script row on a part built by hand, the way
 /// `ScenePresenceSitTests.cs` 447-458's `AddGrantedScript` writes it.
 fn granted_item(serial: u32, item: Uuid, mask: i32) -> InventoryItem {
