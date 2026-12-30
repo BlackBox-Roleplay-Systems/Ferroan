@@ -63,8 +63,8 @@
 //!   `throttle < 5` (145-158) and returns at 159 before building a store list,
 //!   so an idle region garbage-collects five materials per backup and no more.
 //!   Five is the *removal* budget and not the number of ids looked at: `++throttle`
-//!   at 155 sits inside both `if`s, so an id that left the queue's front and came
-//!   back to life is dequeued and passed over for free and the scan goes on.
+//!   at 155 sits inside both `if`s, so an id that was queued and then came back
+//!   to life is dequeued and passed over for free, and the scan goes on.
 //!   The store list is built only on the other branch (162-182), forced at
 //!   162-166 and aged by thirty seconds at 170 on the periodic path.
 //!   [`MaterialsStore::backup`] returns the ids to remove and the ids to write
@@ -132,10 +132,10 @@ pub const GET_CACHE_SECONDS: f64 = 30.0;
 /// loop runs while `throttle < 5`, and `++throttle` at 155 sits inside both
 /// `if`s, so the counter rises only for a material the backup **removed**.
 ///
-/// An id dequeued whose refcount rose again after it was queued, or that has
-/// already left the store, costs the pin none of the five and the loop goes on
-/// to the next. [`MaterialsStore::backup`] keeps that arithmetic, so one backup
-/// can walk a queue of stale entries and still remove its five.
+/// An id whose refcount rose again after it was queued, or that has already left
+/// the store, costs the pin none of the five when it is dequeued, and the loop
+/// goes on to the next. [`MaterialsStore::backup`] keeps that arithmetic, so one
+/// backup can walk a queue of stale entries and still remove its five.
 const BACKUP_DELETE_THROTTLE: usize = 5;
 
 /// What [`MaterialsStore::decode_asset`] answered for one face.
