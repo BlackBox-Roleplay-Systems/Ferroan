@@ -166,6 +166,20 @@ a `KeyNotFoundException` there (`MakePostDicRequest` rethrows at 847, and
 `LLClientView.HandleCopyInventoryItem` 10511-10523 have no `try`), so both
 lookups answer `InventoryError::Reply` and the copy stops: no fall-through to
 639's root, no add at 652, and neither 1777's create-update nor 1781's alert.
+Each of the three calls that road runs through — the add and both lookups — is
+witnessed on **both** of the roads to its exception, because `post` refuses a
+503 whatever decode the call site picks and so only a body can tell
+`Decode::Throwing` from `Decode::Swallowing`:
+`a_malformed_add_reply_ends_the_copy_before_the_next_block`,
+`a_malformed_type_folder_reply_ends_the_copy_before_the_root_and_the_write` and
+`a_malformed_root_folder_reply_ends_the_copy_before_the_write` each post a
+healthy status carrying a document the reader cannot parse. The three were added
+because a first-pass review found no test set any of the three body knobs, so a
+revert to the swallowing decoder at any of them left the suite green; measured
+one line at a time, each revert reddens its own witness and leaves the other two
+green, and what it reopens differs per site — the type's writes the packet's own
+block twice, the root's posts 1781's alert, and the add's walks both fallbacks
+and then makes the second block the pin abandoned.
 The genuinely empty document stays `Ok(None)`, which is what
 `XInventoryInConnector.cs` 296-310 and 280-294 answer when the service has no
 folder of that type — no `RESULT` at all, so `CheckReturn` reads it as false at

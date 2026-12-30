@@ -1643,7 +1643,12 @@ mod tests {
         /// `add_body` are the two roads to an exception, which Q912 FIX 2 keeps
         /// apart from that refusal: neither falls through to 625's fallback
         /// folder any more, because the pin's 616 has no `try` and a throw there
-        /// ends the method. The two folder knobs answer the fallback's lookups,
+        /// ends the method. The status is the transport road only — `post` refuses
+        /// a 503 whatever decode the call site picks — so each is witnessed by its
+        /// own test: `a_failed_add_ends_the_copy_before_the_next_block` sets the
+        /// status and `a_malformed_add_reply_ends_the_copy_before_the_next_block`
+        /// sets the body, and only the body tells the two decodes apart. The two
+        /// folder knobs answer the fallback's lookups,
         /// and a `None` is the empty answer 813's `folder is null` reads. Both the
         /// copy and the link replay set the type knob, because a recorded case's
         /// new item lands in the folder the pin's fake answers `GetFolderForType`
@@ -1659,10 +1664,13 @@ mod tests {
         type_folder: Arc<Mutex<Option<Uuid>>>,
         root_folder: Arc<Mutex<Option<Uuid>>>,
         /// Q912 FIX 2's second half: the body the two folder lookups answer
-        /// instead of [`folder_reply_or_refusal`]'s, and
-        /// [`SUCCESS_WITHOUT_FOLDER_REPLY`] is the body the review posted. The
-        /// two knobs are separate because the two lookups are two reads of the
-        /// pin's (187 and 198) and each throws on its own.
+        /// instead of [`folder_reply_or_refusal`]'s. Two bodies are set on each,
+        /// one per road: [`SUCCESS_WITHOUT_FOLDER_REPLY`] is the review's success
+        /// that names no folder, which passes the reader and throws at the pin's
+        /// index, and [`MALFORMED_MOVE_REPLY`] is the body the throwing decode is
+        /// for, which a reply that parses cannot walk. The two knobs are separate
+        /// because the two lookups are two reads of the pin's (187 and 198) and
+        /// each throws on its own.
         type_folder_body: Arc<Mutex<Option<String>>>,
         root_folder_body: Arc<Mutex<Option<String>>>,
         /// Everything that happened, in order: `METHOD=MOVEITEMS` and
@@ -5891,6 +5899,84 @@ mod tests {
         );
     }
 
+    /// The same lookup on the road its decode is strict for, which
+    /// [`SUCCESS_WITHOUT_FOLDER_REPLY`] does not walk: a healthy status carrying
+    /// a document the reader cannot parse. `folder_for_type` reads its reply
+    /// through `post_raw_stream`, because `MakePostDicRequest` (791) hands the
+    /// stream to the throwing overload at 841, whose parse has no `catch` of its
+    /// own: 844's catch logs at 846 and rethrows at 847. 190-199's body has no
+    /// `try`, `Scene.AddInventoryItem` (614-672) has none, and neither does
+    /// `Scene.CopyInventoryItem` (1592-1645), so the throw ends the packet.
+    ///
+    /// A leg that took `post_raw` instead would swallow these bytes into the
+    /// empty map 862 answers, `CheckReturn` (131-146) would read that as false,
+    /// and the lookup would answer the very `Ok(None)` the service's own empty
+    /// document reads as — so 628's fallback would fall through to 639's root,
+    /// find the folder this test named behind it, and write. That is the fold this
+    /// item's FIX 2 closed on the success-with-no-folder road, and it is measured
+    /// on this one too: reverting the line answers a timeline of eight calls where
+    /// the pin reached two, the packet's own block read twice and written twice.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s, recorded against the pin's own
+    /// connector at `MoveItems` and not at `GetFolderForType`; what this test
+    /// pins is Ferroan's strict decode and its consequence for the job, as
+    /// `a_folder_reply_the_reader_cannot_parse_ends_the_job_before_the_items`
+    /// does for the folders leg, and not a recorded answer at this call site,
+    /// which nothing records.
+    ///
+    /// The test above and the root's two are not each other's witness. This one
+    /// throws in the reader at 841 and answers an `Err`; the success that names no
+    /// folder passes the reader and throws at 198's index, and only that second is
+    /// what FIX 2's `_ => Err` arm turns. Both roads end the job, a revert reopens
+    /// each on its own body, and only a suite that sets both says so.
+    #[tokio::test]
+    async fn a_malformed_type_folder_reply_ends_the_copy_before_the_root_and_the_write() {
+        let what = "a malformed type folder reply";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        let mut blocks = fixture_array(&case["input"], "items", what);
+        blocks[0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        // The packet's own block a second time, so a job that ran on would read
+        // it and the timeline would carry a second `GETITEM`.
+        blocks.push(blocks[0].clone());
+        case["input"]["items"] = serde_json::Value::Array(blocks.clone());
+
+        let mock = MockMove::new();
+        // The undecodable body under a healthy status, and the root named behind
+        // it so that a job which ran on had somewhere to write the item it should
+        // not have written.
+        *lock(&mock.type_folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+            ],
+            "{what}: the throw left the reader at 841, so neither the root at 639 \
+             nor the add at 652 nor the block behind it ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing, neither the create-update at \
+             1777 nor the alert at 1781: {delivered:?}"
+        );
+    }
+
     /// Q912 FIX 2's second half at the root, which is the pin's other index: the
     /// type lookup answers the empty document — the state the walk on to 639
     /// reads — and the root's own answer names no folder, so `GetRootFolder`
@@ -5941,6 +6027,70 @@ mod tests {
                 "METHOD=GETROOTFOLDER".to_owned(),
             ],
             "{what}: the root lookup ended the method at 187, so the add at 652 never ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing: {delivered:?}"
+        );
+    }
+
+    /// The root lookup on the road its decode is strict for, the same distinction
+    /// the type folder above carries and for the same reason: 180-188 catches
+    /// nothing, `MakePostDicRequest`'s parse throws at 841 and 847 rethrows it,
+    /// and `Scene.AddInventoryItem` (614-672) has no `try` to catch it in.
+    ///
+    /// Under `post_raw` these bytes would answer the empty map 862 puts,
+    /// `CheckReturn` (131-146) would read it as false, and 639's lookup would
+    /// answer `Ok(None)` — a folder to fall through to that this packet's nil
+    /// destination never had either. The fallback then has nowhere to write,
+    /// answers `Ok(false)`, and `CreateNewInventoryItem` (1745-1786) reads that as
+    /// the refusal at 1779-1785 and posts the alert for a copy the pin abandoned.
+    ///
+    /// That is measured and not predicted. Reverting this one line reddens this
+    /// test alone, on `and the viewer was told nothing: [FailedToCreate]`, and
+    /// leaves the type folder's and the add's malformed-body witnesses green. The
+    /// test above holds the success that names no folder and reddens on the same
+    /// alert through the other exception; this one holds the body that never
+    /// reaches 187 at all.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s for the reason the type folder's
+    /// test gives: recorded at `MoveItems` and not at `GetRootFolder`, so what is
+    /// pinned is Ferroan's strict decode and the job's end, not a recorded answer
+    /// at this call site.
+    #[tokio::test]
+    async fn a_malformed_root_folder_reply_ends_the_copy_before_the_write() {
+        let what = "a malformed root folder reply";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        case["input"]["items"][0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        let blocks = fixture_array(&case["input"], "items", what);
+
+        let mock = MockMove::new();
+        // The type folder's own empty answer, left at the knob's default, and the
+        // root's body the reader cannot parse.
+        *lock(&mock.root_folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+                "METHOD=GETROOTFOLDER".to_owned(),
+            ],
+            "{what}: the throw left the reader at 841, so the add at 652 never ran"
         );
         assert!(
             delivered.is_empty(),
@@ -6062,6 +6212,88 @@ mod tests {
         // and the test would see those two calls on the timeline.
         *lock(&mock.add_status) = 503;
         for row in fixture_array(&case["input"], "stored", "copy-two-blocks") {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", "copy-two-blocks")
+                ),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "{what}: the throw left 625's fallback, the second block and every \
+             call either of them would have made"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{delivered:?}: {what}: and the viewer is told nothing, because 1777's \
+             create-update needs an add that answered and 1781's alert needs one \
+             that refused"
+        );
+    }
+
+    /// The add's second road to the same end, and the one the `add_body` knob was
+    /// added for. The test above reaches the exception through the transport,
+    /// `add_status` at 503, which `post` refuses at 624-626 whatever decode the
+    /// call site picks — so it witnesses that a failed add is not the refusal, and
+    /// nothing else. These bytes answer a healthy status, and the only thing that
+    /// can tell the two decodes apart is the body: `post_raw_stream` leaves them
+    /// an `Err` at the reader's parse (841, rethrown at 847), `post_raw` swallows
+    /// them into the empty map 862 answers, `CheckReturn` (131-146) reads that as
+    /// false, and 616's add then answers the very refusal it must not answer.
+    ///
+    /// What that fold costs is measured, and it is not the write this item's other
+    /// road makes. This packet's first block has a folder, so 616 runs and answers
+    /// false, 625's fallback walks 628's type lookup and 639's root, and the knob
+    /// leaves both empty — so the fallback has no folder to write into and answers
+    /// `Ok(false)`, which 1779-1785 reads as the refusal. **652 is never reached on
+    /// this road and this test does not claim a second write**; it is reached only
+    /// when a fallback finds a folder, which is the type folder's witness and not
+    /// this one. What the timeline below shows instead is the whole of it: the two
+    /// lookups the pin never made, and then the second block read and walked the
+    /// same two lookups, because an alert is a success to the copy's loop and the
+    /// block the pin abandoned was made.
+    ///
+    /// This is the test the `add_body` knob exists for. Before it, no test set the
+    /// knob, so reverting `add_item` to `post_raw` left the suite green while
+    /// restoring all of that.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s, recorded against the pin's own
+    /// connector at `MoveItems` and not at `AddItem`: what is pinned is Ferroan's
+    /// strict decode and the job's end, as
+    /// `a_malformed_update_reply_ends_the_packet_before_the_next_block` pins the
+    /// same road at the write, and not a recorded answer at this call site, which
+    /// nothing records.
+    #[tokio::test]
+    async fn a_malformed_add_reply_ends_the_copy_before_the_next_block() {
+        let what = "a malformed add reply with another block behind it";
+        let case = recorded_edit_case("copies", "copy-two-blocks");
+        let blocks = fixture_array(&case["input"], "items", what);
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{what}: the recorded packet copies two items, so the second one is a \
+             block the pin would have made"
+        );
+
+        let mock = MockMove::new();
+        // The status stays healthy and the add's own body is the undecodable one,
+        // so the only thing that can stop the job is that reply. The folder knobs
+        // stay at their defaults, and a worker that folded the failure into a
+        // refusal would walk both fallbacks and the test would see those calls.
+        *lock(&mock.add_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", what) {
             serve_edit_row(&mock, &row);
         }
         let (_tree, gates) = recorded_gates(&case, what);
