@@ -3655,7 +3655,40 @@ impl StoredScene {
                 if is_root {
                     self.runtime().owed_spin.remove(&id);
                 }
-                if prim_flags_stops(part, after_root.flags, attached) {
+                // Q889's review FIX 5 (30 December, fourth round): the clear is a
+                // **transition**'s, and 4937's four-way compare is what says which
+                // edits are transitions. `llVolumeDetect` on a root reaches
+                // `UpdatePrimFlags` through `SceneObjectGroup.cs` 3621–3624 with
+                // the group's own physics, temporary and phantom words and the
+                // requested detect flag (`LSLSystemAPI.cs` 11362), so asking for
+                // the detect state the part already holds compares equal on all
+                // four at 4937 and returns at 4940 — ahead of 4974's test, ahead
+                // of 4977's `Stop()`, and ahead of 5951's zeroing.
+                // [`flag_edit_changes`] is that compare: 4937's three flag terms
+                // and `VolumeDetectActive`, which 4942 sets from the parameter.
+                // The `keeps_actor` path below consults it at the same point of
+                // the pin's order. Without it a repeat of an unchanged setting
+                // still took this branch — `keeps_actor` is 2356–2358 and answers
+                // false for a phantom nonphysical part — and zeroed a spin the
+                // pin preserves, so the part read Z=0 under a cache holding
+                // `<0,0,1>` and the explicit repeat of that spin then met an
+                // equality at 1081 and wrote nothing.
+                //
+                // The two statements above stay ungated, as the review names the
+                // cache clear and not them, and neither is one an unchanged call
+                // can reach on the parts this branch is for. `overrides.record`
+                // runs only on the path below, so a record this branch forgets
+                // comes from an edit that gave the part an actor **and** a flag
+                // change that took it away; an owed spin belongs to a physical
+                // root, whose first term at 2356 holds while `physical` is set.
+                // With the flags equal across the two edits, what can move between
+                // them is one of the two facts neither the part nor its flags
+                // carry — `CollidablePrims` and the registry's attachment
+                // property — and that residue is recorded in docs/found/Q889.md
+                // rather than answered here.
+                if flag_edit_changes(previous, part)
+                    && prim_flags_stops(part, after_root.flags, attached)
+                {
                     stopped.push(id);
                 }
                 continue;

@@ -397,6 +397,27 @@ impl VelocityMassRig {
             },
         }
     }
+
+    /// One `llVolumeDetect` call, as `ll_volume_detect.cpp`'s `args=i` marker
+    /// drains it: the detect flag is the binding's one integer and nothing else
+    /// arrives. The pin's body is `LSLSystemAPI.cs` 11359-11365, which hands
+    /// `detect != 0` to the root's `ScriptSetVolumeDetect` and nothing else.
+    fn volume_detect(&self, host: u32, detect: i32) -> SceneCall {
+        SceneCall {
+            func: SCENE_LL_VOLUME_DETECT,
+            owner: SceneOwner::Local(u64::from(host)),
+            session: SessionId::Item(Uuid::nil()),
+            item: None,
+            args: SceneArgs {
+                texts: Vec::new(),
+                ints: vec![detect],
+                floats: Vec::new(),
+                vectors: Vec::new(),
+                rotations: Vec::new(),
+                lists: Vec::new(),
+            },
+        }
+    }
 }
 
 /// One scene call over the binding's argument shape: `args=vi` for the two
@@ -2976,5 +2997,198 @@ fn a_child_of_a_physical_group_loses_its_cache_with_its_actor() {
         rig.stored(rig.root).1,
         [0.0, 0.0, 0.0],
         "the root kept the spin the same `Stop()` clears"
+    );
+}
+
+/// One part's stored flag word and volume-detect column out of the rig, as the
+/// assertions below read them: the pin's 4932-4935 reads its four `was*` states
+/// off the part's own `m_flags` and `VolumeDetectActive`, and these are the two
+/// places that state lives.
+fn rig_flag_state(rig: &VelocityMassRig, local: u32) -> (u32, bool) {
+    let part = rig
+        .scene
+        .objects
+        .script_part(local)
+        .unwrap_or_else(|| panic!("no live part carries local {local}"));
+    (part.flags, part.volume_detect)
+}
+
+/// Q889's fourth-round review FIX (30 December): repeating an **unchanged**
+/// volume-detect setting must not erase a phantom root's visual spin.
+///
+/// The review's probe, on a nonphysical box whose volume detection is already
+/// off: set the phantom flag, set a Z spin of 1 with `llTargetOmega`, then call
+/// `llVolumeDetect(FALSE)`. The pin forwards that call at `LSLSystemAPI.cs`
+/// 11362 into the root's `ScriptSetVolumeDetect` (`SceneObjectPart.cs`
+/// 5957-5966) and the group's `UpdateFlags` (`SceneObjectGroup.cs` 3621-3624),
+/// which hands `UpdatePrimFlags` the group's own four states: physics false,
+/// temporary false, phantom **true**, volume detect false. 4937's four-term
+/// test is then all equal and 4940 returns **before** the 4974 condition, so
+/// 4977's `Stop()` never runs and 5951's zero never reaches the part: the figure
+/// the probe read as 1 immediately before the call is still 1 after it.
+///
+/// Ferroan read Z=0 there. `track_actor_edits`' removal branch asks
+/// [`prim_flags_stops`] — 4974's own four terms, which this part does hold —
+/// and pushes the part onto the `stopped` list with no test that the edit
+/// changed a flag at all, so the call the pin answers with a return ran the
+/// cache clear the pin's early return skips. The gate is now
+/// [`flag_edit_changes`], the port of 4937 itself, which the branch below the
+/// removal already consults.
+///
+/// The two restart outcomes below are read against the cache the unchanged call
+/// preserved and are the pin's own lines, not figures computed here. Physics back
+/// **alone** builds the replacement at 4990-4992, and a fresh actor's
+/// `_rotationalVelocity` is one nothing wrote, so the body stands at rest under a
+/// part whose cache still reads `<0,0,1>`. The explicit repeat of that same spin
+/// then meets 1081's comparison with the preserved cache — 11222's physical
+/// product at gain 1 is the same `<0,0,1>` — skips 1118, and the body stays at
+/// rest while 11225's read refreshes the cache from the actor. A cache the
+/// unchanged call had erased would have answered that repeat **unequal** and
+/// turned the body, which is why the gate is a transition gate and not the
+/// removal of the clear: the transition that does reach 4974 is the one
+/// [`a_root_that_loses_its_actor_owes_no_spin_to_its_replacement`] measures, and
+/// it still zeroes.
+#[test]
+fn an_unchanged_volume_detect_write_leaves_a_phantom_root_spinning() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    let root = rig.root;
+
+    // The three facts the probe stands on, read and not assumed: the box is
+    // nonphysical, its volume detection is off, and the placement left it a
+    // static actor — the last is what 4974's first term takes away below, and
+    // without the first two the last call would change a flag and reach 4974.
+    assert!(
+        !rig.scene.objects.root_uses_physics(root).unwrap_or(false),
+        "the box carries the Physics bit, so it is not the nonphysical box the \
+         probe stands on and the last call would be a transition"
+    );
+    let (flags, volume) = rig_flag_state(&rig, root);
+    assert!(
+        !volume && flags & crate::prim_flags::VOLUME_DETECT == 0,
+        "the box already detects volume, so llVolumeDetect(FALSE) below would \
+         change a flag and reach 4974 instead of returning at 4940"
+    );
+    assert!(
+        rig.scene.objects.holds_actor(root),
+        "the box holds no actor before the phantom rule, so the removal branch \
+         below is not the one the probe measured"
+    );
+
+    // Rule one, the phantom flag. 4937's four terms are no longer all equal, so
+    // the run reaches 4974, whose first term `(SetPhantom && !UsePhysics &&
+    // !SetVD)` holds: 4977's `Stop()` and 4978-4983's `RemoveFromPhysics()`.
+    let call = params(
+        root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHANTOM),
+            ListValue::Int(1),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHANTOM, TRUE on a nonphysical box",
+        &rig.ask(&call),
+    );
+    assert!(
+        !rig.scene.objects.holds_actor(root),
+        "the root still holds an actor after the phantom rule, so the removal \
+         branch below is not the one the probe measured"
+    );
+
+    // Rule two, the spin. 11220's actor test fails — the actor is gone — so
+    // 11223's visual branch runs and the figure is `axis * spinrate`, `<0,0,1>`
+    // at rate 1: the gain enters only 11222's physical product and only the zero
+    // test. 1116's actor test fails with it, so the write lands on the part's
+    // cache at 1113 and on no body.
+    let call = rig.target_omega(root, [0.0, 0.0, 1.0], 1.0, 1.0);
+    assert_void(
+        "llTargetOmega on a phantom nonphysical root",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take 11223's `axis * spinrate`, so the figure the last \
+         call has to preserve is not the figure this test set"
+    );
+
+    // The last call, and the one the review measured. The four states are all
+    // equal, 4937 returns at 4940, and nothing is stopped: the flag word does
+    // not move and the spin the part holds does not either.
+    let (before_flags, before_volume) = rig_flag_state(&rig, root);
+    let call = rig.volume_detect(root, 0);
+    assert_void(
+        "llVolumeDetect(FALSE) on a root that already stands as the call asks",
+        &rig.ask(&call),
+    );
+    let (after_flags, after_volume) = rig_flag_state(&rig, root);
+    assert_eq!(
+        (after_flags, after_volume),
+        (before_flags, before_volume),
+        "the pin's 4937 returns before 4943's `VolumeDetectActive = SetVD`, so \
+         no flag moves on an unchanged call and a flag that moved here is an \
+         edit the pin never made"
+    );
+    assert_eq!(
+        rig.stored(root).1,
+        [0.0, 0.0, 1.0],
+        "the unchanged call erased the spin 4977's `Stop()` clears only on a \
+         transition, so the part reads Z=0 where the pin reads Z=1"
+    );
+
+    // Restart outcome one, physics back **alone**. 4974's terms no longer hold
+    // and 4990-4992's `AddToPhysics` builds the replacement, whose
+    // `_rotationalVelocity` nothing wrote: the body stands at rest under a part
+    // whose cache still reads `<0,0,1>`, which is the state the review's probe
+    // left and the state the next omega comparison reads.
+    let call = params(
+        root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS, TRUE after the unchanged \
+         volume-detect call",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the replacement body after physics came back alone",
+        rig.motion(root).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        rig.stored(root).1,
+        [0.0, 0.0, 1.0],
+        "the placement cleared the cache the unchanged call preserved, so the \
+         comparison the repeat below makes is not the pin's"
+    );
+
+    // Restart outcome two, the same spin asked for once more. 11222's physical
+    // product at rate 1 and gain 1 is the same `<0,0,1>` the preserved cache
+    // holds, so 1081's comparison answers equal, 1118 never runs and the body
+    // stays at rest; 11225's read then refreshes the cache from the actor the
+    // getter at 1101-1105 would have refreshed it from. This is the leg that
+    // tells a transition gate from a removed clear: on the unfixed code the
+    // unchanged call left the cache at zero, this repeat compared **unequal**,
+    // 1118 wrote and the body turned where the pin's stands still.
+    let call = rig.target_omega(root, [0.0, 0.0, 1.0], 1.0, 1.0);
+    assert_void(
+        "llTargetOmega repeated on a physical root whose cache already holds it",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the body under the repeat of a spin its preserved cache already holds",
+        rig.motion(root).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        rig.stored(root).1,
+        [0.0, 0.0, 0.0],
+        "11225's read did not refresh the cache from the actor, so the next \
+         comparison would answer against a figure the body no longer holds"
     );
 }
