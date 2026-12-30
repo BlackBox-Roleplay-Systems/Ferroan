@@ -69,8 +69,17 @@ const AWAY: Uuid = Uuid::from_u128(0x914_0003);
 /// The region's own uuid, which `GridInstantMessage.cs` 98 stamps.
 const REGION: Uuid = Uuid::from_u128(0x914_0010);
 /// The estate's parent, `EstateInfo`'s default and the value the pin's stock
-/// region carries.
+/// region carries. The offer packet below carries it too, so a stamp that
+/// echoed the packet instead of reading the frame would carry this and not
+/// [`LIVE_ESTATE`].
 const ESTATE: u32 = 1;
+/// The parent the frame answers, deliberately **not** the default
+/// [`Friendships::new`] takes at the region's start. 97 (`GridInstantMessage.cs`)
+/// stamps the estate parent per message, so the three delivered messages carry
+/// this and a stamp that fell back to the startup constant answers [`ESTATE`]
+/// instead. `src/friends.rs`'s own test module witnesses both arms of that read
+/// on the module's `stamp` directly.
+const LIVE_ESTATE: u32 = 4242;
 /// The offer's text, as a viewer's own UI would write it.
 const OFFER_TEXT: &str = "Will you be my friend?";
 
@@ -81,7 +90,7 @@ async fn region() -> Arc<TerrainFrame> {
         .set_region_info_model(RegionInfoModel {
             sim_name: "Q914 Region".to_owned(),
             estate: EstateInfo {
-                parent_estate_id: ESTATE,
+                parent_estate_id: LIVE_ESTATE,
                 ..Default::default()
             },
             ..Default::default()
@@ -144,9 +153,46 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, fi
         .unwrap();
 }
 
+/// The task serving the friends listener, which a case stops through
+/// [`Serving::stop`] and which this stops on the way out too.
+///
+/// `Drop` cannot await, so it aborts and leaves the task to finish cancelling.
+/// [`Serving::stop`] is the path a case that reaches its end takes, and it
+/// aborts **and** joins, so nothing is still serving the store while the temp
+/// directory removes it. A case that failed an assertion before its `stop` gets
+/// the abort alone — still before the directory goes, which is the ordering that
+/// left the store file behind.
+///
+/// The handle sits in an `Option` because `JoinHandle`'s future takes it by
+/// value and a type with a `Drop` cannot be moved out of: [`Serving::stop`] takes
+/// the handle out and joins it, and `Drop` then finds an empty slot.
+struct Serving(Option<tokio::task::JoinHandle<()>>);
+
+impl Serving {
+    /// Aborts the listener and joins it.
+    async fn stop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        if let Some(handle) = &self.0 {
+            handle.abort();
+        }
+    }
+}
+
 /// The pin's friends service on a loopback port, over the same SQLite schema its
 /// own test opens, and the pool a case reads the table back through.
+///
+/// `serving` is the first field so that it is also the first thing dropped: the
+/// listener stops before [`ferroan_testkit::TempDir`] takes the store with it.
 struct Service {
+    serving: Serving,
     uri: String,
     http: FriendsHttp,
     pool: Pool,
@@ -181,10 +227,11 @@ impl Service {
             .unwrap();
         let addr = listener.local_addr().unwrap();
         let router = http.clone().into_router();
-        tokio::spawn(async move {
+        let serving = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
         Self {
+            serving: Serving(Some(serving)),
             uri: format!("http://{addr}"),
             http,
             pool,
@@ -212,7 +259,10 @@ impl Service {
             .collect()
     }
 
-    async fn stop(self) {
+    async fn stop(mut self) {
+        // The listener first, so the store behind it is not being served while
+        // the pool closes and the temp directory is removed.
+        self.serving.stop().await;
         self.pool.close().await;
         self.http.closer().close().await;
         self.dir.assert_removed();
@@ -420,6 +470,10 @@ async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
         sent.message_block.region_id, REGION,
         "GridInstantMessage.cs 98 stamps the region"
     );
+    assert_eq!(
+        sent.message_block.parent_estate_id, LIVE_ESTATE,
+        "97 stamps the estate parent, and the frame answers it per message"
+    );
 
     // Nothing on the offerer's own feed: 757's packet goes out on the caller's
     // circuit and not through the frame, and the frame holds nothing for it.
@@ -512,6 +566,10 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
         OFFERER.to_string(),
         "1003 passes userID.ToString() as the message"
     );
+    assert_eq!(
+        sent.message_block.parent_estate_id, LIVE_ESTATE,
+        "97 stamps the estate parent, and the frame answers it per message"
+    );
 
     assert!(
         service.rows().await.is_empty(),
@@ -558,6 +616,10 @@ async fn the_offer_stores_the_backwards_half_and_reaches_the_friend() {
     assert_eq!(
         sent.message_block.id, OFFERER,
         "703 puts the offerer's own id in the session, the hack the pin's comment at 700-702 describes"
+    );
+    assert_eq!(
+        sent.message_block.parent_estate_id, LIVE_ESTATE,
+        "97 stamps the estate parent off the frame; the packet this case posts carries {ESTATE}"
     );
 
     // What is stored: the backwards half only, and with no rights. The store
@@ -637,8 +699,11 @@ async fn an_offer_to_someone_already_on_the_list_alerts_and_stores_nothing() {
     .await;
     assert_eq!(online, vec![FRIEND]);
     let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
-    // Re-read the offerer's list, as `RecacheFriends` (748) leaves it.
-    module.cache_friends(OFFERER).await;
+    // What `AddFriendship`'s `RecacheFriends` (748) left behind, read as it
+    // stands: the accept's own recache re-read the offerer's list, and
+    // `Friendships::cache_friends` would not — its `FriendsCache::begin`
+    // answers false for an agent the cache already holds and it returns before
+    // fetching, so the call that used to sit here re-read nothing.
     let cached = module.cached_friends(OFFERER);
     assert!(
         cached.iter().any(|row| row.friend == FRIEND.to_string()),

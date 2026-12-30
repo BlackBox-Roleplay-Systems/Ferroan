@@ -1271,7 +1271,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // list, which is what makes the offer's duplicate test at 679-687 able to
         // fire at all. The pin blocks the scene's event thread for the length of
         // the call and so does this; a friends service that cannot be answered
-        // answers the empty array at `FriendsServicesConnector.cs` 145-151 and
+        // answers the empty array at `FriendsServicesConnector.cs` 149-154 and
         // the login goes on. `FriendsModule` subscribes `OnInstantMessage` at 354
         // before it and returns at 356-357 for an `INPC`, so a non-client agent is
         // not cached here either; `cache_friends` runs for every arrival and the
@@ -2031,10 +2031,12 @@ mod tests {
     /// it, so the session that runs is the session the region runs.
     ///
     /// What is read is the module's cache at the two moments the pin has. The
-    /// first wait is the arrival fill: deleting `cache_friends` at 1226 reddens
-    /// it, because nothing else enters an agent — `begin` is `CacheFriends`'s own
-    /// first half and no door calls it. The absence after the serve ends is the
-    /// departure release: deleting `client_closed` at 1503 reddens it. The last
+    /// first wait is the arrival fill: deleting `serve_agent`'s
+    /// `ctx.friendships.cache_friends(expect.agent_id)` reddens it, because
+    /// nothing else enters an agent — `begin` is `CacheFriends`'s own first half
+    /// and no door calls it. The absence after the serve ends is the departure
+    /// release: deleting `serve_agent`'s
+    /// `ctx.friendships.client_closed(agent.expect.agent_id)` reddens it. The last
     /// two steps are the refcount's witness and not the list's, which the entry
     /// above cannot otherwise make: the store gains a third row while the serve is
     /// over and the cache holds nothing, so the departure fetched nothing to put
@@ -2046,9 +2048,10 @@ mod tests {
     /// The viewer never connects, which is the shape this witnesses best: the
     /// circuit's deadline is the pin's zero default (`login_connect_wait`), so the
     /// session parks in its `select` and the two ends are the only two moments the
-    /// case can read. Nothing else on the path reaches the grid — `settle` answers
-    /// `Ok(())` for a session that never became root on a zero wait
-    /// (`main.rs` 2943-2954) — so the case cannot hang on a neighbour.
+    /// case can read. Nothing else on the path reaches the grid: `settle` in
+    /// `main.rs` computes `failed_login` false for a session that never became
+    /// root on a zero wait and so answers `Ok(())` without a call, which is why
+    /// the case cannot hang on a neighbour.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_served_agent_is_cached_at_arrival_and_released_at_departure() {
         use std::io::Write as _;

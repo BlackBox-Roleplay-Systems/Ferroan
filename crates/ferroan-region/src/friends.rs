@@ -25,7 +25,7 @@
 //
 // Ported to Rust for Ferroan from:
 //   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs (UserFriendData 51-69; m_Friends 84; OnNewClient 352-373; CacheFriends 383-406; OnClientClosed 408-424; LocateClientObject 574-587; OnInstantMessage 667-696; ForwardFriendshipOffer 698-726; GetFriendshipRequesterName 728-732; OnApproveFriendRequest 734-738; AddFriendship 740-773; OnDenyFriendRequest 775-802; LocalFriendshipOffered 959-971; LocalFriendshipApproved 973-994; LocalFriendshipDenied 996-1008; GetFriendsFromCache 1080-1088; GetFriend 944-956; UpdateLocalCache 1096-1109; GetFriendsFromService 1111-1114; RecacheFriends 1116-1125; AreFriendsCached 1127-1129; StoreBackwards 1140-1143; StoreFriendships 1145-1148; DeleteFriendship 1150-1154)
-//   Source/OpenSim.Services.Connectors/Friends/FriendsServicesConnector.cs (Initialise 61-85; GetFriends 87-96; GetFriends 98-107; the shared GetFriends 109-152; StoreFriend 154-190; Delete 192-206; Delete 208-240)
+//   Source/OpenSim.Services.Connectors/Friends/FriendsServicesConnector.cs (Initialise 62-81; GetFriends 86-94; GetFriends 96-104; the shared GetFriends 106-156; StoreFriend 158-196; Delete 198-206; Delete 208-216; Delete 218-250)
 //   Source/OpenSim.Services.Interfaces/IFriendsService.cs (FriendInfo's dictionary constructor 50-65)
 //   Source/OpenSim.Framework/GridInstantMessage.cs (the twelve-argument constructor 74-103 and the eight-argument one 105-112)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (HandlerImprovedInstantMessage 9126-9149; SendAgentAlertMessage 3232-3244; SendInstantMessage 1167-1256; SendAgentOnline 3446-3462; Name 451)
@@ -388,10 +388,10 @@ impl FriendsClient {
         rows
     }
 
-    /// `StoreFriend(string PrincipalID, string Friend, int flags)` (154-190):
+    /// `StoreFriend(string PrincipalID, string Friend, int flags)` (158-196):
     /// `ToKeyValuePairs` of the three, plus `METHOD=storefriend`.
     ///
-    /// The pin's `Boolean.TryParse` of the reply's `Result` (177-183) is the
+    /// The pin's `Boolean.TryParse` of the reply's `Result` (184) is the
     /// only thing that answers here, and .NET's `bool.TryParse` reads `true`
     /// and `false` and nothing else — so a service that answers the word
     /// `Success` reads as `false`. It does not matter on this path: all four of
@@ -411,7 +411,7 @@ impl FriendsClient {
     }
 
     /// `Delete(UUID PrincipalID, string Friend)` (208-216) and the shared walk
-    /// (218-240): `PRINCIPALID`, `FRIEND` and `METHOD=deletefriend`. The
+    /// (218-250): `PRINCIPALID`, `FRIEND` and `METHOD=deletefriend`. The
     /// friend is text on the wire and a uuid here, because the module's only
     /// caller passes `exfriendID.ToString()` (1152) and `friendID.ToString()`
     /// (1151).
@@ -425,15 +425,17 @@ impl FriendsClient {
         Self::post_bool(source, &fields, "deletefriend").await
     }
 
-    /// The reply half the two write forms share (172-189 and 234-240, which are
-    /// the same seven lines): an empty reply is a `false` at 186-188, a body
-    /// that will not parse is a `false`, and a `Result` that `Boolean.TryParse`
-    /// will not read is a `false` with the flag left at its default.
+    /// The reply half the two write forms share (177-194 and 232-249, which are
+    /// the same shape line for line): an empty reply is a `false` at 191-194 and
+    /// 246-249, a body that will not parse is a `false`, and a `Result` that
+    /// `Boolean.TryParse` will not read is a `false` with the flag left at its
+    /// default at 183 and 238.
     async fn post_bool(source: &Source, fields: &FieldMap, method: &str) -> bool {
         let text = match service_form_text(&source.endpoint, fields).await {
             Ok(text) => text,
             Err(error) => {
-                // 168-171 and 230-233: the catch, which logs and returns false.
+                // 167-175 and 222-230: the try and its catch, which logs and
+                // returns false.
                 tracing::warn!("ferroan-region: friends {method} call failed: {error}");
                 return false;
             }
@@ -447,9 +449,14 @@ impl FriendsClient {
         let Some(Field::Str(result)) = reply.get("result") else {
             return false;
         };
-        // `Boolean.TryParse` (180 and 237): `true` and `false`, either case,
-        // and nothing else. C# reads no leading plus and no surrounding text.
-        matches!(result.trim(), "true" | "True" | "TRUE")
+        // `Boolean.TryParse` (184 and 239), whose grammar this repository has
+        // already probed on the .NET 10 the pin ships and
+        // [`ferroan_services::parse_bool`] carries: NUL and every white-space
+        // character trimmed from both ends in any interleaving, the words `true`
+        // and `false` in any case, and nothing else — no leading plus and no
+        // surrounding text. A reply it will not read leaves the out parameter at
+        // 183 and 238 holding the `false` it was initialised to.
+        ferroan_services::parse_bool(result).unwrap_or(false)
     }
 }
 
@@ -1055,7 +1062,7 @@ impl Friendships {
         };
         // `seated` answers a `Pending` over a oneshot, and this runs on a spawned
         // answer and not on a thread of its own, so the wait is the async one.
-        // `crates/ferroan-region/src/instant_message_door.rs` 291-313 blocks the
+        // `crates/ferroan-region/src/instant_message_door.rs` 292-294 blocks the
         // same read from its own worker thread; the two answer the same question
         // and only one of them is allowed to stop a thread.
         let Ok(Some(_)) = seat.wait().await else {
@@ -1221,11 +1228,90 @@ impl CacheLock for Arc<Mutex<FriendsCache>> {
     fn lock_for_read(&self) -> std::sync::MutexGuard<'_, FriendsCache> {
         // A poisoned lock is a door that panicked while holding it, and the
         // list behind it is still the list. The region's other caches take the
-        // same stance (`crates/ferroan-client/src/circuit.rs` 10304).
+        // same stance: the state locks in
+        // `crates/ferroan-client/src/circuit.rs` all spell it
+        // `unwrap_or_else(|poison| poison.into_inner())`, which is why a panic
+        // in one serve task does not take the next one's list with it.
         self.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
     fn lock_for_write(&self) -> std::sync::MutexGuard<'_, FriendsCache> {
         self.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ferroan_scene::region_info::{EstateInfo, RegionInfoModel};
+
+    /// The parent the frame is set to answer, deliberately not the one
+    /// [`Friendships::new`] takes at the region's start, so a stamp carrying it
+    /// can only have come off the frame.
+    const LIVE_PARENT: u32 = 4242;
+
+    /// The region's own uuid, which [`Stamp::now`] carries unchanged.
+    const REGION: Uuid = Uuid::from_u128(0x914_0010);
+
+    /// A module over a connector registered nowhere, which is all [`stamp`]
+    /// needs: the estate parent comes off the frame and the region off the
+    /// constructor.
+    fn module() -> Friendships {
+        Friendships::new(
+            FriendsClient::default(),
+            Arc::new(Mutex::new(FriendsCache::default())),
+            crate::grid::LaneAccountNames::new(""),
+            REGION,
+        )
+    }
+
+    async fn frame_with(parent_estate_id: u32) -> Arc<TerrainFrame> {
+        let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap());
+        frame
+            .set_region_info_model(RegionInfoModel {
+                estate: EstateInfo {
+                    parent_estate_id,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// **A live frame answers the parent, and 97 stamps it per message.** The
+    /// doors' own cases in `crates/ferroan-region/tests/friendships.rs` witness
+    /// this through a delivered message; here the same read is witnessed on
+    /// [`stamp`] itself, so the two arms below have a witness each.
+    #[tokio::test]
+    async fn the_message_carries_the_estate_parent_the_frame_answers() {
+        let frame = frame_with(LIVE_PARENT).await;
+        let stamp = module().stamp(&frame).await;
+        assert_eq!(stamp.parent_estate_id, LIVE_PARENT, "off the frame");
+        assert_eq!(stamp.region_id, REGION, "and the region's own");
+    }
+
+    /// **A frame that refuses the read leaves the startup parent** (1020-1032).
+    /// The frame that refuses is a stopped one — [`TerrainFrame::request`]
+    /// answers [`ferroan_scene::TerrainError::Stopped`] once the worker has
+    /// returned — and a
+    /// stopped frame also refuses `seated`, so no door delivers a message to
+    /// assert on and this direct call is the only witness the two fallback arms
+    /// have. The frame carries [`LIVE_PARENT`] before it stops, so the 1 below
+    /// is the startup constant and not an answer the frame gave.
+    #[tokio::test]
+    async fn a_frame_that_refuses_the_read_leaves_the_startup_parent() {
+        let frame = frame_with(LIVE_PARENT).await;
+        frame.stop();
+        let stamp = module().stamp(&frame).await;
+        assert_eq!(
+            stamp.parent_estate_id,
+            ferroan_scene::region_info::EstateInfo::default().parent_estate_id,
+            "the refused read answered the startup parent, not the frame's {LIVE_PARENT}"
+        );
     }
 }
