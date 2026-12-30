@@ -656,16 +656,17 @@ mod tests {
         let mut dispatch = Dispatch::new();
         dispatch.subscribe(poster(Outcome::Refused));
         dispatch.subscribe(poster(Outcome::Taken));
-        let mut slot = Some(permit);
-        let triggered = dispatch.trigger(&mut message(0, 0, 0), slot.take());
+        let triggered = dispatch.trigger(&mut message(0, 0, 0), Some(permit));
         assert!(
             triggered.taken && triggered.delivered,
             "the refusing one ran and the one behind it took and delivered"
         );
-        assert!(
-            slot.is_none(),
-            "the posting subscription took the message's place at the frame"
-        );
+        // Nothing below is asserted on a local the caller emptied. `trigger` takes
+        // the permit by value, so an `is_none` on the option it was handed could
+        // not fail whether or not any subscription touched it, and the take is
+        // witnessed by the count instead: it reads 1 only while the permit the
+        // posting subscription handed over is still alive, where a raise nothing
+        // took ends with the permit dropped and the count back at 0.
         assert_eq!(
             admission.outstanding(),
             1,
@@ -728,15 +729,24 @@ mod tests {
     fn the_text_subscription_refuses_a_dialog_the_viewer_does_not_show() {
         let subscriber = TextSubscriber::new(None);
         let mut message = message(3, 1_700_000_000, 1);
-        let mut slot = None;
+        // A slot this refusal could have taken and did not. Handed `None`, the
+        // assertion below would hold of a subscription that dropped the message's
+        // place on the way out, which is the one thing it is here to refuse.
+        let admission = Admission::new();
+        let mut slot = Some(admission.admit().expect("the bound has room"));
         assert_eq!(
             subscriber.receive(&mut message, &mut slot),
             Outcome::Refused
         );
         assert!(
-            slot.is_none(),
+            slot.is_some(),
             "a refusal leaves the message's slot where it was, for the subscription \
              behind it and for the handler's bound to drop"
+        );
+        assert_eq!(
+            admission.outstanding(),
+            1,
+            "and it is still the one this test gave it"
         );
         assert_eq!(message.timestamp, 1_700_000_000, "162 did not run");
         assert_eq!(message.offline, 1, "158-159 needs a client and has none");
