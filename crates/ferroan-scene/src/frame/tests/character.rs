@@ -3655,31 +3655,33 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
          the same one the spawn carried, because both come from the seat's local \
          id: {step}"
     );
-    assert!(
-        step.contains("pos=128.0000 64.0000 9.0000"),
-        "the clamped pose the wire carries, not the state's raw position: {step}"
-    );
-    assert!(
-        step.contains("moved=1.0000 -2.0000 0.5000"),
-        "the state's linear velocity, which is Jolt's moved velocity: {step}"
-    );
-    assert!(
-        step.contains("want=3.0000 -4.0000 0.2500"),
-        "the state's asked velocity, which is the push's own and not the moved \
-         one: {step}"
-    );
-    assert!(
-        step.contains("sup=true slide=true terr=true"),
-        "the three flags the C# line also carries, in the same order: {step}"
-    );
-    assert!(
-        step.contains("normal=0.000000 1.000000 0.000000"),
-        "the ground normal at the precision the pair of logs is read at: {step}"
-    );
-    assert!(
-        step.contains("ground=steep"),
-        "the support class by name, last of all so the two sides' lines share a \
-         prefix through `normal=`: {step}"
+    // The order is the claim and not the values, so the tail is matched whole
+    // and not field by field. The record's own doc and the four documents built
+    // on it say the two servers' lines carry the same fields from `step=`
+    // through `normal=` in the same order and at the same numeric widths, and
+    // that `ground=` is the tail because the managed `CharacterState` has no
+    // ground-state enum. A `contains` on each field witnesses none of that, and
+    // the form this replaces was weaker than the one before it: `ground=steep
+    // sup=true slide=true terr=true` pinned the class immediately ahead of the
+    // flags, while `ground=steep` alone pins only that the word appears
+    // somewhere in the line. Comparing the whole tail reddens on a reorder, on a
+    // dropped field, on a width change and on anything written after it.
+    let tail = step
+        .split_once(&format!("id={id} "))
+        .unwrap_or_else(|| panic!("no `id={id} ` boundary; captured:\n{lines}"))
+        .1;
+    assert_eq!(
+        tail,
+        "pos=128.0000 64.0000 9.0000 moved=1.0000 -2.0000 0.5000 \
+         want=3.0000 -4.0000 0.2500 sup=true slide=true terr=true \
+         normal=0.000000 1.000000 0.000000 ground=steep",
+        "every field in the order the doc claims, from `pos=` through `ground=` \
+         and ending there: the clamped pose the wire carries and not the state's \
+         raw position, Jolt's moved velocity, the push's own asked velocity, the \
+         three support flags the C# line also carries, the normal at the \
+         precision the pair of logs is read at, and the support class last so \
+         the two sides' lines share a prefix through `normal=` and can be diffed \
+         column by column. The whole line: {step}"
     );
 
     // The same two drains with the switch off, which is every run but the
