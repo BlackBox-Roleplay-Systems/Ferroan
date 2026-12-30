@@ -4192,14 +4192,26 @@ pub(crate) enum Request {
         item: crate::create_update::CreateUpdateItem,
     },
     /// One of the three viewer inventory edits the circuit posted (Q912, P5.118),
-    /// for the frame thread to admit: take the job's place in
-    /// [`INVENTORY_OP_JOBS`], resolve the circuit attached to `agent` **now**,
-    /// stamp it into the job and queue it. The three doors
+    /// for the frame thread to admit: resolve the circuit attached to `agent`
+    /// **now**, stamp it into the job the carried `slot` has already reserved a
+    /// place for, and queue it. The three doors
     /// ([`TerrainFrame::inventory_update_items`](crate::TerrainFrame::inventory_update_items)
     /// and its two siblings) post this from the circuit's own task and carry no
     /// answer, because the circuit task cannot read `viewers` and must not wait
     /// on the thread that holds it; the body is
     /// `Scene::admit_inventory_edit` in `frame/scene_inventory_ops.rs`.
+    ///
+    /// The `slot` is taken on the posting thread and not on this one, as the move
+    /// and the removal doors take theirs. `TerrainFrame::request` is an
+    /// unbounded send, so a place reserved only here would let a burst of edit
+    /// packets outrun the frame and hold their decoded blocks with nothing
+    /// counted against [`INVENTORY_OP_JOBS`]: the bound would then measure only
+    /// the jobs already admitted and leave the queue in front of it free. The
+    /// counter is an `Arc<AtomicUsize>` any thread may take while `viewers` is
+    /// this thread's alone, and that asymmetry is the whole of the split — a full
+    /// bound is answered where the place was taken, by
+    /// [`MoveSlot::take`](crate::inventory_ops::MoveSlot)'s one
+    /// `ferroan_diag::refuse`, and the door returns without posting.
     ///
     /// The circuit is read here and not at delivery for Q912 FIX 6:
     /// `CreateNewInventoryItem`'s core takes `remoteClient` when it is invoked
@@ -4211,6 +4223,7 @@ pub(crate) enum Request {
     InventoryEdit {
         agent: Uuid,
         edit: crate::inventory_ops::EditAdmission,
+        slot: crate::inventory_ops::MoveSlot,
     },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
     /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
@@ -14596,12 +14609,15 @@ fn answer(
             scene.attach_copy_answered(item.item_id);
         }
         // Q912's three admissions, run here and not on the circuit task that
-        // posted them: the place in the bound and the circuit the reply rides are
-        // both taken on this thread, the second off `viewers`, which is this
-        // thread's own state (D39). No answer: the circuit task posts and carries
-        // on, as `queued` in the region's `scene_call` says.
-        Request::InventoryEdit { agent, edit } => {
-            scene.admit_inventory_edit(agent, edit);
+        // posted them: the circuit the reply rides is read off `viewers`, which is
+        // this thread's own state (D39). The job's place in the bound is *not*
+        // taken here — the door took it before posting, and the slot rides in —
+        // because this channel is unbounded and a place taken only here would let
+        // a burst of edits outrun the frame unbilled (see the variant's doc). No
+        // answer: the circuit task posts and carries on, as `queued` in the
+        // region's `scene_call` says.
+        Request::InventoryEdit { agent, edit, slot } => {
+            scene.admit_inventory_edit(agent, edit, slot);
         }
         Request::Invulnerable {
             agent,
@@ -43419,7 +43435,6 @@ mod tests {
             _set_home_hold: Some(set_home_rx),
             set_home_waiting: Arc::new(AtomicUsize::new(0)),
             inventory_op_tx,
-            inventory_op_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
@@ -68793,7 +68808,6 @@ mod tests {
             _set_home_hold: Some(set_home_rx),
             set_home_waiting: Arc::new(AtomicUsize::new(0)),
             inventory_op_tx,
-            inventory_op_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
@@ -90035,19 +90049,14 @@ mod tests {
         let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
         frame.inventory_copy_items(stranger, copies()).unwrap();
         frame.inventory_copy_items(stranger, copies()).unwrap();
-        // The same barrier again, and for the reason the loop above already
-        // stands behind (Q912 FIX 6): the two admissions are two
-        // `Request::InventoryEdit`s and `MoveSlot::take` runs on the frame
-        // thread, so the read below reaches the count only once the frame has
-        // run them. Without it this reads the count from before the two posts,
-        // reports no refusal for the second and so witnesses the opposite of
-        // what it is here to witness. A move's own copy of this block needs no
-        // barrier: Q854's door still reserves on the caller's thread.
-        frame
-            .set_give_sender(Arc::clone(&sender))
-            .unwrap()
-            .blocking_wait()
-            .unwrap();
+        // No barrier between the two posts and the read below, and the absence is
+        // the claim (Q912): both `MoveSlot::take`s run on this thread inside the
+        // doors, so the second packet's refusal is counted before the frame has
+        // run either admission. A place reserved only on the frame thread — which
+        // is what Q912 FIX 6 first shipped, and which needed a barrier here to
+        // read the count at all — answers `before` and so witnesses the opposite.
+        // A move's own copy of this block needs no barrier for the same reason:
+        // Q854's door reserves on the caller's thread.
         assert_eq!(
             crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
             before + 1,

@@ -74,23 +74,33 @@ impl TerrainFrame {
     /// is the worker's to decide and the frame's to seat; nothing here tests a
     /// permission or a field.
     ///
-    /// The post carries the packet and nothing else. Admission runs on the
-    /// frame thread — see [`Scene::admit_inventory_edit`] — because the circuit
-    /// the reply rides is the viewer attached to `agent` at that moment and
-    /// `Scene::viewers` is that thread's own state (D39). The `Err` is the
-    /// stopped frame's and nothing else: a bound that is full is answered on
-    /// that thread by the readout [`crate::inventory_ops::MoveSlot::take`]
-    /// raises, not by this
-    /// return, exactly as the pin's handler thread has no queue-full condition
-    /// to report.
+    /// The post carries the packet and the place its job holds. Admission runs on
+    /// the frame thread — see [`Scene::admit_inventory_edit`] — because the
+    /// circuit the reply rides is the viewer attached to `agent` at that moment
+    /// and `Scene::viewers` is that thread's own state (D39); the place is taken
+    /// here and not there, because the frame's request channel is an unbounded
+    /// send and a place reserved only on the far side would let a burst of edit
+    /// packets outrun the frame holding decoded blocks that nothing counts
+    /// against `INVENTORY_OP_JOBS`. The `Err` is the stopped frame's and nothing
+    /// else: a bound that is full is answered on this thread by the readout
+    /// [`crate::inventory_ops::MoveSlot::take`] raises, not by this return,
+    /// exactly as the pin's handler thread has no queue-full condition to report.
     pub fn inventory_update_items(
         &self,
         agent: Uuid,
         packet: crate::inventory_ops::UpdateItems,
     ) -> Result<(), TerrainError> {
+        // The place in the bound is reserved before the post, as the move's and
+        // the removal's doors reserve theirs, so a refused packet posts nothing
+        // and the queue in front of the frame stays counted (Q912). A post the
+        // stopped frame refuses drops the request and with it the slot.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
         self.request(Request::InventoryEdit {
             agent,
             edit: crate::inventory_ops::EditAdmission::Update(packet),
+            slot,
         })
     }
 
@@ -119,18 +129,22 @@ impl TerrainFrame {
     /// refused sends the editor nothing at all — 1609-1614 and the missing
     /// `else` on 1634 both fall out of the method at 1644.
     ///
-    /// The post and its admission are [`Self::inventory_update_items`]'s, and so
-    /// is the reason the circuit is captured here and not at delivery: 1777's
-    /// create-update and 1781's alert both take the `remoteClient` the packet
-    /// arrived on.
+    /// The post, the reservation and its admission are
+    /// [`Self::inventory_update_items`]'s, and so is the reason the circuit is
+    /// read on the frame thread and not at delivery: 1777's create-update and
+    /// 1781's alert both take the `remoteClient` the packet arrived on.
     pub fn inventory_copy_items(
         &self,
         agent: Uuid,
         packet: crate::inventory_ops::CopyItems,
     ) -> Result<(), TerrainError> {
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
         self.request(Request::InventoryEdit {
             agent,
             edit: crate::inventory_ops::EditAdmission::Copy(packet),
+            slot,
         })
     }
 
@@ -155,15 +169,20 @@ impl TerrainFrame {
     /// `TryGetScenePresence` at 1815 — are the worker's, because both read the
     /// region and not the frame.
     ///
-    /// The post and its admission are [`Self::inventory_update_items`]'s.
+    /// The post, the reservation and its admission are
+    /// [`Self::inventory_update_items`]'s.
     pub fn inventory_link_items(
         &self,
         agent: Uuid,
         packet: crate::inventory_ops::LinkItem,
     ) -> Result<(), TerrainError> {
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
         self.request(Request::InventoryEdit {
             agent,
             edit: crate::inventory_ops::EditAdmission::Link(packet),
+            slot,
         })
     }
 
@@ -188,13 +207,17 @@ impl TerrainFrame {
 
 impl Scene {
     /// Admit one of the three viewer inventory edits (Q912), on the frame
-    /// thread. This is the whole of the admission: take the job's place in
-    /// `region.inventory-op-jobs`, resolve the circuit attached to `agent` **now**
-    /// and stamp it into the job, then queue it.
+    /// thread. This is the whole of the admission: resolve the circuit attached
+    /// to `agent` **now**, stamp it into the job the carried place reserves, and
+    /// queue it.
     ///
-    /// The place and the circuit are taken together and on this thread for one
-    /// reason each. The bound is Q854's and its counter is an `Arc<AtomicUsize>`
-    /// any thread may take, but the circuit is not: `Scene::viewers` is this
+    /// The circuit is read here and the place is not. The bound is Q854's and its
+    /// counter is an `Arc<AtomicUsize>` any thread may take, so the three doors
+    /// take it on their own thread before they post: the frame's request channel
+    /// is an unbounded send, and a place reserved only here would leave the queue
+    /// in front of this function unbilled against `region.inventory-op-jobs`, the
+    /// bound measuring the admitted jobs and leaving the packets waiting for them
+    /// free. The circuit is the half that cannot move. `Scene::viewers` is this
     /// thread's own state (D39) and the frame keeps one source of truth for it
     /// and no thread-safe mirror, so the only moment the arriving circuit can be
     /// read is here. A job admitted off-thread would have to resolve its circuit
@@ -219,23 +242,15 @@ impl Scene {
     /// frame has consumed the answer is what the place was always for
     /// ([`crate::inventory_ops::MoveSlot`]), and an alert counts as an answer
     /// ([`crate::inventory_ops::OpDelivery::FailedToCreate`], Q912 FIX 5). A
-    /// refusal is reported by `MoveSlot::take`'s one `ferroan_diag::refuse`,
-    /// which is the bound's only readout, and nothing is built, queued or sent.
+    /// refusal is reported by `MoveSlot::take`'s one `ferroan_diag::refuse` on
+    /// the posting thread, which is the bound's only readout, and nothing is
+    /// built, queued or sent.
     pub(super) fn admit_inventory_edit(
         &self,
         agent: Uuid,
         edit: crate::inventory_ops::EditAdmission,
+        slot: crate::inventory_ops::MoveSlot,
     ) {
-        // The place is reserved before the job is built, as the move's and the
-        // removal's reserve theirs, so a refused packet allocates nothing. What
-        // changed with Q912 FIX 6 is only *where*: the reservation happens on
-        // this thread, beside the circuit read below, and not on the circuit
-        // task that posted the door. A refused packet therefore still allocates
-        // nothing but the `Request` the door posted, which carries the decoded
-        // packet and nothing the frame built.
-        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
-            return;
-        };
         // The circuit the packet arrived on, read off the viewer attached to
         // `agent` at this moment. One `Arc` clone and no map of our own.
         let circuit = self

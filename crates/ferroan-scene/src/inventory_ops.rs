@@ -469,17 +469,23 @@ pub struct LinkJob {
 /// One of the three viewer inventory edits the circuit posted, waiting for the
 /// frame thread to admit it (Q912 FIX 6).
 ///
-/// The admission needs the frame thread and not the circuit task: the place in
-/// `region.inventory-op-jobs` is taken there, but the circuit the reply rides is
-/// the one attached to `agent` **now**, and the frame's `viewers` map is that
-/// thread's own state (D39). Ferroan keeps one source of truth for that map and
-/// no thread-safe mirror of it, so the three doors
+/// The admission needs the frame thread and not the circuit task, and the
+/// reservation does not: the circuit the reply rides is the one attached to
+/// `agent` **now**, and the frame's `viewers` map is that thread's own state
+/// (D39), while `region.inventory-op-jobs`'s counter is an `Arc<AtomicUsize>`
+/// any thread may take. Ferroan keeps one source of truth for that map and no
+/// thread-safe mirror of it, so the three doors
 /// ([`TerrainFrame::inventory_update_items`](crate::TerrainFrame::inventory_update_items)
-/// and its two siblings) post one of these and the frame's `Scene` takes the
-/// place, resolves the feed, stamps it into the job and queues it.
+/// and its two siblings) take the place, post one of these carrying it, and the
+/// frame's `Scene` resolves the feed, stamps it into the job and queues it. The
+/// place is taken on the posting thread because the frame's request channel is
+/// an unbounded send: a place reserved only on the far side would leave the
+/// packets queued there unbilled against the bound.
 ///
 /// The three variants are the three jobs' own packets, carried whole: the frame
-/// decides nothing about a block, a mask or a field, as the doors' docs say.
+/// decides nothing about a block, a mask or a field, as the doors' docs say. The
+/// job's place is not a variant of the packet and rides beside it on the
+/// `Request::InventoryEdit` the doors post.
 pub enum EditAdmission {
     /// An `UpdateInventoryItem` (266) packet's blocks.
     Update(UpdateItems),
