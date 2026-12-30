@@ -27,7 +27,7 @@
 //   Addons/OpenSim.Addons.Groups/GroupsModule.cs
 //     (`SetGroupAcceptNotices` 960-966, `GroupNoticesListRequest` 1024-1039,
 //      `GroupNoticeRequest` 1144-1151, `CreateGroupNoticeIM` 1153-1207,
-//      `OutgoingInstantMessage` 1656-1675, `GetActiveRootClient` 1466-1477,
+//      `OutgoingInstantMessage` 1656-1674, `GetActiveRootClient` 1466-1477,
 //      the `m_groupNoticesEnabled` field 55 and its config read 87)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (`HandleSetGroupAcceptNotices` 12105-12115,
@@ -42,7 +42,7 @@
 // Ferroan changes: the stored attachment name is cut to 255 bytes and reports
 //   under `groups.notice-attachment-name`, where the pin's `name.CopyTo(bucket,
 //   18)` (1183) writes whatever length the row holds; `OutgoingInstantMessage`'s
-//   second branch (1666-1674), which hands a message to the transfer module when
+//   second branch (1666-1673), which hands a message to the transfer module when
 //   no local root was found, is not installed here and the message is dropped
 //   instead, as `instant_message_door.rs` records for Q847; the (37) is built
 //   from one read of the notice rather than one per recipient, because the local
@@ -189,8 +189,8 @@ pub(super) fn group_notice_request(
         // and sends to the root it finds. The requester of a (60) is by
         // definition on this circuit, so the local branch is the one that runs,
         // and `send_instant_message` is the frame's own `sp.ControllingClient
-        // .SendInstantMessage(im)` for one agent (`frame.rs` 7313-7327). The
-        // second branch (1666-1675), which would hand the message to the
+        // .SendInstantMessage(im)` for one agent (`TerrainFrame::send_instant_message`). The
+        // second branch (1666-1673), which would hand the message to the
         // transfer module for a member elsewhere, is not installed: Ferroan
         // holds one presence per agent, so a recipient with no viewer takes no
         // packet, which is what the frame's send does and what the pin's
@@ -210,19 +210,19 @@ pub(super) fn group_notice_request(
 }
 
 /// `LLClientView.HandleSetGroupAcceptNotices` (12105-12115) for one (370): the
-/// module's `SetGroupAcceptNotices` (960-967), which writes the member's own two
+/// module's `SetGroupAcceptNotices` (960-966), which writes the member's own two
 /// choices through `IGroupsData.UpdateMembership`.
 ///
 /// The handler reads `Data.GroupID`, `Data.AcceptNotices` and
 /// `NewData.ListInProfile`; it never reads `AgentData.AgentID`, which the
 /// circuit's own generated `valid_packet_ids` has already matched against the
 /// circuit's agent. The module passes the requesting agent's text as *both* the
-/// caller and the principal (962), so the service's `SameAgent` guard
-/// (`GroupsService.cs` 869) is the only test between a viewer and a write to its
+/// caller and the principal (965), so the service's `SameAgent` guard
+/// (`GroupsService.cs` 868) is the only test between a viewer and a write to its
 /// own membership row — and there is no power test at all: holding
 /// `GroupPowers.ReceiveNotices` or `SendNotices` is not required to change either
 /// flag. A member who is not in the group has its write refused by the store's
-/// own row lookup (871-877) and the answer here is a refusal, which the pin's
+/// own row lookup (874-876) and the answer here is a refusal, which the pin's
 /// `void` method never gives; the pin's caller sees nothing either way.
 ///
 /// Nothing goes back to the viewer. The packet is a write, and the read that
@@ -262,7 +262,7 @@ pub(super) fn group_set_accept_notices(
 ///
 /// `dialog` is the caller's: the (60) passes
 /// [`DIALOG_GROUP_NOTICE_REQUESTED`] (1148) and the create path's fan-out passes
-/// `InstantMessageDialog.GroupNotice`, 32 (521).
+/// `InstantMessageDialog.GroupNotice`, 32 (522).
 fn notice_im(
     recipient: Uuid,
     notice: Uuid,
@@ -601,5 +601,361 @@ mod tests {
             "the flag is the stored one, not a constant"
         );
         assert_eq!(row.asset_type, bare_type);
+    }
+
+    /// One recorded case of `fixtures/group-notices/group-notices.txt`, read the
+    /// way that file's own header says: a `case <id> <title>` line, then `in`
+    /// and `out` lines of `key=value` pairs whose value runs to the end of the
+    /// line. An `in` line carries several pairs at once and one of the rig's
+    /// values holds a space, so a pair ends where the next `key=` begins.
+    struct Recorded {
+        pairs: Vec<(String, String)>,
+    }
+
+    impl Recorded {
+        fn value(&self, key: &str) -> &str {
+            self.pairs
+                .iter()
+                .find(|(found, _)| found == key)
+                .unwrap_or_else(|| panic!("the recorded case has no {key}"))
+                .1
+                .as_str()
+        }
+
+        fn number(&self, key: &str) -> u32 {
+            self.value(key).parse().unwrap_or_else(|error| {
+                panic!("the recorded {key} is not a number: {error}");
+            })
+        }
+
+        fn id(&self, key: &str) -> Uuid {
+            Uuid::parse_str(self.value(key))
+                .unwrap_or_else(|error| panic!("the recorded {key} is not an identifier: {error}"))
+        }
+
+        /// A recorded byte array, which the file's header says is uppercase hex
+        /// with no separator and `-` for an empty or null one.
+        fn bytes(&self, key: &str) -> Vec<u8> {
+            let value = self.value(key);
+            let value = value.strip_prefix('-').unwrap_or(value);
+            assert_eq!(value.len() % 2, 0, "{key} holds an odd number of digits");
+            value
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| {
+                    let text = std::str::from_utf8(pair).expect("ascii hex");
+                    u8::from_str_radix(text, 16)
+                        .unwrap_or_else(|error| panic!("the recorded {key} is not hex: {error}"))
+                })
+                .collect()
+        }
+
+        fn flag(&self, key: &str) -> bool {
+            match self.value(key) {
+                "1" => true,
+                "0" => false,
+                other => panic!("the recorded {key} is neither 1 nor 0: {other}"),
+            }
+        }
+
+        /// A key the case may not carry: the no-attachment case records no
+        /// attachment name or type at all, which is the pin's own shape.
+        fn optional(&self, key: &str) -> Option<&str> {
+            self.pairs
+                .iter()
+                .find(|(found, _)| found == key)
+                .map(|(_, value)| value.as_str())
+        }
+    }
+
+    fn recorded(name: &str) -> Recorded {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut pairs = Vec::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == name || rest.starts_with(&format!("{name} "));
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some(body) = line
+                .strip_prefix("in ")
+                .or_else(|| line.strip_prefix("out "))
+                .map(str::trim)
+            else {
+                continue;
+            };
+            let mut current: Option<(String, String)> = None;
+            for word in body.split(' ') {
+                match word.split_once('=') {
+                    Some((key, value)) => {
+                        if let Some(done) = current.replace((key.to_owned(), value.to_owned())) {
+                            pairs.push(done);
+                        }
+                    }
+                    None => {
+                        let Some((_, value)) = current.as_mut() else {
+                            panic!("a recorded value that begins with a space");
+                        };
+                        value.push(' ');
+                        value.push_str(word);
+                    }
+                }
+            }
+            if let Some(done) = current {
+                pairs.push(done);
+            }
+        }
+        assert!(!pairs.is_empty(), "the fixture holds no case {name}");
+        Recorded { pairs }
+    }
+
+    /// One value of the fixture's `rig` block: an input the oracle chose and
+    /// then handed to the pin, which the case's own lines quote back.
+    fn rig_value(key: &str) -> String {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut found = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("rig "))
+            .filter_map(|body| body.split_once('='))
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value.to_owned());
+        found
+            .next()
+            .unwrap_or_else(|| panic!("the fixture's rig block has no {key}"))
+    }
+
+    fn recorded_info(case: &Recorded) -> NoticeInfo {
+        NoticeInfo {
+            record: NoticeRecord {
+                notice_id: case.id("notice_id"),
+                timestamp: case.number("timestamp"),
+                from_name: rig_value("from_name"),
+                subject: case.value("subject").to_owned(),
+                has_attachment: case.flag("has_attachment"),
+                attachment_item_id: Uuid::nil(),
+                attachment_name: case
+                    .optional("attachment_name")
+                    .unwrap_or_default()
+                    .to_owned(),
+                attachment_type: case
+                    .optional("attachment_type")
+                    .map(|_| u8::try_from(case.number("attachment_type")).expect("a byte"))
+                    .unwrap_or(0),
+                attachment_owner_id: rig_value("sender"),
+            },
+            group_id: case.id("group"),
+            message: case.value("message").to_owned(),
+        }
+    }
+
+    fn dialog_of(case: &Recorded) -> u8 {
+        u8::try_from(case.number("dialog")).expect("a recorded dialog fits a byte")
+    }
+
+    /// Case 7a of the fixture: the pinned `CreateGroupNoticeIM` (1177-1194)
+    /// building the with-attachment message out of the rig's own group, notice,
+    /// recipient, sender, subject, body, stamp and attachment, and the rig
+    /// draining the datagram it produced. Ferroan's `notice_im` has to answer
+    /// the same array with the same sixteen identifier bytes at 2 and the same
+    /// name at 18, and every other field the case records.
+    #[test]
+    fn the_rigs_with_attachment_message_is_the_one_the_pin_recorded() {
+        let case = recorded("7a");
+        let info = recorded_info(&case);
+        let message = notice_im(
+            case.id("agent"),
+            case.id("notice_id"),
+            dialog_of(&case),
+            Some(&info),
+        );
+
+        assert_eq!(
+            message.binary_bucket,
+            case.bytes("with_binary_bucket"),
+            "the bucket is the array the rig drained off the pin's datagram"
+        );
+        assert_eq!(
+            message.binary_bucket.len(),
+            usize::try_from(case.number("with_binary_bucket_length")).expect("a recorded length"),
+            "out bucket_length_is_19_plus_name_utf8=1"
+        );
+        assert_eq!(
+            message.binary_bucket[0],
+            u8::from(case.flag("bucket_0")),
+            "out bucket_0: the has-attachment flag"
+        );
+        assert_eq!(
+            message.binary_bucket[1],
+            u8::try_from(case.number("bucket_1")).expect("a recorded type fits a byte"),
+            "out bucket_1_is_the_attachment_type=1"
+        );
+        assert_eq!(
+            &message.binary_bucket[2..18],
+            case.bytes("group_id_at_2"),
+            "out group_id_at_2: the identifier in its own byte order"
+        );
+        let mut named = rig_value("attachment_name").into_bytes();
+        named.push(0);
+        assert_eq!(
+            &message.binary_bucket[18..],
+            named,
+            "out bucket_name_at_18_text, and the one NUL the 19 + n array leaves"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&message.binary_bucket[18..18 + named.len() - 1]),
+            case.value("bucket_name_at_18_text")
+        );
+        assert_eq!(
+            message.from_agent_id, info.group_id,
+            "out with_from_agent_id"
+        );
+        assert_eq!(message.to_agent_id, case.id("with_to_agent_id"));
+        assert_eq!(message.dialog, dialog_of(&case));
+        assert_eq!(message.from_group, case.flag("with_from_group"));
+        assert_eq!(
+            message.offline,
+            u8::try_from(case.number("with_offline")).expect("a byte")
+        );
+        assert_eq!(
+            message.parent_estate_id,
+            case.number("with_parent_estate_id")
+        );
+        assert_eq!(message.position, [0.0; 3], "out with_position=0,0,0");
+        assert_eq!(message.region_id, case.id("with_region_id"));
+        assert_eq!(message.im_session_id, case.id("with_im_session_id"));
+        assert_eq!(message.from_agent_name, case.value("with_from_agent_name"));
+        assert_eq!(
+            message.message,
+            format!("{}|{}", case.value("subject"), case.value("message")),
+            "out with_message joins the two stored fields again"
+        );
+        assert_eq!(message.timestamp, case.number("with_timestamp"));
+    }
+
+    /// Case 7b of the fixture: the same method with no attachment, whose branch
+    /// (1185-1191) writes nineteen bytes by hand and still runs
+    /// `info.GroupID.ToBytes(bucket, 2)` at 1193. The recorded array is the
+    /// proof that the group id is in it and that nothing else is.
+    #[test]
+    fn the_rigs_plain_message_is_the_one_the_pin_recorded() {
+        let case = recorded("7b");
+        let info = recorded_info(&case);
+        let message = notice_im(
+            case.id("agent"),
+            case.id("notice_id"),
+            dialog_of(&case),
+            Some(&info),
+        );
+
+        assert_eq!(
+            message.binary_bucket,
+            case.bytes("without_binary_bucket"),
+            "the array the rig drained off the pin's plain-branch datagram"
+        );
+        assert_eq!(
+            message.binary_bucket.len(),
+            usize::try_from(case.number("without_binary_bucket_length"))
+                .expect("a recorded length"),
+            "out bucket_length_is_19=1"
+        );
+        assert!(case.flag("bucket_all_zero_except_the_group_id"));
+        assert_eq!(
+            &message.binary_bucket[2..18],
+            case.bytes("group_id_at_2"),
+            "the identifier is written on the plain branch too"
+        );
+        assert_eq!(message.binary_bucket[0], 0, "out bucket_0=0");
+        assert_eq!(message.binary_bucket[1], 0, "out bucket_1=0");
+        assert_eq!(message.binary_bucket[18], 0, "out bucket_18=0");
+        assert_eq!(
+            message.binary_bucket[..2],
+            [0u8; 2],
+            "the flag and the type the no-attachment branch zeroes by hand"
+        );
+        assert_eq!(
+            message.from_agent_id, info.group_id,
+            "out without_from_agent_id"
+        );
+        assert_eq!(message.timestamp, case.number("without_timestamp"));
+        assert_eq!(
+            message.message,
+            format!("{}|{}", case.value("subject"), case.value("message")),
+            "out without_message"
+        );
+    }
+
+    /// Case 8 of the fixture: `GetGroupNotice` found nothing, so the pin sends
+    /// the not-found message (1196-1204) — the same session and destination, a
+    /// wall-clock second instead of a stored one, and the four fields the read
+    /// would have filled left empty. Ferroan's `notice_im` answers `None` the
+    /// same way, and the case records that the connector was asked for exactly
+    /// the notice the rig told it to withhold.
+    #[test]
+    fn the_rigs_missing_notice_message_is_the_one_the_pin_recorded() {
+        let case = recorded("8");
+        let before = unix_seconds();
+        let message = notice_im(
+            case.id("agent"),
+            case.id("notice_id"),
+            dialog_of(&case),
+            None,
+        );
+        let after = unix_seconds();
+
+        assert!(
+            message.binary_bucket.is_empty(),
+            "out empty_binary_bucket=- : the not-found branch sends no bucket"
+        );
+        assert_eq!(
+            message.binary_bucket.len(),
+            case.number("empty_binary_bucket_length") as usize
+        );
+        assert_eq!(
+            message.from_agent_id,
+            Uuid::nil(),
+            "out from_agent_id_is_zero=1"
+        );
+        assert_eq!(
+            message.from_agent_name, "",
+            "out from_agent_name_is_empty=1"
+        );
+        assert_eq!(message.message, "", "out message_is_empty=1");
+        assert_eq!(message.to_agent_id, case.id("empty_to_agent_id"));
+        assert_eq!(message.im_session_id, case.id("empty_im_session_id"));
+        assert_eq!(message.dialog, dialog_of(&case));
+        assert_eq!(message.from_group, case.flag("empty_from_group"));
+        assert_eq!(
+            message.offline,
+            u8::try_from(case.number("empty_offline")).expect("a byte")
+        );
+        assert_eq!(message.region_id, case.id("empty_region_id"));
+        assert_eq!(
+            message.parent_estate_id,
+            case.number("empty_parent_estate_id")
+        );
+        assert_eq!(message.position, [0.0; 3], "out empty_position=0,0,0");
+        assert!(
+            (before..=after).contains(&message.timestamp),
+            "out timestamp_source=Util.UnixTimeSinceEpoch(): a wall-clock second, \
+             not a stored one"
+        );
+        assert_ne!(
+            message.timestamp,
+            rig_value("stored_timestamp")
+                .parse::<u32>()
+                .expect("a recorded stamp"),
+            "out timestamp_is_not_the_stored_one=1"
+        );
+        assert_eq!(
+            case.value("get_group_notice_requests"),
+            format!("requesting_agent={}", case.id("agent")),
+            "the read the pin made and got nothing back from. The scanner lifts \
+             the `notice_id=` this recorded line also carries into a pair of its \
+             own, which is the identifier below."
+        );
+        assert_eq!(case.id("notice_id"), case.id("empty_im_session_id"));
     }
 }

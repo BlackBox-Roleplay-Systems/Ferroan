@@ -1265,10 +1265,10 @@ pub enum SceneCall {
     GroupNotice(Uuid),
     /// `SetGroupAcceptNotices` (370): the member's own choice, in the two flags
     /// the packet's `Data` and `NewData` blocks carry.
-    /// `HandleSetGroupAcceptNotices` (12105-12116) reads `Data.GroupID`,
+    /// `HandleSetGroupAcceptNotices` (12105-12115) reads `Data.GroupID`,
     /// `Data.AcceptNotices` and `NewData.ListInProfile` — it never reads
     /// `AgentData.AgentID`, which `valid_packet_ids` has already checked — and
-    /// invokes `GroupsModule.SetGroupAcceptNotices` (960-967), which writes both
+    /// invokes `GroupsModule.SetGroupAcceptNotices` (960-966), which writes both
     /// flags through `IGroupsData.UpdateMembership` under the service's own
     /// same-agent test and no power test (`GroupsService.cs` 865-882). There is
     /// no packet back, so the answer is [`SceneReply::Applied`].
@@ -6822,7 +6822,7 @@ impl State {
                 self.request_group_notice(expect, &request)?;
             }
         } else if packet.id == SetGroupAcceptNotices::ID {
-            // `HandleSetGroupAcceptNotices` (12105-12116): the same module test,
+            // `HandleSetGroupAcceptNotices` (12105-12115): the same module test,
             // and the handler reads `Data.GroupID`, `Data.AcceptNotices` and
             // `NewData.ListInProfile`. Registered async at 8688. A write, with
             // no packet back.
@@ -11174,7 +11174,7 @@ async fn serve_socket_reporting(
                         }
                     }
                     Some(GroupRequest::Notices { group, notices }) => {
-                        // `HandleGroupNoticesListRequest` (12142-12166): one (59)
+                        // `HandleGroupNoticesListRequest` (12135-12167): one (59)
                         // per request however many rows the module returned, out on
                         // `ThrottleOutPacketType.Task` (12166). The group rides
                         // because the reply echoes it and the serve loop holds no
@@ -13403,7 +13403,7 @@ mod tests {
     /// scene returned, in the order it returned them, with the requester and the
     /// requested group echoed and each of the two strings cut through
     /// `Util.StringToBytes256` — `LLClientView.HandleGroupNoticesListRequest`
-    /// (12142-12166). The order is the witness that nothing sorted or dropped a
+    /// (12135-12167). The order is the witness that nothing sorted or dropped a
     /// row: the pin's `foreach` at 12153 walks the array it was given, and
     /// `groups.notice-list-rows` has already ordered and bounded the read.
     #[tokio::test]
@@ -13490,9 +13490,176 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    /// The `out key=value` lines of one recorded case, each value running to the
+    /// end of its line as `fixtures/group-notices/group-notices.txt`'s own
+    /// header says. Only the `out` side is read here: the rig's inputs are
+    /// quoted back in it, and the header promises every recorded string, count
+    /// and byte comes from the pin or from the OpenMetaverse assembly.
+    fn fixture_out(case: &str) -> Vec<(String, String)> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut pairs = Vec::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == case || rest.starts_with(&format!("{case} "));
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            if let Some((key, value)) = line
+                .strip_prefix("out ")
+                .and_then(|body| body.split_once('='))
+            {
+                pairs.push((key.to_owned(), value.to_owned()));
+            }
+        }
+        assert!(!pairs.is_empty(), "the fixture holds no case {case}");
+        pairs
+    }
+
+    /// Cases 9 and 10 of that fixture: the pin's `HandleGroupNoticesListRequest`
+    /// (12135-12167) answering the rig's non-member with the three rows the
+    /// rig's connector held, and the rig draining the one datagram that came
+    /// back and decoding it. Ferroan's circuit has to answer the same request
+    /// with the same bytes in the same fields — the requester as
+    /// `AgentData.AgentID`, the request's own group as `AgentData.GroupID`, and
+    /// every row's six fields in the connector's order with nothing truncated.
+    /// The arrays compared here are the pin's own, read back off its own wire.
+    #[tokio::test]
+    async fn the_fifty_nine_carries_the_bytes_the_pin_put_on_its_wire() {
+        use ferroan_protocol::msgs::{GroupNoticesListReply, GroupNoticesListRequest};
+
+        let recorded = fixture_out("10");
+        let text = |key: &str| {
+            recorded
+                .iter()
+                .find(|(found, _)| found == key)
+                .unwrap_or_else(|| panic!("the recorded case has no {key}"))
+                .1
+                .clone()
+        };
+        let number = |key: &str| text(key).parse::<u32>().expect("a recorded number");
+        let id = |key: &str| Uuid::parse_str(&text(key)).expect("a recorded identifier");
+        let bytes = |key: &str| {
+            text(key)
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| {
+                    let hex = std::str::from_utf8(pair).expect("ascii hex");
+                    u8::from_str_radix(hex, 16).expect("a recorded hex pair")
+                })
+                .collect::<Vec<u8>>()
+        };
+
+        let rows = usize::try_from(number("wire_0_reply_rows")).expect("a row count");
+        let mut notices = Vec::new();
+        for index in 0..rows {
+            let prefix = format!("wire_0_row{index}_");
+            notices.push(super::SceneGroupNotice {
+                notice_id: id(&format!("{prefix}notice_id")),
+                timestamp: number(&format!("{prefix}timestamp")),
+                from_name: text(&format!("{prefix}from_name_text")),
+                subject: text(&format!("{prefix}subject_text")),
+                has_attachment: text(&format!("{prefix}has_attachment")) == "1",
+                asset_type: u8::try_from(number(&format!("{prefix}asset_type")))
+                    .expect("an asset type fits a byte"),
+            });
+        }
+        assert_eq!(rows, 3, "the rig gave the connector three notices");
+        let requester = id("wire_0_reply_agent_id");
+        let group = id("wire_0_reply_group_id");
+        let session = Uuid::from_u128(2);
+
+        let server = CircuitServer::bind().await.unwrap();
+        let asked = group;
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(listed) if listed == asked => {
+                    Ok(SceneReply::GroupNotices(notices.clone()))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let expect = CircuitExpect {
+            agent_id: requester,
+            session_id: session,
+            generation: Uuid::nil(),
+            circuit_code: 42,
+            region_id: Uuid::from_u128(9),
+        };
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(expect, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(
+            &sock,
+            addr,
+            1,
+            &use_circuit(requester.as_u128(), session.as_u128(), 42),
+            true,
+        )
+        .await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = requester;
+        request.agent_data.session_id = session;
+        request.data.group_id = group;
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 1, "one 59 per request, however many rows");
+        let reply = &replies[0];
+        assert_eq!(
+            reply.agent_data.agent_id, requester,
+            "out reply_agent_id_is_the_requester=1"
+        );
+        assert_eq!(
+            reply.agent_data.group_id, group,
+            "out reply_group_id_is_the_echo=1"
+        );
+        assert_eq!(reply.data.len(), rows, "out reply_rows_are_not_truncated=1");
+        for (index, row) in reply.data.iter().enumerate() {
+            let prefix = format!("wire_0_row{index}_");
+            assert_eq!(row.notice_id, id(&format!("{prefix}notice_id")));
+            assert_eq!(row.timestamp, number(&format!("{prefix}timestamp")));
+            assert_eq!(
+                row.from_name,
+                bytes(&format!("{prefix}from_name")),
+                "the name the pin wrote, NUL included"
+            );
+            assert_eq!(
+                row.subject,
+                bytes(&format!("{prefix}subject")),
+                "the subject the pin wrote, NUL included"
+            );
+            assert_eq!(
+                row.has_attachment,
+                text(&format!("{prefix}has_attachment")) == "1"
+            );
+            assert_eq!(
+                row.asset_type,
+                u8::try_from(number(&format!("{prefix}asset_type"))).expect("a byte")
+            );
+        }
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = requester;
+        logout.agent_data.session_id = session;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
     /// The (60) and the (370) both reach the scene and both answer with no
     /// packet: `HandleGroupNoticeRequest` (12169-12176) is void after the module
-    /// call and `HandleSetGroupAcceptNotices` (12105-12116) is void after its, so
+    /// call and `HandleSetGroupAcceptNotices` (12105-12115) is void after its, so
     /// the only thing a viewer gets back for either is the region's side effect —
     /// the (37) message for the first, the stored row for the second. What this
     /// test witnesses is the two ids and the two flags arriving whole, and that
