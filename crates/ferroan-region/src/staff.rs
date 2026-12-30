@@ -398,8 +398,8 @@ impl StaffGate {
     /// looked up (Q912 FIX 7).
     ///
     /// The difference is the whole of it, and it is a cache. [`Self::is_god`]
-    /// resolves the level as `level.or_else(|| self.cached_level(agent))`
-    /// (1068), so [`Self::is_administrator`] with no level in hand reads the
+    /// resolves the level as `level.or_else(|| self.cached_level(agent))`, so
+    /// [`Self::is_administrator`] with no level in hand reads the
     /// one-hour local entry `note_account` writes — and that write is refused
     /// outright once the cache is full and the agent is not already in it
     /// (351-356), so a grid god can be absent from it without ever having been

@@ -76,8 +76,19 @@ runs both halves: the LSL type test at 2483, `m_allowedScriptCreators` at 2484
 `RegionConfig::script_creators_admins_only` (`config.rs`), through the same
 `ParseUserSetConfigSetting` (583-608) the editors key proved against
 `fixtures/permissions/script-editors.json` — and `IsAdministrator` (617-631),
-which `crate::staff::StaffGate::is_administrator` answers and which is false for
-every agent when the region bound no gate. The duplicate check at 1817-1835 is
+whose grid arm `IsGridAdministrator` (640-660) reads the level off the
+**presence** at 650-652 and reaches the account service only at 654-656 when no
+presence carries the agent. `crate::staff::StaffGate::is_administrator_with_level`
+answers it from that presence: `perform_link` hoists `TerrainFrame::viewer_level`
+in front of the gate — a request on the frame's own channel beside `viewer_god`
+and not an I/O, answering the attached viewer's `GodController::user_level`
+(`GodController.cs` 53, 258-262) — so `is_god`'s
+`level.or_else(|| self.cached_level(agent))` never consults the region's account
+cache while a viewer holds the agent. A read that fails or is refused answers
+`None`, which is the pin's `sp is not null` failing and sends the gate to its
+654-656 fallback rather than to a false, so the read failing cannot itself
+refuse a link. Both answers are false for every agent when the region bound no
+gate. The duplicate check at 1817-1835 is
 commented out at the pin and stays out. `TryGetScenePresence` at 1815 reads the
 frame and not the inventory service: `TerrainFrame::presence` is a request on
 the frame's own channel and not an I/O, and a read that is refused answers
