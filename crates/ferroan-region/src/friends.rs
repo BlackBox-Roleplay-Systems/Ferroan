@@ -38,8 +38,8 @@
 //!
 //! [`FriendsModule`] (`FriendsModule.cs` at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is one of the pin's shared
-//! region modules and subscribes four client events at `AddRegion` (202-216)
-//! and five more per client at `OnNewClient` (352-373). Three of those five
+//! region modules and subscribes four scene events at `AddRegion` (202-216)
+//! and six per client at `OnNewClient` (352-373). Three of those six
 //! are the doors this file ports, in the order Q914's brief gives them:
 //!
 //! | door | pin | the packet that reaches it |
@@ -55,7 +55,10 @@
 //! carries no variant for. `LocalFriendshipTerminated` (1012-1026) sends the
 //! friend a `TerminateFriendship` (300) and `LocalGrantRights` (1028-1054)
 //! sends them `AgentOnline`/`AgentOffline` (322/323) and a `ChangeUserRights`
-//! (321). An instant message needs no such variant — [`TerrainFrame::send_instant_message`]
+//! (321). The sixth, `OnFindAgent` → `FindFriend` (834-889), is not here either;
+//! it answers the *requester* rather than the friend, so the reason above does
+//! not reach it, and it is a search rather than a notification. An instant
+//! message needs no such variant — [`TerrainFrame::send_instant_message`]
 //! already carries one to a named agent, which is how
 //! [`crate::instant_message_door`] and [`crate::group_chat`] reach a viewer that
 //! is not the caller — so the three doors above are whole and the two below
