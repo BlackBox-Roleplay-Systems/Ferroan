@@ -224,10 +224,9 @@ void WritePackets(StreamWriter writer)
     // `Variable 2`, and both count **bytes**, not characters: the five-character
     // name goes out as eight counted bytes once `StringToBytes` has terminated
     // it, and the charter's count is a little-endian u16 over its byte length.
-    // A reader that counted characters would be short on both. An interior NUL
-    // is not carried here: `StringToBytes` does not round-trip one, so a packet
-    // case would witness the encoder's mangling rather than a viewer's bytes.
-    // The decoder rows below carry the interior NUL instead.
+    // A reader that counted characters would be short on both. The interior NUL
+    // is the case after this one, and it cannot be written through
+    // `StringToBytes`.
     request = new();
     request.AgentData.AgentID = agent;
     request.AgentData.SessionID = session;
@@ -250,6 +249,43 @@ void WritePackets(StreamWriter writer)
         ("openenrollment", "0"),
         ("allowpublish", "1"),
         ("maturepublish", "1"));
+
+    // The (339) whose two text fields carry an interior NUL, the shape a paste
+    // from a text field reaches. `Utils.StringToBytes` cannot write one — it
+    // terminates the string and zero-fills past it — so both fields' bytes are
+    // assigned directly, text plus its one terminator, and the assembly's
+    // `ToBytes()` counts and writes them as it does any `Variable` field.
+    // `HandleCreateGroupRequest` decodes both with `Utils.BytesToString`
+    // (12078-12079), which drops one trailing NUL and keeps everything before
+    // it, so the name reaches the module as `Test`, NUL, `Group` and the charter
+    // as `A`, NUL, `charter` — and not as the two characters before the first
+    // NUL, which is what `Util.CleanString`'s cut and therefore
+    // `ferroan_protocol::field_str` would answer. The `bs embedded-nul` rows
+    // carry the same rule at the decoder alone; these two cases put it on the
+    // wire, so a reader that took the wrong decoder reddens here and not only
+    // in a unit test of the decoder.
+    request = new();
+    request.AgentData.AgentID = agent;
+    request.AgentData.SessionID = session;
+    request.GroupData.Name = Encoding.UTF8.GetBytes("Test\0Group\0");
+    request.GroupData.Charter = Encoding.UTF8.GetBytes("A\0charter\0");
+    request.GroupData.ShowInList = true;
+    request.GroupData.InsigniaID = insignia;
+    request.GroupData.MembershipFee = 250;
+    request.GroupData.OpenEnrollment = true;
+    request.GroupData.AllowPublish = false;
+    request.GroupData.MaturePublish = false;
+    Packet(writer, "create-request-interior-nul", request,
+        ("agentid", agent.ToString()),
+        ("sessionid", session.ToString()),
+        ("name", Hex("Test\0Group")),
+        ("charter", Hex("A\0charter")),
+        ("showinlist", "1"),
+        ("insignia", insignia.ToString()),
+        ("fee", "250"),
+        ("openenrollment", "1"),
+        ("allowpublish", "0"),
+        ("maturepublish", "0"));
 
     // The (341) `UpdateGroupInfo`, the seven `GroupData` fields (7524-7533)
     // with the `GroupID` where the (339) carries the `Name`.
@@ -298,6 +334,33 @@ void WritePackets(StreamWriter writer)
         ("openenrollment", "0"),
         ("allowpublish", "0"),
         ("maturepublish", "1"));
+
+    // The (341) whose charter carries an interior NUL, assigned directly for
+    // the reason the (339) case above gives. `HandleUpdateGroupInfo` reads the
+    // one text field at 12096 with the same `Utils.BytesToString`, so the
+    // charter reaches `GroupsModule.UpdateGroupInfo` as `A`, NUL, `charter`.
+    update = new();
+    update.AgentData.AgentID = agent;
+    update.AgentData.SessionID = session;
+    update.GroupData.GroupID = created;
+    update.GroupData.Charter = Encoding.UTF8.GetBytes("A\0charter\0");
+    update.GroupData.ShowInList = false;
+    update.GroupData.InsigniaID = insignia;
+    update.GroupData.MembershipFee = 0;
+    update.GroupData.OpenEnrollment = true;
+    update.GroupData.AllowPublish = true;
+    update.GroupData.MaturePublish = false;
+    Packet(writer, "update-request-interior-nul", update,
+        ("agentid", agent.ToString()),
+        ("sessionid", session.ToString()),
+        ("groupid", created.ToString()),
+        ("charter", Hex("A\0charter")),
+        ("showinlist", "0"),
+        ("insignia", insignia.ToString()),
+        ("fee", "0"),
+        ("openenrollment", "1"),
+        ("allowpublish", "1"),
+        ("maturepublish", "0"));
 
     // The (370) `SetGroupAcceptNotices`, both blocks present: `Data` carries
     // the group and the accept flag, `NewData` the profile flag (8103-8118).

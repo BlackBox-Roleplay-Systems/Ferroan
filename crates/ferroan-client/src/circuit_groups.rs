@@ -706,7 +706,11 @@ mod tests {
 
     use crate::caps::CapsRegistry;
     use ferroan_llsd::to_xml_builder;
-    use ferroan_protocol::{MsgId, msgs::AgentGroupDataUpdate};
+    use ferroan_protocol::{
+        MsgId, build_packet,
+        msgs::{AgentAlertMessage, AgentGroupDataUpdate, RegionHandshake},
+        parse_packet,
+    };
 
     /// The five cases `tools/group-event-oracle` records and the rows each one
     /// carries. The seed store is `fixtures/group-memberships/
@@ -1625,5 +1629,429 @@ mod tests {
             state.pending_task.is_empty(),
             "an unarmed circuit posted a packet"
         );
+    }
+
+    /// The interior NUL through the whole door, and the reason the recording
+    /// grew its two `*-interior-nul` cases.
+    ///
+    /// Every other recorded request ends its `Name` or `Charter` with a single
+    /// trailing NUL, because `Utils.StringToBytes` cannot carry an interior one,
+    /// so for those inputs `bytes_to_string` and `field_str` answer identically
+    /// and swapping the two decoders leaves the suite green. The `bs` rows pin
+    /// the decoder function alone; these two cases put an interior NUL on the
+    /// wire and require the reading past it to reach the region through
+    /// `request_group_create` and `request_group_update`, which is what
+    /// `HandleCreateGroupRequest` (12078-12079) and `HandleUpdateGroupInfo`
+    /// (12096) do with `Utils.BytesToString`.
+    #[tokio::test]
+    async fn an_interior_nul_reaches_the_region_past_the_first_one() {
+        let recording = group_bytes();
+        let agent = Uuid::from_u128(0x1111_1111_2222_3333_4444_5555_5555_5555);
+        // The two readings `Utils.BytesToString` gives: one trailing NUL
+        // dropped, the interior one and the bytes behind it kept. `field_str`,
+        // which is `Util.CleanString`'s cut, would answer `"Test"` and `"A"`.
+        let name = "Test\0Group";
+        let charter = "A\0charter";
+
+        let case = packet(&recording, "create-request-interior-nul");
+        // The recording's own `in=` is the text the oracle fed, and the datagram
+        // carries it past one terminator. A NUL inside the field with bytes
+        // behind it is what separates this case from `abc-nul`.
+        assert_eq!(case.field("name"), name.as_bytes());
+        assert_eq!(case.field("charter"), charter.as_bytes());
+        let request = decode::<CreateGroupRequest>(case, CreateGroupRequest::ID);
+        // Ferroan's packet decoder kept both fields whole, terminator included,
+        // so the bytes are on the wire and not an artefact of the input line.
+        assert_eq!(request.group_data.name, format!("{name}\0").into_bytes());
+        assert_eq!(
+            request.group_data.charter,
+            format!("{charter}\0").into_bytes()
+        );
+        let (mut state, mut rx, _bridges) = armed(agent);
+        state
+            .request_group_create(&expect(agent), &request)
+            .unwrap();
+        match rx
+            .recv()
+            .await
+            .expect("the circuit asked the region nothing")
+        {
+            SceneCall::CreateGroup {
+                name: read,
+                settings,
+            } => {
+                assert_eq!(read, name, "the name stopped at the first NUL");
+                assert_eq!(
+                    settings.charter, charter,
+                    "the charter stopped at the first NUL"
+                );
+                assert_settings(case, &settings);
+            }
+            other => panic!("the circuit sent {other:?}"),
+        }
+
+        let case = packet(&recording, "update-request-interior-nul");
+        assert_eq!(case.field("charter"), charter.as_bytes());
+        let request = decode::<UpdateGroupInfo>(case, UpdateGroupInfo::ID);
+        assert_eq!(
+            request.group_data.charter,
+            format!("{charter}\0").into_bytes()
+        );
+        let (mut state, mut rx, _bridges) = armed(agent);
+        state
+            .request_group_update(&expect(agent), &request)
+            .unwrap();
+        match rx
+            .recv()
+            .await
+            .expect("the circuit asked the region nothing")
+        {
+            SceneCall::UpdateGroupInfo { group, settings } => {
+                assert_eq!(group, case.uuid("groupid"), "the update moved its group");
+                assert_eq!(
+                    settings.charter, charter,
+                    "the charter stopped at the first NUL"
+                );
+                assert_settings(case, &settings);
+            }
+            other => panic!("the circuit sent {other:?}"),
+        }
+    }
+
+    /// One armed circuit on a real UDP socket, for the two tests below.
+    ///
+    /// `circuit.rs`'s `the_three_parcel_ownership_packets_post_with_the_groups_module`
+    /// and `circuit_profiles.rs`'s
+    /// `a_generic_message_leaves_as_the_reply_its_method_asks_for` run one this
+    /// way. The harness is a dozen lines and is repeated rather than exposed,
+    /// which keeps these two tests beside the recording they read; the agent and
+    /// session are the recording's own, because `valid_packet_ids` requires the
+    /// circuit's to agree with the packet's.
+    struct Rig {
+        addr: SocketAddr,
+        sock: UdpSocket,
+        serving: tokio::task::JoinHandle<Result<(), CircuitError>>,
+    }
+
+    fn rig_agent() -> Uuid {
+        Uuid::from_u128(0x1111_1111_2222_3333_4444_5555_5555_5555)
+    }
+
+    fn rig_session() -> Uuid {
+        Uuid::from_u128(0x6666_6666_7777_8888_9999_aaaa_aaaa_aaaa)
+    }
+
+    /// `answer` is the region: handed every post, it answers it. The circuit is
+    /// armed with the groups module registered and left to serve until it logs
+    /// out, and the handshake is waited for so the first recorded packet is not
+    /// racing the circuit's start.
+    async fn rig(answer: impl Fn(SceneCall) -> SceneResult + Send + Sync + 'static) -> Rig {
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| answer(call).into()));
+        server.set_groups_module(true);
+        let addr = server.local_addr().unwrap();
+        let expect = CircuitExpect {
+            agent_id: rig_agent(),
+            session_id: rig_session(),
+            generation: Uuid::nil(),
+            circuit_code: 42,
+            region_id: Uuid::nil(),
+        };
+        let serving = server.clone();
+        let handle =
+            tokio::spawn(async move { serving.serve_one(expect, Duration::from_secs(30)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut code = UseCircuitCode::default();
+        code.circuit_code.code = expect.circuit_code;
+        code.circuit_code.id = expect.agent_id;
+        code.circuit_code.session_id = expect.session_id;
+        send(&sock, addr, 1, &code, true).await;
+        let mut buf = [0u8; 4096];
+        let start = Instant::now();
+        let mut seen = false;
+        while start.elapsed() < Duration::from_secs(5) && !seen {
+            seen = recv(&sock, &mut buf, Duration::from_millis(100))
+                .await
+                .is_some_and(|packet| packet.id == RegionHandshake::ID);
+        }
+        assert!(seen, "the handshake never arrived");
+        Rig {
+            addr,
+            sock,
+            serving: handle,
+        }
+    }
+
+    async fn send<M: Msg>(sock: &UdpSocket, to: SocketAddr, seq: u32, message: &M, reliable: bool) {
+        let mut bytes = Vec::new();
+        build_packet(message, seq, reliable, false, &[], &mut bytes).unwrap();
+        sock.send_to(&bytes, to).await.unwrap();
+    }
+
+    async fn recv(sock: &UdpSocket, buf: &mut [u8], budget: Duration) -> Option<IncomingPacket> {
+        let Ok(Ok((len, _))) = tokio::time::timeout(budget, sock.recv_from(buf)).await else {
+            return None;
+        };
+        parse_packet(&buf[..len]).ok()
+    }
+
+    /// The recording's own datagram on the wire, with the header's sequence set
+    /// to `seq` and its ZEROCODED flag cleared.
+    ///
+    /// The body is the assembly's `ToBytes()` output byte for byte and is not
+    /// touched. The flag is: the oracle sets it from the template's `Zerocoded`
+    /// mark without coding the body, because the coding happens later in
+    /// `LLUDPServer.ZeroEncode` and the package's `ToBytes()` does not run it,
+    /// and `parse_packet` zero-decodes a datagram the flag marks. A viewer that
+    /// zero-coded this packet would put the same body on the wire and Ferroan
+    /// would zero-decode it back to these bytes, so clearing the flag replays
+    /// the recording's body and not the coding step the recording never made.
+    async fn replay(sock: &UdpSocket, to: SocketAddr, case: &GroupPacket, seq: u32) {
+        let mut bytes = case.bytes.clone();
+        bytes[1..5].copy_from_slice(&seq.to_be_bytes());
+        bytes[0] &= !ferroan_protocol::PacketFlags::ZEROCODED;
+        sock.send_to(&bytes, to).await.unwrap();
+    }
+
+    /// The recording's body with its message number taken off, the form an
+    /// arrival carries: `IncomingPacket` keeps the number and the body apart.
+    fn recorded_body(case: &GroupPacket) -> (MsgId, Vec<u8>) {
+        let (id, len) = MsgId::decode(case.body()).expect("a recorded body with no number");
+        (id, case.body()[len..].to_vec())
+    }
+
+    /// Every packet the socket delivers inside `budget`, in arrival order, with
+    /// the circuit's resends removed. The circuit resends an unacked reliable
+    /// packet once its hundred milliseconds have passed and this viewer never
+    /// acks, so one packet can arrive several times; a resend carries the
+    /// sequence the first delivery carried.
+    async fn arrivals(
+        rig: &Rig,
+        buf: &mut [u8],
+        budget: Duration,
+        seen: &mut Vec<(MsgId, u32)>,
+    ) -> Vec<IncomingPacket> {
+        let mut found = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < budget {
+            let Some(packet) = recv(&rig.sock, buf, Duration::from_millis(100)).await else {
+                continue;
+            };
+            if seen.contains(&(packet.id, packet.sequence)) {
+                continue;
+            }
+            seen.push((packet.id, packet.sequence));
+            found.push(packet);
+        }
+        found
+    }
+
+    /// Closes the circuit the way every other serve-loop test does, so the
+    /// spawned `serve_one` ends inside the test and not on its timeout.
+    async fn close(rig: Rig, seq: u32) {
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = rig_agent();
+        logout.agent_data.session_id = rig_session();
+        send(&rig.sock, rig.addr, seq, &logout, true).await;
+        let mut buf = [0u8; 4096];
+        let start = Instant::now();
+        let mut seen = false;
+        while start.elapsed() < Duration::from_secs(5) && !seen {
+            seen = recv(&rig.sock, &mut buf, Duration::from_millis(100))
+                .await
+                .is_some_and(|packet| packet.id == LogoutReply::ID);
+        }
+        assert!(seen, "the logout reply never arrived");
+        rig.serving.await.unwrap().unwrap();
+    }
+
+    /// The founder's group data `GroupsService` leaves a create with: the group
+    /// just created stored as the agent's active one (`GroupsService.cs`
+    /// 997-1001) and the Owners row's title (`GroupsModule.cs` 208, which 212
+    /// returns without changing the membership 211 stored). The row's numbers
+    /// are not what either test below compares; the order and the two ids are.
+    fn founder(group: Uuid) -> SceneGroupUpdate {
+        SceneGroupUpdate {
+            agent_data: SceneAgentData {
+                first_name: "Test".to_owned(),
+                last_name: "Viewer".to_owned(),
+                group_title: "Owner of Test Group".to_owned(),
+                group_name: "Test Group".to_owned(),
+                active_group_id: group,
+                group_powers: 0,
+            },
+            title: "Owner of Test Group".to_owned(),
+            memberships: vec![SceneGroupMembership {
+                group_id: group,
+                group_name: "Test Group".to_owned(),
+                group_powers: 0,
+                accept_notices: true,
+                group_insignia_id: Uuid::nil(),
+                contribution: 0,
+                list_in_profile: true,
+            }],
+        }
+    }
+
+    /// The 339 through the serve loop, and the order
+    /// `GroupsModule.CreateGroup` (1013-1016) produces: the 340 first, then the
+    /// founder's group data — `SendCreateGroupReply` at 1013 and
+    /// `SendAgentGroupDataUpdate` at 1016, inside the `!groupID.IsZero()`
+    /// branch.
+    ///
+    /// This is the test the two sender-level ones are not.
+    /// `the_create_reply_is_the_bytes_the_assembly_sends` calls
+    /// `send_create_group_reply` directly and
+    /// `the_three_requests_carry_what_the_assembly_put_on_the_wire` stops at the
+    /// `SceneCall`, so before this test nothing drove the serve loop's
+    /// `GroupRequest::Create` arm: deleting its `if let Some(update)` block, or
+    /// the `CreateGroupRequest` arm that posts the call, left the suite green.
+    /// The inbound datagram is the recording's `create-request-basic` and the
+    /// 340 that comes back is the recording's `reply-created`, so the loop —
+    /// packet in, decoder, bridge, serve loop, packet out — is one recorded path
+    /// and not a Ferroan round trip.
+    #[tokio::test]
+    async fn a_create_that_took_leaves_the_reply_before_the_group_data() {
+        let recording = group_bytes();
+        let created = Uuid::from_u128(0x1234_5678_1234_5678_1234_5678_1234_5678);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen_asked = Arc::clone(&asked);
+        let rig = rig(move |call| match call {
+            SceneCall::CreateGroup { name, .. } => {
+                seen_asked
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(name);
+                Ok(SceneReply::CreateGroup(SceneGroupReply {
+                    group_id: created,
+                    success: true,
+                    message: "Group created successfully".to_owned(),
+                    update: Some(Box::new(founder(created))),
+                }))
+            }
+            _ => Ok(SceneReply::Missing),
+        })
+        .await;
+
+        let case = packet(&recording, "create-request-basic");
+        replay(&rig.sock, rig.addr, case, 2).await;
+        let mut buf = [0u8; 4096];
+        let mut seen: Vec<(MsgId, u32)> = Vec::new();
+        let packets = arrivals(&rig, &mut buf, Duration::from_secs(2), &mut seen).await;
+
+        // The region was asked with the name the recording's packet carries. The
+        // clone keeps the guard inside this statement, so no lock is held across
+        // the await below.
+        let asked: Vec<String> = asked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(asked, ["Test Group"], "the create was not posted");
+
+        let order: Vec<MsgId> = packets
+            .iter()
+            .map(|packet| packet.id)
+            .filter(|id| {
+                *id == CreateGroupReply::ID
+                    || *id == AgentDataUpdate::ID
+                    || *id == AgentGroupDataUpdate::ID
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                CreateGroupReply::ID,
+                AgentDataUpdate::ID,
+                AgentGroupDataUpdate::ID
+            ],
+            "the reply and the group data did not leave in the order 1013-1016 \
+             produces: {packets:?}"
+        );
+
+        // And the 340 is the assembly's, field for field.
+        let (id, body) = recorded_body(packet(&recording, "reply-created"));
+        let reply = &packets[0];
+        assert_eq!(reply.id, id, "the first packet is not the (340)");
+        assert_eq!(reply.body, body, "the (340) is not the assembly's");
+        let decoded: CreateGroupReply = reply.decode().expect("the (340) does not decode");
+        assert_eq!(decoded.agent_data.agent_id, rig_agent());
+        assert_eq!(decoded.reply_data.group_id, created);
+        assert!(decoded.reply_data.success);
+
+        // The 387 carries the group the create made as the agent's active one,
+        // and the 389 its one membership row.
+        let update: AgentDataUpdate = packets[1].decode().expect("the 387 does not decode");
+        assert_eq!(update.agent_data.active_group_id, created);
+        assert_eq!(field_str(&update.agent_data.group_name), "Test Group");
+        let members: AgentGroupDataUpdate = packets[2].decode().expect("the 389 does not decode");
+        assert_eq!(members.group_data.len(), 1, "the founder's row is missing");
+        assert_eq!(members.group_data[0].group_id, created);
+
+        close(rig, 3).await;
+    }
+
+    /// A false update leaves the one 135 and no group packet at all.
+    /// `GroupsModule.UpdateGroupInfo` (949-958) alerts at 957 and sends nothing
+    /// on either return, so an update that took queues nothing and a refused one
+    /// queues the alert whose text the slash rule (3237-3238) turns into "/".
+    ///
+    /// The serve loop's `GroupRequest::Update` arm is the only place that alert
+    /// is produced from a packet, and before this test nothing reached it:
+    /// `the_update_alert_is_the_bytes_the_assembly_sends` calls
+    /// `send_agent_alert` directly. Deleting the arm, or the `UpdateGroupInfo`
+    /// arm that posts the call, left the suite green.
+    #[tokio::test]
+    async fn a_false_update_leaves_one_alert_and_no_group_packet() {
+        let recording = group_bytes();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen_asked = Arc::clone(&asked);
+        let rig = rig(move |call| {
+            if let SceneCall::UpdateGroupInfo { group, .. } = call {
+                seen_asked
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(group);
+            }
+            // The empty text both connectors leave the out `reason` with
+            // (`GroupsServiceRemoteConnectorModule.cs` 171-179).
+            Ok(SceneReply::UpdateGroup(String::new()))
+        })
+        .await;
+
+        let case = packet(&recording, "update-request-basic");
+        replay(&rig.sock, rig.addr, case, 2).await;
+        let mut buf = [0u8; 4096];
+        let mut seen: Vec<(MsgId, u32)> = Vec::new();
+        let packets = arrivals(&rig, &mut buf, Duration::from_secs(2), &mut seen).await;
+
+        let asked: Vec<Uuid> = asked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            asked,
+            [Uuid::from_u128(0x1234_5678_1234_5678_1234_5678_1234_5678)],
+            "the update was not posted"
+        );
+
+        let (id, body) = recorded_body(packet(&recording, "alert-update-reason"));
+        let alerts: Vec<&IncomingPacket> = packets
+            .iter()
+            .filter(|packet| packet.id == AgentAlertMessage::ID)
+            .collect();
+        assert_eq!(alerts.len(), 1, "the false update left {packets:?}");
+        assert_eq!(alerts[0].id, id);
+        assert_eq!(alerts[0].body, body, "the (135) is not the assembly's");
+        for packet in &packets {
+            assert!(
+                packet.id != CreateGroupReply::ID
+                    && packet.id != AgentDataUpdate::ID
+                    && packet.id != AgentGroupDataUpdate::ID,
+                "an update sends no group packet: {:?}",
+                packet.id
+            );
+        }
+
+        close(rig, 3).await;
     }
 }
