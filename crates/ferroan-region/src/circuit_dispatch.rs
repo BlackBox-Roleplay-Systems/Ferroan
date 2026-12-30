@@ -18,6 +18,7 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
+use super::avatar_picker::avatar_picker;
 use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
@@ -111,6 +112,16 @@ pub(super) async fn dispatch_circuits(
     );
     let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
+    // Q920: the (26) people search scans this same cache for its second pass —
+    // `GetUserData`'s walk over `m_userCacheByID.Values`
+    // (`UserManagementModule.cs` 311 at Pin10
+    // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) — so the bridge takes a clone
+    // of it here, before `RegionOwners::new` below consumes the original, and
+    // with the account service's URI and the scope its first pass posts to (287),
+    // read off the config the same way `GridNames::new` above reads them.
+    let picker_names = names.clone();
+    let picker_account_uri = config.user_account_server_uri.clone();
+    let picker_scope = config.scope_id;
     // WorldMapModule and MapSearchModule: a map click's rectangle and a map
     // name search go to the grid service, and the blocks come back on the Land
     // category with the search's alert on Task. One worker serves every
@@ -390,6 +401,24 @@ pub(super) async fn dispatch_circuits(
             // its own.
             if let SceneCall::RequestOnlineNotification(args) = call {
                 return presence_notifications(presence.clone(), args);
+            }
+            // Q920: the (26) `AvatarPickerRequest`, a viewer's people search.
+            // `UserManagementModule` subscribes `OnAvatarPickerRequest` at
+            // `OnNewClient` (`UserManagementModule.cs` 194 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and answers at 240-247
+            // with `GetUserData(query, 500, 1)`; the answer is the account
+            // service's rows and this region's own name cache, because the frame
+            // holds no people record of its own. The cache is the one
+            // `UUIDNameRequest` already fills and the one `grid_names` above
+            // feeds, so the clone taken before `RegionOwners::new` is the same
+            // `m_userCacheByID` the pin's second pass walks (311).
+            if let SceneCall::AvatarPicker { query } = call {
+                return avatar_picker(
+                    picker_account_uri.clone(),
+                    picker_scope,
+                    picker_names.clone(),
+                    query,
+                );
             }
             // Q860: the (261) generic messages join the same routing. The
             // circuit has already lower-cased and trimmed the packet's method

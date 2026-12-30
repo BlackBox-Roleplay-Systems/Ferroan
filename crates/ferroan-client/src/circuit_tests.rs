@@ -1348,6 +1348,13 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // presences, so it answers the way a region whose scene holds no such
             // bot answers: nothing, and no packet.
             SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+            // Q920's (26) reads the account service and the name cache and not
+            // the frame, and this stub holds neither, so it answers the way a
+            // region with no account service answers: the empty list, which the
+            // pin still sends as one 43-byte (28) (`UserManagementModule.cs`
+            // 278-279, `LLClientView.cs` 3106-3112 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+            SceneCall::AvatarPicker { .. } => Ok(SceneReply::AvatarPicker(Vec::new())),
         };
         result.into()
     })

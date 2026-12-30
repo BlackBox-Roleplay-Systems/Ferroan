@@ -57,7 +57,8 @@ pub use circuit::{
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
     SceneAvatarNotes, SceneCall, SceneDeparture, SceneGroupMembership, SceneGroupProfile,
-    SceneGroupTitle, SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePresenceNotifications,
+    SceneGroupTitle, SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePickerUser,
+    ScenePresenceNotifications,
     SceneRefused, SceneReply, SceneResult, SceneUserInfo, ShapeUpdate, TeleportRequest,
     UdpCounters, ViewerAddresses,
 };

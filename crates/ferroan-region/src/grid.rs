@@ -56,6 +56,13 @@
 // and `UserAccount.PrincipalID`'s `UUID.TryParse` in
 // Source/OpenSim.Services.Interfaces/IUserAccountService.cs at 133-134, at
 // Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// The search behind [`account_search`] (Q920) follows the same connector's
+// `GetUserAccounts(UUID, string)` at 133-194 — the query over raw at 142, the
+// transport catch at 160-163, the `"null"` result at 171-174 and the walk over
+// the reply's values at 180-187 — with the `query` key it posts read at
+// Source/OpenSim.Server.Handlers/UserAccounts/UserAccountServerPostHandler.cs
+// 166 and the server's own zero-row answer at 179-182, at Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // The grid range read and the dictionary constructor it mirrors follow
 // OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // (Pin10, docs/REFERENCES.md). The home read behind [`GridHomeSource`] follows
@@ -114,6 +121,20 @@ use crate::xmlrpc::trim_pin_whitespace;
 pub(crate) const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
 const ACCOUNT_LEVEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// One (26) avatar-picker search's call to the account service (Q920). The
+/// pin's connector posts through `SynchronousRestFormsRequester.MakeRequest`
+/// (`UserAccountServicesConnector.cs` 150-153 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which carries no deadline of its
+/// own and so waits on Robust's default; [`service_form`] keeps the same 30
+/// seconds for every other connector in this crate and this door's leg is the
+/// same call shape as [`get_account`]'s, so it keeps it too. Thirty seconds is
+/// not [`ACCOUNT_LEVEL_TIMEOUT`]'s five and is not meant to be: admission gates
+/// a login and a miss there is harmless, while a picker search the viewer is
+/// waiting on answers from the region's own async engine, which runs one job at a
+/// time (`LLClientView.cs` 555, `JobEngine.cs` 71 and 75-81). A tighter deadline
+/// here would refuse the (26) sooner and a looser one would hold that engine
+/// longer than the pin ever does.
+const AVATAR_PICKER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Transport attempts one serve-end Presence logout may make (Q269). The
 /// pinned C# detector attempts once and ignores the result
 /// (`PresenceDetector.cs` 94); a dropped POST leaves the session row until
@@ -821,6 +842,82 @@ async fn get_account(
         Some(Field::Map(result)) => Some(result),
         _ => None,
     })
+}
+
+/// The search half of the account connector:
+/// `UserAccountServicesConnector.GetUserAccounts(UUID, string)`
+/// (`UserAccountServicesConnector.cs` 133-194 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which Q920's (26) door needs
+/// and neither [`get_account`] nor [`get_account_named`] covers — both post
+/// `METHOD=getaccount` and answer one user, while this posts
+/// `METHOD=getaccounts` and answers a list.
+///
+/// The query goes over **raw**, neither trimmed nor lower-cased (142), under the
+/// lowercase key `query` the server's handler reads at
+/// `UserAccountServerPostHandler.cs` 166. `GetUserData` hands it the packet's
+/// text unchanged (`UserManagementModule.cs` 287), and the lower-cased form the
+/// cache pass matches with (310) is the region's own and not the connector's.
+///
+/// The three answers a caller can tell apart are the connector's own and are
+/// kept apart here. An empty or missing reply is its `null` (154-158) and
+/// `GetUserData` skips its account loop on it (288), so that is an empty list
+/// and not an error. `result` reading `"null"` (171-174) is the server's answer
+/// for zero rows (`UserAccountServerPostHandler.cs` 179-182) and is also an
+/// empty list. Anything else in the reply's values that is not a dictionary is
+/// logged and skipped (180-187), `result` among them, so this walks the values
+/// and keeps the maps rather than reading a keyed block. A transport failure is
+/// `Err`, which the caller reads as the connector's own catch (160-163) and not
+/// as a refusal: the pin logs it, falls through with an empty reply, parses
+/// nothing and answers an empty list, so the cache pass still runs.
+///
+/// The rows are bounded by the caller and not here. `MAX_SERVICE_REPLY`, one
+/// MiB, bounds what can be read, and `region.avatar-picker-rows` (500) bounds
+/// what the (26) answers with; both are looser or tighter than this function
+/// knows and the cut is reported once, where the list is assembled.
+pub async fn account_search(
+    uri: &str,
+    scope: Uuid,
+    query: &str,
+) -> Result<Vec<(Uuid, String, String)>, GridError> {
+    // No account service, the same shape [`get_account`] and
+    // [`get_account_named`] take: an empty endpoint is no service and answers
+    // nothing rather than posting to a relative URL.
+    if uri.is_empty() {
+        return Ok(Vec::new());
+    }
+    let endpoint = format!("{}/accounts", uri.trim_end_matches('/'));
+    let mut fields = service_fields("getaccounts");
+    fields.insert("ScopeID".into(), Field::Str(scope.to_string()));
+    fields.insert("query".into(), Field::Str(query.to_owned()));
+    let reply = service_form_within(&endpoint, &fields, AVATAR_PICKER_TIMEOUT).await?;
+    if matches!(reply.get("result"), Some(Field::Str(text)) if text == "null") {
+        return Ok(Vec::new());
+    }
+    let mut rows = Vec::new();
+    for value in reply.values() {
+        let Field::Map(map) = value else {
+            continue;
+        };
+        rows.push((
+            principal_id(map),
+            account_text(map, "FirstName"),
+            account_text(map, "LastName"),
+        ));
+    }
+    Ok(rows)
+}
+
+/// One text cell of an account row, `UserAccount`'s own read of the dictionary
+/// the connector builds at `UserAccountServicesConnector.cs` 182. A key the
+/// reply does not carry is an empty name and not a refusal: C#'s `null` string
+/// reaches `Utils.StringToBytes` as an empty span (`UtilsConversions.cs`
+/// 1978-1979) and the (28) writes a length byte of 0 over it, so an account the
+/// grid's rows name only partly still goes out with the half it has.
+fn account_text(map: &FieldMap, key: &str) -> String {
+    match map.get(key) {
+        Some(Field::Str(text)) => text.clone(),
+        _ => String::new(),
+    }
 }
 
 /// `UserAccountServicesConnector.StoreUserAccount`

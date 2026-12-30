@@ -273,6 +273,80 @@ fn string_fields() {
     assert_eq!(field_str(b"\xff"), "\u{fffd}");
 }
 
+/// A hex column of the avatar-picker recording, `6100` as two bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "a hex column holds pairs: {text}");
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The two `name_arrays` rows a Rust `String` cannot hold an input for. The
+/// fixture stores each as U+FFFD in place of the lone high surrogate the pinned
+/// encoder was handed, so the input this crate can be given is not the one the
+/// recording measured and the row witnesses nothing here.
+const SURROGATE_ROWS: [&str; 2] = ["lone-high-surrogate", "text-then-lone-high-surrogate"];
+
+/// The count [`string_to_bytes_uncapped_len`] gives, against the `name_arrays`
+/// rows `fixtures/avatar-picker/picker.json` records from the pinned assembly:
+/// for every row the pinned encoder answered without throwing, the array it
+/// allocated is that count plus one, or empty when the count is zero.
+///
+/// Twelve of the fourteen rows; the two [`SURROGATE_ROWS`] are not, for the
+/// reason named there.
+///
+/// This is the count and not the encoded array. The array's bytes are
+/// `crates/ferroan-client`'s to compare against `out_hex`, and its picker tests
+/// cut a name at 255 bytes, so the two rows past that width —
+/// `array-256-count-wraps` and `array-2001-count-wraps` — witness the count here
+/// and nowhere else.
+#[test]
+fn the_name_array_count_is_the_one_the_pinned_encoder_allocated_for() {
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/avatar-picker/picker.json"),
+    )
+    .unwrap();
+    let recording: Value = serde_json::from_str(&text).unwrap();
+    let rows = recording["name_arrays"].as_array().unwrap();
+    let mut counted = 0;
+    for row in rows {
+        let name = row["name"].as_str().unwrap();
+        if SURROGATE_ROWS.contains(&name) {
+            continue;
+        }
+        counted += 1;
+        let stored = unhex(row["input_utf8_hex"].as_str().unwrap());
+        let input = std::str::from_utf8(&stored).unwrap();
+        let count = string_to_bytes_uncapped_len(input);
+        // A count of zero is the empty array at `UtilsConversions.cs` 1982-1983,
+        // not a one-byte one holding a terminator.
+        let allocated = if count == 0 { 0 } else { count + 1 };
+        let width = usize::try_from(row["out_len"].as_u64().unwrap()).unwrap();
+        assert_eq!(
+            width, allocated,
+            "{name}: the width the pinned encoder allocated"
+        );
+        assert_eq!(
+            string_to_bytes_uncapped(input).len(),
+            allocated,
+            "{name}: the width this crate allocates"
+        );
+    }
+    assert_eq!(
+        counted,
+        12,
+        "the fixture stopped carrying name-array rows: {counted} counted, {} \
+         witness-only, {} in all",
+        SURROGATE_ROWS.len(),
+        rows.len()
+    );
+    assert_eq!(
+        counted + SURROGATE_ROWS.len(),
+        rows.len(),
+        "every row is counted or witness-only"
+    );
+}
+
 /// `Util.FieldToString`'s two branches (`Util.cs` 1680-1740) and its
 /// `CleanString` cut (2323-2331), over the inputs the review of Q625 named and
 /// the branches' own edges. The fixture-driven comparison against the pin's own
