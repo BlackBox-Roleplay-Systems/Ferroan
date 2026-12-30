@@ -130,11 +130,11 @@
 use super::*;
 
 use ferroan_physics::{
-    AvatarTuning, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
+    Arrival, AvatarTuning, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
     CharacterTransform, CharacterWork, DEFAULT_AVATAR_SIZE, Intent, MarkerRequest,
-    SceneCharacterState, desired_velocity, jump_latch_after_drain, keep_in_region,
-    marker_descriptor, movement_sends_latch, stand_half_for, startup_physics_warning,
-    terrain_height_at, try_compute_unbury,
+    PHYS_NUMBER_COLLISIONS, SceneCharacterState, arrival_landing, desired_velocity,
+    jump_latch_after_drain, keep_in_region, marker_descriptor, movement_sends_latch,
+    stand_half_for, startup_physics_warning, terrain_height_at, try_compute_unbury,
 };
 
 /// The centimetres `ArrivalCentreZ` lifts an arriving character above its
@@ -491,6 +491,135 @@ pub(crate) fn arrival_centre_lifted(
         (true, Some(terrain)) => arrival_centre_for(Some(terrain), position),
         _ => position,
     }
+}
+
+/// The pin's `MakeRootAgent` landing block over one arrival pose, and then
+/// [`arrival_centre_lifted`] over what it left. This is Q910's FIX 1 and the
+/// landing policy's one production caller.
+///
+/// `ScenePresence.MakeRootAgent` does not seat a newcomer on the ground alone.
+/// Past the illegal-position clamp and the ground lift it casts down from
+/// `physTestHeight` with `RayFilterFlags.BackFaceCull |
+/// RayFilterFlags.PrimsNonPhantomAgents` (`ScenePresence.cs` 1552-1560 at
+/// Pin10 `7dbaf74dd6`) — a filter that carries the agent layer — walks the hits
+/// for a skip gap and raises the newcomer to `hit.Z + localAVHalfHeight`
+/// (1608-1610) before it writes the result over `m_pos` (1615). A second viewer
+/// logging in over a settled one is therefore placed **on top of it**, and the
+/// two capsules never share a centre.
+///
+/// Ferroan ran no ray. The arrival lifted against the terrain alone and the
+/// create the next heartbeat built posted at the same XY, so two characters
+/// started interpenetrating and the first step depenetrated them, the older one
+/// taking the shove: 0.489 m at zero gap on the rig in
+/// `frame/tests/character.rs`, against the three C# samples at
+/// [docs/found/Q153d.md](../../../../docs/found/Q153d.md) 82, which read the older
+/// avatar 1.4 mm off its own login XY and unmoved by the arrival.
+/// [`ferroan_physics::arrival_landing`] is that block, already ported and
+/// compared hit for hit with the Pin9 recording
+/// (`fixtures/jolt-record/landing-ray.txt`); what was missing was the call.
+///
+/// ## What the pin reads where Ferroan reads something else
+///
+/// * `carried` is `IsCarriedHere()`. Nothing in a frame arrives carried, so it
+///   reads false; the port keeps the field for the day a carry lands.
+/// * `position_changed` is what `CheckAndAdjustLandingPoint_OS` and `_SL`
+///   reported (`ScenePresence.cs` 6998, 7049). Neither is ported — Ferroan has
+///   no landing-point adjuster — so it reads false, which is the pin's own
+///   answer over ground it did not adjust.
+/// * `supports_filtered` is `m_scene.SupportsRayCastFiltered()`: true for the
+///   Jolt module, false for BasicPhysics (`PhysicsScene.cs` 347-350). The gate
+///   below is [`PoseOwner`] and not a heightmap, for the reason
+///   [`arrival_centre_lifted`] gives — a frame the stand-in owns has no
+///   filtered ray to cast, exactly as a BasicPhysics region has none, and
+///   answers the pose it was given.
+/// * `ground_height` is `m_scene.GetGroundHeight(x, y)`, which is
+///   `Heightmap.GetHeight` (`Scene.cs` 6128-6131). Ferroan reads that field
+///   through [`terrain_height_at`], the blend `CreateAvatar` uses, for the
+///   reason Q833 recorded: one number for the packet, the `GridUser` row and
+///   the collision surface.
+/// * `avatar_height` is `Appearance.AvatarHeight`, and in the pin the same
+///   appearance's box is what `AddToPhysicalScene` hands `AddAvatar`
+///   (`ScenePresence.cs` 5550-5552), so the half-height the block lifts by and
+///   the half-height of the body it lands on are one number. Ferroan's
+///   character has no appearance-sized capsule — the create descriptor carries
+///   [`DEFAULT_AVATAR_SIZE`] and nothing else sizes one — so the height is that
+///   capsule's own, twice [`stand_half_for`]. Reading the wearer's stored
+///   height here would raise a newcomer by 0.95 m onto a body 1.05 m half tall
+///   and leave it 10 cm inside the one below, which is the defect this row
+///   closes at a smaller scale. The stored height keeps feeding the actor's
+///   mass through `arrive_at_rest` and no shape.
+/// * `teleport_flags` is `m_teleportFlags`, the accepted login's word, and it
+///   is what the block's flag gate reads. A plain login carries
+///   `ViaLogin | ViaRegionID` (`LLLoginService.cs` 737, 747, 768, 777-778),
+///   which satisfies it; an agent with no viewer reads 0 and casts nothing.
+///
+/// ## Why the block's own ground lift is not the answer
+///
+/// The block lifts onto `terrain + 0.01 + half` and [`arrival_centre`]'s seat
+/// is `terrain + stand_half + feet_offset + 0.01` — the same fact in the other
+/// association, which in `f32` is not always the same value. Taking the block's
+/// would put a third number on the wire for every arrival the ray does not
+/// move, which is the divergence Q829's chat leg refused. So the block runs for
+/// its ray and its raise and [`arrival_centre_lifted`] still supplies the seat:
+/// an arrival nothing landed on is answered bit for bit as it is answered
+/// today, and one the ray raised goes through the same seat the packet, the row
+/// and the spawn carry. A raise the ray did not earn never reaches the seat
+/// arithmetic, so a hit below the ground the block already lifted onto changes
+/// nothing here either — and in the pin it changes nothing there, `ArrivalCentreZ`
+/// answering the higher of the two.
+pub(crate) fn arrival_seated(
+    pose_owner: PoseOwner,
+    map: Option<&Heightmap>,
+    physics: Option<&Physics>,
+    teleport_flags: u32,
+    position: [f32; 3],
+) -> [f32; 3] {
+    if !pose_owner.uses_characters() {
+        return position;
+    }
+    let Some(terrain) = map else {
+        return position;
+    };
+    let ground = terrain_height_at(
+        terrain.width(),
+        terrain.height(),
+        terrain.cells(),
+        position[0],
+        position[1],
+    );
+    if !ground.is_finite() {
+        // A field with no finite sample has no ground to land on, and
+        // `arrival_centre` answers the asked Z when `terrainZ` is NaN
+        // (`JoltScene.cs` 1180-1188, 1216-1217).
+        return arrival_centre_lifted(pose_owner, Some(terrain), position);
+    }
+    let arrival = Arrival {
+        position,
+        ground_height: ground,
+        avatar_height: Some(2.0 * stand_half_for(DEFAULT_AVATAR_SIZE)),
+        carried: false,
+        position_changed: false,
+        supports_filtered: true,
+        teleport_flags,
+    };
+    // A cast the worker's queue is full of, one its simulator's ray budget
+    // refused or cut short, or one from a worker with no region scene all
+    // answer no hits, as `Scene.RayCastFiltered`'s null and the
+    // five-argument entry's empty list do (`Scene.cs` 2488-2493,
+    // `JoltPhysicsBackend.RayCasts.cs` 320-330). The queue's own refusal has
+    // already reported through `physics.request-queue` inside `try_post`.
+    let landing = arrival_landing(&arrival, |start, length| match physics {
+        Some(physics) => physics
+            .arrival_ray(start, length, PHYS_NUMBER_COLLISIONS)
+            .unwrap_or_default(),
+        None => Vec::new(),
+    });
+    let seated = if landing.landed {
+        landing.position
+    } else {
+        position
+    };
+    arrival_centre_lifted(pose_owner, Some(terrain), seated)
 }
 
 /// Whether one heartbeat's character work is empty, which it is on every frame

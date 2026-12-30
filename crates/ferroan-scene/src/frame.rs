@@ -13529,10 +13529,10 @@ fn answer(
             // `JoltCharacter.cs` 186) and the arrival hold preserves the carry
             // velocity and takes no lock across the sends
             // (`JoltPhysicsBackend.cs` 3991-3996). `SendInitialData` does read the
-            // getter again (4362, 4397, 4411), but that path sends the *other*
-            // presences' blocks to the newcomer and not the newcomer's to a
-            // bystander. The recording that shows the cache moving is
-            // `fixtures/avatars/avatars.cap`, witnessed by
+            // getter again (4362, 4397, 4411), but
+            // that path sends the *other* presences' blocks to the newcomer and not
+            // the newcomer's to a bystander. The recording that shows the cache
+            // moving is `fixtures/avatars/avatars.cap`, witnessed by
             // `the_csharp_bystander_block_is_a_cache_that_moves` in
             // `xtask/src/avatars_capture.rs`: one avatar's blocks 0.056 m and
             // 0.172 m apart, every one of them with a zero velocity.
@@ -13592,8 +13592,38 @@ fn answer(
             // the record is already at the centre when it does, so that write
             // moves it the settled centimetre and not the distance between the
             // seat and the centre.
-            avatar.pose.position =
-                character::arrival_centre_lifted(scene.pose_owner, map, avatar.pose.position);
+            //
+            // And the centre is not the whole of what `MakeRootAgent` does to a
+            // pose. Before `AddToPhysicalScene` ever runs it, the landing block
+            // casts down from `physTestHeight` with the agent-inclusive filter
+            // and raises the newcomer onto whatever it hit
+            // (`ScenePresence.cs` 1552-1560, 1608-1610 at Pin10), so a second
+            // login over a settled one comes to rest on top of it and the two
+            // capsules never share a centre. Q910's FIX 1: this arm ran no ray,
+            // so the two started interpenetrating and the first step depenetrated
+            // them, the older one taking 0.489 m. `character::arrival_seated` is
+            // the block and then the centre, in the pin's order, and its doc
+            // names what Ferroan reads in place of each pin input.
+            //
+            // The teleport word is the accepted login's. The circuit attached the
+            // viewer and carried that word on the link before it raised this
+            // arrival (`ferroan-region` `circuit_dispatch.rs` 990, then
+            // `serve_login` below it), so the gate reads the login it is; an
+            // agent with no viewer -- a created NPC -- reads 0 and casts nothing,
+            // which is what the pin's own flag gate answers for a word with no
+            // `ViaLogin | ViaRegionID` in it.
+            let teleport_flags = scene
+                .viewers
+                .get(&agent)
+                .map(|viewer| viewer.link.teleport_flags)
+                .unwrap_or(0);
+            avatar.pose.position = character::arrival_seated(
+                scene.pose_owner,
+                map,
+                physics,
+                teleport_flags,
+                avatar.pose.position,
+            );
             let pose = avatar.pose;
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
@@ -43598,6 +43628,45 @@ mod tests {
             height,
             hover: 0.0,
         })
+    }
+
+    /// `open_stored_viewer` with an explicit `teleportFlags` word.
+    ///
+    /// The default `1 << 7` is `ViaLogin` alone and is not what a login sends.
+    /// The login service's default branch joins `ViaRegionID` onto
+    /// `ViaLogin` (`LLLoginService.cs` 737, 747, 768, 777-778 at Pin10), and
+    /// `MakeRootAgent`'s landing gate reads both bits together
+    /// (`ScenePresence.cs` 1556-1558), so a rig that means to reproduce a login
+    /// has to carry the word a login carries. Q910's FIX 1.
+    fn open_stored_viewer_with_flags(
+        scene: &mut Scene,
+        agent: Uuid,
+        flags: u32,
+    ) -> Arc<ViewerFeed> {
+        let feed = Arc::new(ViewerFeed::with_objects(
+            scene.board.clone(),
+            Arc::clone(&scene.objects),
+        ));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(&agent.as_u128().to_string()),
+            teleport_flags: flags,
+            rights: DeleteRights::default(),
+            god: crate::GodController::default(),
+        };
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Attach { agent, link, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        feed
     }
 
     /// `open_stored_viewer` with an explicit look height.

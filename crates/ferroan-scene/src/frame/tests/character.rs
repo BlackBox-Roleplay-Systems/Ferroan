@@ -710,6 +710,29 @@ const Q910_TERRAIN: f32 = 25.0;
 /// distance this bound is drawn to exclude.
 const Q910_SETTLE: f32 = 0.02;
 
+/// How far a stacked arrival may push the avatar under it on x and y. The bound
+/// is the captured reference's own residual and not this rig's:
+/// [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md) 5
+/// records the C# owner "pushed 2 cm west (127.98) by the newcomer stacked on
+/// it", so at the pin the avatar below a stacked landing does move, and a
+/// tighter bound would be a number no reference gives. The review drew the same
+/// 2 cm. What the bound excludes is the depenetration shove the unfixed tree
+/// produced — `[127.862854, 127.53066, 26.050304]` against a login at
+/// `[128, 128]`, 0.137 m in x and 0.469 m in y — which is 24 times it. Q910's
+/// FIX 1.
+const Q910_STACK_PUSH: f32 = 0.02;
+
+/// The `teleportFlags` word a plain login carries, and the one every Q910 rig
+/// attaches its viewers with. `MakeRootAgent`'s landing gate reads
+/// `ViaLogin | ViaRegionID` as a pair (`ScenePresence.cs` 1556-1558 at Pin10),
+/// and the login service's default branch joins the two onto `ViaLogin`
+/// (`LLLoginService.cs` 737, 747, 768, 777-778) — a region's own test rig
+/// default of `ViaLogin` alone is not a word a login ever sends, and it fails
+/// that gate, so the arrival would cast nothing and this row would witness
+/// nothing. Q910's FIX 1.
+const Q910_LOGIN_FLAGS: u32 =
+    ferroan_physics::TELEPORT_VIA_LOGIN | ferroan_physics::TELEPORT_VIA_REGION_ID;
+
 /// A flat Jolt region on a real worker with no presence in it — the body
 /// [`plane_rig_over`] runs, less the arrival, because Q910's cases each post
 /// their own and the arrival is what is under test.
@@ -741,8 +764,17 @@ fn q910_finish(physics: &Physics, scene: &mut Scene, map: &Heightmap) {
 }
 
 /// One arrival, answered the way `frame/run.rs` answers a request, and the pose
-/// the region was told.
-fn q910_arrive(scene: &mut Scene, agent: Uuid, map: &Heightmap, position: [f32; 3]) -> [f32; 3] {
+/// the region was told. The handle is the real worker the rig started and not
+/// `None`, because the arrival's landing block casts on it
+/// (`frame/run.rs` 712 passes `Some(&physics)`); a rig that passed `None` would
+/// cast nothing and would not be the door the region answers through.
+fn q910_arrive(
+    physics: &Physics,
+    scene: &mut Scene,
+    agent: Uuid,
+    map: &Heightmap,
+    position: [f32; 3],
+) -> [f32; 3] {
     use crate::frame::Request;
     let (reply, mut answered) = tokio::sync::oneshot::channel();
     assert!(answer(
@@ -757,7 +789,7 @@ fn q910_arrive(scene: &mut Scene, agent: Uuid, map: &Heightmap, position: [f32; 
         &[],
         0,
         no_physics(),
-        None,
+        Some(physics),
     ));
     answered
         .try_recv()
@@ -801,7 +833,8 @@ fn the_arrival_puts_one_number_on_the_wire() {
     // (`frame.rs` 20900), so the arriving agent needs one of its own before the
     // block below can be built. The second viewer is a different agent, because
     // `announce` filters this one out.
-    let _arriving_viewer = super::open_stored_viewer(&mut scene, agent);
+    let _arriving_viewer =
+        super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
 
     // Q910 FIX 2: the neighbour subscribes **before** the request, so the block
     // asserted below is the one the production `announce` inside
@@ -812,7 +845,8 @@ fn the_arrival_puts_one_number_on_the_wire() {
     // subscribed before the request read `[128, 128, 0]` against the captured
     // `[128, 128, 26.06]` while this test stayed green.
     let neighbour = Uuid::from_u128(0x910_0002);
-    let neighbour_feed = super::open_stored_viewer(&mut scene, neighbour);
+    let neighbour_feed =
+        super::open_stored_viewer_with_flags(&mut scene, neighbour, Q910_LOGIN_FLAGS);
     let subscribed = neighbour_feed.take_avatar_packets(usize::MAX);
     assert!(
         subscribed.is_empty(),
@@ -820,7 +854,7 @@ fn the_arrival_puts_one_number_on_the_wire() {
          the block below can only have come from the arrival: {subscribed:?}"
     );
 
-    let reported = q910_arrive(&mut scene, agent, &map, seat);
+    let reported = q910_arrive(&physics, &mut scene, agent, &map, seat);
     assert_eq!(reported, centre, "the arriving viewer's packet");
     assert_eq!(
         scene.presences[&agent].pose.position, centre,
@@ -901,7 +935,7 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     // The order the loop runs.
     let (physics, mut scene, agent, mut map) = q910_rig(0x910_0005);
     assert_eq!(
-        q910_arrive(&mut scene, agent, &map, seat),
+        q910_arrive(&physics, &mut scene, agent, &map, seat),
         centre,
         "heartbeat-first: the pose sent"
     );
@@ -930,9 +964,10 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     // Load-bearing and never read: `full_of` returns `None` without a viewer
     // (`frame.rs` 20900), so the block the observer reads at the end is built
     // only if the arriving agent has a viewer of its own.
-    let _arriving_viewer = super::open_stored_viewer(&mut scene, agent);
+    let _arriving_viewer =
+        super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
     assert_eq!(
-        q910_arrive(&mut scene, agent, &map, seat),
+        q910_arrive(&physics, &mut scene, agent, &map, seat),
         centre,
         "tick-first: the pose sent is the centre the first rig was told"
     );
@@ -944,7 +979,8 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     // An observer subscribed before the tick, so the block asserted at the end is
     // one the region delivered and not one this test built.
     let observer = Uuid::from_u128(0x910_0007);
-    let observer_feed = super::open_stored_viewer(&mut scene, observer);
+    let observer_feed =
+        super::open_stored_viewer_with_flags(&mut scene, observer, Q910_LOGIN_FLAGS);
     let _ = observer_feed.take_avatar_packets(usize::MAX);
     tick(&mut scene, Some(&mut map), 1);
     assert_eq!(
@@ -997,15 +1033,17 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
 /// arrived `gap` metres east of it, one frame ran, and the walker's block is read
 /// out of the watcher's feed the way a newcomer's `SendInitialData` reads it
 /// (`frame.rs` 24731, 24770). Returns the walker's settled position, the block the
-/// watcher was sent, and the watcher's own record after the frame.
-fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
+/// watcher was sent, the watcher's own record after the frame, and the pose the
+/// watcher's own arrival answered — which is the centre when nothing is under it
+/// and a landing height when something is.
+fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
     let centre = captured_arrival_centre();
     let seat = [128.0, 128.0, 0.0];
     let (physics, mut scene, walker, mut map) = q910_rig(0x910_00f1);
-    let walker_viewer = super::open_stored_viewer(&mut scene, walker);
+    let walker_viewer = super::open_stored_viewer_with_flags(&mut scene, walker, Q910_LOGIN_FLAGS);
     let _ = walker_viewer.take_avatar_packets(usize::MAX);
     assert_eq!(
-        q910_arrive(&mut scene, walker, &map, seat),
+        q910_arrive(&physics, &mut scene, walker, &map, seat),
         centre,
         "the walker is told the centre"
     );
@@ -1016,14 +1054,12 @@ fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let settled = scene.presences[&walker].pose.position;
 
     let watcher = Uuid::from_u128(0x910_00f2);
-    let watcher_feed = super::open_stored_viewer(&mut scene, watcher);
+    let watcher_feed = super::open_stored_viewer_with_flags(&mut scene, watcher, Q910_LOGIN_FLAGS);
     let _ = watcher_feed.take_avatar_packets(usize::MAX);
     let watcher_seat = [seat[0] + gap, seat[1], seat[2]];
-    assert_eq!(
-        q910_arrive(&mut scene, watcher, &map, watcher_seat),
-        [watcher_seat[0], watcher_seat[1], centre[2]],
-        "the watcher is told its own centre"
-    );
+    let told = q910_arrive(&physics, &mut scene, watcher, &map, watcher_seat);
+    assert_eq!(told[0], watcher_seat[0], "the watcher is told its own x");
+    assert_eq!(told[1], watcher_seat[1], "the watcher is told its own y");
     q910_frame(&physics, &mut scene, &mut map, 4);
     scene.send_initial_data(watcher);
     let blocks: Vec<[f32; 3]> = watcher_feed
@@ -1035,7 +1071,12 @@ fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
         })
         .collect();
     assert_eq!(blocks.len(), 1, "the watcher got the walker's block once");
-    (settled, blocks[0], scene.presences[&watcher].pose.position)
+    (
+        settled,
+        blocks[0],
+        scene.presences[&watcher].pose.position,
+        told,
+    )
 }
 
 /// Q910 FIX 1: **both presences are physical, and the first avatar's block is
@@ -1056,16 +1097,17 @@ fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
 /// placed **on top of it** and the two capsules never share a centre:
 /// [fixtures/avatars](../../../../../fixtures/avatars/README.md) records exactly that,
 /// the second bot arriving about two metres above the owner and pushing the owner
-/// 2 cm west to 127.98. **Ferroan's arrival runs no ray.** `Request::Arrive`
-/// lifts Z with `arrival_centre_lifted` and the create the next heartbeat builds
-/// posts at the same XY, so the two `CharacterVirtual` capsules start
-/// interpenetrating and the first step depenetrates them, the older one taking
+/// 2 cm west to 127.98. **Ferroan's arrival ran no ray.** `Request::Arrive`
+/// lifted Z with `arrival_centre_lifted` and the create the next heartbeat built
+/// posted at the same XY, so the two `CharacterVirtual` capsules started
+/// interpenetrating and the first step depenetrated them, the older one taking
 /// the shove.
 ///
-/// The measured sweep puts the threshold where the geometry puts it.
+/// The measured sweep put the threshold where the geometry put it.
 /// `DEFAULT_AVATAR_SIZE` is `[0.45, 0.6, 2.1]` and `capsule_from_size` gives it a
 /// radius of 0.225 m (`crates/ferroan-physics/src/character.rs` 82-89 against
-/// `MIN_RADIUS` 0.2), so two capsules touch at 0.45 m of centre separation:
+/// `MIN_RADIUS` 0.2), so two capsules touch at 0.45 m of centre separation. Every
+/// row below is the **unfixed** tree:
 ///
 /// | watcher's x offset | walker's block after one frame | horizontal shove |
 /// | --- | --- | --- |
@@ -1074,17 +1116,37 @@ fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
 /// | 0.6 m | `[128.0, 128.0, 26.050009]` | none |
 /// | 0.9, 1.2, 2.0, 6.0 m | `[128.0, 128.0, 26.050009]` | none |
 ///
-/// **What closes it, and why this row does not.** The landing policy is ported —
-/// `crates/ferroan-physics/src/landing_ray.rs` and `Physics::arrival_ray`
-/// (`crates/ferroan-physics/src/thread.rs` 1172) — and P3.16 (DONE #533, Q154)
-/// closed on a static-box query and that policy, its own row reading "A
-/// two-avatar live landing needs P3.15, real query markers and a second circuit,
-/// and it is evidence on P3.76 rather than a dependency of this query", with P3.76
-/// naming the two-avatar live landing as its evidence. Calling it from
-/// `Request::Arrive` is reachable — `answer` carries `Some(&physics)` at
-/// `frame/run.rs` 712 — but it puts a blocking ray cast on every login and it is
-/// another row's evidence, so the residual is pinned here and named in
-/// docs/found/Q910.md rather than closed.
+/// **What closes it.** `Request::Arrive` now casts that ray. The landing policy
+/// was already ported — `crates/ferroan-physics/src/landing_ray.rs` and
+/// `Physics::arrival_ray` (`crates/ferroan-physics/src/thread.rs` 1172) — and
+/// `frame::character::arrival_seated` is the pin's gate, not a copy of it: it
+/// reads `teleport_flags` off the arriving agent's own link, which the circuit
+/// attaches before the arrival, so a plain login's `ViaLogin | ViaRegionID` pair
+/// opens the cast and this rig's default of `ViaLogin` alone would not have
+/// (`ScenePresence.cs` 1556-1558, `LLLoginService.cs` 737, 747, 768, 777-778).
+/// Of the six inputs the gate reads it substitutes five — `carried`,
+/// `position_changed`, `supports_filtered`, the terrain height and
+/// `Appearance.AvatarHeight` — and each substitution is named in that function's
+/// own doc comment.
+///
+/// The raise is the capsule's own 2.1 m and not the wearer's 1.9 m, because
+/// Ferroan's capsule is always `DEFAULT_AVATAR_SIZE` and nothing else sizes one;
+/// 0.95 m of `localAVHalfHeight` would leave the newcomer 10 cm inside the one
+/// below it, which is the interpenetration this row exists to remove. An arrival
+/// the cast does not move is left exactly as the terrain lift had it: the landing
+/// answer replaces the position only when a hit was selected, so a login over
+/// open ground takes one association of the same seat rather than a third, and no
+/// fixture this row reads moves by a digit.
+///
+/// With the cast in, the same-XY case tells the watcher
+/// `[128.0, 128.0, 28.142712]` — 2.093 m over the walker's settled
+/// `[128.0, 128.0, 26.050009]`, which is the captured "about two metres above the
+/// owner" — and the walker's first block is its own settled record on all three
+/// axes. The 0.6 m and 6.0 m cases still tell the centre, because at those
+/// separations the cast starts outside the walker's 0.225 m radius and misses it;
+/// that is the pin's own answer for a newcomer beside rather than over a settled
+/// avatar, and the difference between the two cases is what the sweep above was
+/// measuring.
 ///
 /// **The C# comparison, and what stays pending.** The three recorded C# legs at
 /// [docs/found/Q153d.md](../../../../../docs/found/Q153d.md) 82 arrive at
@@ -1102,8 +1164,9 @@ fn the_second_arrival_does_not_move_the_first_avatar() {
     // Far enough apart that the two capsules never meet. This is the case a
     // regression in the arrival or in the exclusivity between the two writers
     // would redden: the first avatar's block is the centre on all three axes and
-    // the second arrival moves nothing.
-    let (settled, block, watcher) = q910_two_presences(6.0);
+    // the second arrival moves nothing. The ray the arrival casts finds nothing
+    // under it 6 m from the walker, so the watcher is told its own centre.
+    let (settled, block, watcher, told) = q910_two_presences(6.0);
     assert_eq!(settled[0], centre[0], "6 m: the walker's x");
     assert_eq!(settled[1], centre[1], "6 m: the walker's y");
     assert!(
@@ -1130,35 +1193,81 @@ fn the_second_arrival_does_not_move_the_first_avatar() {
         (centre[2] - watcher[2]).abs() <= Q910_SETTLE,
         "6 m: the watcher's own settle, {watcher:?}"
     );
+    assert_eq!(
+        told[2], centre[2],
+        "6 m: the ray found nothing under the watcher, so it is told its own \
+         centre and not a landing height"
+    );
 
     // 0.6 m: past the 0.45 m at which the two capsules touch, so no contact and
     // no shove. This row is what puts the threshold where the geometry puts it.
-    let (settled, block, _) = q910_two_presences(0.6);
+    // It is also the row that puts the *ray's* reach there: the walker's capsule
+    // is 0.225 m in radius, so a cast down the watcher's own x at 128.6 misses
+    // it and the watcher is told its centre as at 6 m.
+    let (settled, block, _, told) = q910_two_presences(0.6);
     assert_eq!(settled[0], centre[0], "0.6 m: the walker's x is unmoved");
     assert_eq!(settled[1], centre[1], "0.6 m: the walker's y is unmoved");
     assert_eq!(block, settled, "0.6 m: the block is the record");
+    assert_eq!(
+        told[2], centre[2],
+        "0.6 m: the cast misses a capsule 0.225 m in radius, so the watcher is \
+         told its own centre"
+    );
 
-    // The same XY, where the two capsules do overlap and the older presence
-    // takes the shove. Only the bounded, non-defect parts are asserted here.
-    // The size of the shove is Ferroan's own depenetration output and no
-    // reference gives a number for it, and a geometric bound does not hold
-    // either: the two capsules touch at 0.45 m of centre separation and the
-    // solver overshoots the measured gap to 0.489 m, so an assertion at 0.45 m
-    // would fail against the code it is meant to bound. What is asserted is the
-    // part that is not the defect -- both z settle on the captured centre, so
-    // the residual is horizontal and is not a ground snap of the kind FIX 3
-    // closed. The magnitude stays recorded in docs/found/Q910.md as this row's
-    // measurement of the unfixed tree and is not re-asserted as an expectation
-    // until the landing-ray row that owns the fix lands.
-    let (_, block, watcher) = q910_two_presences(0.0);
+    // The same XY, where the two capsules meet, and the assertion the review
+    // asks for: the watcher's first block carries the walker on **all three
+    // axes**. Two centimetres on x and y is the bound the review drew and the
+    // one the captured reference witnesses --
+    // [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md) 5
+    // records the C# owner "pushed 2 cm west (127.98) by the newcomer stacked
+    // on it", so the pin itself does not leave the avatar below untouched, and
+    // a bound tighter than the reference's own residual would be a number no
+    // reference gives. The defect this excludes is 24 times it: the unfixed tree
+    // read `[127.862854, 127.53066, 26.050304]` here, 0.137146 m in x and
+    // 0.46934 m in y. This rig's own output is exact immobility, and the block
+    // is the record on the next line, so nothing here is fitted to it.
+    let (settled, block, watcher, told) = q910_two_presences(0.0);
     assert!(
-        (centre[2] - block[2]).abs() <= Q910_SETTLE,
-        "same XY: the walker's block settles the captured centre on z even \
-         though the shove moved its x and y, {block:?}"
+        (centre[0] - block[0]).abs() <= Q910_STACK_PUSH,
+        "same XY: the walker's first block, x, {block:?}"
     );
     assert!(
-        (centre[2] - watcher[2]).abs() <= Q910_SETTLE,
-        "same XY: the watcher's own z settles, {watcher:?}"
+        (centre[1] - block[1]).abs() <= Q910_STACK_PUSH,
+        "same XY: the walker's first block, y, {block:?}"
+    );
+    assert!(
+        (centre[2] - block[2]).abs() <= Q910_SETTLE,
+        "same XY: the walker's first block, z, {block:?}"
+    );
+    assert_eq!(block, settled, "same XY: the block is the record");
+    // The raise itself, and the source of its bound. The same captured line
+    // records "the second bot arrives about two metres above the owner" and
+    // names the cause -- `MakeRootAgent`'s landing ray "hits the owner's capsule
+    // and stacks the newcomer on it". The arithmetic behind those words is
+    // `ScenePresence.cs` 1608-1610, `dest = hit.Z + localAVHalfHeight`, over a
+    // hit on the settled one's capsule, so the raise is the capsule's own 2.1 m
+    // and the bound is drawn at the captured words and not at this rig's output.
+    // The capture is Pin8 on ubODE and its compare masks Z, so it witnesses the
+    // size of the raise and not its last digit.
+    assert!(
+        (2.0..=2.2).contains(&(told[2] - settled[2])),
+        "same XY: the watcher is raised about two metres over the owner, the \
+         capsule's own height, {told:?} against the owner's {settled:?}"
+    );
+    // And the watcher is stacked, not fallen. The ray's hit leaves the newcomer a
+    // few millimetres inside the capsule below it and the contact resolves that
+    // on the first step, so the rig reads the watcher 4.73 cm **above** the
+    // height the arrival told it — `28.142712` becoming `28.190008` — and holds
+    // it there through the eight frames after. That pair is recorded here and
+    // not asserted, because both numbers are this rig's own output and no
+    // reference gives either; what is asserted is the direction, with the same
+    // settle slack the other two cases allow. A watcher that fell through the one
+    // below it would read the capsule's own 2.1 m under, which is the distance
+    // this is drawn to exclude.
+    assert!(
+        watcher[2] + Q910_SETTLE >= told[2],
+        "same XY: the watcher did not fall through the one below it, {watcher:?} \
+         against the {told:?} the arrival raised it to"
     );
 }
 
@@ -1192,10 +1301,10 @@ fn a_login_after_a_logout_answers_its_own_centre() {
     use crate::frame::Request;
 
     let (physics, mut scene, agent, mut map) = q910_rig(0x910_0003);
-    let _viewer = super::open_stored_viewer(&mut scene, agent);
+    let _viewer = super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
     let centre = captured_arrival_centre();
 
-    let first = q910_arrive(&mut scene, agent, &map, [128.0, 128.0, 0.0]);
+    let first = q910_arrive(&physics, &mut scene, agent, &map, [128.0, 128.0, 0.0]);
     assert_eq!(first, centre, "the first session's answer");
     q910_finish(&physics, &mut scene, &map);
     for frame in 0..12u32 {
@@ -1226,7 +1335,7 @@ fn a_login_after_a_logout_answers_its_own_centre() {
     let _ = take_physics_heartbeat(&physics, &mut scene, Some(&map));
 
     let second = [134.0, 128.0, 0.0];
-    let reported = q910_arrive(&mut scene, agent, &map, second);
+    let reported = q910_arrive(&physics, &mut scene, agent, &map, second);
     assert_eq!(
         reported,
         [second[0], second[1], centre[2]],
