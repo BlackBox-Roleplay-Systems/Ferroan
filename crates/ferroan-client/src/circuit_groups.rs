@@ -402,8 +402,11 @@ impl State {
                 group_name: string_to_bytes(&row.group_name, 255),
             });
         }
+        // One 389 however many groups the viewer holds, and a list-shaped one:
+        // past the splitter's budget the reply is refused whole and the circuit
+        // goes on, as [`Self::send_group_notices`] says.
         if let Err(error) = self.enqueue_task(&reply)
-            && !matches!(error, CircuitError::TooLarge)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
             return Err(error);
         }
@@ -426,6 +429,11 @@ impl State {
                     id,
                     group_name: string_to_bytes(&name, 255),
                 });
+            // No `Split(_)` here, where the three list-shaped senders around it
+            // carry it: this loop puts one 238 on the wire per name, and a 238
+            // holding the one `UUIDNameBlock` and a 255-byte name is a single
+            // datagram at any bound, so no splitter refusal is reachable and a
+            // branch for it would be one no test can drive.
             if let Err(error) = self.enqueue_task(&reply)
                 && !matches!(error, CircuitError::TooLarge)
             {
@@ -458,8 +466,10 @@ impl State {
                 selected: title.selected,
             });
         }
+        // One 376 however many titles the group carries, and list-shaped in the
+        // same way as the 389 above and the (59) below.
         if let Err(error) = self.enqueue_task(&reply)
-            && !matches!(error, CircuitError::TooLarge)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
             return Err(error);
         }
@@ -473,6 +483,19 @@ impl State {
     /// with no notices still answers, with no block. `FromName` and `Subject` go
     /// through the same 255-byte rule as the titles', which is
     /// `Util.StringToBytes256` at 12159-12160.
+    ///
+    /// The reply is list-shaped and its rows are not bounded by this circuit:
+    /// `groups.notice-list-rows` admits 4,096 of them on the region's read, and
+    /// a `Data` block carrying two 255-byte strings needs two datagrams at the
+    /// 1,200-byte budget, so an admitted list can want more datagrams than the
+    /// reliable window's 256 un-acked entries carry. The splitter refuses that
+    /// whole reply and reports it under `udp.split-datagrams` before the circuit
+    /// drops it, and the refusal is swallowed here exactly as
+    /// [`Self::send_group_memberships`] and [`Self::send_group_titles`] swallow
+    /// theirs, and as `circuit.rs` swallows the same two at 3401, 3888, 4489 and
+    /// 4598 for the wearables, avatar and estate replies: the refused message
+    /// costs itself, and the viewer keeps the circuit and its next request. Letting
+    /// it reach the serve loop would end service over one group's notice list.
     pub(super) fn send_group_notices(
         &mut self,
         expect: &CircuitExpect,
@@ -493,7 +516,7 @@ impl State {
             });
         }
         if let Err(error) = self.enqueue_task(&reply)
-            && !matches!(error, CircuitError::TooLarge)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
             return Err(error);
         }

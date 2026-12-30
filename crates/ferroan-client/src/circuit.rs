@@ -13162,6 +13162,18 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The refuse counter for one limit id, the sibling of `bound_hits` for a
+    /// bound that refuses rather than drops. Only a lower bound is assertable
+    /// with it: the store is process-global and other tests on other threads
+    /// report through it between the two reads.
+    fn refused_hits(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// The answer `GroupsModule.ActivateGroup` (788-799) gives for one group,
     /// the shape `an_activate_group_is_answered_with_the_387_the_title_post_and_the_389`
     /// builds inline: the active group's own data, its title, and its one
@@ -13480,6 +13492,153 @@ mod tests {
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
         send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The (58)'s reply is one packet however many rows it carries, and the rows
+    /// are not bounded by this circuit: `groups.notice-list-rows` admits 4,096 of
+    /// them on the region's read, and a `Data` block holding two 255-byte strings
+    /// is 534 bytes, so two blocks share one datagram at the 1,200-byte budget and
+    /// the window's 256 carry 512 rows. A list past that is refused whole by the
+    /// splitter under `udp.split-datagrams`, and the refusal is the message's and
+    /// not the circuit's: `send_group_notices` swallows it beside `TooLarge`, as
+    /// `circuit.rs` already does for the wearables, avatar and estate replies at
+    /// 3401, 3888, 4489 and 4598. Returned instead, it reached the serve loop's
+    /// `?` and ended service over one group's notice list, so this drives two
+    /// requests over one circuit and requires the second to come back — the claim
+    /// the review names, and the one an `is_empty` on the first drain cannot make.
+    #[tokio::test]
+    async fn a_notice_list_past_the_split_budget_costs_the_reply_and_not_the_circuit() {
+        use ferroan_protocol::msgs::{
+            GroupNoticesListReply, GroupNoticesListRequest, group_notices_list_reply,
+        };
+
+        const BIG: usize = 1_000;
+        const SMALL: usize = 2;
+        let big_group = Uuid::from_u128(0x5801);
+        let small_group = Uuid::from_u128(0x5802);
+
+        // Two 254-character strings, which `Util.StringToBytes256` puts on the
+        // wire as 255 bytes each with the terminator: 16 + 4 for the two fixed
+        // fields, one length byte and the text for each string, and 1 + 1 for
+        // the flag and the type — 534 bytes a row.
+        fn rows(count: usize) -> Vec<super::SceneGroupNotice> {
+            (0..count)
+                .map(|index| super::SceneGroupNotice {
+                    notice_id: Uuid::from_u128(index as u128 + 1),
+                    timestamp: 1_700_000_000,
+                    from_name: "s".repeat(254),
+                    subject: "b".repeat(254),
+                    has_attachment: false,
+                    asset_type: 0,
+                })
+                .collect()
+        }
+
+        // The packing's own answer rather than a count typed to fit it: 41 fixed
+        // bytes (the 6-byte header, the message number and the 32-byte `AgentData`
+        // Single, and one count byte for the one section) leave 1,159 for the
+        // blocks, two of 534 fit and a third does not, so `BIG` rows need 500
+        // datagrams against a budget of 256.
+        let mut probe = GroupNoticesListReply::default();
+        probe.agent_data.group_id = big_group;
+        for row in rows(BIG) {
+            let block = group_notices_list_reply::Data {
+                notice_id: row.notice_id,
+                timestamp: row.timestamp,
+                from_name: ferroan_protocol::string_to_bytes(&row.from_name, 255),
+                subject: ferroan_protocol::string_to_bytes(&row.subject, 255),
+                has_attachment: row.has_attachment,
+                asset_type: row.asset_type,
+            };
+            probe.data.push(block);
+        }
+        assert!(
+            matches!(
+                probe.split_datagrams(),
+                Err(ferroan_protocol::split::SplitError::TooManyDatagrams { max })
+                    if max == ferroan_protocol::split::MAX_DATAGRAMS
+            ),
+            "the {BIG}-row list is past the whole window, and the packing refuses \
+             it at the budget rather than answering a 257th datagram"
+        );
+
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(asked) if asked == big_group => {
+                    Ok(SceneReply::GroupNotices(rows(BIG)))
+                }
+                SceneCall::GroupNoticesList(asked) if asked == small_group => {
+                    Ok(SceneReply::GroupNotices(rows(SMALL)))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        // The first request: the list past the budget. Nothing of it reaches the
+        // wire, and the refusal is reported under the splitter's own id.
+        let before = refused_hits(ferroan_diag::UDP_SPLIT_DATAGRAMS);
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = big_group;
+        send(&sock, addr, 2, &request, true).await;
+        let leaked = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID).then(|| packet.id)
+        })
+        .await;
+        assert!(
+            leaked.is_empty(),
+            "a list the splitter refused queues nothing, so no part of it can go \
+             out: {leaked:?}"
+        );
+        assert!(
+            refused_hits(ferroan_diag::UDP_SPLIT_DATAGRAMS) > before,
+            "the refused reply reported udp.split-datagrams"
+        );
+
+        // The second request on the same circuit, answered: this is the half the
+        // review asks for, and the half a test that only watches the refused
+        // reply cannot witness.
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = small_group;
+        send(&sock, addr, 4, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(
+            replies.len(),
+            1,
+            "the circuit is still serving a request after a refused reply"
+        );
+        assert_eq!(
+            replies[0].agent_data.group_id, small_group,
+            "the answer is the second request's own group"
+        );
+        assert_eq!(replies[0].data.len(), SMALL);
+
+        // And the circuit is still a circuit: the logout the pin answers is
+        // answered here, which is the same claim a third way.
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
     }
