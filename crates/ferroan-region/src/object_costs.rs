@@ -562,10 +562,11 @@ mod tests {
     }
 
     /// One group of several parts, the shape a linkset has. This is the shape
-    /// that tells the two selection lists apart: `selected_roots` walks the
-    /// group once per requested id and `selected_prims` reads each part once, so
-    /// a list naming both parts of a two-part group sums them twice under the
-    /// first and once under the second.
+    /// that tells the two selection lists apart: `selected_roots` prices the
+    /// group once per requested id — the group's parts are fetched and walked
+    /// once per **distinct** root and its three sums added per id — and
+    /// `selected_prims` reads each part once, so a list naming both parts of a
+    /// two-part group sums them twice under the first and once under the second.
     fn group(parts: &[ObjectPart]) -> ObjectGroup {
         ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -970,7 +971,7 @@ mod tests {
     /// `selected_prims` (1894-1913) reads the part and not its group, so a
     /// selection naming both parts of one linkset sums each part's three getters
     /// **once**: 2, 2 and 1 for two boxes. The same two ids under
-    /// `selected_roots` walk the group once per id and answer 4, 4 and 2, which
+    /// `selected_roots` price the group once per id and answer 4, 4 and 2, which
     /// is the difference the pin's own comment at 1874-1876 calls wrong. The
     /// comment at 1898-1900 says neither viewer uses this list.
     #[tokio::test]
@@ -1026,6 +1027,47 @@ mod tests {
              <key>simulation</key><real>2</real>\
              </map></map></llsd>",
             "the prims list was read as well as, or instead of, the roots list"
+        );
+    }
+
+    /// The same selection asked with one id **repeated**, over two linksets
+    /// (`BunchOfCaps.cs` 1877-1892): the roots list prices the group once per
+    /// requested id, so naming the two-part linkset twice sums it twice and the
+    /// one-part linkset once — 5, 5 and 2.5, being (2, 2, 1) added twice and
+    /// (1, 1, 0.5) once.
+    ///
+    /// This is the shape `selected_root_costs`'s per-root cache is written
+    /// against, and it is the shape that cache must not change. The cache holds
+    /// each root's three sums for the request and adds them once per requested
+    /// id, so the repeat still counts; adding a root once per **distinct** root
+    /// instead would answer 3, 3 and 1.5, the duplicate lost, and a cache that
+    /// bled one root's sums into another would answer 4, 4, 2 with the second
+    /// linkset's part never read. Both halves are in one request here on purpose:
+    /// the repeat is what witnesses the duplicate is kept and the second linkset
+    /// is what witnesses the key is the root's and not the last one walked.
+    #[tokio::test]
+    async fn a_repeated_id_under_selected_roots_sums_its_group_once_per_id() {
+        let (first, second, alone) = (id(1), id(2), id(3));
+        let costs = costs(frame(vec![
+            group(&[part_of(first, 1, 0), part_of(second, 2, 0)]),
+            group(&[part_of(alone, 3, 0)]),
+        ]));
+        let answer = ask(
+            &costs,
+            RESOURCE_COST_SELECTED_CAP,
+            "POST",
+            &list(SELECTED_ROOTS, &[first, first, alone]),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            body(&answer),
+            "<llsd><map><key>selected</key><map>\
+             <key>physics</key><real>5</real>\
+             <key>streaming</key><real>5</real>\
+             <key>simulation</key><real>2.5</real>\
+             </map></map></llsd>",
+            "the repeat lost, or the two linksets' sums bled into each other"
         );
     }
 

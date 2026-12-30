@@ -483,21 +483,53 @@ impl Scene {
     /// parts of one linkset names one group twice and sums it twice, as the
     /// pin does and as the comment at 1874-1876 says the viewers' answers are
     /// wrong for.
+    ///
+    /// Each distinct root is fetched and walked **once** for the request, and
+    /// its three sums are added into the running total **once per requested id**
+    /// — the two halves are different and only the first is a saving. The
+    /// duplicate is the pin's answer and is kept; what the per-root cache
+    /// removes is the fetch, [`Scene::live_group_parts`], which clones every
+    /// part of the group, and the walk over those parts, which the request
+    /// would otherwise repeat for every id naming them. A list of 16 384 ids
+    /// inside `region.build-cost-ids` naming one part of a 10 000-part linkset
+    /// therefore clones and walks 10 000 parts and not 163 840 000.
+    ///
+    /// Caching the sum and not re-walking changes no number. [`selected_costs`]
+    /// is a pure function of the group's parts and of the engine's answer for
+    /// each of them, and [`actor_hulls`] already caches that answer for the
+    /// whole request, so the value the second id of a root would recompute is
+    /// the value already held — bit for bit, the `f32` additions included, since
+    /// they are the same additions over the same parts in the same order. What
+    /// is **not** cached is the outer accumulation: a root's sum is added once
+    /// per requested id and not once per distinct root, which would drop the
+    /// duplicate and answer half. [`Self::build_costs`] caches the same way and
+    /// for the same reason, its `RootCosts` holding the parts and the group's
+    /// two sums while the named part's own two numbers stay per id.
     pub(super) fn selected_root_costs(
         &self,
         physics: Option<&Physics>,
         ids: &[Uuid],
     ) -> BuildSelectedCosts {
         let mut cache = HashMap::new();
+        // Keyed by root and holding `None` for a root whose parts the scene will
+        // not read, so a list of nothing but that root's ids does not fetch it
+        // once per id either.
+        let mut roots: HashMap<u32, Option<BuildSelectedCosts>> = HashMap::new();
         let mut out = BuildSelectedCosts::default();
         for id in ids {
             let Some(root) = self.objects.root_of_uuid(*id) else {
                 continue;
             };
-            let Some(parts) = self.live_group_parts(root) else {
+            let costs = roots
+                .entry(root)
+                .or_insert_with(|| -> Option<BuildSelectedCosts> {
+                    let parts = self.live_group_parts(root)?;
+                    Some(selected_costs(&parts, physics, &mut cache))
+                });
+            // The pin's `GetGroupByPrim` answering null, which 1877 skips.
+            let Some(costs) = *costs else {
                 continue;
             };
-            let costs = selected_costs(&parts, physics, &mut cache);
             out.physics += costs.physics;
             out.streaming += costs.streaming;
             out.simulation += costs.simulation;
