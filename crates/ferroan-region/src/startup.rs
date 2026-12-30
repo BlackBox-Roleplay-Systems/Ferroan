@@ -156,6 +156,7 @@ pub(super) async fn serve(
         media,
         experience_caps,
         environment_caps,
+        simulator_features_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -206,6 +207,11 @@ pub(super) async fn serve(
     // does not serve until after. The registry is the same one the chain above
     // was built from and the module the same `Arc` the frame holds.
     environment_caps.bind(caps.clone(), simulation.environment());
+    // Q918: the same two handles for the `SimulatorFeatures` cap, on the same
+    // precedent — the feature store the stage above built the simulation around
+    // and the registry the chain was built from. Until this runs the cap answers
+    // 501, and the listener does not serve until after.
+    simulator_features_caps.bind(simulation.features(), caps.clone());
     // Q569f: the two handles the setters read that the gets and the delete do
     // not. The estate gate is the region's own and the same one the estate row's
     // cap binds in `stage_estate`, because both setters ask
@@ -1156,6 +1162,7 @@ async fn stage_caps(
         Arc<ferroan_region::object_media::ObjectMedia>,
         Arc<ferroan_region::experience_caps::ExperienceCaps>,
         Arc<ferroan_region::environment_caps::EnvironmentCaps>,
+        Arc<ferroan_region::simulator_features::SimulatorFeaturesCaps>,
     ),
     RunError,
 > {
@@ -1248,9 +1255,16 @@ async fn stage_caps(
         config.object_store.clone(),
         config.name.clone(),
     ));
-    // The media capability reads the scene, so it is tried last: its two names
-    // are disjoint from the inventory, asset and upload names above.
+    // The media capability reads the scene, so it is tried before the two names
+    // below it: its two names are disjoint from the inventory, asset and upload
+    // names above and from `SimulatorFeatures`.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
+    // SimulatorFeaturesModule.RegisterCaps (232-246) registers the name on the
+    // region's own event. Its handler reads the feature store and the agent's
+    // TPBR flag, and neither exists when the chain is built, so it is created
+    // empty here and bound once `stage_workers` has the simulation state.
+    let simulator_features_caps =
+        Arc::new(ferroan_region::simulator_features::SimulatorFeaturesCaps::new());
     // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
     // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
     // names, so the service holds no state and no scene; its name is disjoint
@@ -1281,7 +1295,13 @@ async fn stage_caps(
                     ),
                     experience_caps.service(),
                 ),
-                ferroan_region::viewer_bakes::compose(environment_caps.service(), media.service()),
+                ferroan_region::viewer_bakes::compose(
+                    ferroan_region::viewer_bakes::compose(
+                        environment_caps.service(),
+                        media.service(),
+                    ),
+                    simulator_features_caps.service(),
+                ),
             ),
         )),
     )?;
@@ -1308,6 +1328,7 @@ async fn stage_caps(
         media,
         experience_caps,
         environment_caps,
+        simulator_features_caps,
     ))
 }
 

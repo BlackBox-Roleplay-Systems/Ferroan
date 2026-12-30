@@ -11274,6 +11274,63 @@ mod tests {
         );
     }
 
+    /// The `SimulatorFeatures` wiring (Q918), all three of its lines and none of
+    /// them driveable by a test that builds its own rig: the grant, the compose
+    /// line and the bind. Every test of the cap constructs a
+    /// [`SimulatorFeaturesCaps`](crate::simulator_features::SimulatorFeaturesCaps),
+    /// binds it and calls its service, so the shipped region is the only place
+    /// the other three run. Deleting the grant leaves a viewer that asks for the
+    /// name with no URL in the seed, because
+    /// `CapsRegistry::register_agent` mints a path only for a granted local
+    /// name; deleting the compose line leaves that path with no handler; and
+    /// deleting the bind leaves the service answering 501 forever, since neither
+    /// the feature store nor the registry exists when the chain is built. None
+    /// of the three is one the compiler catches.
+    #[test]
+    fn the_simulator_features_cap_is_granted_composed_and_bound() {
+        // The grant is asserted where it lives, in `caps_policy`'s own
+        // `the_simulator_features_name_is_unconditional`, because that is the
+        // crate that owns the rule and the test that fails when the call is
+        // dropped. What only this driver can witness is the two lines below.
+        let source = include_str!("startup.rs");
+        let caps = startup_stage(source, "stage_caps");
+        assert!(
+            caps.contains("simulator_features_caps.service()"),
+            "stage_caps must put the service in the chain the registry dispatches \
+             through; without it the granted path has no handler"
+        );
+
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let built = driver
+            .find("stage_caps(")
+            .expect("the driver calls stage_caps");
+        let workers = driver
+            .find("stage_workers(")
+            .expect("the driver calls stage_workers");
+        let bound = driver
+            .find("simulator_features_caps.bind(")
+            .expect("the driver binds the cap's two handles");
+        assert!(
+            built < workers && workers < bound,
+            "the chain is built at {built}, the simulation the store lives on at \
+             {workers} and the bind at {bound}, so the bind must sit after both"
+        );
+        assert!(
+            driver[bound..]
+                .starts_with("simulator_features_caps.bind(simulation.features(), caps.clone())"),
+            "the bind must hand the cap the simulation's own feature store and the \
+             registry the chain was built from, and not a second store or a copy of \
+             the registry taken from the config; the call is `{}`",
+            driver[bound..].lines().next().unwrap_or("")
+        );
+    }
+
     /// The attachments wiring (Q571b), both halves: `load_terrain` installs
     /// the resolved section and the gate's input — the frame's own door
     /// reads the active state back, on with the gate open and dark with it
