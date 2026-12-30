@@ -222,6 +222,7 @@ pub mod terrain_image;
 pub mod terrain_terragen;
 mod vehicle;
 mod viewer_cache;
+pub mod viewer_effect;
 mod viewer_environment;
 pub mod viewer_time;
 pub use stored_scene::{
