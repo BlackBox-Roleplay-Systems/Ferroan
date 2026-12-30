@@ -21551,6 +21551,39 @@ mod local_prim_cap_tests {
         )
     }
 
+    /// A scene of `count` single-prim groups whose **last two** hold the script
+    /// item `item`, admitted the way `scripted` admits its own. The holders sit
+    /// late on purpose. A cap that cut the pairs it had already collected rather
+    /// than the parts it had left to read answers the same set as this walk's
+    /// whenever the holders come first, because the pair it stops at is then also
+    /// the pair a truncation keeps; the two shapes part company only where the cap
+    /// falls **between** two holders, and that is the shape below holds.
+    fn scripted_holders_late(count: usize, item: u128) -> StoredScene {
+        let mut next = 1u32;
+        StoredScene::admit(
+            Arc::new(
+                (1..=count)
+                    .map(|n| {
+                        if (n as u128) >= (count as u128).saturating_sub(1) {
+                            scripted_prim(n as u128, item, 4 | 2048)
+                        } else {
+                            prim(n as u128)
+                        }
+                    })
+                    .collect(),
+            ),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
     /// The host walk is the one scene fact Q930's review round added that the pin
     /// leaves unbounded — its engine answers a released item out of `m_Apis` and
     /// walks no scene at all (`PhloxExecutionScheduler.cs` 2661 at Pin10
@@ -21562,11 +21595,20 @@ mod local_prim_cap_tests {
     /// `local_prims` holds, for the same reason.
     ///
     /// What the first pair of assertions pins is that the cap cuts the work and
-    /// not the answer the work already found. The part holding the item is the
-    /// first the store's own order visits, so a cap of two still answers it; a
-    /// walk that truncated its *output* rather than its remaining parts would
-    /// answer nothing here and still report the population, passing the second
-    /// pair alone.
+    /// not the answer the work already found: the part holding the item is the
+    /// first the store's own order visits, so a cap of two still answers it, and
+    /// a walk that answered nothing once the cap had cut it short reddens there
+    /// at `left: []` against the one pair. The population assertion is the other
+    /// half of the same property, and reporting it where the walk came out whole
+    /// rather than where the cap cut it reddens that at `left: None` against
+    /// `right: Some(3)`.
+    ///
+    /// What this fixture does **not** witness is the third shape, a walk that
+    /// read on past the cap and then truncated the pairs it had collected: with
+    /// one holder among three parts the answer is a single pair, and cutting a
+    /// one-pair answer at two cuts nothing, so that walk passes every assertion
+    /// here. `the_host_walk_answers_the_parts_it_read_and_not_ones_past_the_cap`
+    /// holds it, with both holders late so the cap falls between them.
     #[test]
     fn the_host_walk_stops_at_the_cap_and_reports_the_population_past_it() {
         const ITEM: u128 = 0x5151_0001;
@@ -21619,6 +21661,38 @@ mod local_prim_cap_tests {
         sorted.dedup();
         assert_eq!(sorted, found, "the walk answered a part twice");
         assert_eq!(found.len(), 1, "the id no part holds answered a pair");
+    }
+
+    /// The cap bounds the work, and the answer is the work's own and not a
+    /// truncation of a fuller one.
+    ///
+    /// Both holders are late and the cap falls between them, so a walk that read
+    /// the whole region and then cut its pairs at the cap answers a pair the
+    /// bounded walk never reached: `found.truncate(cap)` over a walk with no
+    /// early stop reddens the first assertion here with two pairs against one,
+    /// and the population assertion reddens with it, since such a walk comes out
+    /// whole and reports nothing. The case beside this one cannot see either, its
+    /// single holder making the two shapes agree.
+    #[test]
+    fn the_host_walk_answers_the_parts_it_read_and_not_ones_past_the_cap() {
+        const ITEM: u128 = 0x5151_0011;
+        let item = Uuid::from_u128(ITEM);
+        let scene = scripted_holders_late(3, ITEM);
+        let second = scene
+            .local_id_of_uuid(Uuid::from_u128(2))
+            .expect("the second scripted part resolved");
+
+        let (found, past) = scene.parts_holding_items(&[item], 2);
+        assert_eq!(
+            found,
+            vec![(item, second)],
+            "the cap stopped the walk after the second part, and that part's pair is the whole answer"
+        );
+        assert_eq!(
+            past,
+            Some(3),
+            "and the third part, which holds the item too, is past the cap"
+        );
     }
 }
 
