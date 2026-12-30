@@ -10264,3 +10264,181 @@ mod p577a_rules {
         assert!(!file.exists(), "the null channel must not reach the writer");
     }
 }
+
+/// Q694d, P5.76a4: the account name cache the configured connector carries, and
+/// the one bound this row adds to it.
+///
+/// The recording cannot reach it. Every replay builds a fresh
+/// [`AccountNameCache`] and looks up two or three names, so an eviction, the
+/// `drop_bound` report or the whole expiry sweep taken out of
+/// [`AccountNameCache::put`] and [`AccountNameCache::get`] would leave all 23
+/// recorded cases, the socket comparison and the production mount green. These
+/// four are what reddens that, and they are unit tests and not fixture tests
+/// because the cap is Ferroan's own: the pin's `ExpiringCacheOS` holds however
+/// many names the region looked up (`UserAccountCache.cs` 44–45) and records no
+/// eviction anywhere a fixture could read.
+#[cfg(test)]
+mod p576a4_rules {
+    use super::*;
+
+    /// The count `ferroan_diag::metrics()` carries for one limit id under one
+    /// action, the read `give_drive`'s and `response_drive`'s cap tests make.
+    ///
+    /// No serial lock is taken around the two reads the way the cap tests in
+    /// `ferroan-services` take one: this id is dropped from a single place,
+    /// [`AccountNameCache::put`], and the only test that fills the cache past its
+    /// cap is the one below, so nothing else in this binary can move the count
+    /// between them.
+    fn drop_count(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The entries the cache holds. A child module may read the private field, and
+    /// what is witnessed here is the count and not the internals: the cache is
+    /// bounded, so a full one stays full and the evicted name is replaced rather
+    /// than the map growing past the cap.
+    fn held(cache: &AccountNameCache) -> usize {
+        cache
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// A distinct principal per index, seeded out of the ranges the fixtures use.
+    fn principal(index: usize) -> Uuid {
+        Uuid::from_u128(0x694D_0000_0000_0000_0000_0000_0000_0000 | index as u128)
+    }
+
+    /// A distinct name per index. The cache keys on the lowercased name
+    /// (`UserAccountCache.cs` 86, 91, 116) and these are already lowercase, so the
+    /// key is the name as written.
+    fn name(index: usize) -> String {
+        format!("avatar {index:05}")
+    }
+
+    /// The figures `docs/limits/remote-admin.account-cache-entries.md` and
+    /// `crates/ferroan-region/entries/remote-admin.md` name are the figures the
+    /// code holds: the cap `presence.cache-entries` and `griduser.cache-entries`
+    /// keep, and the pin's own two name lifetimes,
+    /// `UserAccountCache.CACHE_EXPIRATION_SECONDS` 3600 (38) and
+    /// `CACHE_ALIEN_EXPIRATION_SECONDS` 172800 (37).
+    #[test]
+    fn the_documented_figures_are_the_ones_the_code_holds() {
+        assert_eq!(ACCOUNT_CACHE_ENTRIES, 4096);
+        assert_eq!(ACCOUNT_CACHE_LOCAL, Duration::from_secs(3600));
+        assert_eq!(ACCOUNT_CACHE_ALIEN, Duration::from_secs(172_800));
+    }
+
+    /// The key is the account's own name lowercased and read back lowercased, so
+    /// the scoped lookup at `RemoteAdminPlugin.cs` 1404 and the zero-scope one at
+    /// 2643 — which asks the same name through `ChangeUserPassword` — land on one
+    /// entry. `UserAccount.Name` spells the name `FirstName + " " + LastName`
+    /// (`IUserAccountService.cs` 102–105), one space, and nothing here
+    /// normalises a spelling the service did not answer.
+    #[test]
+    fn the_entry_is_keyed_on_the_lowercased_name_and_read_back_that_way() {
+        let cache = AccountNameCache::new();
+        let seeded = principal(7);
+        cache.put("Alpha Avatar", seeded, ACCOUNT_CACHE_LOCAL);
+        assert_eq!(cache.get("alpha avatar"), Some(seeded));
+        assert_eq!(cache.get("ALPHA AVATAR"), Some(seeded));
+        assert_eq!(
+            cache.get("alpha  avatar"),
+            None,
+            "one space, as `Name` spells it; a doubled space is another name"
+        );
+        assert_eq!(held(&cache), 1);
+    }
+
+    /// Expiry runs where the entries are read and written and not on the pin's
+    /// 300 s `Timer` (`UserAccountCache.cs` 44–45), because Ferroan starts no task
+    /// per call. What a caller observes is the pin's: an entry whose lifetime has
+    /// ended reads as a miss and the next request posts. A zero lifetime is the
+    /// one that has already ended, and both the read and the write sweep it.
+    #[test]
+    fn an_entry_whose_lifetime_ended_is_swept_by_the_next_read_and_write() {
+        let cache = AccountNameCache::new();
+        cache.put("gone avatar", principal(1), Duration::ZERO);
+        cache.put("staying avatar", principal(3), ACCOUNT_CACHE_ALIEN);
+        // The write's own retain has already swept the dead one: a lifetime that
+        // has ended does not survive the call that put it beside a living entry.
+        assert_eq!(held(&cache), 1);
+        assert_eq!(cache.get("gone avatar"), None);
+        assert_eq!(cache.get("staying avatar"), Some(principal(3)));
+        assert_eq!(held(&cache), 1, "the read leaves the living entry");
+        cache.put("also gone avatar", principal(2), Duration::ZERO);
+        assert_eq!(
+            held(&cache),
+            2,
+            "the entry just put is in beside the living one"
+        );
+        assert_eq!(cache.get("also gone avatar"), None);
+        assert_eq!(held(&cache), 1, "the next read swept the one just put");
+    }
+
+    /// `remote-admin.account-cache-entries`: past the cap the soonest-to-expire
+    /// entry goes, the drop is reported once, the cache stays at the cap and the
+    /// evicted name's next read posts again — which is the miss the pin answers
+    /// once its own entry expired.
+    ///
+    /// The entry that goes is neither the first nor the last one put: index 100
+    /// lives 30 s and every other name the hour `LocalToGrid` buys, so an
+    /// eviction taking the first inserted, the last inserted or the largest key
+    /// would drop a name this test still reads back.
+    #[test]
+    fn past_the_cap_the_soonest_entry_is_dropped_and_reported() {
+        let cache = AccountNameCache::new();
+        for index in 0..ACCOUNT_CACHE_ENTRIES {
+            let ttl = if index == 100 {
+                Duration::from_secs(30)
+            } else {
+                ACCOUNT_CACHE_LOCAL
+            };
+            cache.put(&name(index), principal(index), ttl);
+        }
+        assert_eq!(held(&cache), ACCOUNT_CACHE_ENTRIES);
+        assert_eq!(
+            cache.get(&name(100)),
+            Some(principal(100)),
+            "4096 entries fit under the cap"
+        );
+
+        let before = drop_count(REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES);
+        cache.put(
+            &name(ACCOUNT_CACHE_ENTRIES),
+            principal(ACCOUNT_CACHE_ENTRIES),
+            ACCOUNT_CACHE_ALIEN,
+        );
+        assert_eq!(
+            drop_count(REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES),
+            before + 1,
+            "one entry past the cap dropped one and reported it"
+        );
+        assert_eq!(
+            cache.get(&name(100)),
+            None,
+            "the soonest-to-expire entry is the one that went"
+        );
+        assert_eq!(
+            cache.get(&name(0)),
+            Some(principal(0)),
+            "the first entry stays"
+        );
+        assert_eq!(
+            cache.get(&name(ACCOUNT_CACHE_ENTRIES - 1)),
+            Some(principal(ACCOUNT_CACHE_ENTRIES - 1)),
+            "the last entry stays"
+        );
+        assert_eq!(
+            cache.get(&name(ACCOUNT_CACHE_ENTRIES)),
+            Some(principal(ACCOUNT_CACHE_ENTRIES)),
+            "the new name is in"
+        );
+        assert_eq!(held(&cache), ACCOUNT_CACHE_ENTRIES, "the cap is a cap");
+    }
+}
