@@ -2505,7 +2505,7 @@ mod tests {
         /// reached the grid is told apart from one that reached it under another
         /// method.
         async fn lookup(&self) -> String {
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 let found = self
                     .asked
@@ -2517,7 +2517,7 @@ mod tests {
                 if let Some(form) = found {
                     return form;
                 }
-                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     let asked = self.asked.lock().expect("the grid's record");
                     panic!(
@@ -2526,7 +2526,7 @@ mod tests {
                          saw: {asked:?}"
                     );
                 }
-                tokio::time::sleep(left.min(std::time::Duration::from_millis(20))).await;
+                tokio::time::sleep(left.min(Duration::from_millis(20))).await;
             }
         }
     }
@@ -2573,10 +2573,15 @@ mod tests {
             let caps = CapsRegistry::new(&base).expect("the region's own caps registry");
             let state = SimulationState::new(&config, caps.clone(), sender);
             // `Scene.VerifyUserPresence` reads the session's row back and compares
-            // its `UserID` with the agent's (`simulation.rs` 2117, over
+            // its `UserID` with the agent's (`simulation.rs` 2116, over
             // `PresenceServicesConnector.GetAgent`), so the service answers the
-            // agent this region is asked about, in the framing
-            // `PresenceServerPostHandler.cs` 129-143 gives it.
+            // agent this region is asked about. The framing is the pin's:
+            // `PresenceServerPostHandler.cs` 183-205 puts `PresenceInfo`'s own
+            // `ToKeyValuePairs` — `IPresenceService.cs` 49-55, `UserID` and
+            // `RegionID`, the two keys below — under the `result` key and writes it
+            // with `ServerUtils.BuildXmlResponse`, whose `BuildXmlData` (434-458)
+            // marks a nested dictionary `type="List"` at 445-447 and writes the
+            // pairs as its children, which is the shape `Field::Map` comes back as.
             let reply = format!(
                 "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><UserID>{agent}</UserID><RegionID>00000000-0000-0000-0000-000000000000</RegionID></result></ServerResponse>"
             );
@@ -2622,11 +2627,12 @@ mod tests {
 
         /// The pose the second region stored for the arrival.
         ///
-        /// `store_update` runs before the `wait_for_root` below it and refuses a
-        /// nil `origin` (`simulation.rs` 2233-2262), so a non-nil `origin` is a
-        /// pose the region's own `UpdateAgent` wrote and the nil one is the seat's
-        /// untouched default. The seat is polled and not awaited on a channel
-        /// because a region posts no event when it stores one.
+        /// `store_update` runs before the `wait_for_root` below it
+        /// (`simulation.rs` 2232 and 2258) and refuses a nil `origin` at
+        /// `return_hop.rs` 189, so a non-nil `origin` is a pose the region's own
+        /// `UpdateAgent` wrote and the nil one is the seat's untouched default.
+        /// The seat is polled and not awaited on a channel because a region posts
+        /// no event when it stores one.
         async fn stored_pose(&self, accepted: &AcceptedAgent) -> ReturnPose {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
@@ -2805,9 +2811,10 @@ mod tests {
         );
         // The region's own dispatcher reports the circuit back, and that is what
         // releases the `wait_for_root` the hop's update asks for. It runs after
-        // the pose above and not before, because `note_rooted` clears the child
-        // flag `child_gate` reads (`simulation.rs` 2543) and a seated child that
-        // had stopped being one would refuse the very update it waits for.
+        // the pose above and not before, because `mark_root` reaches
+        // `note_rooted`, which clears the child flag at `return_hop.rs` 261 that
+        // `child_gate` reads at `simulation.rs` 2541, and a seated child that had
+        // stopped being one would refuse the very update it waits for.
         accepted.mark_root();
 
         // The viewer's two channels, read in the order the production sequence
@@ -2822,9 +2829,13 @@ mod tests {
         // whole interleaving against a real caps server.
         let started = viewer.await_id(TeleportStart::ID).await;
         assert_eq!(started.len(), 1, "one teleport start, not one per leg");
-        let packet = parse_packet(&started[0].1).expect("the gathered datagram parses");
-        assert!(packet.reliable(), "the start is a reliable packet");
-        let start = packet.decode::<TeleportStart>().expect("a teleport start");
+        // Not `packet`, the identifier the case passed in: this is the datagram
+        // the region sent back.
+        let start_datagram = parse_packet(&started[0].1).expect("the gathered datagram parses");
+        assert!(start_datagram.reliable(), "the start is a reliable packet");
+        let start = start_datagram
+            .decode::<TeleportStart>()
+            .expect("a teleport start");
         assert_eq!(
             start.info.teleport_flags, flags,
             "the flags the viewer was sent are the module's own"
