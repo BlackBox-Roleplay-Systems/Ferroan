@@ -1696,7 +1696,7 @@ mod tests {
         );
         attach(&frame, agent).await;
         // `arrive` and not `post_login`: the login hold's body is not an actor
-        // (`motion.rs` 652-654, `is_child` is `child || !actor`), and both the
+        // (`motion.rs` 672-674, `is_child` is `child || !actor`), and both the
         // fold's child guard and `queue_save`'s authoritative write barrier read
         // that. The region seats the arrival the same way
         // (`circuit_dispatch.rs`'s `Request::Arrive`).
