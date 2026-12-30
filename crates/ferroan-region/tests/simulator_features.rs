@@ -246,7 +246,7 @@ struct Served {
 
 /// The viewer's seed: the names it asks for, and the URL the region answers for
 /// the one this file is about. `VTPBR` in the list is the pin's own way of
-/// setting `CapsFlags.TPBR` (`BunchOfCaps.cs` 385–408), which is what the
+/// setting `CapsFlags.TPBR` (`BunchOfCaps.cs` 385–396), which is what the
 /// handler's two PBR keys read.
 async fn seed_url(served: &Served, names: &[&str]) -> String {
     let mut request = String::from("<llsd><array>");
@@ -501,7 +501,7 @@ fn the_two_default_rows_ferroan_does_not_reproduce() {
     );
 
     // The shipped region's own answer to the same section: the section absent,
-    // or present without the key, is the field initialiser's `false` (67), and
+    // or present without the key, is the field initialiser's `false` (68), and
     // [`ferroan_region::config`]'s read gives the same for a key that is not
     // there.
     let shipped = ferroan_config::Config::parse(
@@ -781,7 +781,7 @@ async fn the_byte_exact_request_rows_are_byte_exact() {
 }
 
 /// The three `destination-guide-url` shapes, each published into the store
-/// before the viewer seeds, and each answered with what `Replace` (443–448) does
+/// before the viewer seeds, and each answered with what `Replace` (442–448) does
 /// to it: every occurrence of the token replaced when the URL holds one and is
 /// not empty, and the URL itself otherwise.
 #[tokio::test]

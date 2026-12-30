@@ -130,7 +130,7 @@ impl SimulatorFeatures {
         Self::default()
     }
 
-    /// `AddDefaultFeatures` (172–229), in the pin's own order, reached the way
+    /// `AddDefaultFeatures` (172–230), in the pin's own order, reached the way
     /// the pin reaches it — from `Initialise` (88), after `[SimulatorFeatures]`
     /// has been read (78–87).
     ///
@@ -215,9 +215,9 @@ impl SimulatorFeatures {
 
         self.add_feature("MaxProfilePicks", Llsd::Integer(MAX_PROFILE_PICKS));
         // `MeshRezEnabled` (199) — STATED. Ferroan carries the mesh-prim
-        // pipeline: `crates/ferroan-physics/src/mesh_cache.rs` ports
-        // `JoltScene.cs` 2075–2189 (`RequestMeshAsset`, `MeshAssetReceived`,
-        // `MeshAssetFailed`, with `MeshArrival::Cooked` and its own bound ids),
+        // pipeline: `crates/ferroan-physics/src/mesh_cache.rs` ports the pin's
+        // mesh-asset cache and records its own sources there, with
+        // `MeshArrival::Cooked` and bound ids of its own,
         // `crates/ferroan-region/src/fetch_caps.rs` serves `GetMesh`, `GetMesh2`
         // and `ViewerAsset`, and `src/inventory_rez.rs` ports `RezObject` and
         // `GetObjectsToRez`. A mesh prim reaches the world through appearance
@@ -398,10 +398,9 @@ impl SimulatorFeatures {
 }
 
 /// One of Ferroan's own counts as the `LLSD` integer the pin's
-/// `OSD.FromInteger` writes (186–196). Every count here is a compile-time
+/// `OSD.FromInteger` writes (187–197). Every count here is a compile-time
 /// constant far below `i32::MAX`, so the conversion cannot fail and the
-/// `unwrap_or` is the shape `src/estate.rs` uses for the same one (1380,
-/// 1594) rather than a value that could ever be reached.
+/// `i32::MAX` the `unwrap_or` answers for is a value no caller can reach.
 fn count(value: usize) -> Llsd {
     Llsd::Integer(i32::try_from(value).unwrap_or(i32::MAX))
 }

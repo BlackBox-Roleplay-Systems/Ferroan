@@ -150,14 +150,14 @@ impl SimulatorFeaturesCaps {
     /// granted this name. Both arrive after construction, and in that order
     /// because neither exists when the caps chain is built: the registry is
     /// built *with* this service in its chain, and the store lives on the
-    /// simulation state, which the registry precedes (`startup.rs` 149–198).
+    /// simulation state, which the registry precedes (`startup.rs`).
     /// A second call keeps the first.
     pub fn bind(&self, features: Arc<Mutex<SimulatorFeatures>>, caps: CapsRegistry) {
         let _ = self.source.set(Source { features, caps });
     }
 
     /// The caps chain's member, in the shape the other region cap modules take
-    /// (`estate_access.rs` 272–278).
+    /// (`estate_access.rs`).
     pub fn service(self: &Arc<Self>) -> CapService {
         let this = Arc::clone(self);
         Arc::new(move |exchange| {

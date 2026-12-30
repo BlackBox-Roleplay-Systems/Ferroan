@@ -21,7 +21,7 @@ The store is a `ferroan_llsd::Map`, an insertion-ordered map of `Llsd`. The pin'
 | `MaxEstateManagers` (193) | 20 | **stated** 20 | `estate::MAX_ESTATE_MANAGERS`, the bound the estate writer enforces |
 | `MaxTextureResolution` (195) | 2048 | **omitted** | no texture-resolution bound in the tree; stating one would name a ceiling nothing enforces |
 | `MaxProfilePicks` (197) | 20 | **stated** 20 | **the one figure not tied to its source** — see the gap below |
-| `MeshRezEnabled` (199) | `true` | **stated** `true` | `ferroan-physics/src/mesh_cache.rs` ports `JoltScene.cs` 2075–2189, `fetch_caps.rs` serves `GetMesh`, `GetMesh2` and `ViewerAsset`, and `inventory_rez.rs` ports `RezObject` and `GetObjectsToRez` |
+| `MeshRezEnabled` (199) | `true` | **stated** `true` | `ferroan-physics/src/mesh_cache.rs` ports the pin's mesh-asset cache and records its own sources there, `fetch_caps.rs` serves `GetMesh`, `GetMesh2` and `ViewerAsset`, and `inventory_rez.rs` ports `RezObject` and `GetObjectsToRez` |
 | `MeshUploadEnabled` (200) | `true` | **omitted** | the largest divergence of the set, and the only key where Ferroan's behaviour is the pin's opposite: `fetch_caps.rs` refuses the viewer's mesh-upload POST with "mesh upload is not stored" (D60, and `docs/found/Q852-caps-sent.md` records the `MeshUploadFlag` cap as not granted). Stating `true` would advertise a refusal the region makes |
 | `MeshXferEnabled` (201) | `true` | **stated** `true` | mesh transfer is the same cache and the same fetch path as rez |
 | `MirrorsEnabled` (203) | `true` | **omitted** | no mirror subsystem in the tree |

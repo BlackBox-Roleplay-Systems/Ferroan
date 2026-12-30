@@ -315,8 +315,9 @@ pub struct SimulationState {
     /// take whatever close the guard staged.
     admissions: Arc<Mutex<HashMap<Uuid, Vec<tokio::task::JoinHandle<()>>>>>,
     /// The region's simulator features: `SimulatorFeaturesModule`'s `m_features`
-    /// map, filled with the default set at construction and read by the
-    /// `SimulatorFeatures` capability (`SimulatorFeaturesModule.cs` 172–358,
+    /// map, filled with the default set at construction
+    /// (`SimulatorFeaturesModule.cs` 172–230) and read by the
+    /// `SimulatorFeatures` capability (`HandleSimulatorFeaturesRequest`, 318–358,
     /// Q918, the phase 6 plan's P6.47). Shared by every clone.
     /// `SampleMoneyModule.RegionLoaded` writes `currency-base-uri` here at
     /// startup (Q709), and the capability's handler deep-copies the map, adds
