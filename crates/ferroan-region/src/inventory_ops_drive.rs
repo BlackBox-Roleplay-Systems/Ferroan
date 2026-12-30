@@ -898,19 +898,17 @@ async fn perform_create(
             data: text.into_bytes(),
             upload_attempts: 0,
         };
-        match assets {
-            Some(assets) => {
-                if let Err(error) = assets.store(&asset).await {
-                    tracing::warn!(
-                        "ferroan-region: the landmark asset {} of {} was not stored: {error}; the item still names it, as the pin's discarded answer leaves it",
-                        asset.id,
-                        job.actor
-                    );
-                }
-            }
-            // 347-348: a null server URI answers null without a request, and
-            // the id is unchanged.
-            None => {}
+        // 347-348: a null server URI answers null without a request, and the id
+        // is unchanged, so the store is the one call this branch makes and the
+        // `None` half of the old match had no body.
+        if let Some(assets) = assets
+            && let Err(error) = assets.store(&asset).await
+        {
+            tracing::warn!(
+                "ferroan-region: the landmark asset {} of {} was not stored: {error}; the item still names it, as the pin's discarded answer leaves it",
+                asset.id,
+                job.actor
+            );
         }
         asset_id = asset.id;
         // 216-222: the create over the stored asset, and the return.
@@ -3706,10 +3704,7 @@ mod tests {
         }
         /// The folder the service holds for `id`, owned by `owner`.
         fn seed(&self, id: Uuid, owner: Uuid) {
-            lock(&self.folders).insert(
-                id,
-                folder_row(id, owner, Uuid::nil(), 3, 1, "Q911Fixture"),
-            );
+            lock(&self.folders).insert(id, folder_row(id, owner, Uuid::nil(), 3, 1, "Q911Fixture"));
         }
         /// The request bodies, in order.
         fn bodies(&self) -> Vec<String> {
@@ -3729,10 +3724,7 @@ mod tests {
         }
         /// The one asset the landmark's store posted.
         fn stored_asset(&self) -> ferroan_services::Asset {
-            lock(&self.assets)
-                .first()
-                .cloned()
-                .expect("the store")
+            lock(&self.assets).first().cloned().expect("the store")
         }
     }
 
@@ -3868,7 +3860,10 @@ mod tests {
         let (client, _assets) = create_service(mock.clone()).await;
         match perform_create(&create(7, 7, 0), facts(), &client, None).await {
             CreateEnd::Made(item) => {
-                assert_eq!(item.asset_id, EMPTY_NOTECARD, "254: `Constants.EmptyNotecardID`");
+                assert_eq!(
+                    item.asset_id, EMPTY_NOTECARD,
+                    "254: `Constants.EmptyNotecardID`"
+                );
                 assert_eq!(item.folder, packet_folder(), "1763: the packet's folder");
                 assert_eq!(item.owner, creator(), "1753");
                 assert_eq!(
@@ -3879,7 +3874,10 @@ mod tests {
                 assert!(item.creator_data.is_empty(), "1755, in all six");
                 assert_eq!(item.name, "Q911Item", "1758");
                 assert_eq!(item.description, "made-by-Q911", "1759");
-                assert_eq!(item.flags, 0, "224-287's switch leaves a notecard's at zero");
+                assert_eq!(
+                    item.flags, 0,
+                    "224-287's switch leaves a notecard's at zero"
+                );
                 assert_eq!(item.asset_type, 7, "1761");
                 assert_eq!(item.inv_type, 7, "1762");
                 assert_eq!(item.current_permissions, PERM_ALL_AND_EXPORT, "1764");
@@ -3933,7 +3931,10 @@ mod tests {
         // engine to take one.
         match perform_create(&create(10, 10, 3), facts(), &client, None).await {
             CreateEnd::Made(item) => {
-                assert_eq!(item.asset_id, DEFAULT_SCRIPT, "250: `Constants.DefaultScriptID`");
+                assert_eq!(
+                    item.asset_id, DEFAULT_SCRIPT,
+                    "250: `Constants.DefaultScriptID`"
+                );
                 assert_eq!(item.flags, 0, "233-241 clears the asked target");
                 assert_eq!(item.asset_type, 10, "1761");
                 assert_eq!(item.inv_type, 10, "1762");
@@ -3964,7 +3965,11 @@ mod tests {
             vec!["METHOD=STOREASSET".to_owned(), "METHOD=ADDITEM".to_owned()],
             "214's store and then 1775's add, the gate's read having been made by the caller"
         );
-        assert_ne!(made.asset_id, Uuid::nil(), "218's drawn id, not `UUID.Zero`");
+        assert_ne!(
+            made.asset_id,
+            Uuid::nil(),
+            "218's drawn id, not `UUID.Zero`"
+        );
         assert_ne!(
             made.asset_id, ECHOED_ASSET,
             "218 reads `asset.FullID`, which `Store` never writes, so the echoed id is not taken"
@@ -4009,7 +4014,10 @@ mod tests {
         facts.settings_asset = default;
         match perform_create(&create(56, 56, 3), facts, &client, None).await {
             CreateEnd::Made(item) => {
-                assert_eq!(item.flags, 3, "228: the viewer's subtype is the item's flags");
+                assert_eq!(
+                    item.flags, 3,
+                    "228: the viewer's subtype is the item's flags"
+                );
                 assert_eq!(item.asset_id, default, "239: the module's default asset");
                 assert_eq!(item.asset_type, 56, "1761");
                 assert_eq!(item.inv_type, 56, "1762");
@@ -4094,8 +4102,7 @@ mod tests {
     {
         let mock = MockCreate::new();
         let typed = Uuid::from_u128(0x911_0101);
-        *lock(&mock.typed) =
-            Some(folder_row(typed, creator(), Uuid::nil(), 7, 1, "Notecards"));
+        *lock(&mock.typed) = Some(folder_row(typed, creator(), Uuid::nil(), 7, 1, "Notecards"));
         let (client, _assets) = create_service(mock.clone()).await;
         assert!(
             folder_admits(&client, creator(), packet_folder(), 7).await,
@@ -4289,7 +4296,11 @@ mod tests {
         );
         let moved = form_fields(&moved[0]);
         assert_eq!(values(&moved, "ID"), [held.to_string()]);
-        assert_eq!(values(&moved, "ParentID"), [under.to_string()], "686's one write");
+        assert_eq!(
+            values(&moved, "ParentID"),
+            [under.to_string()],
+            "686's one write"
+        );
         assert_eq!(
             values(&moved, "PRINCIPAL"),
             [creator().to_string()],
@@ -4313,6 +4324,9 @@ mod tests {
         };
         perform_folder(&job, &client).await;
         assert_eq!(mock.timeline(), vec!["METHOD=PURGEFOLDER".to_owned()]);
-        assert_eq!(mock.bodies(), vec![format!("METHOD=PURGEFOLDER&ID={trash}")]);
+        assert_eq!(
+            mock.bodies(),
+            vec![format!("METHOD=PURGEFOLDER&ID={trash}")]
+        );
     }
 }

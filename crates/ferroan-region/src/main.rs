@@ -17862,9 +17862,10 @@ mod tests {
                             .unwrap_or_else(|poison| poison.into_inner())
                             .push(body.clone());
                         let reply = match service_field(&body, "METHOD").as_str() {
-                            "GETFOLDER" => {
-                                service_folder(&service_field(&body, "ID"), &service_field(&body, "PRINCIPAL"))
-                            }
+                            "GETFOLDER" => service_folder(
+                                &service_field(&body, "ID"),
+                                &service_field(&body, "PRINCIPAL"),
+                            ),
                             "ADDITEM" => service_result(true),
                             _ => service_result(false),
                         };
@@ -17938,10 +17939,7 @@ mod tests {
                     let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
                     recorded.clone()
                 };
-                if seen
-                    .iter()
-                    .any(|body| body.starts_with("METHOD=ADDITEM"))
-                {
+                if seen.iter().any(|body| body.starts_with("METHOD=ADDITEM")) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -17999,21 +17997,45 @@ mod tests {
             block.callback_id, callback_id,
             "the viewer's own counter, carried through unmasked (1777, 2896)"
         );
-        assert_eq!(block.item_id.to_string(), service_field(&bodies[1], "ID"),
-            "the item the service stored is the item the viewer was told about");
-        assert_eq!(block.folder_id, folder, "1777 sends the folder the item ended in");
+        assert_eq!(
+            block.item_id.to_string(),
+            service_field(&bodies[1], "ID"),
+            "the item the service stored is the item the viewer was told about"
+        );
+        assert_eq!(
+            block.folder_id, folder,
+            "1777 sends the folder the item ended in"
+        );
         assert_eq!(block.owner_id, expect.agent_id);
         assert_eq!(block.creator_id, expect.agent_id);
-        assert!(block.group_id.is_nil() && !block.group_owned, "the two the literal does not name");
+        assert!(
+            block.group_id.is_nil() && !block.group_owned,
+            "the two the literal does not name"
+        );
         assert_eq!(block.base_mask, 0x9e_000, "1768 `baseMask`");
         assert_eq!(block.owner_mask, 0x9e_000, "1764 `currentMask`");
-        assert_eq!(block.group_mask, 0, "1767, zero outside the landmark branch");
-        assert_eq!(block.everyone_mask, 0, "1766, zero outside the landmark branch");
+        assert_eq!(
+            block.group_mask, 0,
+            "1767, zero outside the landmark branch"
+        );
+        assert_eq!(
+            block.everyone_mask, 0,
+            "1766, zero outside the landmark branch"
+        );
         assert_eq!(block.next_owner_mask, 0x82_000, "1765, the packet's own");
-        assert_eq!(block.asset_id, empty_notecard, "254's `Constants.EmptyNotecardID`");
+        assert_eq!(
+            block.asset_id, empty_notecard,
+            "254's `Constants.EmptyNotecardID`"
+        );
         assert_eq!(block.type_, 7, "1761, the packet's asset type unchanged");
-        assert_eq!(block.inv_type, 7, "1762, the packet's inventory type unchanged");
-        assert_eq!(block.flags, 0, "224-287's switch leaves a notecard's at zero");
+        assert_eq!(
+            block.inv_type, 7,
+            "1762, the packet's inventory type unchanged"
+        );
+        assert_eq!(
+            block.flags, 0,
+            "224-287's switch leaves a notecard's at zero"
+        );
         assert_eq!(block.sale_type, 0);
         assert_eq!(block.sale_price, 0);
         assert_eq!(block.name, b"Q911NoteCard\0", "1758-1759's two strings");
@@ -18032,10 +18054,7 @@ mod tests {
             bodies[1],
             format!(
                 "METHOD=ADDITEM&AssetID={empty_notecard}&AssetType=7&Name=Q911NoteCard&Owner={}&ID={}&InvType=7&Folder={folder}&CreatorId={}&CreatorData&Description=made-by-Q911&NextPermissions=532480&CurrentPermissions=647168&BasePermissions=647168&EveryOnePermissions=0&GroupPermissions=0&GroupID=00000000-0000-0000-0000-000000000000&GroupOwned=False&SalePrice=0&SaleType=0&Flags=0&CreationDate={}&ExperienceID=00000000-0000-0000-0000-000000000000",
-                expect.agent_id,
-                block.item_id,
-                expect.agent_id,
-                block.creation_date
+                expect.agent_id, block.item_id, expect.agent_id, block.creation_date
             ),
             "one add, over the circuit's agent, the packet's folder and the branch's words"
         );
@@ -18139,13 +18158,12 @@ mod tests {
         let mut folder_packet = ferroan_protocol::msgs::CreateInventoryFolder::default();
         folder_packet.agent_data.agent_id = agent;
         folder_packet.agent_data.session_id = expect.session_id;
-        folder_packet.folder_data =
-            ferroan_protocol::msgs::create_inventory_folder::FolderData {
-                folder_id: created,
-                parent_id: root,
-                type_: 3,
-                name: b"Q911Folder\0".to_vec(),
-            };
+        folder_packet.folder_data = ferroan_protocol::msgs::create_inventory_folder::FolderData {
+            folder_id: created,
+            parent_id: root,
+            type_: 3,
+            name: b"Q911Folder\0".to_vec(),
+        };
         send(&socket, &folder_packet, 3).await;
 
         // 274 `HandleUpdateInventoryFolder` (10381-10396): two blocks, raised in
@@ -18238,9 +18256,13 @@ mod tests {
                     "METHOD=UPDATEFOLDER&ParentID={root}&Type=5&Version=1&Name=RenamedSix&Owner={agent}&ID={renamed_six}"
                 ),
                 format!("METHOD=GETFOLDER&ID={renamed_two}&PRINCIPAL={agent}"),
-                format!("METHOD=MOVEFOLDER&ParentID={moved_two}&ID={renamed_two}&PRINCIPAL={agent}"),
+                format!(
+                    "METHOD=MOVEFOLDER&ParentID={moved_two}&ID={renamed_two}&PRINCIPAL={agent}"
+                ),
                 format!("METHOD=GETFOLDER&ID={renamed_six}&PRINCIPAL={agent}"),
-                format!("METHOD=MOVEFOLDER&ParentID={moved_six}&ID={renamed_six}&PRINCIPAL={agent}"),
+                format!(
+                    "METHOD=MOVEFOLDER&ParentID={moved_six}&ID={renamed_six}&PRINCIPAL={agent}"
+                ),
                 format!("METHOD=PURGEFOLDER&ID={purged}"),
             ],
             "the create's one row, then each block's read-write pair in packet order, then the purge's bare id"
