@@ -165,21 +165,21 @@ impl Scene {
         // per viewer and bounded, and a drag past the bound is refused in silence,
         // the same answer a refused gate gives, because the pin's own queue is the
         // circuit's packet buffer and not a Ferroan one.
-        if let Some(wait) = self.task_move_waits.get_mut(&agent) {
-            if wait.in_flight {
-                if wait.pending.len() >= TASK_MOVE_QUEUED {
-                    refuse(
-                        REGION_TASK_MOVE_QUEUED,
-                        Kind::Hard,
-                        TASK_MOVE_QUEUED as u64,
-                        (wait.pending.len() + 1) as u64,
-                        "task-move-queued",
-                    );
-                    return;
-                }
-                wait.pending.push_back((local_id, item_id, folder));
+        if let Some(wait) = self.task_move_waits.get_mut(&agent)
+            && wait.in_flight
+        {
+            if wait.pending.len() >= TASK_MOVE_QUEUED {
+                refuse(
+                    REGION_TASK_MOVE_QUEUED,
+                    Kind::Hard,
+                    TASK_MOVE_QUEUED as u64,
+                    (wait.pending.len() + 1) as u64,
+                    "task-move-queued",
+                );
                 return;
             }
+            wait.pending.push_back((local_id, item_id, folder));
+            return;
         }
         // 2084-2086: `if (itemId.IsZero()) return;`, whose own comment is "Can't
         // move a null item". The packet's item id is a uuid and not a name, so
