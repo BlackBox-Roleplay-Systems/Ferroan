@@ -3907,8 +3907,8 @@ async fn stage_shutdown(
 #[cfg(test)]
 mod tests {
     use super::{
-        EmailStartup, RegionConfig, end_of_stop, stage_environment, start_email, wait_for_an_end,
-        warn_url_module_off,
+        EmailStartup, RegionConfig, end_of_stop, stage_caps, stage_environment, start_email,
+        wait_for_an_end, warn_url_module_off,
     };
     use ferroan_region::email::SendRequest;
     use ferroan_region::region_restart::RegionEnd;
@@ -4832,11 +4832,98 @@ mod tests {
         );
     }
 
+    /// Q923: the registry `stage_caps` builds serves the older-materials cap, and
+    /// serves it through the chain this module composes.
+    ///
+    /// `crates/ferroan-region/tests/materials_cap.rs` stands its own registry over
+    /// `MaterialsCaps::service()` alone, so that test stays green when this module
+    /// stops composing the materials service — and the granted `RenderMaterials`
+    /// URL a viewer is handed would then answer nothing, because no route holds
+    /// the path and the registry's fallback takes it. This walks the stage's own
+    /// registry instead: the grant set is the one `RegionConfig::from_configs`
+    /// built for a stock region, an agent is registered against it, the seed
+    /// answers the name with the URL the registry allocated, and a GET goes out
+    /// over a socket to that URL. The mutation it reddens is the deletion of
+    /// `materials_caps.service()` from the `viewer_bakes::compose` nesting.
+    ///
+    /// What it witnesses is the path and not the store. The stage builds an empty
+    /// store and nothing fills it in production yet — the pin's two fills,
+    /// `EventManager_OnObjectAddedToScene` (212-219) and a viewer's PUT
+    /// (553-733), are both unported, and `docs/found/Q923.md` records both — so
+    /// the answer is the empty document the pin answers for a region with no
+    /// legacy materials: the `empty-get` row of
+    /// `fixtures/materials-cap/cases.json`, and the one reply on which the pin's
+    /// `DeflateStream` and flate2's `Compression::best` agree byte for byte.
+    #[tokio::test]
+    async fn the_cap_stage_registry_serves_the_older_materials_cap() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let mut config = smtp_region_config("");
+        // The fixture ini names port 9000, which another lane on this host may be
+        // holding. `CapsRegistry::with_grants` builds every granted URL from
+        // `server_uri` and no other line of this stage reads it, so the bound port
+        // goes there and the ini keeps its shipped shape.
+        config.server_uri = format!("http://127.0.0.1:{port}");
+        let (_fetch, caps, _jobs, _inbox, _gate, _estate_context, _estate, _media, _xp, _env) =
+            stage_caps(&config, &None)
+                .await
+                .expect("the cap stage builds over a stock region");
+        let registry = caps.clone();
+        caps.register_agent("/CAPS/q923stage0000/", Uuid::nil())
+            .expect("the agent registers");
+        let served = tokio::spawn(async move {
+            axum::serve(listener, registry.router())
+                .await
+                .expect("the cap listener serves");
+        });
+
+        let origin = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+        let seed = http
+            .post(format!("{origin}/CAPS/q923stage0000/"))
+            .header(axum::http::header::CONTENT_TYPE, "application/llsd+xml")
+            .body(format!(
+                "<llsd><array><string>{}</string></array></llsd>",
+                ferroan_region::materials::RENDER_MATERIALS_CAP
+            ))
+            .send()
+            .await
+            .expect("the seed");
+        assert_eq!(seed.status(), axum::http::StatusCode::OK);
+        let seed_body = seed.bytes().await.expect("the seed body");
+        let granted = ferroan_llsd::from_xml(&seed_body).expect("the seed is LLSD");
+        let url = granted
+            .get(ferroan_region::materials::RENDER_MATERIALS_CAP)
+            .to_osd_string();
+        assert!(
+            url.starts_with(&format!("{origin}/")),
+            "the granted URL {url:?} is not on this region's listener"
+        );
+
+        let answer = http.get(&url).send().await.expect("the get");
+        assert_eq!(answer.status(), axum::http::StatusCode::OK);
+        let body = answer.bytes().await.expect("the get body");
+        assert_eq!(
+            body.as_ref(),
+            ferroan_scene::materials::EMPTY_MATERIALS_RESPONSE,
+            "the stage's own registry answered something other than the empty \
+             document, so the chain it composes is not the one the door test \
+             stands up"
+        );
+        served.abort();
+    }
+
     /// Q698: `stage_listeners`' `admin_services` closure hands the configured
     /// `[MapImageService]` over, and not one built here.
     ///
-    /// A source-structure witness for the reason the one above is: the closure
-    /// is a local of a stage that no test can call. Every test that drives
+    /// A source-structure witness for the reason
+    /// `stage_listeners_hands_the_authentication_client_over` is: the closure is
+    /// a local of a stage that no test can call. Every test that drives
     /// `admin_refresh_map` builds `AdminServices` by hand and names its own
     /// module — the recording's replay passes one in, the user suite passes
     /// `off()` — so all of them stay green with this field replaced by

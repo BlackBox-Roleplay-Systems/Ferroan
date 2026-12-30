@@ -7,13 +7,23 @@
 //! with a recording of the pinned C#.
 //!
 //! This is the door's own test and not the handler's: [`caps_policy::cap_grants`]
-//! builds the grant set, [`CapsRegistry::with_grants`] takes it with the service
-//! the region's startup composes, an agent is registered against it, the seed
+//! builds the grant set, [`CapsRegistry::with_grants`] takes it with a
+//! `MaterialsCaps` service of its own, an agent is registered against it, the seed
 //! answers the name with the URL the registry allocated, and every request below
 //! goes out over a socket to that URL. The unit tests in
 //! `crates/ferroan-region/src/materials.rs` call `MaterialsCaps::handle`
 //! directly, which proves the dispatch and nothing about the path a viewer is
 //! given; a door that only a unit test reaches is not done.
+//!
+//! What this test does **not** witness is the composition. Its registry stands the
+//! materials service up alone, so `startup.rs` could drop
+//! `materials_caps.service()` from the `viewer_bakes::compose` nesting and every
+//! row below would still pass while a viewer's granted URL answered nothing. That
+//! chain is witnessed where it is built: `startup.rs`'s own test module holds
+//! `the_cap_stage_registry_serves_the_older_materials_cap`, which calls
+//! `stage_caps`, registers an agent against the registry the stage returns and
+//! drives a GET over a socket to the URL the seed answers, so the deletion reddens
+//! it with a 404 and reddens nothing here.
 //!
 //! Nothing here is retyped from the reading. The store is filled from the
 //! `osmaterial` asset bytes the pin's own `toLLSDxml` wrote, every request is the
