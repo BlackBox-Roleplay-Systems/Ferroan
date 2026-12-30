@@ -19426,6 +19426,179 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q921's region half over the wire: the (399) a profile window opens with
+    /// leaves a seated viewer's circuit, the login-scene closure
+    /// `dispatch_circuits` installs routes it to the region's profile service
+    /// before the frame is reached, and the (400) that comes back carries the
+    /// three preferences the service answered.
+    ///
+    /// The named `[UserProfiles] ProfileServiceURL` is the whole point of the
+    /// shape, and without it this test would prove nothing. `scene_call.rs` holds
+    /// an arm of its own for `UserInfoRequest`, and the closure falls through to
+    /// it when no arm above takes the call; that arm answers the pin's
+    /// no-subscriber `else` (`LLClientView.cs` 9549-9553), `(false, true, "")`,
+    /// because the frame holds no profile connector to ask. With the section
+    /// absent the two answers are that one pair and a test would pass with the
+    /// dispatch arm deleted. The stub below answers all three members with values
+    /// no default produces, so every assertion here reddens on the fall-through:
+    /// the bool, the literal 4461 derives from it and the email all three change.
+    ///
+    /// Every other link is the production one — this binary's own
+    /// `dispatch_circuits`, the circuit's own decode of the (399), the frame's own
+    /// admission and the client's own `SendUserInfoReply` (4453-4468) — and only
+    /// the service's address is the test's. The request body is recorded as well
+    /// as answered, so the witness is the call 1524 made and not only that
+    /// something came back.
+    #[tokio::test]
+    async fn a_user_info_request_over_a_real_circuit_is_answered_by_the_profile_service() {
+        use ferroan_protocol::msgs::{PacketAck, UserInfoReply, UserInfoRequest, packet_ack};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+
+        // The profiles service: one route answering every request, recording the
+        // body and replying with the envelope step 50 of
+        // `fixtures/profiles/service.json` carries and all three members set.
+        // `IMViaEmail` true and `Visible` false are the two a default never gives,
+        // and the email is the third.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let calls = Arc::clone(&recorded);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let service = format!("http://{}", listener.local_addr().unwrap());
+        let profiles = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push(body);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"id":"1","jsonrpc":"2.0","result":{"UserId":"11111111-1111-4111-8111-111111111111","IMViaEmail":true,"Visible":false,"EMail":"q921@example.invalid"}}"#
+                            .to_owned(),
+                    )
+                }
+            });
+            axum::serve(listener, app).await.expect("the serve")
+        });
+
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL={service}/\n"),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        let mut request = UserInfoRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        send(&socket, &request, 3).await;
+
+        // A window and not a bare wait, and an ack for every reliable packet
+        // read: the (400) is reliable, the region resends an unacked one on
+        // `RESEND_AFTER`'s cadence, and a collector that stopped at the first
+        // without acknowledging would leave it resending into a socket the test
+        // is done with. `god_wire_answers` states the same rule for the (258).
+        let mut replies: Vec<UserInfoReply> = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut sequence = 100;
+        let mut bytes = [0; 4096];
+        while replies.is_empty() {
+            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                break;
+            };
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.reliable() && packet.sequence != 0 {
+                        sequence += 1;
+                        let ack = PacketAck {
+                            omitted_trailing_blocks: 0,
+                            packets: vec![packet_ack::Packets {
+                                id: packet.sequence,
+                            }],
+                        };
+                        send(&socket, &ack, sequence).await;
+                    }
+                    if packet.id == UserInfoReply::ID {
+                        replies.push(packet.decode::<UserInfoReply>().unwrap());
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+
+        assert_eq!(
+            replies.len(),
+            1,
+            "the (399) earned one (400) and no other: {replies:?}"
+        );
+        let reply = &replies[0];
+        assert_eq!(
+            reply.agent_data.agent_id, expect.agent_id,
+            "4457 writes `m_agentId`, the circuit's own agent and not a field of \
+             the packet: the (399) carries no target to answer about"
+        );
+        assert!(
+            reply.user_data.im_via_e_mail,
+            "1530's deserialized model reached the wire, where the no-subscriber \
+             `else` at 9549-9553 — and with it `scene_call`'s arm and every test \
+             that runs without a profile service — answers false"
+        );
+        assert_eq!(
+            reply.user_data.directory_visibility,
+            b"hidden\0".to_vec(),
+            "4461's `visible ? \"default\" : \"hidden\"` for the service's false, \
+             put through the one-argument `Utils.StringToBytes` and under a \
+             `Variable 1` count of seven; the fall-through answers `\"default\\0\"`"
+        );
+        assert_eq!(
+            reply.user_data.e_mail,
+            b"q921@example.invalid\0".to_vec(),
+            "1532's third field through 4463's `Utils.StringToBytes(email)`, whose \
+             array is the text and its terminator; the fall-through answers no \
+             bytes at all"
+        );
+
+        let bodies = {
+            recorded
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        };
+        assert_eq!(
+            bodies.len(),
+            1,
+            "one call to the service, as 1524 makes, and no second: {bodies:?}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(&bodies[0]).expect("the recorded envelope");
+        assert_eq!(
+            body["method"],
+            serde_json::json!("user_preferences_request"),
+            "1524's method string"
+        );
+        assert_eq!(
+            body["params"],
+            serde_json::json!({"UserId": expect.agent_id.to_string()}),
+            "1520-1522: the asker's own id and nothing else, under the capital \
+             `UserId` the wire writes, so the service was asked about the \
+             circuit's agent and not about anyone the packet named"
+        );
+
+        profiles.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// One posted body as the terms the service reads: split on `&`, split each
     /// pair on its first `=`, and [`ferroan_http::url_decode`] both halves. That
     /// is the exact inverse of `build_query_string`, which is what
