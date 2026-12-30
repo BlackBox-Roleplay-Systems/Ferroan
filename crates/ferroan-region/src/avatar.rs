@@ -60,7 +60,7 @@ pub enum AvatarError {
 ///
 /// The answer carries the wire beside the stored `_ap_` rows
 /// (`IAvatarService.ToAvatarAppearance` 397–413) and the stored wearable rows
-/// (274–440), neither of which the wire holds: the look the viewer packets carry
+/// (373–429), neither of which the wire holds: the look the viewer packets carry
 /// has no attachment half and no outfit, as at the pin where the appearance and
 /// the presence keep separate lists (`ScenePresence.cs` 300). Q571e posts the
 /// attachment rows to the frame between the viewer's attach and its arrival and
@@ -137,7 +137,7 @@ fn stored_from_map(data: &FieldMap) -> Result<StoredAppearance, AvatarError> {
     })
 }
 
-/// `ToAvatarAppearance`'s wearable read (274–440), the half of the stored
+/// `ToAvatarAppearance`'s wearable read (373–429), the half of the stored
 /// appearance beside the two fields and the `_ap_` rows above: every
 /// `Wearable <type>:<index>` key contributes one row, the rows are ordered by
 /// type and then index, and each is added to the layer its type names, growing
@@ -583,7 +583,7 @@ mod tests {
     /// The stored row form, held to the recording. The oracle's `StoredCase`
     /// writes each outfit through `AvatarData`'s constructor
     /// (`IAvatarService.cs` 214-272) and reads it back through
-    /// `ToAvatarAppearance` (274-440), recording every key with the
+    /// `ToAvatarAppearance` (274-429), recording every key with the
     /// `XmlConvert.EncodeLocalName` form `ServerUtils.BuildXmlResponse` (441)
     /// puts on the document beside the key's own name, because that is the form
     /// `ScanXmlResponse` (473-481) decodes on the way back. This feeds the

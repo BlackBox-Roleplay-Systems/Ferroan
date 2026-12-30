@@ -15,7 +15,7 @@
 //! raising anything when no module subscribed, and otherwise builds one
 //! `AvatarWearingArgs.Wearable` per `WearableData` row — the item id and the
 //! wearable type, and nothing else — in packet order, then invokes
-//! `OnAvatarNowWearing`. Unlike `HandlerAgentSetAppearance` (9332) it has no
+//! `OnAvatarNowWearing`. Unlike `HandlerAgentSetAppearance` (9331) it has no
 //! `try`/`catch`, so a row that cannot be read would leave the handler; the
 //! generated decoder reads every row or fails the whole packet, and a failed
 //! decode posts nothing, which is the same observable result.

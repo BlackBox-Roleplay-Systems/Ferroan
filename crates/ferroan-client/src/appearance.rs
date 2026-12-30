@@ -149,7 +149,7 @@ pub struct StoredAppearance {
     /// (`ScenePresence.cs` 300).
     pub attachments: Vec<ferroan_scene::attachments::StoredAttachment>,
     /// The `Wearable <type>:<index>` rows the same method reads into the
-    /// appearance's wearable half (`IAvatarService.cs` 274–440): one row per
+    /// appearance's wearable half (`IAvatarService.cs` 274–429): one row per
     /// key, ordered by type and then index, added to the layer its type names
     /// and growing the set for a type past its length. Read through the avatar
     /// service's own reader (`ferroan_region::avatar::parse_wearables`) because

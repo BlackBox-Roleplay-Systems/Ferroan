@@ -122,8 +122,8 @@ async fn save(
     appearance.visual_params = job.visual_params.clone();
     appearance.height = job.height;
     if !job.wearables.is_empty() {
-        // `SaveAppearance` runs `SetAppearanceAssets` (922) before
-        // `AvatarService.SetAppearance` (930), and the first rewrites the
+        // `SaveAppearance` runs `SetAppearanceAssets` (921) before
+        // `AvatarService.SetAppearance` (923), and the first rewrites the
         // appearance in place, so the row written below carries the resolved
         // assets. Q917: the job carries the outfit the frame folded, and an
         // empty one is an `AgentSetAppearance`-only change that leaves the
@@ -162,13 +162,14 @@ async fn save(
     }
 }
 
-/// `AvatarFactoryModule.SetAppearanceAssets` (940-1002): resolve every worn item
+/// `AvatarFactoryModule.SetAppearanceAssets` (940-1182, whose live body is
+/// 940-1002 and whose rest is commented out): resolve every worn item
 /// id to the asset the inventory names for it, in the order the layers and the
 /// items inside them run.
 ///
 /// Every leg leaves the item as it stands rather than dropping it. A zero item
-/// id is logged and skipped (949-955). A default item — one of the six the
-/// pin's `DefaultWearables` fills, "ruth's assets" (963-968) — is skipped whole,
+/// id is logged and skipped (950-957). A default item — one of the six the
+/// pin's `DefaultWearables` fills, "ruth's assets" (959-964) — is skipped whole,
 /// keeping the asset the stored row already holds. And an item this region's
 /// inventory cannot resolve keeps the wearable already in the slot (974-991),
 /// the change whose own comment records that removing it emptied the slot and
@@ -184,8 +185,10 @@ async fn save(
 /// `GetRootFolder` answering null (944) skips the resolution and logs the pin's
 /// "appearance isn't going to work": the inventory service is not there, and the
 /// rows the job carries are the better answer than unresolved ones. The
-/// connector answers null for a refusal and for an exception it catches
-/// (`XInventoryServicesConnector.cs` 180-188), and the client maps a transport
+/// connector answers null for a refusal (`XInventoryServicesConnector.cs`
+/// 180-188, the `CheckReturn` leg at 184-185 over 131-146) and for an exception
+/// it catches one level down, which `MakePostDicRequest` turns into the empty
+/// reply `CheckReturn` refuses (844 and 862), and the client maps a transport
 /// failure to the same leg as `get_item`'s, so both are this branch.
 async fn resolve_assets(
     agent: uuid::Uuid,
@@ -221,7 +224,7 @@ async fn resolve_assets(
                 next.add(*worn);
                 continue;
             }
-            // 969: `invService.GetItem(userID, ...)`, whose null is a refusal,
+            // 966: `invService.GetItem(userID, ...)`, whose null is a refusal,
             // a caught exception and a transport failure alike.
             match inventory.get_item(agent, worn.item).await {
                 Ok(Some(found)) => next.add(AppearanceItem {
@@ -984,7 +987,7 @@ mod tests {
     /// `SetAppearanceAssets` a scene inventory service and no decoration on it,
     /// so a test that named the asked set would have to derive it from the rule
     /// under test. The written row is the witness instead, and it is enough —
-    /// a guard that did not `continue` before the lookup at 969 writes the
+    /// a guard that did not `continue` before the lookup at 966 writes the
     /// table's asset for a default item where the pin writes the stored one.
     async fn spawn_inventory(
         assets: Vec<(uuid::Uuid, uuid::Uuid)>,
@@ -1035,8 +1038,8 @@ mod tests {
 
     /// The outfit the viewer listed, resolved through the inventory service and
     /// written back through the avatar service
-    /// (`AvatarFactoryModule.SetAppearanceAssets` 940-1002, called at 922
-    /// before `AvatarService.SetAppearance` at 930).
+    /// (`AvatarFactoryModule.SetAppearanceAssets` 940-1182, called at 921
+    /// before `AvatarService.SetAppearance` at 923).
     ///
     /// Every expectation is the pinned C#'s own: `is_now_wearing.resolution` in
     /// `fixtures/viewer-bakes/cases.json` holds the outfit the pin's writer was
@@ -1047,7 +1050,7 @@ mod tests {
     /// by the row the pin wrote:
     ///
     /// * `a-default-item-is-skipped-whole` — the pin's "Ignore ruth's assets"
-    ///   guard (962-966) `continue`s *before* `GetItem` (969), so the table's
+    ///   guard (959-964) `continue`s at 963 *before* `GetItem` (966), so the table's
     ///   asset for that item is never consulted. The table names one, which is
     ///   what makes the skip observable: a port that resolves first and then
     ///   compares would write 0919 where the pin writes the stored 0916.
@@ -1057,12 +1060,12 @@ mod tests {
     ///   answers a zero item past the end of a layer (210-219) while
     ///   `DefaultWearables` holds six (BODY, HAIR, SKIN, EYES, SHIRT, PANTS).
     ///   So slots 6 to 14 and every slot past fifteen compare against zero,
-    ///   which the zero leg at 949-955 has already taken, and resolve. A port
+    ///   which the zero leg at 950-957 has already taken, and resolve. A port
     ///   that guarded "any slot the defaults name" or "every slot" would keep
     ///   0916 here.
     /// * `a-stranger-has-no-inventory` — `GetRootFolder` answering null (944)
     ///   skips the resolution whole and logs the pin's "appearance isn't going
-    ///   to work" (999), so the recorded rows stand untouched.
+    ///   to work" (1001), so the recorded rows stand untouched.
     ///
     /// `an-unknown-item-keeps-its-slot` is the change whose own comment (974-991)
     /// records that dropping it emptied the slot and `AvatarService.SetAvatar`'s
