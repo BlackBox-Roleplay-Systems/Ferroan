@@ -481,6 +481,47 @@ fn actor_clamps_scale(
     (!phantom || physical || volume) && !attachment && part.shape.path_curve != FLEXIBLE
 }
 
+/// `SceneObjectPart.cs` 4974–4975's condition: the four terms under which
+/// `UpdatePrimFlags` calls `Stop()` at 4977 and takes the actor away at
+/// 4978–4983. Q889's review FIX 4 (30 December, third round).
+///
+/// `Stop()` (5948–5954) assigns zero to `AngularVelocity` at 5951, and the
+/// setter (1108–1120) writes the part's own cache at 1111 or 1113 **before**
+/// the actor write 1116's root test gates, so the cache goes with the actor.
+/// That is not inert: the cache is what the next omega rule compares against at
+/// 1081, and one left holding a spin answers an explicit repeat of it equal, so
+/// the write 1118 owes never happens and the replacement body stands at rest
+/// under a part that reads as spinning.
+///
+/// This is 4974 and not [`actor_clamps_scale`]'s 2356–2358, and the two are not
+/// the same question. 4974 consults no `CollidablePrims` — a region that runs no
+/// physics still stops a phantom part, and `CollidablePrims` false only decides
+/// the **else** at 4986, where an actor would be added — so this predicate takes
+/// no `collidable` argument and the caller must not pass one. And its second
+/// term is `ParentGroup.IsAttachment`, the registry property
+/// [`StoredScene::is_attachment`] ports, and not `IsAttachmentCheckFull()`'s
+/// shape half the byte answers; the two part company for a group that arrived
+/// (3615–3636), so [`StoredScene::track_actor_edits`] reads the property here
+/// and the byte for `keeps_actor`.
+///
+/// The third term carries no root test, as the pin's carries none: a root that
+/// stored `none` takes `ApplyPhysics`'s 2342–2348 and the default shape, which
+/// is why [`actor_clamps_scale`] lets it clamp, but 4974 asks the field and not
+/// what `ApplyPhysics` would have made of it. Only the removal branch calls this
+/// and a root that clamps no scale is not in it, so that divergence cannot reach
+/// a part that keeps an actor.
+fn prim_flags_stops(part: &ObjectPart, root_flags: u32, attachment: bool) -> bool {
+    let physical = root_flags & PHYSICS != 0;
+    let phantom = root_flags & PHANTOM != 0;
+    // 4943 sets `VolumeDetectActive` from the parameter and 4946–4949 then
+    // forces the phantom word, so the first term reads the same per-part volume
+    // flag `actor_clamps_scale` does and the group's two flag bits.
+    (phantom && !physical && !prim_volume(part))
+        || attachment
+        || part.physics_shape_type == PHYS_SHAPE_NONE
+        || part.shape.path_curve == FLEXIBLE
+}
+
 /// `AddToPhysics` → `ClampScale` for one part that would receive an actor, with
 /// the **group's** flags and attachment state. `ApplyPhysicsToParts`
 /// (`SceneObjectGroup.cs` 3163–3188 at Pin10 `7dbaf74dd6`) hands a group of
@@ -3475,15 +3516,22 @@ impl StoredScene {
     ///   flag clear (2350–2360), so clearing physics and volume detection
     ///   together removes it too.
     ///
-    /// The answer is the parts whose physical actor this edit takes away, in
-    /// link order, and the caller owes each of them a silent zeroing of the
-    /// angular cache: `DoPhysicsPropertyUpdate` calls `Stop()` at 2517
-    /// **before** it clears the actor's physical state at 2525, and `Stop()`
-    /// (5948–5954) assigns zero to `AngularVelocity` at 5951, which through the
-    /// setter (1108–1120) clears the part's own cache and not only the actor's.
-    /// The order matters because the caller stores the parts this edit changed
-    /// wholesale afterwards, so a zero written here would be replaced by the
-    /// clone it was read from.
+    /// The answer is the parts whose angular cache `Stop()` took with their
+    /// actor, in link order, and the caller owes each of them a silent zeroing:
+    /// `DoPhysicsPropertyUpdate` calls `Stop()` at 2517 **before** it clears the
+    /// actor's physical state at 2525, `UpdatePrimFlags` calls it at 4977 when
+    /// 4974's terms hold, and `Stop()` (5948–5954) assigns zero to
+    /// `AngularVelocity` at 5951, which through the setter (1108–1120) clears the
+    /// part's own cache and not only the actor's. The order matters because the
+    /// caller stores the parts this edit changed wholesale afterwards, so a zero
+    /// written here would be replaced by the clone it was read from.
+    ///
+    /// Two paths answer into it and they are not the same question. The 2517
+    /// transition is the one whose actor was **physical** and stops being, and
+    /// the 4974 removal is the one whose actor goes whatever state it held — so
+    /// a part in a region that runs no physics answers here on the removal path
+    /// only where 4974's own terms hold, [`prim_flags_stops`] answering them, and
+    /// not because [`actor_clamps_scale`] refused it.
     fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) -> Vec<u32> {
         let mut stopped = Vec::new();
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
@@ -3496,6 +3544,13 @@ impl StoredScene {
             (attachment(before_root), attachment(after_root));
         let use_physics = after_root.flags & PHYSICS != 0;
         let set_phantom = after_root.flags & PHANTOM != 0;
+        // 4974's second term, read from the registry property the pin's term
+        // reads and not from the shape byte `keeps_actor` takes: the two part
+        // company for a group that arrived (3615–3636), and this predicate is
+        // the pin's 4974 and not its 2356. Read out here rather than in the
+        // loop, which holds the override lock and would take the runtime lock
+        // once per part.
+        let attached = self.is_attachment(after_root.local_id);
         let mut overrides = self.actor_overrides();
         for (index, (previous, part)) in before.iter().zip(after.iter()).enumerate() {
             let is_root = index == 0;
@@ -3520,15 +3575,35 @@ impl StoredScene {
                 // (`note_owed_spin` runs under 1116's `ParentGroup.RootPart ==
                 // this`), so the root is the only part that can hold one.
                 //
-                // The part's own cache is **not** zeroed on this branch, though
-                // the pin's `Stop()` at 4977 does zero it: `keeps_actor` is
-                // `actor_clamps_scale` (462–482), whose `!collidable` term has
-                // no counterpart at 4974, where `CollidablePrims` false falls to
-                // the else at 4986 and runs no `Stop()`. Zeroing here would
-                // clear a part the pin leaves alone in a region that runs no
-                // physics. docs/found/Q889.md names the gap.
+                // Q889's review FIX 4 (30 December, third round): the part's own
+                // cache goes with the actor where 4974's terms hold, and not
+                // wherever this branch is entered. The second round left the
+                // cache alone because `keeps_actor` is `actor_clamps_scale`
+                // (462–482) and is **broader** than 4974 — its `!collidable`
+                // term has no counterpart there, `CollidablePrims` false falling
+                // to the else at 4986 and running no `Stop()` — and zeroing the
+                // whole branch would clear a part the pin leaves alone in a
+                // region that runs no physics. The review's probe found the
+                // other half of that: on a solid box in a region that does run
+                // physics, phantom and physics off take the actor at 4974's
+                // first term, 4977's `Stop()` zeroes the cache at 5951, and a
+                // cache left holding `<0,0,1>` answers the explicit repeat of
+                // that spin equal at 1081 — so the replacement body stood at
+                // rest under a part that read as spinning, where the pin passes
+                // the compare and writes Z=1 at 1118. `prim_flags_stops` is 4974
+                // and takes no `collidable`, so a region that runs no physics
+                // still stops a phantom part and the two cases stay apart.
+                //
+                // Not the root's alone, as on the 2517 path below: 4977 runs per
+                // part and 5951's assignment sits above 1116's root test, which
+                // gates the actor write and nothing above it. The caller zeros
+                // each answer after the store, for the order this function's own
+                // note gives.
                 if is_root {
                     self.runtime().owed_spin.remove(&id);
+                }
+                if prim_flags_stops(part, after_root.flags, attached) {
+                    stopped.push(id);
                 }
                 continue;
             }

@@ -199,10 +199,14 @@
 //!   placed at the worker's own zero. A frame that peeked instead of taking
 //!   turns this body.
 //! - `a_root_that_loses_its_actor_owes_no_spin_to_its_replacement`: the second
-//!   round's FIX 1, the review's probe made real. A root that loses its actor
-//!   takes the removal branch at `SceneObjectPart.cs` 4974, and the actor the
-//!   next placement builds is a fresh one at 4992 whose spin is zero; an owed
-//!   value carried across that hands the new body a spin no actor ever held.
+//!   round's FIX 1 and the third round's FIX 4, the review's probe made real. A
+//!   root that loses its actor takes the removal branch at `SceneObjectPart.cs`
+//!   4974, and the actor the next placement builds is a fresh one at 4992 whose
+//!   spin is zero; an owed value carried across that hands the new body a spin no
+//!   actor ever held. 4977's `Stop()` takes the part's cache with it at 5951, and
+//!   a cache left holding the old spin answers the next explicit request equal at
+//!   1081, so the test reads both restarts: physics alone leaves the body at
+//!   rest, and the spin asked for once more starts it.
 //! - `an_equal_visual_spin_does_not_suppress_two_successive_physical_writes`: the
 //!   second round's FIX 2. The first physical request compares equal to the
 //!   visual cache and skips the setter (1081), and its unconditional read
@@ -2538,8 +2542,10 @@ fn a_second_synchronization_sends_no_owed_spin_again() {
     );
 }
 
-/// Q889's review FIX 1 of the second round (29 December): a root that loses its
-/// actor owes no spin to the replacement the next placement makes.
+/// Q889's review FIX 1 of the second round (29 December) and FIX 4 of the third
+/// round (30 December): a root that loses its actor owes no spin to the
+/// replacement the next placement makes, and the cache that would suppress the
+/// restart goes with it.
 ///
 /// The review's rule list is the four rules a script that changed its mind
 /// sends: physics on, the spin, phantom on, physics off again. The last of them
@@ -2553,14 +2559,28 @@ fn a_second_synchronization_sends_no_owed_spin_again() {
 /// actor, whose spin is zero, so the owed value must not survive into the body
 /// it makes. The review's probe read Z=1 there and this reads Z=0.
 ///
-/// The expectation is the pin's fresh actor and not a figure computed here: the
-/// body the second placement makes stands at rest. The part's own cache is left
-/// out of this test on purpose. `Stop()` at 4977 zeroes it too, and Ferroan's
-/// `!keeps_actor` branch is **broader** than the pin's 4974 condition —
-/// `actor_clamps_scale`'s `!collidable` term has no counterpart there, where
-/// `CollidablePrims` false falls to the else at 4986 and runs no `Stop()` — so
-/// clearing the cache on this branch would zero a part the pin leaves alone.
-/// [docs/found/Q889.md](../../../../../docs/found/Q889.md) names the gap.
+/// `Stop()` at 4977 takes the part's own cache with the actor. 5951 assigns
+/// `AngularVelocity = Vector3.Zero`, and the setter (1108-1120) writes the cache
+/// at 1113 whatever the actor holds — 1116's root test gates the **actor** write
+/// and nothing above it. A cache left holding `<0,0,1>` is what decides the next
+/// omega comparison at 1081, so the restart the review's probe sent — physics
+/// back on and the same spin once more — compares equal, writes nothing, and
+/// leaves the replacement body at rest under a part that reads as spinning. The
+/// pin passes 1081 and writes Z=1 at 1118.
+///
+/// Both restart outcomes are expectations here and neither is a figure computed
+/// for this test: enabling physics **alone** leaves the replacement at rest, and
+/// repeating the spin explicitly starts it. The second half is the review's
+/// probe; the first is what keeps the owed-spin drop from being answered by a
+/// body that turns on its own.
+///
+/// The zeroing is 4974's and not this whole branch's. `!keeps_actor` is
+/// **broader** than the pin's 4974 condition — `actor_clamps_scale`'s
+/// `!collidable` term has no counterpart there, where `CollidablePrims` false
+/// falls to the else at 4986 and runs no `Stop()` — so the cache goes only where
+/// 4974's own terms hold, which `prim_flags_stops` answers and which this
+/// rig's collidable prims cannot hide. [docs/found/Q889.md](../../../../../docs/found/Q889.md)
+/// records the two divergences that remain.
 #[test]
 fn a_root_that_loses_its_actor_owes_no_spin_to_its_replacement() {
     let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
@@ -2599,11 +2619,14 @@ fn a_root_that_loses_its_actor_owes_no_spin_to_its_replacement() {
         "the root still holds an actor after the phantom rule, so this took the \
          physics-off transition at 2517 and not the removal branch at 4974"
     );
+    // 5951's assignment reached the part: the spin the rule above owed is in the
+    // store no more, and the cache the next comparison reads is zero. The review's
+    // probe read `<0,0,1>` here and the restart below failed on it.
     assert_eq!(
         rig.stored(rig.root).1,
-        [0.0, 0.0, 1.0],
-        "the part did not take 11222's branch, so there was no spin to owe and \
-         no replacement body to keep it out of"
+        [0.0, 0.0, 0.0],
+        "the part kept the cache 4977's `Stop()` zeroes at 5951, so the spin it \
+         owed is still there to answer the restart equal"
     );
 
     rig.resync();
@@ -2626,6 +2649,31 @@ fn a_root_that_loses_its_actor_owes_no_spin_to_its_replacement() {
          is gone",
         rig.motion(rig.root).1,
         [0.0, 0.0, 0.0],
+    );
+
+    // The same spin, asked for once more on its own. 1081's comparison now meets
+    // the zero 5951 left, admits the write, and 1118 puts it on the replacement
+    // body. A cache still holding `<0,0,1>` answers equal here and the body stays
+    // at rest under a part that reads as spinning: the review's probe, read after
+    // its second synchronization.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_OMEGA alone, after physics came back",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the replacement body under the spin asked for once more",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
     );
 }
 
