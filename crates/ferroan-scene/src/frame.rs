@@ -11398,9 +11398,10 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// An arrival. An existing record keeps its position and gets a physics
-    /// actor at rest. With no record, `pose` is stored with an actor. Either
-    /// way the actor exists after this one call.
+    /// An arrival. An existing record keeps its x and y and gets a physics actor
+    /// at rest. With no record, `pose` is stored with an actor. Either way the
+    /// actor exists after this one call, and either way the record's own z ends
+    /// it as the arrival centre where the region lifts one (Q910).
     pub fn arrive(
         &self,
         agent: Uuid,
@@ -13413,8 +13414,8 @@ fn answer(
             // CompleteMovement call ... as they are already root" and returns
             // without seating, announcing or answering (2376-2381). There is no
             // incoming pose for the pin to take here, and `TerrainFrame::arrive`'s
-            // own doc says the same (11401-11403). The pose this arm lifts is the
-            // record's, and Q910 puts the lift on it below.
+            // own doc keeps the record's x and y (11401-11404). The pose this arm
+            // lifts is the record's, and Q910 puts the lift on it below.
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
