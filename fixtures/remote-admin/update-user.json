@@ -1,0 +1,799 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "en-US",
+  "scope_id": "00000000-0000-4000-8000-000000000d04",
+  "scene": {
+    "region_name": "UpdateUserFixture",
+    "region_id": "44444444-5555-4666-8777-888888888888",
+    "region_handle": "2199023256064256"
+  },
+  "avatar": {
+    "first": "Alpha",
+    "last": "Avatar",
+    "principal": "00000000-0000-4000-8000-000000000f06"
+  },
+  "appearance": {
+    "owned_by": "Q695 (P5.76c) ports UpdateUserAppearance; this row does not",
+    "cut": [
+      "[RADMIN]: updateUserAppearance",
+      "[RADMIN]: Appearance update not requested"
+    ],
+    "cut_asserted": true
+  },
+  "cases": [
+    {
+      "label": "the two names alone answer success and write nothing else",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the password member is set through the authentication service, which refuses it, and the reply still says success",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ealpha-avatar-new-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: updating password for avatar Alpha Avatar",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06 (cached)",
+        "SetPassword principal=00000000-0000-4000-8000-000000000f06 password=alpha-avatar-new-pass -\u003E False"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "a scene with no authentication service warns of the password it did not set and still answers success",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ealpha-avatar-new-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": false,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: updating password for avatar Alpha Avatar",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06 (cached)"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "an empty password member skips the password step",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "a nil password member skips the password step",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "a boolean password member is refused by the string cast",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e426f6f6c65616e2720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "an integer password member is refused by the string cast",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E5\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "the position the grid holds a region for homes the account on it",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Set home region 55555555-6666-4777-8888-999999999999 for updated user account Alpha Avatar",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E region 55555555-6666-4777-8888-999999999999 HomeRegion at (256000, 256256)",
+        "SetHome userID=00000000-0000-4000-8000-000000000f06 home=55555555-6666-4777-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the destination the region hosts itself is answered from its own cache and no grid service is asked",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Set home region 44444444-5555-4666-8777-888888888888 for updated user account Alpha Avatar",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "SetHome userID=00000000-0000-4000-8000-000000000f06 home=44444444-5555-4666-8777-888888888888 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "no region at the position warns and no home is written",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Unable to set home region for updated user account Alpha Avatar",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E none"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the x member alone asks for no position lookup",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the y member alone asks for no position lookup",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the coordinates as string members convert to the same position",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E1000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E1001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Set home region 55555555-6666-4777-8888-999999999999 for updated user account Alpha Avatar",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E region 55555555-6666-4777-8888-999999999999 HomeRegion at (256000, 256256)",
+        "SetHome userID=00000000-0000-4000-8000-000000000f06 home=55555555-6666-4777-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the zero position is looked up like any other and warns when no region is there",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Unable to set home region for updated user account Alpha Avatar",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=0 y=0 -\u003E none"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "a negative coordinate is refused by the uint32 conversion",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e56616c7565207761732065697468657220746f6f206c61726765206f7220746f6f20736d616c6c20666f7220612055496e7433322e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EValue was either too large or too small for a UInt32.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Value was either too large or too small for a UInt32."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception Value was either too large or too small for a UInt32."
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "a coordinate that is not a number is refused by the uint32 conversion",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Enorth\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e54686520696e70757420737472696e6720276e6f7274682720776173206e6f7420696e206120636f727265637420666f726d61742e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EThe input string \u0027north\u0027 was not in a correct format.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "The input string \u0027north\u0027 was not in a correct format."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception The input string \u0027north\u0027 was not in a correct format."
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "a coordinate beyond the uint32 range is refused by the uint32 conversion",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E4294967296\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e56616c7565207761732065697468657220746f6f206c61726765206f7220746f6f20736d616c6c20666f7220612055496e7433322e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EValue was either too large or too small for a UInt32.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Value was either too large or too small for a UInt32."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception Value was either too large or too small for a UInt32."
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "the account the name lookup does not find throws and the reply carries the zero id",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e61766174617220416c7068612041766174617220646f6573206e6f742065786973743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eavatar Alpha Avatar does not exist\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "avatar Alpha Avatar does not exist"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception avatar Alpha Avatar does not exist"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E missing"
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the first name is missing",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d6574657220757365725f66697273746e616d653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter user_firstname\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter user_firstname"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception missing string parameter user_firstname"
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "the last name is missing",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d6574657220757365725f6c6173746e616d653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter user_lastname\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter user_lastname"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception missing string parameter user_lastname"
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "the first name is empty",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e706172616d6574657220757365725f66697273746e616d6520697320656d7074793c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eparameter user_firstname is empty\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "parameter user_firstname is empty"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Method admin_update_user failed.  Exception parameter user_firstname is empty"
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "the plugin\u0027s own password check refuses before the body runs",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": false,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d657465722070617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter password\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter password"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Method admin_update_user failed.  Exception missing string parameter password"
+      ],
+      "service_calls": [],
+      "account_posts": 0
+    },
+    {
+      "label": "the home the grid user service refuses is recorded and the method still answers success",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ealpha-avatar-new-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: UpdateUserAccount: updating password for avatar Alpha Avatar",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Set home region 55555555-6666-4777-8888-999999999999 for updated user account Alpha Avatar",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06 (cached)",
+        "SetPassword principal=00000000-0000-4000-8000-000000000f06 password=alpha-avatar-new-pass -\u003E False",
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E region 55555555-6666-4777-8888-999999999999 HomeRegion at (256000, 256256)",
+        "SetHome userID=00000000-0000-4000-8000-000000000f06 home=55555555-6666-4777-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E False"
+      ],
+      "account_posts": 1
+    }
+  ]
+}

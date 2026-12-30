@@ -367,6 +367,9 @@ pub(super) fn scene_call_with_address(
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
         SceneCall::InventoryRemove(items) => queued(frame.inventory_remove_items(agent, items)),
+        SceneCall::InventoryUpdate(items) => queued(frame.inventory_update_items(agent, items)),
+        SceneCall::InventoryCopy(items) => queued(frame.inventory_copy_items(agent, items)),
+        SceneCall::InventoryLink(link) => queued(frame.inventory_link_items(agent, link)),
         // Q929's two, admitted onto the same bounded queue as the move and the
         // removal above and answered the same way: `queued` is `SceneAnswer::Ready`
         // carrying `Applied`, which is what the circuit tells the viewer for a

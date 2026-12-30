@@ -30,7 +30,15 @@
 //      with the null skip 1696-1698 this worker runs; and Q855's
 //      RemoveInventoryItem 1855-1863 and RemoveInventoryFolder 1871-1875, the
 //      one DeleteItems or DeleteFolders call each with the circuit's agent as
-//      its principal, which perform_remove runs)
+//      its principal, which perform_remove runs; and Q912's UpdateInventoryItem
+//      1016-1165 — the ownership test 1031-1032, the low-byte flag merge 1035,
+//      the two landmark rules 1036-1052, the whole of the NextPermissions block
+//      1063-1143 down to the one UpdateItem call at 1142, and the transaction
+//      split at 1145-1159; CopyInventoryItem 1592-1644 with the library-first
+//      lookup 1597-1604 and the two mask sets 1619-1644; the private
+//      CreateNewInventoryItem 1745-1790; HandleLinkInventoryItem 1804-1852; and
+//      AddInventoryItem 614-670, which take_drive's copy of the same method
+//      already runs)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleMoveInventoryItem 10525-10545, which raises the event the scene's
 //      method answers, and SendBulkUpdateInventory 2843-2853 with
@@ -39,9 +47,35 @@
 //      HandleRemoveInventoryFolder 10561-10573 and
 //      HandleRemoveInventoryObjects 10575-10590, the three that raise the
 //      removal events, the last of them raising both folders first and items
-//      after and reusing one list between the two; and Q929's
-//      HandleActivateGestures 11504-11518 and HandleDeactivateGestures
-//      11520-11532, the two that raise one event per block and answer nothing)
+//      after and reusing one list between the two; and Q912's
+//      HandleUpdateInventoryItem 10479-10509, HandleCopyInventoryItem
+//      10511-10523 and HandleLinkInventoryItem 10429-10442, the three that
+//      raise Q912's events, and SendInventoryItemCreateUpdate 2861-2920, the
+//      create-update reply a copy's or a link's new item is answered with; and
+//      Q929's HandleActivateGestures 11504-11518 and
+//      HandleDeactivateGestures 11520-11532, the two that raise one event per
+//      block and answer nothing)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//     (Scene.SubscribeToClientInventoryEvents 3670-3689: 3679 subscribes
+//      OnUpdateInventoryItem to UpdateInventoryItem, 3680 OnCopyInventoryItem
+//      to CopyInventoryItem and 3672 OnLinkInventoryItem to
+//      HandleLinkInventoryItem, which is why all three events reach this worker
+//      and why a packet of N blocks is N invocations of the one method)
+//   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
+//     (CanCreateUserInventory 2478-2488, the link's one gate;
+//      CanCopyUserInventory 2496-2502, which reads neither of its two arguments;
+//      IsAdministrator 617-631; m_bypassPermissionsValue's initializer at 82 and
+//      m_allowedScriptCreators at 96, read from the `allowed_script_creators`
+//      key at 175-176)
+//   Source/OpenSim.Framework/AnimationSet.cs
+//     (createBasePermitions 39 and createNextPermitions 40, and
+//      enforceItemPermitions 58-83, the two masks the animation-set case at
+//      Scene.Inventory.cs 1774-1775 narrows a new item's permissions to)
+//   Source/OpenSim.Framework/CustomTypes.cs
+//     (CustomInventoryType.AnimationSet 36-40, the 0x60 the same case tests for)
+//   Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs
+//     (SendAlertToUser 83-86, the "Failed to create item" alert at
+//      Scene.Inventory.cs 1785)
 //   Source/OpenSim.Region.CoreModules/Avatar/Gestures/GesturesModule.cs
 //     (Q929's ActivateGesture 82-95 and DeactivateGesture 97-110 — the per-item
 //      GetItem at 86 and 101, the one bit each moves at 89 and 104 and the
@@ -160,6 +194,54 @@
 //!   at 202-205. That is the refusal arm and not the failure one, so the job
 //!   carries on to the items.
 //!
+//! The three edits are Q912 (P5.118): `Scene.UpdateInventoryItem`
+//! (`Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` 1016-1166),
+//! `Scene.CopyInventoryItem` (1592-1645) and the private
+//! `Scene.HandleLinkInventoryItem` (1804-1848), the last two of them sharing
+//! `CreateNewInventoryItem`'s private core (1745-1786) with it. [`EditGates`]
+//! carries what the worker reads from outside the inventory service — the
+//! permissions module's two gates, the staff gate and the in-process library —
+//! and [`spawn`] takes it, so the two sites that build a worker both name it.
+//!
+//! Four things the pin does and this worker does not copy, all recorded in
+//! [docs/found/Q912.md](../../../docs/found/Q912.md):
+//!
+//! * A non-zero transaction id stores the item and sends nothing. The pin spends
+//!   it on one branch only: 1144-1147 hands it to
+//!   `AgentTransactionsModule.HandleItemUpdateFromTransaction` and 1148-1158
+//!   sends the `sendUpdate` bulk element only on the zero side. Ferroan has no
+//!   asset-transaction machinery, so the write at 1141 runs whatever the id is
+//!   and the reply is sent only when the id is zero. The item is stored either
+//!   way, which is the half a viewer can see.
+//! * `GetItem`'s failure and `UpdateItem`'s are two different things, as the
+//!   move's two are. `GetItem`'s connector catches its own request exceptions
+//!   (`Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs`
+//!   536-561) and answers null, so 1028's `is not null` is false, 1162-1164
+//!   logs, the block is skipped and the next one runs. `UpdateItem`'s connector
+//!   catches nothing, so its throw escapes `Scene.UpdateInventoryItem` at 1141
+//!   and out of the handler's loop (`Source/OpenSim.Region.ClientStack.LindenUDP/
+//!   LLClientView.cs` 10485): the blocks behind it are not written and nothing
+//!   is sent, which is what [`perform_update`]'s `Err` arm does by returning.
+//! * The copy's other-agent arm needs no permissions read. 1634-1636 asks
+//!   `m_permissions.BypassPermissions() || m_permissions.CanCopyUserInventory(...)`,
+//!   and `m_permissions` is the `ScenePermissions` hub (`SceneBase.cs` 169,
+//!   built at `Scene.cs` 1277), whose two gates each walk the subscribed
+//!   handlers and answer `true` when there are none
+//!   (`Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs` 222-234 and
+//!   1225-1237). So the clause is true in all three states a region can be in:
+//!   no permissions module at all, the module loaded and bypassing, and the
+//!   module loaded and enforcing — under the last, the hub's handler is
+//!   `PermissionsModule.CanCopyUserInventory`
+//!   (`Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs`
+//!   2496-2502, subscribed at 316), which reads neither of its two arguments and
+//!   answers `true`. The arm reduces to the `Transfer` bit, so
+//!   [`EditGates::bypass`] is read by the link's gate and by no other.
+//! * A link's presence gate reads the frame and not the inventory service. 1815's
+//!   `TryGetScenePresence` is answered by [`TerrainFrame::presence`], which is a
+//!   request on the frame's own channel and not an I/O, and a read that is
+//!   refused answers absent with a log line rather than failing the job: the pin
+//!   has no failure state there, only false (1844-1847).
+//!
 //! The gesture half is `GesturesModule.ActivateGesture`
 //! (`Source/OpenSim.Region.CoreModules/Avatar/Gestures/GesturesModule.cs` 82-95)
 //! and `DeactivateGesture` (97-110) at the same revision, and it is not one call
@@ -173,13 +255,150 @@
 //! and not this worker's.
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::inventory_ops::{GestureJob, MoveJob, OpJob, RemoveJob};
+use ferroan_scene::inventory_ops::{
+    CopyJob, GestureJob, LinkJob, MoveJob, OpAnswer, OpDelivery, OpJob, RemoveJob, UpdateJob,
+};
 use ferroan_scene::inventory_transfer::GiveCopy;
+use ferroan_scene::{CreateUpdateItem, landmark_asset::ASSET_LANDMARK_TYPE_CODE};
+use ferroan_services::library::{Library, LibraryItem};
+use ferroan_types::{
+    PERM_ALL, PERM_COPY, PERM_EXPORT, PERM_FOLDED_MASK, PERM_MODIFY, PERM_TRANSFER,
+};
 use uuid::Uuid;
 
-use crate::inventory::{InvItem, InventoryClient};
+use crate::inventory::{InvItem, InventoryClient, InventoryError};
+use crate::staff::StaffGate;
+
+/// `InventoryItemFlags.ObjectOverwriteNextOwner`, the bit 1104 sets when the
+/// stored item's next-owner mask is about to change. The enum is not in
+/// `Source/`: it is the `OpenMetaverse` assembly's (1.2.0.0, `UInt32`), and
+/// `fixtures/give/cases.json`'s `enums` block with its `underlying` sub-block is
+/// the recorded witness of the values below.
+const FLAG_OVERWRITE_NEXT_OWNER: u32 = 1 << 20;
+/// `InventoryItemFlags.ObjectOverwriteEveryone`, 1108.
+const FLAG_OVERWRITE_EVERYONE: u32 = 1 << 19;
+/// `InventoryItemFlags.ObjectOverwriteGroup`, 1112.
+const FLAG_OVERWRITE_GROUP: u32 = 1 << 18;
+/// `InventoryItemFlags.ObjectSlamSale`, 1131.
+const FLAG_SALE: u32 = 1 << 12;
+/// The mask 1035 keeps of the block's flags: `~(uint)255`, written as the
+/// literal so the read is the read.
+const FLAG_HIGH_BITS: u32 = !0xff;
+/// The other half of 1035's `(itemUpd.Flags & (uint)255)`, named so the merge
+/// reads as the pin's two halves and not as a complement of a complement.
+const FLAG_LOW_BYTE: u32 = 0xff;
+/// The mask 1137 keeps of the stored item's flags: `0xfffffff0`, the same eight
+/// bits the pin writes out in full.
+const FLAG_KEEP_HIGH_NIBBLE: u32 = 0xffff_fff0;
+/// `InventoryType.Wearable`, the type 1135's low-nibble rule is for.
+const INV_TYPE_WEARABLE: i32 = 18;
+/// `CustomInventoryType.AnimationSet` (`Source/OpenSim.Framework/CustomTypes.cs`
+/// 36-40), an `sbyte` and so 96 and not `0x60 & 0x7f`.
+const INV_TYPE_ANIMATION_SET: i32 = 0x60;
+/// `AnimationSet.createBasePermitions`
+/// (`Source/OpenSim.Framework/AnimationSet.cs` 39), the mask 78-79 keeps.
+const ANIMATION_BASE_PERMISSIONS: u32 = PERM_ALL;
+/// `AnimationSet.createNextPermitions` (40), the mask 81 keeps.
+const ANIMATION_NEXT_PERMISSIONS: u32 = PERM_COPY | PERM_MODIFY;
+/// The `"HG "` prefix 1038-1042 restores on a landmark whose name lost it.
+const LANDMARK_HG_PREFIX: &str = "HG ";
+/// The tail marker 1044 searches a landmark description for.
+const LANDMARK_URL_TAIL: &str = "@ htt";
+
+/// What the three edits read from outside the inventory service (Q912), built
+/// once at the two spawn sites in `startup.rs` and held by the worker for its
+/// life. The four fields are the four things a viewer's edit reaches that the
+/// service does not answer.
+pub struct EditGates {
+    /// `PermissionsModule.m_bypassPermissions` (158: `serverside_object_
+    /// permissions` inverted, and left at its field default 81 when no
+    /// `DefaultPermissionsModule` is loaded), which the region resolves as
+    /// `staff_permissions != StaffPermissions::Enforce`, the same way the rez,
+    /// buy and save workers do (`fetch_caps.rs` 292-301).
+    ///
+    /// It is read by [`EditGates::can_create_user_inventory`] and by no other
+    /// arm here: the copy's other-agent branch asks it at 1635, but the call
+    /// beside it answers the same thing under either state, so that branch
+    /// reduces to its `Transfer` bit and names no gate.
+    pub bypass: bool,
+    /// `m_allowedScriptCreators == UserSet.Administrators` (96, read at 175-176
+    /// and tested at 2484), which `config.rs` reads off the same two sections
+    /// and the same `ParseUserSetConfigSetting` parse (583-608) as the editors
+    /// key, into `RegionConfig::script_creators_admins_only` (329). Only the
+    /// LSL inventory type reaches it (2483).
+    pub script_creators_admins_only: bool,
+    /// `PermissionsModule.IsAdministrator` (617-631), the second half of 2484's
+    /// clause. `None` on a region that bound no staff gate, which answers the
+    /// question false for every agent — the gate the pin's own `IsAdministrator`
+    /// answers for a user id it knows nothing about.
+    pub staff: Option<StaffGate>,
+    /// The in-process library, which is `LibraryService` at 1600-1601 and
+    /// 1621-1623. An absent one holds no items and no owner, so both reads
+    /// answer nothing and the copy takes its inventory road whatever the region
+    /// was configured with.
+    pub library: Library,
+}
+
+impl EditGates {
+    /// `LibraryService.LibraryRootFolder.FindItem(oldItemID)` (1601): the
+    /// library's flat id index, which finds an item wherever in the tree it
+    /// sits. `None` when the library is absent or holds no such id.
+    fn library_item(&self, id: Uuid) -> Option<&LibraryItem> {
+        self.library.item(id)
+    }
+
+    /// `Permissions.CanCreateUserInventory(invType, remoteClient.AgentId)`,
+    /// which 1812-1813 refuses a link with, and which is two calls at the pin.
+    ///
+    /// The first is the hub: `m_permissions` is the `ScenePermissions`
+    /// (`SceneBase.cs` 169, built at `Scene.cs` 1277) and its gate walks the
+    /// subscribed handlers, answering `true` when there are none
+    /// (`Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs`
+    /// 1185-1197). The second is the handler `PermissionsModule.AddRegion`
+    /// subscribes to it (`Source/OpenSim.Region.CoreModules/World/Permissions/
+    /// PermissionsModule.cs` 315): the private `CanCreateUserInventory` at
+    /// 2478-2488.
+    ///
+    /// Both halves are here and neither is more than a read. A region with no
+    /// permissions module has no handler and the hub answers `true` for every
+    /// type, which is what [`EditGates::bypass`] being true gives here too: 2481
+    /// answers `m_bypassPermissionsValue`, whose initializer is `true` (82) with
+    /// no runtime door in Ferroan (`fetch_caps.rs` 299-300). Under enforcement
+    /// 2483-2485 refuses only the LSL type, only under `Administrators`, and
+    /// only when the agent is not an administrator — the last of which
+    /// [`crate::staff::StaffGate::is_administrator_with_level`] answers, and
+    /// which is false for every agent when the region bound no gate.
+    ///
+    /// `level` is the **present** agent's account level, read off the
+    /// `GodController` the frame carries on their viewer link
+    /// (`TerrainFrame::viewer_level`), and `None` when no viewer carries that
+    /// agent. It is not a second opinion beside the gate's own: 2484's clause
+    /// reaches `IsAdministrator`, whose last step is `IsGridAdministrator`, and
+    /// that reads the presence first at `PermissionsModule.cs` 650-652 and only
+    /// falls through to the account service at 654-656 when there is none. A
+    /// grid god therefore has to be admitted on the level in front of the gate
+    /// and not on a lookup that expires an hour later and is refused outright
+    /// once the cache is full (`staff.rs` 351-356) — Q912 FIX 7. The two estate
+    /// clauses of 617-631 and the `m_allowGridAdmins` key stay inside
+    /// `is_administrator_with_level`, so nothing here re-derives them.
+    fn can_create_user_inventory(&self, inv_type: i8, agent: Uuid, level: Option<i32>) -> bool {
+        if self.bypass {
+            return true;
+        }
+        if i32::from(inv_type) != ferroan_scene::INV_TYPE_LSL {
+            return true;
+        }
+        if !self.script_creators_admins_only {
+            return true;
+        }
+        self.staff
+            .as_ref()
+            .is_some_and(|gate| gate.is_administrator_with_level(agent, level))
+    }
+}
 
 /// Spawn the one inventory-operations worker. The inbox comes from
 /// [`TerrainFrame::inventory_op_inbox`]. Shutdown cancels the task and joins it
@@ -190,9 +409,10 @@ pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: tokio::sync::mpsc::Receiver<OpJob>,
     inventory: InventoryClient,
+    gates: EditGates,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        run(frame, inbox, inventory).await;
+        run(frame, inbox, inventory, gates).await;
     })
 }
 
@@ -200,11 +420,15 @@ async fn run(
     frame: Arc<TerrainFrame>,
     mut inbox: tokio::sync::mpsc::Receiver<OpJob>,
     inventory: InventoryClient,
+    gates: EditGates,
 ) {
     while let Some(job) = inbox.recv().await {
         match job {
             OpJob::Move(job) => move_job(job, &frame, &inventory).await,
             OpJob::Remove(job) => remove_job(job, &inventory).await,
+            OpJob::Update(job) => update_job(job, &frame, &inventory).await,
+            OpJob::Copy(job) => copy_job(job, &frame, &inventory, &gates).await,
+            OpJob::Link(job) => link_job(job, &frame, &inventory, &gates).await,
             OpJob::Gesture(job) => gesture_job(job, &inventory).await,
         }
     }
@@ -485,6 +709,823 @@ async fn perform_remove(job: &RemoveJob, inventory: &InventoryClient) {
     }
 }
 
+/// One admitted update (Q912): the blocks in packet order, then the job's place
+/// given back. Split from [`perform_update`] the way [`move_job`] is split from
+/// [`perform_move`], so a test drives the writes and the replies without a
+/// frame.
+async fn update_job(job: UpdateJob, frame: &TerrainFrame, inventory: &InventoryClient) {
+    let actor = job.actor;
+    // The circuit the frame stamped at admission, cloned once per post the job
+    // makes. The frame seats every delivery on this feed and not on whichever
+    // session holds `actor` when the answer lands (Q912 FIX 6).
+    let circuit = job.circuit.clone();
+    let mut delivered = false;
+    perform_update(&job, inventory, &mut |delivery| {
+        delivered = true;
+        // Every post holds the job's place, cloned in from the job (Q912 FIX
+        // 5). The frame frees it with the last holder, so a worker the region's
+        // shutdown aborts between two blocks cannot free a place whose answer
+        // the frame is still holding.
+        if let Err(error) = frame.op_answer(OpAnswer::sent(
+            actor,
+            circuit.as_ref(),
+            delivery,
+            job.slot.clone(),
+        )) {
+            tracing::error!(
+                "ferroan-region: an inventory edit of {actor} was not posted to the frame: {error}; the editor is not told the item changed"
+            );
+        }
+    })
+    .await;
+    if !delivered {
+        // The job answered nothing, so it posts nothing and frees its own place
+        // when the job drops, as a move whose read-backs found no row does.
+        return;
+    }
+    // The job's last post, which carries the place it has been holding and
+    // nothing to seat. The frame frees it after seating, or with the last of the
+    // deliveries above if the frame gets to them first.
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
+        tracing::error!(
+            "ferroan-region: the end of the update of {actor} was not posted to the frame: {error}"
+        );
+    }
+}
+
+/// The service half of one admitted update: one `Scene.UpdateInventoryItem`
+/// (`Scene.Inventory.cs` 1016-1166) per block, in packet order, which is the
+/// order `LLClientView.HandleUpdateInventoryItem` (10479-10509) raises the
+/// event in. Every block the method writes answers `send` where the pin sends
+/// (1157) and nothing where it does not, and a block's reply is posted while the
+/// blocks behind it are still being read, as the pin's are.
+///
+/// The two failures are two different things, as the module doc records. A block
+/// whose item the service has nothing for is skipped and the next one runs,
+/// because `GetItem`'s connector answers null (536-561) and 1028's `is not null`
+/// is then false. A block whose write fails ends the job, because `UpdateItem`'s
+/// connector rethrows and the throw escapes the method at 1141 and out of the
+/// handler's loop at 10485 — so the blocks behind it are neither written nor
+/// answered.
+async fn perform_update(
+    job: &UpdateJob,
+    inventory: &InventoryClient,
+    send: &mut impl FnMut(OpDelivery),
+) {
+    for item in &job.items {
+        // 1027: `InventoryService.GetItem(remoteClient.AgentId, itemID)`, with
+        // the circuit's agent as the principal and never an id the packet
+        // carries. The pin discards nothing here: `item` is the object every
+        // line below reads and 1141 writes.
+        let read = match inventory.get_item(job.actor, item.id).await {
+            Ok(read) => read,
+            // The connector catches its own request exceptions and answers
+            // null, so an outage reads as a missing item and the same 1162-1164
+            // line follows.
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the read of item {} for {} failed: {error}; the pin's connector answers null and the same not-found line follows",
+                    item.id,
+                    job.actor
+                );
+                None
+            }
+        };
+        let Some(mut stored) = read else {
+            // 1028 and 1160-1165: the item was not found, the pin logs one line
+            // naming the item id and the agent's name, and the block is skipped.
+            // This loop goes on to the next one, which is what the pin's handler
+            // does — it raises the event per block and nothing breaks the loop.
+            tracing::warn!(
+                "ferroan-region: item id {} not found for an inventory item update for {}",
+                item.id,
+                job.actor
+            );
+            continue;
+        };
+        // 1030-1031: `if (item.Owner.NotEqual(remoteClient.AgentId)) return;` —
+        // a bare `return` out of `Scene.UpdateInventoryItem`, and the pin raises
+        // that method **once per block** inside the handler's loop (10485-10508,
+        // which carries no `try`), so the refusal is this block's and not the
+        // packet's: a viewer editing two items, the first of which it does not
+        // own, is told nothing about the first and the second is still updated.
+        // Nothing is logged, as the pin logs nothing on this arm.
+        if stored.owner != job.actor {
+            continue;
+        }
+        // The block, mutable for the same reason the pin's `itemUpd` is: 1040
+        // and 1049 write onto it and 1054-1055 copy it onto the stored item.
+        let mut upd = item.clone();
+        let mut send_update = false;
+        // 1035: `item.Flags = (item.Flags & ~(uint)255) | (itemUpd.Flags & (uint)255);`
+        // — the one field the merge takes unconditionally, outside the
+        // `NextPermissions` block, so an item whose block carries no next-owner
+        // mask still has its low byte replaced and nothing is sent for it.
+        stored.flags = (stored.flags & FLAG_HIGH_BITS) | (upd.flags & FLAG_LOW_BYTE);
+        // 1036-1053: the two landmark rules. Both write onto the block and set
+        // `sendUpdate`, which is the whole of what makes 1157 fire for a rename
+        // that did not touch a permission.
+        if stored.asset_type == i32::from(ASSET_LANDMARK_TYPE_CODE) {
+            // 1038-1042: a landmark whose name lost the `"HG "` prefix gets it
+            // back. The stored item's name is the one tested and the block's is
+            // the one written, because 1054 copies the block over it.
+            if stored.name.starts_with(LANDMARK_HG_PREFIX)
+                && !upd.name.starts_with(LANDMARK_HG_PREFIX)
+            {
+                upd.name = format!("{LANDMARK_HG_PREFIX}{}", upd.name);
+                send_update = true;
+            }
+            // 1044-1052: the `"@ htt…"` tail of a landmark description is
+            // restored when the new description carries no `'@'` at all, which
+            // is the viewer's own way of saying it did not mean to drop it. The
+            // pin nests the two tests at 1045 and 1047; one conjunction is the
+            // same condition and neither test writes.
+            if let Some(index) = stored.description.rfind(LANDMARK_URL_TAIL)
+                && !upd.description.contains('@')
+            {
+                upd.description
+                    .push_str(&format!(" {}", &stored.description[index..]));
+                send_update = true;
+            }
+        }
+        // 1054-1055: the two names the handler read are the two the item takes.
+        stored.name = upd.name.clone();
+        stored.description = upd.description.clone();
+        // 1062-1142: everything else — the masks, the group, the sale, the type
+        // — is written only when the block carries a next-owner mask. 1062's own
+        // comment is the pin's: "Use this to determine validity. Can never be 0
+        // if valid". A block with no such mask has its low byte merged above and
+        // nothing else happens to it and nothing is sent.
+        if upd.next_permissions != 0 {
+            // 1064-1072: export may not be set by an agent who is not the
+            // creator, or whose item carries no export bit already, in either of
+            // the two masks 1071 tests.
+            let deny_export_change = (stored.base_permissions & (PERM_ALL | PERM_EXPORT))
+                != (PERM_ALL | PERM_EXPORT)
+                || (stored.current_permissions & PERM_EXPORT) == 0
+                || ferroan_scene::omv_uuid(&stored.creator_id) != stored.owner;
+            if deny_export_change {
+                // 1079-1092: force what the item already had and take export off
+                // what it did not. The `All` at 1085 is the pin's own force, not
+                // a mask the caller chose.
+                if (stored.everyone_permissions & PERM_EXPORT) != 0 {
+                    upd.next_permissions = PERM_ALL;
+                    upd.everyone_permissions |= PERM_EXPORT;
+                } else {
+                    upd.everyone_permissions &= !PERM_EXPORT;
+                }
+            } else if (upd.everyone_permissions & PERM_EXPORT) != 0 {
+                // 1093-1101: the other way round — a new state that is exportable
+                // forces full permissions, and the pin's log line for it (1098)
+                // is commented out.
+                upd.next_permissions = PERM_ALL;
+            }
+            // 1103-1113: the three masks, each compared before it is replaced and
+            // each setting its own overwrite bit when the comparison differs. The
+            // comparison is against `itemUpd`'s mask **and the stored item's base
+            // mask**, which is why a base mask without the bit takes it off
+            // whatever the viewer asked for.
+            if stored.next_permissions != (upd.next_permissions & stored.base_permissions) {
+                stored.flags |= FLAG_OVERWRITE_NEXT_OWNER;
+            }
+            stored.next_permissions = upd.next_permissions & stored.base_permissions;
+            if stored.everyone_permissions != (upd.everyone_permissions & stored.base_permissions) {
+                stored.flags |= FLAG_OVERWRITE_EVERYONE;
+            }
+            stored.everyone_permissions = upd.everyone_permissions & stored.base_permissions;
+            if stored.group_permissions != (upd.group_permissions & stored.base_permissions) {
+                stored.flags |= FLAG_OVERWRITE_GROUP;
+            }
+            stored.group_permissions = upd.group_permissions & stored.base_permissions;
+            // 1115-1117.
+            stored.group_id = upd.group_id;
+            stored.group_owned = upd.group_owned;
+            // 1118-1123: 1117 assigned the block's date and the two arms below
+            // assign the same value back, the zero arm with the run's own time.
+            // The zero is the viewer's "newly created" and 1121 stamps it.
+            stored.creation_date = if upd.creation_date == 0 {
+                wall_clock()
+            } else {
+                upd.creation_date
+            };
+            // 1125-1126: the folder move the pin has commented out. `upd.folder`
+            // travelled with the job for this reason and is dropped here, as a
+            // move's name is dropped at `MoveItems`.
+            // 1127: the inventory type. The wire field is a signed byte and the
+            // item's an `int`, so the pin's assignment sign-extends.
+            stored.inv_type = i32::from(upd.inv_type);
+            // 1129-1133: the sale, with its own overwrite bit. `SaleType` is a
+            // `byte` on both sides (`InventoryItemBase.cs` 345), so the
+            // comparison narrows the stored item's the way [`give_copy`] does.
+            if stored.sale_price != upd.sale_price || stored.sale_type as u8 != upd.sale_type {
+                stored.flags |= FLAG_SALE;
+            }
+            stored.sale_price = upd.sale_price;
+            stored.sale_type = i32::from(upd.sale_type);
+            // 1135-1139: a wearable whose folded nibble was empty and whose block
+            // fills it takes the nibble and keeps every other bit, and says so.
+            if stored.inv_type == INV_TYPE_WEARABLE
+                && (stored.flags & PERM_FOLDED_MASK) == 0
+                && (upd.flags & PERM_FOLDED_MASK) != 0
+            {
+                stored.flags =
+                    (stored.flags & FLAG_KEEP_HIGH_NIBBLE) | (upd.flags & PERM_FOLDED_MASK);
+                send_update = true;
+            }
+            // 1141: `InventoryService.UpdateItem(item)`. The pin discards the
+            // answer, and the connector's `UpdateItem` (448-485) catches nothing,
+            // so a refusal stores nothing and a failure leaves the method.
+            match inventory.update_item(&stored).await {
+                Ok(true) => {}
+                Ok(false) => tracing::warn!(
+                    "ferroan-region: the inventory service refused the update of item {} for {}",
+                    stored.id,
+                    job.actor
+                ),
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the update of item {} for {} failed: {error}; the pin's connector rethrows here and 1141 exits the method, so this job ends and the blocks behind it are not written",
+                        stored.id,
+                        job.actor
+                    );
+                    return;
+                }
+            }
+        }
+        // 1144-1158: the transaction id decides who is told. A non-zero id goes
+        // to `AgentTransactionsModule.HandleItemUpdateFromTransaction` (1146),
+        // which holds the reply until the upload the viewer attached completes
+        // (`AssetXferUploader.cs` 363 and 434-439). Ferroan has no
+        // `AssetUploadRequest` yet, so there is no upload here to attach and the
+        // id buys nothing: the item is stored above whatever the id is and
+        // nothing is sent, with a debug line that names the transaction. Q931 is
+        // the item that ports the transaction module and this reply, and this
+        // branch claims none of that work; docs/found/Q912.md records the gap.
+        if !item.transaction_id.is_nil() {
+            tracing::debug!(
+                "ferroan-region: item {} was updated for {} under transaction {}; the reply is not sent because the region has no asset transactions",
+                item.id,
+                job.actor,
+                item.transaction_id
+            );
+        } else if send_update {
+            // 1156-1157: `if (sendUpdate) remoteClient.SendBulkUpdateInventory(item);`
+            // — the item as it now stands, which is why this is built after the
+            // write and not before it.
+            send(OpDelivery::Bulk(give_copy(&stored)));
+        }
+    }
+}
+
+/// One admitted copy (Q912): the blocks in packet order, then the job's place
+/// given back, as [`update_job`] does.
+async fn copy_job(
+    job: CopyJob,
+    frame: &TerrainFrame,
+    inventory: &InventoryClient,
+    gates: &EditGates,
+) {
+    let actor = job.actor;
+    let circuit = job.circuit.clone();
+    let mut delivered = false;
+    perform_copy(&job, inventory, gates, &mut |delivery| {
+        delivered = true;
+        // Every post holds the job's place, cloned in from the job (Q912 FIX
+        // 5). A copy is the job this bites: it posts one answer per block and
+        // then reads the blocks behind it, so the region's shutdown aborts it
+        // with answers on the frame's channel and no worker left to hold the
+        // place for them.
+        if let Err(error) = frame.op_answer(OpAnswer::sent(
+            actor,
+            circuit.as_ref(),
+            delivery,
+            job.slot.clone(),
+        )) {
+            tracing::error!(
+                "ferroan-region: a copy of {actor} was not posted to the frame: {error}; the copier is not told the new item"
+            );
+        }
+    })
+    .await;
+    if !delivered {
+        // The job answered nothing, so it posts nothing and frees its own place
+        // when the job drops.
+        return;
+    }
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
+        tracing::error!(
+            "ferroan-region: the end of the copy of {actor} was not posted to the frame: {error}"
+        );
+    }
+}
+
+/// The service half of one admitted copy: one `Scene.CopyInventoryItem`
+/// (`Scene.Inventory.cs` 1592-1645) per block, in packet order, which is the
+/// order `LLClientView.HandleCopyInventoryItem` (10511-10523) raises the event
+/// in. Each block reads its source, decides between the two arms at 1620-1644
+/// and calls `CreateNewInventoryItem`'s private core (1745-1786) at most once.
+///
+/// A block the method refuses sends nothing and the next one runs: 1609-1614's
+/// two bare `return`s and the missing `else` on 1634 all fall out of the method
+/// at 1644, and the pin's handler raises the next block's event whatever this
+/// one did.
+async fn perform_copy(
+    job: &CopyJob,
+    inventory: &InventoryClient,
+    gates: &EditGates,
+    send: &mut impl FnMut(OpDelivery),
+) {
+    for item in &job.items {
+        // 1599-1615: the library first, and the agent's own inventory after it.
+        // The order matters twice over — a library row never reaches 1613's copy
+        // test, which sits inside the `item is null` block, and 1621-1623 reads
+        // the library root's owner to decide which arm the copy takes.
+        let source = match gates.library_item(item.old_item_id) {
+            Some(row) => InvItem::from_library(row),
+            None => {
+                let row = match inventory.get_item(job.actor, item.old_item_id).await {
+                    Ok(Some(row)) => row,
+                    Ok(None) => {
+                        // 1607-1611: `GetItem` answered null, the pin logs one
+                        // line and falls out of the method.
+                        tracing::warn!(
+                            "ferroan-region: failed to find item {} for {} copying it",
+                            item.old_item_id,
+                            job.actor
+                        );
+                        continue;
+                    }
+                    Err(error) => {
+                        // The connector's `GetItem` (536-561) catches its own
+                        // request exceptions and answers null, so an outage reads
+                        // as the same missing item and the same line at 1609.
+                        tracing::warn!(
+                            "ferroan-region: the read of item {} for {} failed: {error}; the pin's connector answers null and the same not-found line follows",
+                            item.old_item_id,
+                            job.actor
+                        );
+                        continue;
+                    }
+                };
+                // 1613-1614: `if ((item.CurrentPermissions & Copy) == 0) return;`,
+                // inside the null branch and so asked of the agent's own item and
+                // of no library one.
+                if row.current_permissions & PERM_COPY == 0 {
+                    continue;
+                }
+                row
+            }
+        };
+        // 1617-1618: an empty new name is the source's. `Util.FieldToString`
+        // (`Util.cs` 1658-1662) never answers null, so the empty string is the
+        // whole of `string.IsNullOrEmpty`.
+        let new_name = if item.new_name.is_empty() {
+            source.name.clone()
+        } else {
+            item.new_name.clone()
+        };
+        // 1620-1623: the copier's own item, or a library item whose root folder
+        // the packet's agent id names. `oldAgentID` is compared and never
+        // trusted: the read above used the circuit's agent (1605), so a viewer
+        // naming another agent reads nothing it does not own and takes the
+        // stricter arm.
+        let own = job.actor == item.old_agent_id
+            || (gates.library.is_loaded() && item.old_agent_id == gates.library.owner());
+        let (base_mask, current_mask, everyone_mask, next_owner_mask, group_mask) = if own {
+            // 1625-1629: the copier's own item keeps every mask it has.
+            (
+                source.base_permissions,
+                source.current_permissions,
+                source.everyone_permissions,
+                source.next_permissions,
+                source.group_permissions,
+            )
+        } else {
+            // 1631-1644: another agent's item, and only a transferable one.
+            // 1634-1636's second clause reads no gate that can move it — see the
+            // module doc — so the arm reduces to the `Transfer` bit and the pin's
+            // missing `else` is the `continue`.
+            if source.current_permissions & PERM_TRANSFER == 0 {
+                continue;
+            }
+            (
+                source.next_permissions,
+                source.next_permissions,
+                source.everyone_permissions & source.next_permissions,
+                source.next_permissions,
+                source.group_permissions,
+            )
+        };
+        // 1625-1629 and 1638-1642: the sixteen arguments both arms pass. The two
+        // `(sbyte)` casts at 1627 and 1640 are the pin's, and so is the
+        // `Util.UnixTimeSinceEpoch()` at 1629 and 1642 — the creation date is
+        // this run's and not the source's, which is what makes a copy look
+        // freshly made to the viewer.
+        let new = NewItem {
+            creator_id: source.creator_id.clone(),
+            creator_data: source.creator_data.clone(),
+            folder: item.new_folder_id,
+            name: new_name,
+            description: source.description.clone(),
+            flags: source.flags,
+            asset_id: source.asset_id,
+            asset_type: source.asset_type as i8,
+            inv_type: source.inv_type as i8,
+            base_mask,
+            current_mask,
+            everyone_mask,
+            next_owner_mask,
+            group_mask,
+            creation_date: wall_clock(),
+            // 1629 and 1642 pass `item.ExperienceID`, which the copy's other
+            // source — a Nini library row — never carried, so it stays at the
+            // zero `UUID.TryParse` leaves (`InvItem::from_library`'s doc).
+            experience_id: source.experience_id,
+        };
+        if create_new_inventory_item(inventory, job.actor, item.callback_id, &new, send)
+            .await
+            .is_err()
+        {
+            // Q912 FIX 2: `CopyInventoryItem` (1592-1645) has no `try`, so the
+            // throw left the method and the blocks behind this one were never
+            // made. The callee logged it.
+            break;
+        }
+    }
+}
+
+/// One admitted link (Q912): the one block, then the job's place given back, as
+/// [`update_job`] does.
+async fn link_job(
+    job: LinkJob,
+    frame: &TerrainFrame,
+    inventory: &InventoryClient,
+    gates: &EditGates,
+) {
+    let actor = job.actor;
+    let circuit = job.circuit.clone();
+    let mut delivered = false;
+    perform_link(&job, frame, inventory, gates, &mut |delivery| {
+        delivered = true;
+        // Every post holds the job's place, cloned in from the job, as
+        // [`update_job`]'s and [`copy_job`]'s do (Q912 FIX 5).
+        if let Err(error) = frame.op_answer(OpAnswer::sent(
+            actor,
+            circuit.as_ref(),
+            delivery,
+            job.slot.clone(),
+        )) {
+            tracing::error!(
+                "ferroan-region: a link of {actor} was not posted to the frame: {error}; the linker is not told the new item"
+            );
+        }
+    })
+    .await;
+    if !delivered {
+        // The job answered nothing, so it posts nothing and frees its own place
+        // when the job drops.
+        return;
+    }
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
+        tracing::error!(
+            "ferroan-region: the end of the link of {actor} was not posted to the frame: {error}"
+        );
+    }
+}
+
+/// The service half of one admitted link: the private
+/// `Scene.HandleLinkInventoryItem` (`Scene.Inventory.cs` 1804-1848) over the
+/// packet's one block, which is what `LLClientView.HandleLinkInventoryItem`
+/// (10429-10442) raises the event with.
+///
+/// Both of the pin's gates are here, because both read the region and not the
+/// inventory service. 1812-1813 asks the permissions module
+/// ([`EditGates::can_create_user_inventory`]) and 1815 asks for the agent's
+/// presence, which [`TerrainFrame::presence`] answers off the frame's own
+/// channel — a request and not an I/O, so the worker does not block the frame
+/// and the frame does not block the worker. A read that is refused answers
+/// absent with a log line rather than failing the job: the pin has no failure
+/// state at 1815, only false, and 1844-1847 logs it.
+///
+/// 1817-1835's duplicate-link check is commented out at the pin — the viewer
+/// sends deletes and creates faster than the two can be ordered — so no folder
+/// is read here either, and a repeated link makes a second item.
+async fn perform_link(
+    job: &LinkJob,
+    frame: &TerrainFrame,
+    inventory: &InventoryClient,
+    gates: &EditGates,
+    send: &mut impl FnMut(OpDelivery),
+) {
+    // The gate's own presence read, hoisted in front of it. The pin's 2484
+    // clause reaches `IsAdministrator`, whose last step is `IsGridAdministrator`,
+    // and that reads the presence in front of it at `PermissionsModule.cs`
+    // 650-652 — `ScenePresence sp = m_scene.GetScenePresence(user); if (sp is
+    // not null) return (sp.GodController.UserLevel >= 200);` — before it falls
+    // through to the account service at 654-656. 1815 below asks for the same
+    // presence again, so one read of the level answers both and the 1845 log
+    // stays behind the gate's answer, where the pin's is. Q912 FIX 7: without
+    // it the gate asks `StaffGate::cached_level`, whose one-hour entry expires
+    // and which `note_account` refuses to write once the cache is full
+    // (`staff.rs` 351-356), so an administrator the pin admits is refused here.
+    //
+    // A refused or failed read answers `None`, which is the pin's `sp is not
+    // null` failing and sends the gate to its 654-656 fallback rather than to a
+    // false — so this read failing cannot itself refuse a link.
+    let level = match frame.viewer_level(job.actor) {
+        Ok(pending) => match pending.wait().await {
+            Ok(level) => level,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the level read for {} failed: {error}; the gate falls back to the account service as 654-656 does",
+                    job.actor
+                );
+                None
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the level read for {} was refused: {error}; the gate falls back to the account service as 654-656 does",
+                job.actor
+            );
+            None
+        }
+    };
+    // 1812-1813: `if (!Permissions.CanCreateUserInventory(invType, remoteClient.AgentId)) return;`
+    if !gates.can_create_user_inventory(job.link.inv_type, job.actor, level) {
+        return;
+    }
+    // 1815: `if (TryGetScenePresence(remoteClient.AgentId, out ScenePresence _))`
+    // — the presence is tested and thrown away, so only its answer is kept.
+    let present = match frame.presence(job.actor) {
+        Ok(pending) => match pending.wait().await {
+            Ok(present) => present.is_some(),
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the presence read for {} failed: {error}; the link is refused as the pin refuses an absent agent",
+                    job.actor
+                );
+                false
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the presence read for {} was refused: {error}; the link is refused as the pin refuses an absent agent",
+                job.actor
+            );
+            false
+        }
+    };
+    if !present {
+        // 1844-1847: `m_log.LogError($"[HandleLinkInventoryItem] ScenePresence for agent {remoteClient.AgentId} not found")`.
+        tracing::warn!(
+            "ferroan-region: scene presence for agent {} not found",
+            job.actor
+        );
+        return;
+    }
+    // 1837-1842: the sixteen arguments. `remoteClient.AgentId.ToString()` is the
+    // creator id and `string.Empty` the creator data, so a link is its own
+    // creator's and carries no `home_url`; the five masks are `All | Export`
+    // four times and `All` once, which is the pin's way of saying a link is
+    // fully permitted to its owner; and `olditemID` travels as the **asset** id,
+    // which the pin's `<remarks>` at 1791-1793 records as what the viewer
+    // expects. `false` at 1842 is the `assetUpload` the 1721 overload swallows —
+    // it reaches no line of the core (1745-1786) — so it is not carried.
+    let new = NewItem {
+        creator_id: job.actor.to_string(),
+        creator_data: String::new(),
+        folder: job.link.folder_id,
+        name: job.link.name.clone(),
+        description: job.link.description.clone(),
+        flags: 0,
+        asset_id: job.link.old_item_id,
+        asset_type: job.link.item_type,
+        inv_type: job.link.inv_type,
+        base_mask: PERM_ALL | PERM_EXPORT,
+        current_mask: PERM_ALL | PERM_EXPORT,
+        everyone_mask: PERM_ALL,
+        next_owner_mask: PERM_ALL | PERM_EXPORT,
+        group_mask: PERM_ALL | PERM_EXPORT,
+        creation_date: wall_clock(),
+        // 1741: the two-argument form the 1721 overload delegates through passes
+        // `UUID.Zero`, and a link reaches it there.
+        experience_id: Uuid::nil(),
+    };
+    // One block and nothing behind it, so an `Err` ends only this job and the
+    // callee has logged it (Q912 FIX 2). The result is dropped rather than
+    // tested because this is the last statement of a function returning `()`:
+    // an `Err` has nothing left to end and an `Ok` has nothing left to do, so
+    // both answers leave the job finished and the callee's own log line as the
+    // whole of the difference.
+    let _ = create_new_inventory_item(inventory, job.actor, job.link.callback_id, &new, send).await;
+}
+
+/// The arguments `CreateNewInventoryItem`'s private core
+/// (`Scene.Inventory.cs` 1745-1786) takes beyond the client, the owner and the
+/// callback id, which the two callers that reach it — the copy at 1625-1629 and
+/// 1638-1642, and the link at 1837-1842 — each fill differently. The core's
+/// `remoteClient` supplies the owner (1753) and the `callbackID` never reaches
+/// the item, only the reply at 1777, so neither is among these sixteen.
+struct NewItem {
+    /// `creatorID`, 1754: the source's own creator on the copy's own arm and the
+    /// linking agent's text on the link's.
+    creator_id: String,
+    /// `creatorData`, 1755: the source's, or `string.Empty` at 1838.
+    creator_data: String,
+    /// `folderID`, 1763: the packet's `NewFolderID` (1626, 1639) or `FolderID`
+    /// (1838). `AddInventoryItem` may move it (625-650).
+    folder: Uuid,
+    /// `name`, 1758.
+    name: String,
+    /// `description`, 1759: the source's, or the packet's on the link's.
+    description: String,
+    /// `flags`, 1760: the source's on a copy and `0` at 1839 on a link.
+    flags: u32,
+    /// `assetID`, 1757: the source's, or the linked item's id on a link.
+    asset_id: Uuid,
+    /// `assetType`, 1761, as the pin's `(sbyte)` casts at 1627, 1640 and 1839.
+    asset_type: i8,
+    /// `invType`, 1762, from the same casts and from the link's own field.
+    inv_type: i8,
+    /// `baseMask`, 1768.
+    base_mask: u32,
+    /// `currentMask`, 1764.
+    current_mask: u32,
+    /// `everyoneMask`, 1766.
+    everyone_mask: u32,
+    /// `nextOwnerMask`, 1765.
+    next_owner_mask: u32,
+    /// `groupMask`, 1767.
+    group_mask: u32,
+    /// `creationDate`, 1769: `Util.UnixTimeSinceEpoch()` at 1629, 1642 and 1841.
+    creation_date: i32,
+    /// `experienceID`, 1770: the source's on a copy and `UUID.Zero` at 1741 on a
+    /// link, which reaches the core through the two-argument form.
+    experience_id: Uuid,
+}
+
+/// `CreateNewInventoryItem`'s private core (`Scene.Inventory.cs` 1745-1786),
+/// which the copy and the link both reach and which the three arguments above
+/// fill: build the item, force the animation set's masks, add it, and answer
+/// with the item as the service now holds it.
+///
+/// The core sets no `GroupID`, no `GroupOwned`, no `SalePrice` and no `SaleType`
+/// — 1751-1771's initializer names neither — so a copy or a link carries the
+/// zero id, `false`, `0` and `0` whatever its source had. `ID = UUID.Random()`
+/// at 1756 is a fresh v4 and not a derivation of anything.
+///
+/// `AddInventoryItem`'s answer decides the reply: 1775-1778 sends the
+/// create-update when it is true and 1779-1785 raises the dialog module's alert
+/// and logs when it is false. [`crate::take_drive::add_inventory_item`] is the
+/// port of 614-672, fallback folder included, and its own `ChangePlacement`
+/// packets (661, 674-688) have no Ferroan path yet, as that function's doc
+/// records.
+///
+/// Neither reply needs the frame, and that is Q912 FIX 5: the alert is a
+/// delivery of the job's own (`OpDelivery::FailedToCreate`) and rides the same
+/// `send` the create-update rides, so the place the job holds in
+/// `region.inventory-op-jobs` is still held while the alert is in flight instead
+/// of being released with it. The frame builds the packet from the constant, as
+/// it builds every other alert's, and this function names no text.
+///
+/// `Err` is a service exception and not a refusal, and the caller stops on it
+/// (Q912 FIX 2). `CreateNewInventoryItem`'s core (1745–1786) has no `try`, so
+/// the throw `AddInventoryItem` lets out of 1775 leaves the method and the copy's
+/// or the link's remaining blocks are never made; the refusal at 1779 is the only
+/// road to the alert, and a malformed reply is not one.
+async fn create_new_inventory_item(
+    inventory: &InventoryClient,
+    owner: Uuid,
+    callback_id: u32,
+    new: &NewItem,
+    send: &mut impl FnMut(OpDelivery),
+) -> Result<(), InventoryError> {
+    let mut item = InvItem {
+        id: Uuid::new_v4(),
+        asset_id: new.asset_id,
+        folder: new.folder,
+        name: new.name.clone(),
+        description: new.description.clone(),
+        asset_type: i32::from(new.asset_type),
+        inv_type: i32::from(new.inv_type),
+        current_permissions: new.current_mask,
+        next_permissions: new.next_owner_mask,
+        everyone_permissions: new.everyone_mask,
+        base_permissions: new.base_mask,
+        group_permissions: new.group_mask,
+        flags: new.flags,
+        creator_id: new.creator_id.clone(),
+        creator_data: new.creator_data.clone(),
+        owner,
+        group_id: Uuid::nil(),
+        group_owned: false,
+        sale_price: 0,
+        sale_type: 0,
+        creation_date: new.creation_date,
+        experience_id: new.experience_id,
+    };
+    // 1772-1774: the animation set's masks, forced on the way in. `true` is the
+    // pin's own argument, so the `IsCreator` arm of `enforceItemPermitions`
+    // (`Source/OpenSim.Framework/AnimationSet.cs` 59-85) is the one that runs and
+    // the `allowedBasePermitions` pair at 42-43 never does.
+    if item.inv_type == INV_TYPE_ANIMATION_SET {
+        enforce_animation_set_permissions(&mut item);
+    }
+    match crate::take_drive::add_inventory_item(inventory, &mut item).await {
+        Ok(true) => {}
+        Ok(false) => {
+            // 1779-1785: the alert first and the warning after, in the pin's
+            // order. `DialogModule.SendAlertToUser` (83-86) is
+            // `SendAgentAlertMessage(text, false)`, the packet the frame's
+            // `AgentAlertModal(text, false)` arm writes; whether the post reaches
+            // the frame is the caller's `send` to report, as it reports every
+            // other delivery's.
+            send(OpDelivery::FailedToCreate);
+            tracing::warn!(
+                "ferroan-region: failed to add item for {owner} in CreateNewInventoryItem!"
+            );
+            return Ok(());
+        }
+        Err(error) => {
+            // Q912 FIX 2: a throw at 1775 is not the refusal at 1779. `AddItem`
+            // (413-445) catches nothing, `MakePostDicRequest` logs and rethrows
+            // at 847, and 1775 has no `catch`, so the method ends here — no
+            // create-update, no alert, and no block behind this one.
+            tracing::error!(
+                "ferroan-region: the add of item {} for {owner} failed: {error}; the pin rethrows at 847 and 1775 catches nothing, so this job ends and the blocks behind it are not made",
+                item.id
+            );
+            return Err(error);
+        }
+    }
+    // 1777: `remoteClient.SendInventoryItemCreateUpdate(item, callbackID)`, over
+    // the item as the add left it — the folder a fallback moved it to included,
+    // which is why this is built from `item` after the call and not from `new`.
+    send(OpDelivery::CreateUpdate {
+        callback_id,
+        item: create_update_item(&item),
+    });
+    Ok(())
+}
+
+/// `AnimationSet.enforceItemPermitions(it, true)`'s `IsCreator` arm
+/// (`Source/OpenSim.Framework/AnimationSet.cs` 67-85), which 1774 calls: the
+/// base and current masks keep `createBasePermitions` (39), the next-owner mask
+/// keeps `createNextPermitions` (40), and the group and everyone masks are
+/// cleared. The three `&=` are the pin's and not assignments — a mask the caller
+/// built narrower than `createBasePermitions` stays narrower.
+fn enforce_animation_set_permissions(item: &mut InvItem) {
+    item.base_permissions &= ANIMATION_BASE_PERMISSIONS;
+    item.current_permissions &= ANIMATION_BASE_PERMISSIONS;
+    item.next_permissions &= ANIMATION_NEXT_PERMISSIONS;
+    item.group_permissions = 0;
+    item.everyone_permissions = 0;
+}
+
+/// [`CreateUpdateItem`] over a new item, the shape
+/// [`ferroan_scene::create_update_packet_with`] writes. Every field is the
+/// item's, cast the way `SendInventoryItemCreateUpdate` (`LLClientView.cs`
+/// 2867-2918) casts it: `CreatorIdAsUuid` at 2885 through
+/// [`ferroan_scene::omv_uuid`], `(sbyte)` at the two type fields, and the flags
+/// left whole because 2901's `& 0x2000ff` is the packet writer's and not this
+/// conversion's.
+fn create_update_item(item: &InvItem) -> CreateUpdateItem {
+    CreateUpdateItem {
+        item_id: item.id,
+        asset_id: item.asset_id,
+        folder: item.folder,
+        creator_id: ferroan_scene::omv_uuid(&item.creator_id),
+        owner_id: item.owner,
+        group_id: item.group_id,
+        group_owned: item.group_owned,
+        base_mask: item.base_permissions,
+        owner_mask: item.current_permissions,
+        group_mask: item.group_permissions,
+        everyone_mask: item.everyone_permissions,
+        next_owner_mask: item.next_permissions,
+        asset_type: item.asset_type as i8,
+        inv_type: item.inv_type as i8,
+        flags: item.flags,
+        sale_type: item.sale_type as u8,
+        sale_price: item.sale_price,
+        name: item.name.clone(),
+        description: item.description.clone(),
+        creation_date: item.creation_date,
+    }
+}
+
+/// `Util.UnixTimeSinceEpoch()` (1629, 1642, 1841 and 1121), in the seconds the
+/// item's `CreationDate` holds. A clock behind the epoch answers zero, which is
+/// the creation date 1120-1123 reads as "newly created" and stamps again — the
+/// same nothing the pin's own clock would give it.
+fn wall_clock() -> i32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i32)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -494,11 +1535,37 @@ mod tests {
     // is built; the chunked half builds its `Response` by hand instead, because a
     // body of unknown length is not a tuple.
     use axum::response::IntoResponse;
-    use ferroan_scene::inventory_ops::{MoveItem, MoveJob, MoveSlot, RemoveJob};
+    use ferroan_http::url_decode;
+    use ferroan_scene::create_update::CreateUpdateItem;
+    use ferroan_scene::inventory_ops::{
+        CopyItem, CopyJob, LinkItem, LinkJob, MoveItem, MoveJob, MoveSlot, OpDelivery, RemoveJob,
+        UpdateItem, UpdateJob,
+    };
     use ferroan_scene::inventory_transfer::GiveCopy;
+    use ferroan_scene::{
+        AvatarLook, DeleteRights, Presence, TerrainFrame, ViewerLink, terse::ViewerFeed,
+    };
+    use ferroan_services::library::Library;
+    use std::time::{SystemTime, UNIX_EPOCH};
     use uuid::Uuid;
 
-    use super::{InventoryClient, perform_move, perform_remove};
+    use super::{
+        EditGates, InventoryClient, perform_copy, perform_link, perform_move, perform_remove,
+        perform_update,
+    };
+
+    /// [`EditGates`] for a test that is not about a gate: bypass on, so the
+    /// link's create gate admits every inventory type, no staff gate bound, and
+    /// no library, so a copy takes its inventory road. Q912's gate tests build
+    /// their own and name the field they move.
+    fn gates() -> EditGates {
+        EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: Library::absent(),
+        }
+    }
 
     /// The rig's mover, `tools/give-oracle/Program.cs` 52: the agent
     /// `Scene.MoveInventoryItem` 1686 reads off `remoteClient.AgentId` and hands
@@ -515,12 +1582,20 @@ mod tests {
     /// that lets it through.
     type Hold = (Uuid, tokio::sync::oneshot::Receiver<()>);
 
-    /// One mock inventory service, over the two calls a move makes: `MOVEITEMS`,
-    /// whose answer the pin discards apart from one warning (1691-1692), and
-    /// `GETITEM`, whose row becomes one read-back. Every request body is
-    /// recorded in order, and every served request and every delivered row is
-    /// pushed onto one timeline, so the assertion is on the order and on the
-    /// fields and not on a sequence a test rebuilds after the fact.
+    /// One mock inventory service, over every call the three workers on this
+    /// module make: `MOVEITEMS`, whose answer the pin discards apart from one
+    /// warning (1691-1692); `GETITEM`, whose row becomes one read-back; Q855's
+    /// `DELETEFOLDERS` and `DELETEITEMS`; and Q912's `UPDATEITEM`, `ADDITEM`,
+    /// `GETFOLDERFORTYPE` and `GETROOTFOLDER`. Every request body is recorded in
+    /// order, and every served request and every delivered row is pushed onto one
+    /// timeline, so the assertion is on the order and on the fields and not on a
+    /// sequence a test rebuilds after the fact.
+    ///
+    /// A method with no branch of its own falls into the trailing `MOVEITEMS`
+    /// arm, which answers a `bool` and names itself on the timeline. That is why
+    /// Q912's four methods each carry one: a request the mock cannot tell apart
+    /// from a move would put a `METHOD=MOVEITEMS` line on the timeline the
+    /// replays below compare against the pin's own call list.
     #[derive(Clone)]
     struct MockMove {
         /// The `GETITEM` answers by item id; an id the map lacks answers
@@ -586,10 +1661,59 @@ mod tests {
         /// whose answer can stop the job, so it is the one whose framing Q855's
         /// review posts a chunked reply at.
         folder_chunked: Arc<Mutex<bool>>,
+        /// Q912's write. `500` in the one recorded case whose `UpdateItem` throws
+        /// at the pin, because the connector's `UpdateItem` (448-485) catches
+        /// nothing where `MoveItems` (487-514) and `GetItem` (536-561) do, and a
+        /// failure there leaves `Scene.UpdateInventoryItem` at 1141 with the
+        /// blocks behind it unwritten. `update_body` is the second road to the
+        /// same end and the one Q912 FIX 2 added: a status 200 carrying a
+        /// document the reader cannot parse, which the connector's stream
+        /// overload throws at 841 and 847 rethrows, and which the string
+        /// overload used to answer as the empty map a refusal reads as.
+        update_status: Arc<Mutex<u16>>,
+        update_body: Arc<Mutex<Option<String>>>,
+        /// Q912's add, and the two folder lookups `Scene.AddInventoryItem`
+        /// (614-672) falls back to. `add_answer` is the pin's fake refusing the
+        /// add, which is the road to 1779-1785's alert. `add_status` and
+        /// `add_body` are the two roads to an exception, which Q912 FIX 2 keeps
+        /// apart from that refusal: neither falls through to 625's fallback
+        /// folder any more, because the pin's 616 has no `try` and a throw there
+        /// ends the method. The status is the transport road only — `post` refuses
+        /// a 503 whatever decode the call site picks — so each is witnessed by its
+        /// own test: `a_failed_add_ends_the_copy_before_the_next_block` sets the
+        /// status and `a_malformed_add_reply_ends_the_copy_before_the_next_block`
+        /// sets the body, and only the body tells the two decodes apart. The two
+        /// folder knobs answer the fallback's lookups,
+        /// and a `None` is the empty answer 813's `folder is null` reads. Both the
+        /// copy and the link replay set the type knob, because a recorded case's
+        /// new item lands in the folder the pin's fake answers `GetFolderForType`
+        /// with. The root knob is the one no recorded copy case reaches — every
+        /// copy's type lookup answers a folder — so
+        /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` sets it,
+        /// and so does `every_recorded_link_replays` for
+        /// `link-into-a-nil-folder`, the one recorded case that walks the leg on its
+        /// own.
+        add_status: Arc<Mutex<u16>>,
+        add_body: Arc<Mutex<Option<String>>>,
+        add_answer: Arc<Mutex<bool>>,
+        type_folder: Arc<Mutex<Option<Uuid>>>,
+        root_folder: Arc<Mutex<Option<Uuid>>>,
+        /// Q912 FIX 2's second half: the body the two folder lookups answer
+        /// instead of [`folder_reply_or_refusal`]'s. Two bodies are set on each,
+        /// one per road: [`SUCCESS_WITHOUT_FOLDER_REPLY`] is the review's success
+        /// that names no folder, which passes the reader and throws at the pin's
+        /// index, and [`MALFORMED_MOVE_REPLY`] is the body the throwing decode is
+        /// for, which a reply that parses cannot walk. The two knobs are separate
+        /// because the two lookups are two reads of the pin's (187 and 198) and
+        /// each throws on its own.
+        type_folder_body: Arc<Mutex<Option<String>>>,
+        root_folder_body: Arc<Mutex<Option<String>>>,
         /// Everything that happened, in order: `METHOD=MOVEITEMS` and
         /// `METHOD=GETITEM:<id>` as the mock serves them, `METHOD=DELETEFOLDERS`
-        /// and `METHOD=DELETEITEMS` for Q855's two deletes, and
-        /// `bulkUpdate:<id>` as the worker delivers a row to the mover.
+        /// and `METHOD=DELETEITEMS` for Q855's two deletes, Q912's
+        /// `METHOD=UPDATEITEM`, `METHOD=ADDITEM`, `METHOD=GETFOLDERFORTYPE` and
+        /// `METHOD=GETROOTFOLDER`, and `bulkUpdate:<id>` as the worker delivers a
+        /// row to the mover.
         timeline: Arc<Mutex<Vec<String>>>,
         recorded: Arc<Mutex<Vec<String>>>,
     }
@@ -610,6 +1734,15 @@ mod tests {
                 folder_answer: Arc::new(Mutex::new(true)),
                 folder_body: Arc::new(Mutex::new(None)),
                 folder_chunked: Arc::new(Mutex::new(false)),
+                update_status: Arc::new(Mutex::new(200)),
+                update_body: Arc::new(Mutex::new(None)),
+                add_status: Arc::new(Mutex::new(200)),
+                add_body: Arc::new(Mutex::new(None)),
+                add_answer: Arc::new(Mutex::new(true)),
+                type_folder: Arc::new(Mutex::new(None)),
+                root_folder: Arc::new(Mutex::new(None)),
+                type_folder_body: Arc::new(Mutex::new(None)),
+                root_folder_body: Arc::new(Mutex::new(None)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
@@ -691,6 +1824,70 @@ mod tests {
                             axum::http::StatusCode::from_u16(*lock(&mock.item_delete_status))
                                 .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
                         (status, result_reply(true), false)
+                    } else if body.contains("METHOD=UPDATEITEM") {
+                        // Q912's write, `Scene.UpdateInventoryItem` 1141. The pin
+                        // discards the answer and the connector's `UpdateItem`
+                        // (448-485) catches nothing, so a refusal stores nothing
+                        // and the next block runs, while either failure road
+                        // leaves the method: the status one, and — since Q912
+                        // FIX 2 — the body one, a 200 carrying a document the
+                        // reader cannot parse.
+                        lock(&mock.timeline).push("METHOD=UPDATEITEM".to_owned());
+                        let status = axum::http::StatusCode::from_u16(*lock(&mock.update_status))
+                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                        let injected = lock(&mock.update_body).clone();
+                        (
+                            status,
+                            injected.unwrap_or_else(|| result_reply(true)),
+                            false,
+                        )
+                    } else if body.contains("METHOD=ADDITEM") {
+                        // Q912's add, `Scene.AddInventoryItem` 614-672 behind
+                        // `CreateNewInventoryItem` 1775. The answer decides the
+                        // create-update or the alert at 1779-1785; the status and
+                        // body knobs are the two roads to an exception, which
+                        // Q912 FIX 2 keeps apart from that refusal instead of
+                        // folding into it.
+                        lock(&mock.timeline).push("METHOD=ADDITEM".to_owned());
+                        let status = axum::http::StatusCode::from_u16(*lock(&mock.add_status))
+                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                        let injected = lock(&mock.add_body).clone();
+                        let answer = *lock(&mock.add_answer);
+                        (
+                            status,
+                            injected.unwrap_or_else(|| result_reply(answer)),
+                            false,
+                        )
+                    } else if body.contains("METHOD=GETFOLDERFORTYPE") {
+                        // 628-637's first fallback, the folder of the item's asset
+                        // type. `None` answers the empty document 813's
+                        // `folder is null` reads and the walk goes on to the root.
+                        // The body knob is Q912 FIX 2's second half and answers
+                        // what the pin's 198 cannot read.
+                        lock(&mock.timeline).push("METHOD=GETFOLDERFORTYPE".to_owned());
+                        let injected = lock(&mock.type_folder_body).clone();
+                        (
+                            axum::http::StatusCode::OK,
+                            injected.unwrap_or_else(|| {
+                                folder_reply_or_refusal(*lock(&mock.type_folder))
+                            }),
+                            false,
+                        )
+                    } else if body.contains("METHOD=GETROOTFOLDER") {
+                        // 638-650's second fallback, which
+                        // `link-into-a-nil-folder` records and the link replay
+                        // walks, and which the copy test below reaches by zeroing a
+                        // recorded packet's folder. The body knob is the same one
+                        // at the pin's 187.
+                        lock(&mock.timeline).push("METHOD=GETROOTFOLDER".to_owned());
+                        let injected = lock(&mock.root_folder_body).clone();
+                        (
+                            axum::http::StatusCode::OK,
+                            injected.unwrap_or_else(|| {
+                                folder_reply_or_refusal(*lock(&mock.root_folder))
+                            }),
+                            false,
+                        )
                     } else {
                         // MOVEITEMS and anything else: the answer the pin
                         // discards, which the `move_answer` knob turns into the
@@ -731,6 +1928,33 @@ mod tests {
         format!(
             "<?xml version=\"1.0\"?><ServerResponse><RESULT>{}</RESULT></ServerResponse>",
             if success { "True" } else { "False" }
+        )
+    }
+
+    /// Q912's two folder lookups' answer: the folder the knob names, or the
+    /// refusal `folder_for_type` and `root_folder` fold into `Ok(None)` — which
+    /// is the state 813's `folder is null` reads and the state that sends
+    /// `add_inventory_item` on to the next lookup.
+    fn folder_reply_or_refusal(folder: Option<Uuid>) -> String {
+        match folder {
+            Some(id) => edit_folder_reply(id),
+            None => result_reply(false),
+        }
+    }
+
+    /// One folder answer, under the keys `build_folder` reads
+    /// (`crates/ferroan-region/src/inventory.rs` 786-797). The `type="List"` is
+    /// what makes it one: a child element carrying no list attribute is read as
+    /// text by `read_children` (`crates/ferroan-http/src/xml.rs` 686-703), and
+    /// `read_text` refuses the `<` that opens one. The shape is `give_drive`'s
+    /// `folder_reply` (1117-1121) and the five fields `add_inventory_item` does
+    /// not read are the ones the oracle's fake gave: `EditFolderForType`
+    /// (`tools/give-oracle/Program.cs` 2216-2220) takes the four-argument
+    /// `InventoryFolderBase` constructor, so `Type` and `Version` stay at their
+    /// defaults and the name is the asset type's own folder name.
+    fn edit_folder_reply(id: Uuid) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>0</Type><Version>0</Version><Name>objects</Name><Owner>{MOVER}</Owner><ID>{id}</ID></folder></ServerResponse>"#
         )
     }
 
@@ -820,6 +2044,23 @@ mod tests {
     /// rethrows at `Inventory/XInventoryServicesConnector.cs` 847.
     const MALFORMED_MOVE_REPLY: &str = "<ServerResponse><RESULT>";
 
+    /// Q912 FIX 2's second half: the two folder lookups' answer when the service
+    /// says success and names no folder — the review's own bytes, an HTTP 200
+    /// under a declared length. `CheckReturn` (`XInventoryServicesConnector.cs`
+    /// 132-146) reads it as true, and 187 and 198 then index the reply for a
+    /// `folder` that is not there and throw `KeyNotFoundException`.
+    ///
+    /// It is **not** the document the pin's service answers when it has no folder
+    /// of that type. `HandleGetFolderForType` (`XInventoryInConnector.cs`
+    /// 296-310) and `HandleGetRootFolder` (280-294) insert `folder` only when the
+    /// service answered one and build the reply from the dictionary they have, so
+    /// an absent folder is a `<ServerResponse />` with no `RESULT` at all,
+    /// `CheckReturn` reads it as false at 134 and the connector returns null. That
+    /// is the empty answer [`folder_reply_or_refusal`]'s `None` gives and the one
+    /// the walk on to the root reads.
+    const SUCCESS_WITHOUT_FOLDER_REPLY: &str =
+        "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>";
+
     /// The other body Q854's independent review posted at a healthy
     /// `MOVEITEMS`: not a document the reader cannot parse but plain text where
     /// a document was owed. `&` opens an entity reference or a character
@@ -863,18 +2104,31 @@ mod tests {
         "<ServerResponse><RESULT>False</RESULT></ServerResponse>"
     );
 
-    /// The percent-decoded form fields of a posted body. A uuid's hex and
-    /// hyphens encode to themselves, so only the list term's brackets are
-    /// decoded here — `build_query_string` writes `IDLIST[]=` for each item of
-    /// a `Field::List` (`crates/ferroan-http/src/query.rs` 334-348).
+    /// The form fields of a posted body, in the order the encoder wrote them and
+    /// decoded the way the service reads them. `build_query_string`
+    /// writes a space as `+` and every other byte outside
+    /// `!()-.*-_0-9A-Za-z` as `%HH` (`crates/ferroan-http/src/query.rs` 48-70),
+    /// which is what the pin's `ServerUtils.BuildQueryString` does with
+    /// `HttpUtility.UrlEncode`, so a name or a description reaches the wire
+    /// encoded and [`url_decode`] — the port of `HttpUtility.UrlDecode` — reads it
+    /// back. The list term's brackets go the same way: `IDLIST%5B%5D` is the key
+    /// `IDLIST[]`, and `parse_query_string` strips the suffix after decoding
+    /// (`crates/ferroan-http/src/query.rs` 241-255).
+    ///
+    /// A key written with no value is a field holding the empty string and not a
+    /// field that is absent. `ServerUtils.BuildQueryString`
+    /// (`Source/OpenSim.Server.Base/ServerUtils.cs` 397-410) appends the encoded
+    /// key and writes `=` and the value only when the value is neither null nor
+    /// empty, and `build_query_string`'s plain arm follows the same rule, so a
+    /// link's `CreatorData` — `string.Empty` at `Scene.Inventory.cs` 1838 — goes
+    /// over the wire as the bare key. Reading it back as absent would report the
+    /// one field a link is expected to leave empty as a field the add never sent.
     fn form_fields(body: &str) -> Vec<(String, String)> {
         body.split('&')
-            .filter_map(|pair| pair.split_once('='))
-            .map(|(name, value)| {
-                (
-                    name.replace("%5B", "[").replace("%5D", "]"),
-                    value.to_owned(),
-                )
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (url_decode(name), url_decode(value))
             })
             .collect()
     }
@@ -1014,6 +2268,70 @@ mod tests {
         );
         lock(&mock.items).insert(
             fixture_uuid(&text("item_id")),
+            format!(
+                r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">{body}</item></ServerResponse>"#
+            ),
+        );
+    }
+
+    /// The folder every Q912 edit row sits in: `EditFolderA`
+    /// (`tools/give-oracle/Program.cs` 827), which `EditItem` (2277) stamps on
+    /// the row whatever folder a packet asked for, and which the recorded
+    /// `expected.stored` rows carry as their `folder`.
+    const EDIT_FOLDER_A: &str = "00000000-0000-4000-8000-0000000000c0";
+
+    /// Serve one recorded edit row to the mock's `GETITEM`, under the keys
+    /// `build_item` reads (`crates/ferroan-region/src/inventory.rs` 800-829).
+    /// The row is `tools/give-oracle/Program.cs`'s `EditRow` in its JSON
+    /// spelling, so its keys are camelCase and not the connector's, and this is
+    /// the one place the two spellings meet; [`serve_row`] above is the give's
+    /// own and reads the wire names the move cases carry.
+    ///
+    /// Two fields the row does not carry are the oracle's constants and are
+    /// written here: the folder above, and `GroupOwned`, which `EditItem` (2293)
+    /// sets false whatever the row says. The strings are the fixture's own and
+    /// none carries a character XML would have to escape — `&`, `<` and `"`
+    /// appear in no recorded name, description or creator data — so no escaping
+    /// is written here, and a fixture that grew one would fail to parse rather
+    /// than parse wrong.
+    fn serve_edit_row(mock: &MockMove, row: &serde_json::Value) {
+        let text = |key: &str| {
+            row[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("the recorded edit row's {key} is text"))
+                .to_owned()
+        };
+        let number = |key: &str| {
+            row[key]
+                .as_i64()
+                .unwrap_or_else(|| panic!("the recorded edit row's {key} is a number"))
+        };
+        let body = format!(
+            "<AssetID>{asset}</AssetID><AssetType>{asset_type}</AssetType><BasePermissions>{base}</BasePermissions><CreationDate>{date}</CreationDate><CreatorId>{creator}</CreatorId><CreatorData>{creator_data}</CreatorData><CurrentPermissions>{owner_mask}</CurrentPermissions><Description>{description}</Description><EveryOnePermissions>{everyone}</EveryOnePermissions><ExperienceID>{experience}</ExperienceID><Flags>{flags}</Flags><Folder>{folder}</Folder><GroupID>{group}</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>{group_mask}</GroupPermissions><ID>{id}</ID><InvType>{inv_type}</InvType><Name>{name}</Name><NextPermissions>{next}</NextPermissions><Owner>{owner}</Owner><SalePrice>{sale_price}</SalePrice><SaleType>{sale_type}</SaleType>",
+            asset = text("assetId"),
+            asset_type = number("assetType"),
+            base = number("basePermissions"),
+            date = number("creationDate"),
+            creator = text("creatorId"),
+            creator_data = text("creatorData"),
+            owner_mask = number("currentPermissions"),
+            description = text("description"),
+            everyone = number("everyOnePermissions"),
+            experience = text("experienceId"),
+            flags = number("flags"),
+            folder = EDIT_FOLDER_A,
+            group = text("groupId"),
+            group_mask = number("groupPermissions"),
+            id = text("itemId"),
+            inv_type = number("invType"),
+            name = text("name"),
+            next = number("nextPermissions"),
+            owner = text("owner"),
+            sale_price = number("salePrice"),
+            sale_type = number("saleType"),
+        );
+        lock(&mock.items).insert(
+            fixture_uuid(&text("itemId")),
             format!(
                 r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">{body}</item></ServerResponse>"#
             ),
@@ -2018,7 +3336,12 @@ mod tests {
         let inbox = frame
             .inventory_op_inbox()
             .expect("the frame hands out its inventory inbox");
-        let worker = super::spawn(Arc::clone(&frame), inbox, mock_service(mock.clone()).await);
+        let worker = super::spawn(
+            Arc::clone(&frame),
+            inbox,
+            mock_service(mock.clone()).await,
+            gates(),
+        );
 
         frame
             .inventory_move_items(actor, ferroan_scene::inventory_ops::MoveItems { items })
@@ -2848,5 +4171,2383 @@ mod tests {
                 "{name}: and Ferroan's requests carry none of them"
             );
         }
+    }
+
+    // ── Q912's three replays ────────────────────────────────────────────────
+
+    /// One of the recording's Q912 arrays — `updates`, `copies` or `links` — and
+    /// the assertion that its case set is the exact one and not a floor, for the
+    /// reason `every_recorded_removal_replays` states: a dropped or renamed case
+    /// must redden the replay instead of silently dropping its comparison.
+    ///
+    /// `replayed` names the cases the caller walks and `not_yet` names the ones it
+    /// does not, each beside the item that owes it and the reason. The two lists
+    /// together have to be the fixture's whole case set and no name may be in
+    /// both: a case in neither is dropped without a word, and a case both walked
+    /// and listed is compared twice while claiming to stand aside. What comes
+    /// back is the replayed cases alone, in the fixture's own order.
+    ///
+    /// A listed case's reason has to name **Q941**, the item FIX 4's port became,
+    /// and a case that needs that port is the only thing that may stand in the
+    /// list. So the list cannot widen quietly: an exclusion for any other reason
+    /// reddens here rather than passing as one, and the assertion is the
+    /// exclusion's witness rather than a comment beside it.
+    fn recorded_edit_cases(
+        key: &str,
+        replayed: &[&str],
+        not_yet: &[(&str, &str)],
+    ) -> Vec<serde_json::Value> {
+        let cases = fixture()[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture carries a {key} array"))
+            .clone();
+        let mut names: Vec<String> = cases.iter().map(name).collect();
+        let mut listed: Vec<String> = replayed.iter().map(|case| (*case).to_owned()).collect();
+        listed.extend(not_yet.iter().map(|(case, _)| (*case).to_owned()));
+        for (case, reason) in not_yet {
+            assert!(
+                !replayed.contains(case),
+                "{case}: a case is replayed and listed at once, so the listing excludes \
+                 nothing and the case is compared twice"
+            );
+            assert!(
+                reason.contains("Q941"),
+                "{case}: a recorded case no replay walks yet is listed beside the item that \
+                 owes it, which for FIX 4's port is Q941, and this reason names no item: {reason}"
+            );
+        }
+        names.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(
+            names, listed,
+            "the fixture's {key} cases are the replayed ones and the listed ones together"
+        );
+        cases
+            .into_iter()
+            .filter(|case| {
+                let case_name = name(case);
+                replayed.contains(&case_name.as_str())
+            })
+            .collect()
+    }
+
+    /// One recorded Q912 case, by the name the oracle gave it. The replays below
+    /// walk whole arrays; the two tests after them take one case each and move a
+    /// field of it, so they read the recording rather than rebuild one.
+    fn recorded_edit_case(key: &str, case_name: &str) -> serde_json::Value {
+        let fixture = fixture();
+        fixture[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture carries a {key} array"))
+            .iter()
+            .find(|case| case["input"]["name"].as_str() == Some(case_name))
+            .cloned()
+            .unwrap_or_else(|| panic!("the fixture carries no {key} case named {case_name}"))
+    }
+
+    /// The rig's agent, which is `Sender` (`tools/give-oracle/Program.cs` 52) and
+    /// the principal every Q912 call names: `remoteClient.AgentId` at 1027, 1605,
+    /// 1753 and 1838, and the circuit's authenticated agent and not one the packet
+    /// carried. `the_principal_is_the_movers_and_never_one_the_packet_named`
+    /// binds this constant to the recording's own `moved` lines; each replay below
+    /// binds it to its own `updateItem:` and `PRINCIPAL` lines.
+    fn editor() -> Uuid {
+        fixture_uuid(MOVER)
+    }
+
+    /// One number a recorded Q912 row or block carries.
+    fn fixture_number(json: &serde_json::Value, key: &str, what: &str) -> i64 {
+        json[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is a number"))
+    }
+
+    /// One piece of text a recorded Q912 row or block carries.
+    fn fixture_text(json: &serde_json::Value, key: &str, what: &str) -> String {
+        json[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is text"))
+            .to_owned()
+    }
+
+    /// One boolean a recorded Q912 row or block carries.
+    fn fixture_flag(json: &serde_json::Value, key: &str, what: &str) -> bool {
+        json[key]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is a flag"))
+    }
+
+    /// One array a recorded Q912 case carries, as its elements.
+    fn fixture_array(json: &serde_json::Value, key: &str, what: &str) -> Vec<serde_json::Value> {
+        json[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is an array"))
+            .clone()
+    }
+
+    /// One request body's values for one key, as owned strings.
+    fn body_values(body: &str, key: &str) -> Vec<String> {
+        values(&form_fields(body), key)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The request bodies one method made, in order.
+    fn bodies_for(mock: &MockMove, method: &str) -> Vec<String> {
+        mock.bodies()
+            .into_iter()
+            .filter(|body| body.contains(&format!("METHOD={method}")))
+            .collect()
+    }
+
+    /// One recorded update block, in the shape the circuit decoded it: the
+    /// fourteen fields `LLClientView.HandleUpdateInventoryItem` (10479-10509)
+    /// assigns onto the `InventoryItemBase` it raises `OnUpdateInventoryItem`
+    /// with.
+    fn update_block(block: &serde_json::Value, what: &str) -> UpdateItem {
+        UpdateItem {
+            id: fixture_uuid(&fixture_text(block, "itemId", what)),
+            transaction_id: fixture_uuid(&fixture_text(block, "transactionId", what)),
+            folder: fixture_uuid(&fixture_text(block, "folderId", what)),
+            name: fixture_text(block, "name", what),
+            description: fixture_text(block, "description", what),
+            group_id: fixture_uuid(&fixture_text(block, "groupId", what)),
+            group_owned: fixture_flag(block, "groupOwned", what),
+            group_permissions: fixture_number(block, "groupMask", what) as u32,
+            next_permissions: fixture_number(block, "nextOwnerMask", what) as u32,
+            everyone_permissions: fixture_number(block, "everyoneMask", what) as u32,
+            creation_date: fixture_number(block, "creationDate", what) as i32,
+            inv_type: fixture_number(block, "invType", what) as i8,
+            sale_price: fixture_number(block, "salePrice", what) as i32,
+            sale_type: fixture_number(block, "saleType", what) as u8,
+            flags: fixture_number(block, "flags", what) as u32,
+        }
+    }
+
+    /// One recorded copy block: the five arguments
+    /// `LLClientView.HandleCopyInventoryItem` (10519-10521) raises
+    /// `OnCopyInventoryItem` with.
+    fn copy_block(block: &serde_json::Value, what: &str) -> CopyItem {
+        CopyItem {
+            callback_id: fixture_number(block, "callbackId", what) as u32,
+            old_agent_id: fixture_uuid(&fixture_text(block, "oldAgentId", what)),
+            old_item_id: fixture_uuid(&fixture_text(block, "oldItemId", what)),
+            new_folder_id: fixture_uuid(&fixture_text(block, "newFolderId", what)),
+            new_name: fixture_text(block, "newName", what),
+        }
+    }
+
+    /// The one block a recorded link case carries. `LinkInventoryItem`'s
+    /// `InventoryBlock` is a `Single` (`crates/ferroan-protocol/
+    /// message_template.msg` 9133), so the case is not a list and its fields sit
+    /// at the top of `input` and not inside one element.
+    fn link_block(case: &serde_json::Value, what: &str) -> LinkItem {
+        LinkItem {
+            callback_id: fixture_number(case, "callbackId", what) as u32,
+            folder_id: fixture_uuid(&fixture_text(case, "folderId", what)),
+            transaction_id: fixture_uuid(&fixture_text(case, "transactionId", what)),
+            old_item_id: fixture_uuid(&fixture_text(case, "oldItemId", what)),
+            item_type: fixture_number(case, "type", what) as i8,
+            inv_type: fixture_number(case, "invType", what) as i8,
+            name: fixture_text(case, "itemName", what),
+            description: fixture_text(case, "description", what),
+        }
+    }
+
+    /// The job one recorded update case raises.
+    fn update_job_from(case: &serde_json::Value) -> UpdateJob {
+        let what = name(case);
+        UpdateJob {
+            actor: editor(),
+            items: fixture_array(&case["input"], "items", &what)
+                .iter()
+                .map(|block| update_block(block, &what))
+                .collect(),
+            // A replay drives the service half and collects what the worker
+            // sends; no viewer is attached, so there is no circuit to stamp and
+            // the frame's admission is not in this path.
+            circuit: None,
+            slot: MoveSlot::none(),
+        }
+    }
+
+    /// The job one recorded copy case raises.
+    fn copy_job_from(case: &serde_json::Value) -> CopyJob {
+        let what = name(case);
+        CopyJob {
+            actor: editor(),
+            items: fixture_array(&case["input"], "items", &what)
+                .iter()
+                .map(|block| copy_block(block, &what))
+                .collect(),
+            circuit: None,
+            slot: MoveSlot::none(),
+        }
+    }
+
+    /// The job one recorded link case raises.
+    fn link_job_from(case: &serde_json::Value) -> LinkJob {
+        let what = name(case);
+        LinkJob {
+            actor: editor(),
+            link: link_block(&case["input"], &what),
+            circuit: None,
+            slot: MoveSlot::none(),
+        }
+    }
+
+    /// The calls one recorded Q912 case says the pin made, narrowed to the calls
+    /// the inventory service answers and mapped to the terms the mock records them
+    /// in, ids and all: a read-back goes on the timeline as `METHOD=GETITEM:<id>`,
+    /// and the recording's own `getItem` line names no id, so the id is taken from
+    /// the case's blocks in the order the lines came. An update block names the
+    /// item it writes under `itemId` and a copy block the one it copies under
+    /// `oldItemId`; a line with no block left to name it fails the replay rather
+    /// than guessing. A name outside the map fails it too, as `recorded_calls`
+    /// does for the give's cases.
+    ///
+    /// The three viewer-side answers are not service calls and are compared where
+    /// they land instead: `createUpdate` is the packet `CreateNewInventoryItem`
+    /// 1777 `OutPacket`s, `agentAlert` is `DialogModule.SendAlertToUser` 1781, and
+    /// `bulkUpdate` is the element 1157 queued when the merge rewrote something the
+    /// packet did not ask it to — a landmark's lost `HG ` prefix or `@ url` tail,
+    /// and the wearable nibble at 1135-1139 that 1035's merge leaves unreachable.
+    ///
+    /// The three `ChangePlacement` service calls a refused first add buys —
+    /// `getFolder` for the parent (680), `removeInventoryItems` (681) and the
+    /// two-array `bulkUpdateArrays` (682) — are in no arm, which is the point: a
+    /// case that records them fails here naming the call rather than comparing
+    /// against a timeline that never heard of them, and that case is
+    /// `link-the-first-add-is-refused`, listed in `every_recorded_link_replays`
+    /// until Q941 ports the placement notifications.
+    fn recorded_edit_calls(case: &serde_json::Value) -> Vec<String> {
+        let what = name(case);
+        // A link case carries its one block at the top of `input` and not in an
+        // `items` array, `LinkInventoryItem`'s `InventoryBlock` being a `Single`
+        // (`crates/ferroan-protocol/message_template.msg` 9133), and it makes no
+        // read-back, so there is no id to name here. Anything else that is not an
+        // array fails rather than reading as no blocks.
+        let blocks = match &case["input"]["items"] {
+            serde_json::Value::Array(items) => items.clone(),
+            serde_json::Value::Null => Vec::new(),
+            other => panic!("{what}: a case's blocks are an array, and these are {other:?}"),
+        };
+        let mut reads = blocks.iter().map(|block| {
+            block
+                .get("itemId")
+                .or_else(|| block.get("oldItemId"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_else(|| panic!("{what}: a block names no item to read"))
+        });
+        let mut served = Vec::new();
+        for call in fixture_array(&case["expected"], "calls", &what) {
+            let call = call
+                .as_str()
+                .unwrap_or_else(|| panic!("{what}: a recorded call is text"));
+            if call.starts_with("updateItem:") {
+                served.push("METHOD=UPDATEITEM".to_owned());
+                continue;
+            }
+            match call {
+                "getItem" => served.push(format!(
+                    "METHOD=GETITEM:{}",
+                    reads.next().unwrap_or_else(|| panic!(
+                        "{what}: a read-back with no block left to say which item it read"
+                    ))
+                )),
+                "addItem" => served.push("METHOD=ADDITEM".to_owned()),
+                // 638-650's second fallback, which `link-into-a-nil-folder` walks:
+                // its destination is zero and its asset type 24 is not a folder
+                // type, so 628's `Enum.IsDefined` gate keeps the type lookup out
+                // and the root is the only folder the pin's fake answers.
+                "rootFolder" => served.push("METHOD=GETROOTFOLDER".to_owned()),
+                "createUpdate" | "agentAlert" | "bulkUpdate" => continue,
+                other => {
+                    assert!(
+                        other.starts_with("folderForType:"),
+                        "{what}: the recording carries a call this map does not know: {other}"
+                    );
+                    served.push("METHOD=GETFOLDERFORTYPE".to_owned());
+                }
+            }
+        }
+        served
+    }
+
+    /// The `(principal, item)` pairs the recording's `updateItem:` lines name, in
+    /// call order. The pin's fake names both halves, which is what lets a replay
+    /// check the principal and the item written and not only their order.
+    fn recorded_writes(case: &serde_json::Value) -> Vec<(Uuid, Uuid)> {
+        let what = name(case);
+        fixture_array(&case["expected"], "calls", &what)
+            .iter()
+            .filter_map(|call| call.as_str()?.strip_prefix("updateItem:"))
+            .map(|line| {
+                let (principal, id) = line
+                    .split_once(':')
+                    .unwrap_or_else(|| panic!("{what}: a written line names no principal and id"));
+                (fixture_uuid(principal), fixture_uuid(id))
+            })
+            .collect()
+    }
+
+    /// The asset types the recording's `folderForType:` lines name, in call order,
+    /// which is what `Scene.AddInventoryItem` 628-637 asks for.
+    fn recorded_type_lookups(case: &serde_json::Value) -> Vec<i64> {
+        let what = name(case);
+        fixture_array(&case["expected"], "calls", &what)
+            .iter()
+            .filter_map(|call| call.as_str()?.strip_prefix("folderForType:"))
+            .map(|type_code| {
+                type_code
+                    .parse()
+                    .unwrap_or_else(|error| panic!("{what}: a type folder's type: {error}"))
+            })
+            .collect()
+    }
+
+    /// The alerts the recording says the pin raised through the dialog module:
+    /// `DialogModule.SendAlertToUser` (`DialogModule.cs` 83-86) is
+    /// `SendAgentAlertMessage(message, false)`, and 1781 is its only caller on
+    /// these three packets.
+    ///
+    /// A replay compares the **count** per case and, across the whole array, the
+    /// **wording**; the second lives after `every_recorded_copy_replays`'s loop, and
+    /// the reason it needs its own assertion is Q912. The worker's alert is
+    /// `OpDelivery::FailedToCreate`, which carries no text because the frame builds
+    /// the packet from `ferroan_scene::inventory_ops::CREATE_FAILED_ALERT` and the
+    /// worker has no other text to send — so
+    /// `crates/ferroan-scene/src/frame.rs`'s
+    /// `a_failed_create_holds_its_place_until_the_frame_has_sent_the_alert`, which
+    /// compares the packet against that same constant, would be the code witnessing
+    /// itself and the recording's literal would be tied to nothing.
+    fn recorded_alerts(case: &serde_json::Value) -> Vec<String> {
+        let what = name(case);
+        fixture_array(&case["expected"], "agentAlerts", &what)
+            .into_iter()
+            .map(|alert| {
+                alert
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{what}: a recorded alert is text"))
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    /// The seed `CreationDate` a recorded row was served with, which is
+    /// `FixedDate` (`tools/give-oracle/Program.cs` 66) and what
+    /// `DescribeStored`'s `creationDateFromSource` tests against at 2328.
+    const EDIT_SEED_DATE: i64 = 1_700_000_000;
+
+    /// The library's own root folder, `ROOT_TEXT`
+    /// (`crates/ferroan-services/src/library.rs` 73), which is the one folder a
+    /// Nini tree may hang a row off without also declaring it.
+    const EDIT_LIBRARY_ROOT: &str = "00000112-000f-0000-0000-000100bba000";
+
+    /// The folder `Scene.AddInventoryItem`'s type lookup answers, which is the
+    /// pin's fake's `ObjectFolder` (`tools/give-oracle/Program.cs` 58, served by
+    /// `EditFolderForType` at 2216-2220) and what `copy-into-a-nil-folder`'s new
+    /// item lands in.
+    const EDIT_OBJECT_FOLDER: &str = "00000000-0000-4000-8000-000000000010";
+
+    /// The folder `Scene.AddInventoryItem`'s second fallback (638-650) answers,
+    /// which is the pin's fake's `RootFolder` (`tools/give-oracle/Program.cs` 59,
+    /// served by `EditRootFolder` at 2222-2226). `link-into-a-nil-folder` records
+    /// it and `every_recorded_link_replays` walks it;
+    /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` reaches the
+    /// same leg by zeroing a recorded copy packet's folder.
+    const EDIT_ROOT_FOLDER: &str = "00000000-0000-4000-8000-000000000012";
+
+    /// The three states a recorded row's creation date can be in. The recording
+    /// does not carry the number: `DescribeStored` (2327-2328) records the two
+    /// facts that survive a second run — whether the date is this run's, which
+    /// 1121 stamps over a zero, and whether it is still the seed's, which means no
+    /// block wrote over it — and the third is the block's own `EditFixedDate`
+    /// (848), which 1117 assigned over the seed.
+    enum RecordedDate {
+        /// `Math.Abs(item.CreationDate - Now) <= 5`.
+        Now,
+        /// `item.CreationDate == FixedDate`.
+        Seed,
+        /// The block's own date, which `input.items` carries by item id.
+        Block(i64),
+    }
+
+    /// Which of the three a recorded row's date is, reading the block that wrote
+    /// it out of `blocks` when the two recorded facts do not say.
+    fn recorded_date(
+        row: &serde_json::Value,
+        blocks: &[serde_json::Value],
+        what: &str,
+    ) -> RecordedDate {
+        if fixture_flag(row, "creationDateIsNow", what) {
+            return RecordedDate::Now;
+        }
+        if row
+            .get("creationDateFromSource")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            return RecordedDate::Seed;
+        }
+        // `DescribeNew` carries no `creationDateFromSource` at all, and every row
+        // it describes is stamped at 1629, 1642 or 1841, so a row that reaches
+        // here without one is a recording this helper does not know how to read.
+        let id = row.get("id").and_then(serde_json::Value::as_str);
+        let block = blocks
+            .iter()
+            .find(|block| id.is_some_and(|id| block["itemId"].as_str() == Some(id)))
+            .unwrap_or_else(|| {
+                panic!("{what}: the row's date is neither this run's nor the seed's and no block of its is recorded")
+            });
+        RecordedDate::Block(fixture_number(block, "creationDate", what))
+    }
+
+    /// One creation date against the state its row recorded.
+    fn assert_date(value: i64, want: RecordedDate, what: &str) {
+        match want {
+            RecordedDate::Now => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("the clock is after the epoch")
+                    .as_secs() as i64;
+                assert!(
+                    (now - value).abs() <= 5,
+                    "{what}: the creation date {value} is not this run's, which stamps it over a zero"
+                );
+            }
+            RecordedDate::Seed => assert_eq!(
+                value, EDIT_SEED_DATE,
+                "{what}: the creation date is still the seed's, so no block wrote over it"
+            ),
+            RecordedDate::Block(date) => assert_eq!(
+                value, date,
+                "{what}: the creation date is the block's own, which 1117 assigned over it"
+            ),
+        }
+    }
+
+    /// One `UPDATEITEM` or `ADDITEM` request body, field by field, against a
+    /// recorded row. The two verbs post the same twenty-two keys
+    /// (`crates/ferroan-region/src/inventory.rs` 336-370 and 388-422), so one
+    /// helper serves the update's write and the copy's and link's add; the row is
+    /// `DescribeStored` for the first and `DescribeNew` for the second, and the
+    /// two differ in exactly the three keys this reads conditionally — `id`
+    /// against `idGenerated`, and `creationDateFromSource`, which a freshly built
+    /// item never has.
+    fn assert_stored(
+        body: &str,
+        row: &serde_json::Value,
+        blocks: &[serde_json::Value],
+        what: &str,
+    ) {
+        let fields = form_fields(body);
+        let one = |key: &str| -> String {
+            let found = values(&fields, key);
+            assert_eq!(
+                found.len(),
+                1,
+                "{what}: the body carries {} {key} values",
+                found.len()
+            );
+            found[0].to_owned()
+        };
+        let number = |key: &str| fixture_number(row, key, what).to_string();
+        let text = |key: &str| fixture_text(row, key, what);
+        assert_eq!(one("AssetID"), text("assetId"), "{what}: the asset");
+        assert_eq!(
+            one("AssetType"),
+            number("assetType"),
+            "{what}: the asset type"
+        );
+        assert_eq!(one("Name"), text("name"), "{what}: the name");
+        assert_eq!(one("Owner"), text("owner"), "{what}: the owner");
+        assert_eq!(
+            one("InvType"),
+            number("invType"),
+            "{what}: the inventory type"
+        );
+        assert_eq!(one("Folder"), text("folder"), "{what}: the folder");
+        assert_eq!(one("CreatorId"), text("creatorId"), "{what}: the creator");
+        assert_eq!(
+            one("CreatorData"),
+            text("creatorData"),
+            "{what}: the creator data"
+        );
+        assert_eq!(
+            one("Description"),
+            text("description"),
+            "{what}: the description"
+        );
+        assert_eq!(
+            one("NextPermissions"),
+            number("nextPermissions"),
+            "{what}: the next-owner mask"
+        );
+        assert_eq!(
+            one("CurrentPermissions"),
+            number("currentPermissions"),
+            "{what}: the current mask"
+        );
+        assert_eq!(
+            one("BasePermissions"),
+            number("basePermissions"),
+            "{what}: the base mask"
+        );
+        assert_eq!(
+            one("EveryOnePermissions"),
+            number("everyOnePermissions"),
+            "{what}: the everyone mask"
+        );
+        assert_eq!(
+            one("GroupPermissions"),
+            number("groupPermissions"),
+            "{what}: the group mask"
+        );
+        assert_eq!(one("GroupID"), text("groupId"), "{what}: the group");
+        assert_eq!(
+            one("GroupOwned"),
+            if fixture_flag(row, "groupOwned", what) {
+                "True"
+            } else {
+                "False"
+            },
+            "{what}: the group-owned flag"
+        );
+        assert_eq!(
+            one("SalePrice"),
+            number("salePrice"),
+            "{what}: the sale price"
+        );
+        assert_eq!(one("SaleType"), number("saleType"), "{what}: the sale type");
+        assert_eq!(one("Flags"), number("flags"), "{what}: the flags");
+        assert_eq!(
+            one("ExperienceID"),
+            text("experienceId"),
+            "{what}: the experience"
+        );
+        if let Some(id) = row.get("id").and_then(serde_json::Value::as_str) {
+            assert_eq!(one("ID"), id, "{what}: the row's own id");
+        } else {
+            assert!(
+                fixture_flag(row, "idGenerated", what),
+                "{what}: the row carries neither an id nor the fact that its is generated"
+            );
+            let id = Uuid::parse_str(&one("ID"))
+                .unwrap_or_else(|error| panic!("{what}: the body's ID: {error}"));
+            assert_eq!(
+                id.get_version_num(),
+                4,
+                "{what}: 1756's UUID.Random() is a version 4"
+            );
+        }
+        let date = one("CreationDate")
+            .parse()
+            .unwrap_or_else(|error| panic!("{what}: the body's CreationDate: {error}"));
+        assert_date(date, recorded_date(row, blocks, what), what);
+    }
+
+    /// One `OpDelivery::Bulk` row against the item the recording says the viewer
+    /// was told about. `SendBulkUpdateInventory` (`LLClientView.cs` 2843-2853)
+    /// hands the event queue the `InventoryItemBase` and nothing else, so the row
+    /// is the item as the write left it and carries every field [`GiveCopy`]
+    /// holds. The one asymmetry runs the other way: the row carries an
+    /// `experienceId` and [`GiveCopy`] holds none, and so does the pin's own
+    /// bulk-update element (`EventQueueGetHandlers.cs` 466-516's twenty-one
+    /// fields name no experience), which `docs/found/Q912.md` records.
+    fn assert_bulk(
+        copy: &GiveCopy,
+        row: &serde_json::Value,
+        blocks: &[serde_json::Value],
+        what: &str,
+    ) {
+        let text = |key: &str| fixture_text(row, key, what);
+        let uuid = |key: &str| fixture_uuid(&text(key));
+        assert_eq!(copy.id, uuid("id"), "{what}: the row's id");
+        assert_eq!(copy.owner, uuid("owner"), "{what}: the owner");
+        assert_eq!(copy.asset_id, uuid("assetId"), "{what}: the asset");
+        assert_eq!(copy.folder, uuid("folder"), "{what}: the folder");
+        assert_eq!(copy.group_id, uuid("groupId"), "{what}: the group");
+        assert_eq!(copy.name, text("name"), "{what}: the name");
+        assert_eq!(
+            copy.description,
+            text("description"),
+            "{what}: the description"
+        );
+        assert_eq!(copy.creator_id, text("creatorId"), "{what}: the creator");
+        assert_eq!(
+            copy.creator_data,
+            text("creatorData"),
+            "{what}: the creator data"
+        );
+        assert_eq!(
+            copy.asset_type,
+            fixture_number(row, "assetType", what) as i32,
+            "{what}: the asset type"
+        );
+        assert_eq!(
+            copy.inv_type,
+            fixture_number(row, "invType", what) as i32,
+            "{what}: the inventory type"
+        );
+        assert_eq!(
+            copy.flags,
+            fixture_number(row, "flags", what) as u32,
+            "{what}: the flags"
+        );
+        assert_eq!(
+            copy.base_permissions,
+            fixture_number(row, "basePermissions", what) as u32,
+            "{what}: the base mask"
+        );
+        assert_eq!(
+            copy.current_permissions,
+            fixture_number(row, "currentPermissions", what) as u32,
+            "{what}: the current mask"
+        );
+        assert_eq!(
+            copy.next_permissions,
+            fixture_number(row, "nextPermissions", what) as u32,
+            "{what}: the next-owner mask"
+        );
+        assert_eq!(
+            copy.everyone_permissions,
+            fixture_number(row, "everyOnePermissions", what) as u32,
+            "{what}: the everyone mask"
+        );
+        assert_eq!(
+            copy.group_permissions,
+            fixture_number(row, "groupPermissions", what) as u32,
+            "{what}: the group mask"
+        );
+        assert_eq!(
+            copy.group_owned,
+            fixture_flag(row, "groupOwned", what),
+            "{what}: the group-owned flag"
+        );
+        assert_eq!(
+            copy.sale_price,
+            fixture_number(row, "salePrice", what) as i32,
+            "{what}: the sale price"
+        );
+        assert_eq!(
+            copy.sale_type,
+            fixture_number(row, "saleType", what) as u8,
+            "{what}: the sale type"
+        );
+        assert_date(
+            copy.creation_date as i64,
+            recorded_date(row, blocks, what),
+            what,
+        );
+    }
+
+    /// One `OpDelivery::CreateUpdate` against the item the recording says the
+    /// viewer was told about. `SendInventoryItemCreateUpdate` (`LLClientView.cs`
+    /// 2867-2918) writes twenty of the row's twenty-three fields into an
+    /// `UpdateCreateInventoryItem` (267): `CreatorData` and `ExperienceID` are not
+    /// among them, and the row's id is a fact here for the reason `DescribeNew`
+    /// gives — 1756 draws it with `UUID.Random()`.
+    ///
+    /// The delivery's callback id is not one of [`CreateUpdateItem`]'s fields — the
+    /// frame puts it in the packet and not in the item — so each caller compares it
+    /// against the block's own before calling.
+    fn assert_create_update(item: &CreateUpdateItem, row: &serde_json::Value, what: &str) {
+        let text = |key: &str| fixture_text(row, key, what);
+        let number = |key: &str| fixture_number(row, key, what);
+        let uuid = |key: &str| fixture_uuid(&text(key));
+        assert!(
+            fixture_flag(row, "idGenerated", what),
+            "{what}: the row's id is a generated one"
+        );
+        assert_eq!(
+            item.item_id.get_version_num(),
+            4,
+            "{what}: 1756's UUID.Random() is a version 4"
+        );
+        assert_eq!(item.asset_id, uuid("assetId"), "{what}: the asset");
+        assert_eq!(item.folder, uuid("folder"), "{what}: the folder");
+        assert_eq!(item.owner_id, uuid("owner"), "{what}: the owner");
+        assert_eq!(item.group_id, uuid("groupId"), "{what}: the group");
+        assert_eq!(
+            item.creator_id,
+            ferroan_scene::omv_uuid(&text("creatorId")),
+            "{what}: the creator"
+        );
+        assert_eq!(item.name, text("name"), "{what}: the name");
+        assert_eq!(
+            item.description,
+            text("description"),
+            "{what}: the description"
+        );
+        assert_eq!(
+            item.asset_type,
+            number("assetType") as i8,
+            "{what}: the asset type"
+        );
+        assert_eq!(
+            item.inv_type,
+            number("invType") as i8,
+            "{what}: the inventory type"
+        );
+        assert_eq!(
+            item.base_mask,
+            number("basePermissions") as u32,
+            "{what}: the base mask"
+        );
+        assert_eq!(
+            item.owner_mask,
+            number("currentPermissions") as u32,
+            "{what}: the current mask"
+        );
+        assert_eq!(
+            item.next_owner_mask,
+            number("nextPermissions") as u32,
+            "{what}: the next-owner mask"
+        );
+        assert_eq!(
+            item.everyone_mask,
+            number("everyOnePermissions") as u32,
+            "{what}: the everyone mask"
+        );
+        assert_eq!(
+            item.group_mask,
+            number("groupPermissions") as u32,
+            "{what}: the group mask"
+        );
+        assert_eq!(
+            item.group_owned,
+            fixture_flag(row, "groupOwned", what),
+            "{what}: the group-owned flag"
+        );
+        assert_eq!(
+            item.sale_price,
+            number("salePrice") as i32,
+            "{what}: the sale price"
+        );
+        assert_eq!(
+            item.sale_type,
+            number("saleType") as u8,
+            "{what}: the sale type"
+        );
+        assert_eq!(item.flags, number("flags") as u32, "{what}: the flags");
+        // 1629, 1642 and 1841 all stamp the run's own time, and `DescribeNew`
+        // carries no `creationDateFromSource` to say otherwise.
+        assert_date(item.creation_date as i64, RecordedDate::Now, what);
+    }
+
+    /// A frame with no map and no viewers. Q912's link worker posts to one —
+    /// 1815's presence read — so the link replays carry one, and the cases that
+    /// seat a viewer seat it into this. The copy worker posts to none at all
+    /// since Q912 made the create-failure alert a delivery of the job's own.
+    fn edit_frame() -> Arc<TerrainFrame> {
+        Arc::new(TerrainFrame::start_without_map().expect("a frame starts without a map"))
+    }
+
+    /// Seat one viewer the way the login flow leaves it, so 1815's
+    /// `TryGetScenePresence` answers. The feed it hands back is the one a job
+    /// admitted over this viewer would carry as its circuit, and no replay reads
+    /// it: since Q912 the worker's answers ride `OpAnswer` and the frame seats
+    /// them, so a replay that collects `OpDelivery` values never reaches a feed.
+    /// This is `light_share_push`'s seat, and for the reason its own doc gives the
+    /// seat is `Arrive` and not `Pose`.
+    async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+        seat(frame, agent, ferroan_scene::GodController::default()).await
+    }
+
+    /// [`seated`] with the viewer's [`GodController`] the caller's own, so a
+    /// case that needs a viewer carrying something the default controller does
+    /// not — Q912 FIX 7's account level — seats one without a second copy of
+    /// the seat.
+    async fn seat(
+        frame: &TerrainFrame,
+        agent: Uuid,
+        god: ferroan_scene::GodController,
+    ) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            rights: DeleteRights::default(),
+            god,
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Seam".to_string(),
+                last_name: "Test".to_string(),
+                title: String::new(),
+                visual_params: Vec::new(),
+                texture: Vec::new(),
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: Arc::new(std::sync::atomic::AtomicU32::new(1 << 7)),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        let pose = Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        feed
+    }
+
+    /// Wait for everything a worker posted to the frame to have been applied.
+    /// A presence read answers only once everything posted before it has run, so
+    /// this is a barrier over the frame's one request channel.
+    ///
+    /// Q912 left it with one caller, `link_run`, and the reason the other three
+    /// lost it is that the service halves no longer post anything: the
+    /// create-failure alert is a delivery of the job's own now
+    /// (`OpDelivery::FailedToCreate`) and rides the same `send` the
+    /// create-update rides, so `perform_copy` reaches no frame at all and
+    /// `perform_link` reaches one only for 1815's presence read, which it awaits
+    /// inside the call.
+    async fn settled(frame: &TerrainFrame, agent: Uuid) {
+        frame
+            .presence(agent)
+            .expect("a running frame answers a read")
+            .wait()
+            .await
+            .expect("the frame answers the read");
+    }
+
+    /// [`EditGates`] for one recorded copy case: bypass on, no staff gate, and —
+    /// when the case names one — the library its row came from.
+    ///
+    /// `Library::open` is the only way in, so the tree is written the way a
+    /// shipped `DefaultLibrary` archive holds it and read back through the reader
+    /// the region's own CAPS use (`fetch_caps.rs` 370). The row's folder is
+    /// declared as a folder section because `read_items` refuses a row whose
+    /// folder the tree does not declare (`library.rs` 349), and the parent is the
+    /// library's own root, which `open` pre-declares.
+    ///
+    /// The returned directory keeps the tree alive for as long as the gates hold
+    /// it, which is the length of one case.
+    fn recorded_gates(
+        case: &serde_json::Value,
+        what: &str,
+    ) -> (ferroan_testkit::TempDir, EditGates) {
+        let row = &case["input"]["library"];
+        let gates = |library: Library| EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library,
+        };
+        if row.is_null() {
+            assert!(
+                case["input"]["libraryOwner"].is_null(),
+                "{what}: a library owner without a library row, which the rig refuses too"
+            );
+            return (
+                ferroan_testkit::TempDir::new("ferroan-give-library"),
+                gates(Library::absent()),
+            );
+        }
+        let text = |key: &str| {
+            let value = fixture_text(row, key, what);
+            // The tree is XML and the reader does not unescape an attribute, so a
+            // recorded name carrying one would be written wrong rather than read
+            // wrong. None does, and this says so where it would matter.
+            for character in ['&', '<', '>', '"'] {
+                assert!(
+                    !value.contains(character),
+                    "{what}: the recorded {key} carries {character:?}, which the library tree cannot carry"
+                );
+            }
+            value
+        };
+        let number = |key: &str| fixture_number(row, key, what).to_string();
+        let dir = ferroan_testkit::TempDir::new("ferroan-give-library");
+        let folder = EDIT_FOLDER_A;
+        std::fs::write(
+            dir.path().join("Libraries.xml"),
+            r#"<Nini><Section Name="root"><Key Name="RootVersion" Value="1"/></Section><Section Name="library"><Key Name="foldersFile" Value="folders.xml"/><Key Name="itemsFile" Value="items.xml"/></Section></Nini>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("folders.xml"),
+            format!(
+                r#"<Nini><Section Name="objects"><Key Name="folderID" Value="{folder}"/><Key Name="parentFolderID" Value="{root}"/><Key Name="name" Value="objects"/><Key Name="type" Value="0"/></Section></Nini>"#,
+                root = EDIT_LIBRARY_ROOT,
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("items.xml"),
+            format!(
+                r#"<Nini><Section Name="item"><Key Name="inventoryID" Value="{id}"/><Key Name="assetID" Value="{asset}"/><Key Name="folderID" Value="{folder}"/><Key Name="name" Value="{name}"/><Key Name="description" Value="{description}"/><Key Name="assetType" Value="{asset_type}"/><Key Name="inventoryType" Value="{inv_type}"/><Key Name="currentPermissions" Value="{current}"/><Key Name="nextPermissions" Value="{next}"/><Key Name="everyonePermissions" Value="{everyone}"/><Key Name="basePermissions" Value="{base}"/><Key Name="flags" Value="{flags}"/></Section></Nini>"#,
+                id = text("itemId"),
+                asset = text("assetId"),
+                name = text("name"),
+                description = text("description"),
+                asset_type = number("assetType"),
+                inv_type = number("invType"),
+                current = number("currentPermissions"),
+                next = number("nextPermissions"),
+                everyone = number("everyOnePermissions"),
+                base = number("basePermissions"),
+                flags = number("flags"),
+            ),
+        )
+        .unwrap();
+        let library = Library::open(&dir.path().join("Libraries.xml"), "OpenSim Library")
+            .unwrap_or_else(|error| panic!("{what}: the library tree does not open: {error}"));
+        // 1621-1623 reads the library root's owner to choose the arm, and the
+        // recording names it. Ferroan's reader stamps every row with the library's
+        // own uuid (`library.rs` 72's `OWNER_TEXT` at 405-409), so the two have to
+        // be the same uuid before either can be compared with the other.
+        assert_eq!(
+            library.owner(),
+            fixture_uuid(&fixture_text(&case["input"], "libraryOwner", what)),
+            "{what}: Ferroan's library uuid and the recording's are one uuid"
+        );
+        assert_eq!(
+            library.owner(),
+            fixture_uuid(&text("owner")),
+            "{what}: and the row's owner is the library's own"
+        );
+        assert!(
+            library.item(fixture_uuid(&text("itemId"))).is_some(),
+            "{what}: the reader did not find the row"
+        );
+        (dir, gates(library))
+    }
+
+    /// [`EditGates`] for one recorded link case, which is the only one of the three
+    /// arrays whose cases do not all run under a single state.
+    ///
+    /// The rig subscribes nothing to the create gate unless the case asks for it,
+    /// and the hub answers `true` with no handler subscribed (`Scene.Permissions.cs`
+    /// 1185-1197), so every case but one runs under [`gates`]'s bypass.
+    /// `link-lsl-creation-restricted-to-administrators` asks: its rig registered
+    /// `DefaultPermissionsModule` over `allowed_script_creators = Administrators`
+    /// and `allow_grid_gods = true` (`tools/give-oracle/Program.cs` 2255-2286) and
+    /// left `serverside_object_permissions` at its default of true, so 158's
+    /// `m_bypassPermissions` is false and 2478-2488 decides. The flag the case
+    /// carries is the setting, read off the recording and not written here: the
+    /// staff gate is [`grid_god_gate`]'s — the shipped `[Permissions]` section with
+    /// the grid clause live, which is what `allow_grid_gods = true` builds — and
+    /// the level the gate answers on is the seated viewer's default
+    /// `GodController`'s, 0, which is the level the pin's own 652 read for the same
+    /// linker (`Program.cs` 2267, the account fake answering null).
+    fn recorded_link_gates(case: &serde_json::Value) -> EditGates {
+        let what = name(case);
+        let admins_only = fixture_flag(&case["input"], "scriptCreatorsAreAdminsOnly", &what);
+        EditGates {
+            bypass: !admins_only,
+            script_creators_admins_only: admins_only,
+            staff: admins_only.then(grid_god_gate),
+            library: Library::absent(),
+        }
+    }
+
+    /// Q912 (P5.118): every recorded update replayed against the recording's own
+    /// facts — what the pinned `Scene.UpdateInventoryItem` (`Scene.Inventory.cs`
+    /// 1016-1166) asked the inventory service for, what it stored, what it told
+    /// the viewer and what it refused — and the divergences `docs/found/Q912.md`
+    /// records asserted rather than passed over.
+    ///
+    /// Two of the fourteen cases tell the viewer anything, and both are landmarks
+    /// whose rules at 1036-1052 made `sendUpdate` true: `update-landmark-hg-prefix`,
+    /// which carries no next-owner mask and so is stored by neither branch and is
+    /// still sent, because 1156 sits outside 1062's gate, and
+    /// `update-landmark-url-tail`, which is stored and sent. The other twelve answer
+    /// nothing, and the assertion for each is that the replay answers nothing
+    /// either, each behind one of the four doors that keep a viewer unsent. 1062's
+    /// `NextPermissions != 0` keeps `update-rename-without-next-mask` unwritten and
+    /// unsent together. 1144's transaction branch stores
+    /// `update-under-a-transaction-id` and sends nothing, which is the divergence
+    /// `docs/found/Q912.md` leads with and the reason that case carries a
+    /// next-owner mask at all: without one neither branch stores it and the case
+    /// witnesses only 1062, a door `update-rename-without-next-mask` already holds.
+    /// A description carrying an `'@'` is the viewer's own way of saying it meant to
+    /// drop the tail, so 1046 leaves it alone in `update-landmark-keeps-a-new-at`
+    /// and `sendUpdate` stays false. And `update-missing-row`'s item is not in the
+    /// service, so 1027-1028's `is not null` is false and no door is reached.
+    ///
+    /// The packet's decode is `crates/ferroan-client/src/circuit_tests.rs`'s, the
+    /// frame's admission and bound are `crates/ferroan-scene/src/frame.rs`'s and
+    /// the bulk element's writer is `bulk_update_element` in
+    /// `crates/ferroan-scene/src/inventory_transfer.rs`; this test drives the
+    /// service half and compares the deliveries it posts.
+    #[tokio::test]
+    async fn every_recorded_update_replays() {
+        let cases = recorded_edit_cases(
+            "updates",
+            &[
+                "update-rename-without-next-mask",
+                "update-rename-with-next-mask",
+                "update-landmark-hg-prefix",
+                "update-landmark-url-tail",
+                "update-landmark-keeps-a-new-at",
+                "update-missing-row",
+                "update-one-block-of-another-agent-s-one-block-of-its-own",
+                "update-wearable-folded-nibble",
+                "update-under-a-transaction-id",
+                "update-export-denied-keeps-export",
+                "update-export-denied-clears-export",
+                "update-export-allowed-forces-all",
+                "update-group-sale-and-a-zero-creation-date",
+                "update-a-write-that-throws",
+            ],
+            &[],
+        );
+
+        for case in &cases {
+            let what = name(case);
+            let blocks = fixture_array(&case["input"], "items", &what);
+            let stored = fixture_array(&case["expected"], "stored", &what);
+            let writes = recorded_writes(case);
+
+            let mock = MockMove::new();
+            *lock(&mock.update_status) = if fixture_flag(&case["input"], "writeThrows", &what) {
+                // The connector's `UpdateItem` (448-485) catches nothing where
+                // `MoveItems` (487-514) and `GetItem` (536-561) do, so a failure
+                // here is the road 1141's throw takes.
+                500
+            } else {
+                200
+            };
+            for row in fixture_array(&case["input"], "stored", &what) {
+                serve_edit_row(&mock, &row);
+            }
+            let client = mock_service(mock.clone()).await;
+
+            let mut delivered: Vec<OpDelivery> = Vec::new();
+            perform_update(&update_job_from(case), &client, &mut |delivery| {
+                delivered.push(delivery);
+            })
+            .await;
+
+            // The principal, twice over: the rig's agent and the circuit's are one
+            // agent, which is what makes the recording's lines and Ferroan's reads
+            // about the same viewer.
+            for (principal, _) in &writes {
+                assert_eq!(
+                    *principal,
+                    editor(),
+                    "{what}: the rig's agent and the circuit's are one agent"
+                );
+            }
+            let reads = bodies_for(&mock, "GETITEM");
+            assert_eq!(
+                reads.len(),
+                fixture_array(&case["expected"], "calls", &what)
+                    .iter()
+                    .filter(|call| call.as_str() == Some("getItem"))
+                    .count(),
+                "{what}: one read per block the pin read"
+            );
+            for body in &reads {
+                assert_eq!(
+                    body_values(body, "PRINCIPAL"),
+                    vec![editor().to_string()],
+                    "{what}: the circuit's agent and not an id the packet carried"
+                );
+            }
+
+            assert_eq!(
+                mock.timeline(),
+                recorded_edit_calls(case),
+                "{what}: Ferroan's calls are the pin's, in the order the pin made them"
+            );
+
+            // The writes, matched by the item each names and not by its place.
+            let bodies = bodies_for(&mock, "UPDATEITEM");
+            assert_eq!(
+                bodies.len(),
+                writes.len(),
+                "{what}: one request body per write the pin made"
+            );
+            for (body, id) in bodies.iter().zip(writes.iter().map(|(_, id)| id)) {
+                let wanted = id.to_string();
+                assert_eq!(
+                    body_values(body, "ID"),
+                    vec![wanted.clone()],
+                    "{what}: the write names the item the pin wrote"
+                );
+                let row = stored
+                    .iter()
+                    .find(|row| row["id"].as_str() == Some(wanted.as_str()))
+                    .unwrap_or_else(|| {
+                        panic!("{what}: the recording holds no row for the written item {id}")
+                    });
+                assert_stored(body, row, &blocks, &format!("{what}: item {id}"));
+            }
+            // A block the write threw on is the one block: 1141's throw leaves the
+            // method and the blocks behind it are neither written nor answered.
+            if fixture_flag(&case["expected"], "threw", &what) {
+                assert!(
+                    bodies.len() < blocks.len(),
+                    "{what}: the throw left {} of {} blocks unwritten",
+                    blocks.len() - bodies.len(),
+                    blocks.len()
+                );
+            }
+
+            // The rows the recording holds but no write named are the caveat
+            // `docs/found/Q912.md` records: the rig's `GetItem` answers the fake's
+            // *live* object, so a block the scene mutated and never stored — one
+            // whose next-owner mask kept it out of 1062's block, or the one behind
+            // a write that threw and left the method — shows its mutations here. At
+            // the real pin the connector deserialises a copy and the service's
+            // store would be untouched, so there is nothing for Ferroan to match.
+            let compared: Vec<Uuid> = writes.iter().map(|(_, id)| *id).collect();
+            assert_eq!(
+                compared.len(),
+                stored
+                    .iter()
+                    .filter(|row| row["id"]
+                        .as_str()
+                        .is_some_and(|id| compared.contains(&fixture_uuid(id))))
+                    .count(),
+                "{what}: every written item has a recorded row and no more"
+            );
+
+            let bulk: Vec<&GiveCopy> = delivered
+                .iter()
+                .filter_map(|delivery| match delivery {
+                    OpDelivery::Bulk(copy) => Some(copy),
+                    _ => None,
+                })
+                .collect();
+            let recorded_bulk = fixture_array(&case["expected"], "bulkUpdates", &what);
+            assert_eq!(
+                bulk.len(),
+                recorded_bulk.len(),
+                "{what}: the editor is told as many times as the pin told it"
+            );
+            for (copy, row) in bulk.iter().zip(&recorded_bulk) {
+                assert_bulk(copy, row, &blocks, &what);
+            }
+            assert!(
+                delivered
+                    .iter()
+                    .all(|delivery| matches!(delivery, OpDelivery::Bulk(_))),
+                "{what}: an update answers a bulk element and not a create-update"
+            );
+        }
+    }
+
+    /// Q912 (P5.118): every recorded copy replayed against the recording's own
+    /// facts — what the pinned `Scene.CopyInventoryItem` (`Scene.Inventory.cs`
+    /// 1592-1645) and `CreateNewInventoryItem`'s private core (1745-1786) asked
+    /// the inventory service for, what they built and what they told the viewer —
+    /// and the divergences `docs/found/Q912.md` records asserted rather than passed
+    /// over.
+    ///
+    /// Four of the eleven cases answer nothing, and the assertion for each is that
+    /// the replay answers nothing either, which is the shape of the pin's two bare
+    /// `return`s at 1609-1614 and of the missing `else` on 1634: a source the
+    /// service has nothing for, a source with no copy bit, another agent's item
+    /// with no transfer bit, and — in `copy-a-library-row-of-another-agent`'s
+    /// neighbour — nothing at all. The two library cases are the ones that prove
+    /// 1599-1601 reads the library before the agent's own inventory, because their
+    /// `calls` carry no `getItem`; and `copy-a-library-row-of-another-agent` is the
+    /// one that tells 1621-1623's library-owner clause apart from 1634's transfer
+    /// test, because its row carries neither bit and its packet still names the
+    /// library's owner.
+    ///
+    /// `expected.stored` is not compared on any case. It is the source row as the
+    /// fake holds it after the call, and `Scene.CopyInventoryItem` never writes the
+    /// source, so every recorded one is the row the case served — which the
+    /// request bodies above already witness through the read.
+    #[tokio::test]
+    async fn every_recorded_copy_replays() {
+        let cases = recorded_edit_cases(
+            "copies",
+            &[
+                "copy-own-item",
+                "copy-own-item-with-an-empty-name",
+                "copy-an-item-without-the-copy-bit",
+                "copy-another-agent-s-transferable-item",
+                "copy-another-agent-s-item-without-transfer",
+                "copy-a-source-the-service-has-nothing-for",
+                "copy-the-service-refuses-the-add",
+                "copy-into-a-nil-folder",
+                "copy-two-blocks",
+                "copy-a-library-row",
+                "copy-a-library-row-of-another-agent",
+            ],
+            &[],
+        );
+
+        for case in &cases {
+            let what = name(case);
+            let blocks = fixture_array(&case["input"], "items", &what);
+            // No frame: since Q912 `perform_copy` posts nothing to one. The
+            // create-failure alert is a delivery of the job's own and rides the
+            // same `send` the create-update rides, so the refusals below are read
+            // off `delivered` and not off a feed.
+            let mock = MockMove::new();
+            *lock(&mock.add_answer) = !fixture_flag(&case["input"], "refuseAdd", &what);
+            // The type folder the pin's fake answers `GetFolderForType` with, which
+            // is what `copy-into-a-nil-folder`'s new item lands in and what the
+            // refused add's second attempt lands in.
+            *lock(&mock.type_folder) = Some(fixture_uuid(EDIT_OBJECT_FOLDER));
+            for row in fixture_array(&case["input"], "stored", &what) {
+                serve_edit_row(&mock, &row);
+            }
+            let (_tree, gates) = recorded_gates(case, &what);
+            let client = mock_service(mock.clone()).await;
+
+            let mut delivered: Vec<OpDelivery> = Vec::new();
+            perform_copy(&copy_job_from(case), &client, &gates, &mut |delivery| {
+                delivered.push(delivery);
+            })
+            .await;
+
+            assert_eq!(
+                mock.timeline(),
+                recorded_edit_calls(case),
+                "{what}: Ferroan's calls are the pin's, in the order the pin made them"
+            );
+
+            let lookups = recorded_type_lookups(case);
+            let lookup_bodies = bodies_for(&mock, "GETFOLDERFORTYPE");
+            assert_eq!(
+                lookup_bodies.len(),
+                lookups.len(),
+                "{what}: one type-folder lookup per fallback the pin walked"
+            );
+            for (body, type_code) in lookup_bodies.iter().zip(&lookups) {
+                assert_eq!(
+                    body_values(body, "TYPE"),
+                    vec![type_code.to_string()],
+                    "{what}: 628-637 asked for the item's own asset type"
+                );
+                assert_eq!(
+                    body_values(body, "PRINCIPAL"),
+                    vec![editor().to_string()],
+                    "{what}: the circuit's agent and not an id the packet carried"
+                );
+            }
+
+            let adds = bodies_for(&mock, "ADDITEM");
+            let creates = fixture_array(&case["expected"], "createUpdates", &what);
+            let callbacks: Vec<u32> = fixture_array(&case["expected"], "callbackIds", &what)
+                .iter()
+                .map(|callback| {
+                    callback
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{what}: a recorded callback id is a number"))
+                        as u32
+                })
+                .collect();
+            let answers: Vec<(u32, &CreateUpdateItem)> = delivered
+                .iter()
+                .filter_map(|delivery| match delivery {
+                    OpDelivery::CreateUpdate { callback_id, item } => Some((*callback_id, item)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                answers.len(),
+                creates.len(),
+                "{what}: the copier is told about as many new items as the pin told it about"
+            );
+            assert_eq!(
+                callbacks.len(),
+                creates.len(),
+                "{what}: one callback id per new item, or the zips below drop a pair"
+            );
+            for (answer, (row, recorded)) in answers.iter().zip(creates.iter().zip(&callbacks)) {
+                let &(callback_id, item) = answer;
+                assert_eq!(
+                    callback_id, *recorded,
+                    "{what}: the block's own callback id, which is the viewer's and not the fixed zero Q213's copy reply carries"
+                );
+                assert_create_update(item, row, &what);
+            }
+            // The two things a copy can answer with and nothing else: a
+            // create-update per new item (1777) and the create-failure alert per
+            // add the service refused (1781). No bulk element — 1157's is the
+            // update's alone — and no third delivery.
+            let refusals = delivered
+                .iter()
+                .filter(|delivery| matches!(delivery, OpDelivery::FailedToCreate))
+                .count();
+            assert_eq!(
+                refusals + answers.len(),
+                delivered.len(),
+                "{what}: a copy answers create-updates and refused-add alerts, and \
+                 nothing else: {delivered:?}"
+            );
+
+            if adds.len() == creates.len() {
+                for (body, row) in adds.iter().zip(&creates) {
+                    assert_stored(body, row, &blocks, &what);
+                }
+            } else {
+                // `copy-the-service-refuses-the-add` is the one case whose adds and
+                // create-updates do not pair off, and the recording carries no row
+                // for either add because 1779-1785 raised the alert instead of 1777
+                // answering. What it does carry is the pair of calls, so the two
+                // bodies are compared against each other: `AddInventoryItem`
+                // (614-672) changes nothing but the folder between its first
+                // attempt and its fallback's, so every other key has to agree.
+                assert_eq!(adds.len(), 2, "{what}: the first add and the fallback's");
+                assert!(creates.is_empty(), "{what}: and neither is answered");
+                let first = form_fields(&adds[0]);
+                let second = form_fields(&adds[1]);
+                assert_eq!(
+                    first.len(),
+                    second.len(),
+                    "{what}: the two adds post the same keys"
+                );
+                let mut differing = Vec::new();
+                for (index, (key, value)) in first.iter().enumerate() {
+                    assert_eq!(key, &second[index].0, "{what}: in the same order");
+                    if value != &second[index].1 {
+                        differing.push(key.clone());
+                    }
+                }
+                assert_eq!(
+                    differing,
+                    ["Folder"],
+                    "{what}: the two adds differ in the folder and in nothing else"
+                );
+                assert_eq!(
+                    body_values(&adds[0], "Folder"),
+                    vec![fixture_text(&blocks[0], "newFolderId", &what)],
+                    "{what}: the first add went where the packet said"
+                );
+                assert_eq!(
+                    body_values(&adds[1], "Folder"),
+                    vec![EDIT_OBJECT_FOLDER.to_owned()],
+                    "{what}: the second went to the type folder 628-637 answered"
+                );
+            }
+
+            assert_eq!(
+                refusals,
+                recorded_alerts(case).len(),
+                "{what}: one alert per add the service refused, which is 1781's road \
+                 and the only case that walks it is `copy-the-service-refuses-the-add`"
+            );
+        }
+
+        // The wording as well as the count, and read over the whole array rather
+        // than per case so that it cannot pass vacuously: ten of these eleven cases
+        // record no alert at all, and only `copy-the-service-refuses-the-add` walks
+        // 1781's road, so a per-case loop would assert nothing on ten of them and
+        // an empty collection here would mean the fixture had lost that case.
+        //
+        // The reason a count alone was not enough is that the worker's alert carries
+        // no text — `OpDelivery::FailedToCreate` is a marker and the frame builds
+        // the packet from `CREATE_FAILED_ALERT` — so the frame's own test, which
+        // compares the packet against that same constant, is the code witnessing
+        // itself. The recording holds the pin's literal, and this is what ties the
+        // two together.
+        let alerts: Vec<String> = cases.iter().flat_map(recorded_alerts).collect();
+        assert!(
+            !alerts.is_empty(),
+            "no recorded copy alert at all, so the wording below would prove nothing \
+             and `copy-the-service-refuses-the-add` has left the fixture"
+        );
+        for alert in &alerts {
+            assert_eq!(
+                alert.as_str(),
+                ferroan_scene::inventory_ops::CREATE_FAILED_ALERT,
+                "the alert 1781 raises is the constant's word for word, and the \
+                 recording is the only thing that says so"
+            );
+        }
+    }
+
+    /// Q912 (P5.118): every recorded link replayed against the recording's own
+    /// facts — what the pinned `Scene.HandleLinkInventoryItem`
+    /// (`Scene.Inventory.cs` 1804-1848) added and told the viewer, and the two
+    /// gates at 1812-1813 and 1815 that refuse one before anything is added.
+    ///
+    /// Six of the seven replay, and the seventh is listed beside Q941 below instead
+    /// of walked; `recorded_edit_cases` holds the two lists to the fixture's whole
+    /// case set, so neither can grow a name the other does not carry.
+    /// `link-with-no-presence` is 1815's road and its answer is an empty call list,
+    /// which is the whole of what the pin does there: 1844-1847 logs and falls out,
+    /// and 1817-1835's duplicate-link check is commented out at the pin, so no
+    /// folder is read either.
+    /// `link-an-animation-set` is 1772-1774's road, and the recording's masks are
+    /// `AnimationSet.enforceItemPermitions(it, true)`'s (`AnimationSet.cs` 59-85)
+    /// taken over the five the link built: base and current down to `All` (581632,
+    /// which carries no export bit), next down to `Copy | Modify` (49152), and the
+    /// group and everyone masks cleared.
+    /// `link-into-a-nil-folder` is FIX 3's witness and the first recorded case to
+    /// walk `Scene.AddInventoryItem`'s second fallback (638-650): its destination is
+    /// zero and its asset type 24 is not a folder type, so 628's `Enum.IsDefined`
+    /// gate keeps the type lookup out, the root the rig's `EditRootFolder`
+    /// (`tools/give-oracle/Program.cs` 2222-2226) answers is what the item lands
+    /// in, and the create-update carries that folder and not the packet's nil —
+    /// which is why `create_new_inventory_item` builds its reply from the item
+    /// after the add and not from the arguments it was given (1777).
+    /// `link-lsl-creation-restricted-to-administrators` is FIX 8's, and the one
+    /// case whose settings the replay takes off the recording instead of from
+    /// [`recorded_link_gates`]'s bypass: its rig registered
+    /// `DefaultPermissionsModule` over `allowed_script_creators = Administrators`
+    /// and `allow_grid_gods = true` (`Program.cs` 2255-2286) and left
+    /// `serverside_object_permissions` at its default, so 158's
+    /// `m_bypassPermissions` is false and the module's own rule at 2478-2488
+    /// decides. The recording's four arrays are then compared directly and all four
+    /// are empty: no service call, no alert, no create-update and no callback id.
+    /// What keeps those empties from being a gate that refuses everything is the
+    /// pair beside it — `a_link_the_create_gate_refuses_sends_nothing` admitting the
+    /// object type under the same enforced state, and
+    /// `the_create_gate_reads_the_present_administrator_and_not_the_cache`
+    /// admitting the LSL type on a level of 200 through the same gate — so the
+    /// refusal here is 2483's LSL clause over a level the pin's own 652 read as 0.
+    ///
+    /// `link-refused-by-the-create-gate` is the one case Ferroan does not
+    /// reproduce, and its branch below says so rather than passing over it. The rig
+    /// subscribed the permissions hub's handler with a fixed answer
+    /// (`Scene.Permissions.cs` 1185-1197 over a handler registered at
+    /// `PermissionsModule.cs` 315) rather than registering the module, so what is
+    /// recorded is the gate's effect on an object type and not the module's rule;
+    /// Ferroan's gate is the module's two clauses (`PermissionsModule.cs`
+    /// 2478-2488), and neither refuses an object type, so a stock region adds the
+    /// item and tells the viewer where the recording says the pin refused.
+    /// `link-the-first-add-is-refused` stands in the list rather than in that
+    /// branch, for the reason beside it: the pin answers a refused first add inside
+    /// a link with `ChangePlacement`'s four packets (680-682, 686) and Ferroan has
+    /// no path for any of them, so Q941 owns the port and not this item.
+    #[tokio::test]
+    async fn every_recorded_link_replays() {
+        let cases = recorded_edit_cases(
+            "links",
+            &[
+                "link-a-new-item",
+                "link-refused-by-the-create-gate",
+                "link-with-no-presence",
+                "link-an-animation-set",
+                "link-into-a-nil-folder",
+                "link-lsl-creation-restricted-to-administrators",
+            ],
+            &[(
+                "link-the-first-add-is-refused",
+                "Q941: the pin answers a refused first add inside a link with \
+                     `Scene.AddInventoryItem`'s own folder resolution (658-662) and then \
+                     `ChangePlacement` (674-688) — a `getFolder` for the parent (680), \
+                     `SendRemoveInventoryItems` (681), the two-array \
+                     `SendBulkUpdateInventory` (682) and the alert that names both folders \
+                     (686) — and none of those has a Ferroan path, so the recorded sequence \
+                     cannot be walked until that port lands",
+            )],
+        );
+
+        for case in &cases {
+            let what = name(case);
+            let present = fixture_flag(&case["input"], "present", &what);
+            let admitted = fixture_flag(&case["input"], "allowCreate", &what);
+            let frame = edit_frame();
+            // 1815's presence read is the one thing this worker posts to the
+            // frame, and it awaits its own answer inside the call, so the seat is
+            // taken before it and no barrier follows. The feed is not kept: since
+            // Q912 the create-failure alert is a delivery of the job's own and
+            // `perform_link` sends it through `send`, so no replay reads a feed.
+            if present {
+                seated(&frame, editor()).await;
+            }
+            let mock = MockMove::new();
+            *lock(&mock.type_folder) = Some(fixture_uuid(EDIT_OBJECT_FOLDER));
+            // 638-650's second fallback, which `link-into-a-nil-folder` walks. The
+            // rig's `EditRootFolder` (`Program.cs` 2222-2226) answers the same
+            // folder on every call, so the knob is set for every case and not only
+            // for the one that reads it.
+            *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
+            let client = mock_service(mock.clone()).await;
+
+            let mut delivered: Vec<OpDelivery> = Vec::new();
+            perform_link(
+                &link_job_from(case),
+                &frame,
+                &client,
+                &recorded_link_gates(case),
+                &mut |delivery| delivered.push(delivery),
+            )
+            .await;
+
+            if !admitted {
+                // The divergence, asserted. Ferroan's create gate on a stock region
+                // admits an object type, so the link is added and answered; the
+                // recording's call list is empty because the rig's handler answered
+                // false. What is compared here is Ferroan's own answer, and the
+                // masks it carries are witnessed by the admitted cases beside it.
+                assert!(
+                    recorded_edit_calls(case).is_empty(),
+                    "{what}: the pin made no call at all, which is what this branch diverges from"
+                );
+                assert_eq!(
+                    mock.timeline(),
+                    ["METHOD=ADDITEM".to_owned()],
+                    "{what}: and Ferroan adds the item where the pin refused"
+                );
+                // One delivery and it is the create-update, which is the whole of
+                // "and raises no alert, because the add answered": 1777's road and
+                // not 1781's, and `OpDelivery::FailedToCreate` is the only shape a
+                // refused add takes.
+                assert_eq!(delivered.len(), 1, "{what}: and tells the viewer about it");
+                let (callback_id, _) = match &delivered[0] {
+                    OpDelivery::CreateUpdate { callback_id, item } => (*callback_id, item.item_id),
+                    _ => panic!("{what}: a link answers a create-update"),
+                };
+                assert_eq!(
+                    callback_id,
+                    fixture_number(&case["input"], "callbackId", &what) as u32,
+                    "{what}: under the block's own callback id"
+                );
+                continue;
+            }
+
+            assert_eq!(
+                mock.timeline(),
+                recorded_edit_calls(case),
+                "{what}: Ferroan's calls are the pin's, in the order the pin made them"
+            );
+
+            let adds = bodies_for(&mock, "ADDITEM");
+            let creates = fixture_array(&case["expected"], "createUpdates", &what);
+            let callbacks: Vec<u32> = fixture_array(&case["expected"], "callbackIds", &what)
+                .iter()
+                .map(|callback| {
+                    callback
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{what}: a recorded callback id is a number"))
+                        as u32
+                })
+                .collect();
+            let answers: Vec<(u32, &CreateUpdateItem)> = delivered
+                .iter()
+                .filter_map(|delivery| match delivery {
+                    OpDelivery::CreateUpdate { callback_id, item } => Some((*callback_id, item)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(adds.len(), creates.len(), "{what}: one add per new item");
+            assert_eq!(
+                answers.len(),
+                creates.len(),
+                "{what}: the linker is told about as many new items as the pin told it about"
+            );
+            assert_eq!(
+                callbacks.len(),
+                creates.len(),
+                "{what}: one callback id per new item, or the zips below drop a pair"
+            );
+            for ((body, answer), (row, recorded)) in adds
+                .iter()
+                .zip(&answers)
+                .zip(creates.iter().zip(&callbacks))
+            {
+                let &(callback_id, item) = answer;
+                assert_eq!(
+                    callback_id, *recorded,
+                    "{what}: the block's own callback id"
+                );
+                assert_stored(body, row, &[], &what);
+                assert_create_update(item, row, &what);
+            }
+            if creates.is_empty() {
+                // Two recorded cases answer nothing and the empty timeline above is
+                // the whole of each one's answer, from two different doors.
+                // `link-with-no-presence` is 1815's: the gate reads the frame, finds
+                // nobody seated, and 1844-1847 logs and falls out.
+                // `link-lsl-creation-restricted-to-administrators` is 1812-1813's:
+                // the module the rig registered answers false over 2478-2488, so the
+                // return is ahead of the frame read and ahead of every folder
+                // lookup. 1817-1835's duplicate-link check is commented out at the
+                // pin, so neither reads a folder.
+                assert!(
+                    delivered.is_empty(),
+                    "{what}: and the viewer is told nothing"
+                );
+                continue;
+            }
+            assert_eq!(
+                body_values(&adds[0], "ID"),
+                vec![answers[0].1.item_id.to_string()],
+                "{what}: the add and the create-update carry one item"
+            );
+            assert!(
+                !delivered
+                    .iter()
+                    .any(|delivery| matches!(delivery, OpDelivery::FailedToCreate)),
+                "{what}: and no refused-add alert, because the add answered"
+            );
+        }
+    }
+
+    /// `Scene.AddInventoryItem`'s second fallback (638-650), which no recorded copy
+    /// case reaches because the pin's fake answers `GetFolderForType` with a folder
+    /// on every call. `link-into-a-nil-folder` is the one recorded case that walks
+    /// the leg and it walks it without this test's zeroing, because a link's asset
+    /// type 24 fails 628's `Enum.IsDefined` gate and the type lookup is never made.
+    /// A copy into a nil folder with no type folder takes the root the service
+    /// names, and the create-update carries the item where the fallback put it —
+    /// which is why `create_new_inventory_item` builds its reply from the item after
+    /// the add and not from the arguments it was given (1777).
+    ///
+    /// The packet is the recording's own `copy-own-item` with its `NewFolderID`
+    /// zeroed, so the source row, the permissions and the masks are the pin's and
+    /// only the folder is this test's.
+    #[tokio::test]
+    async fn a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root() {
+        let what = "a copy into a nil folder with no type folder";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        case["input"]["items"][0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        let blocks = fixture_array(&case["input"], "items", what);
+
+        let mock = MockMove::new();
+        // Both folder knobs are left at their defaults, which are the empty answer
+        // 813's `folder is null` reads for the type lookup, and the root is the one
+        // this test names. No frame: `perform_copy` posts to none since Q912.
+        *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+                "METHOD=GETROOTFOLDER".to_owned(),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "{what}: the fallback walked the type folder, found nothing, and took the root"
+        );
+        let adds = bodies_for(&mock, "ADDITEM");
+        assert_eq!(adds.len(), 1, "{what}: one add");
+        assert_eq!(
+            body_values(&adds[0], "Folder"),
+            vec![EDIT_ROOT_FOLDER.to_owned()],
+            "{what}: and it went to the root folder"
+        );
+        assert_eq!(
+            delivered.len(),
+            1,
+            "{what}: and the viewer was told about the item"
+        );
+        let (callback_id, item) = match &delivered[0] {
+            OpDelivery::CreateUpdate { callback_id, item } => (*callback_id, item),
+            _ => panic!("{what}: a copy answers a create-update"),
+        };
+        assert_eq!(
+            callback_id,
+            fixture_number(&blocks[0], "callbackId", what) as u32,
+            "{what}: under the block's own callback id"
+        );
+        assert_eq!(
+            item.folder,
+            fixture_uuid(EDIT_ROOT_FOLDER),
+            "{what}: and the create-update carries the folder the fallback moved it to, not the packet's nil"
+        );
+        // One delivery and it is the create-update, which is also "and no alert,
+        // because the add answered": 1777's road and not 1781's.
+    }
+
+    /// Q912 FIX 2's second half: a type-folder lookup the service answers with a
+    /// success and no folder. The pin's connector indexes the reply for it —
+    /// `BuildFolder((Dictionary<string, object>)ret["folder"])` at
+    /// `XInventoryServicesConnector.cs` 198 — and nothing catches:
+    /// `MakePostDicRequest` logs and rethrows at 847, `Scene.AddInventoryItem`
+    /// (614-672) has no `try`, `Scene.CopyInventoryItem` (1592-1645) has none and
+    /// `LLClientView.HandleCopyInventoryItem` (10511-10523) has none either, so
+    /// the `KeyNotFoundException` ends the method and the packet behind it.
+    ///
+    /// The fold this test reddens is the one the code made. `folder_for_type`
+    /// answered `Ok(None)` for a successful reply carrying no folder, which is
+    /// the state the service's own empty document reads as, so 628's lookup fell
+    /// through to 639's root, 652's add wrote an item the pin never wrote, and
+    /// 1777 told the viewer about it. The packet is the recording's own
+    /// `copy-own-item` with its folder zeroed and its one block carried twice, so
+    /// the timeline below also says the block behind the throw was never read.
+    ///
+    /// The empty document stays `Ok(None)`, and
+    /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` above is the
+    /// test that holds it: `XInventoryInConnector.cs` 296-310 answers a `<Server
+    /// Response />` with no `RESULT` when the service has no folder of that type,
+    /// `CheckReturn` reads that as false at 134 and the connector returns null.
+    #[tokio::test]
+    async fn a_copy_whose_type_folder_answer_names_no_folder_stops_before_the_root_and_the_write() {
+        let what = "a copy whose type folder answer names no folder";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        let mut blocks = fixture_array(&case["input"], "items", what);
+        blocks[0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        // The packet's own block a second time, so a job that ran on would read
+        // it and the timeline would carry a second `GETITEM`.
+        blocks.push(blocks[0].clone());
+        case["input"]["items"] = serde_json::Value::Array(blocks.clone());
+
+        let mock = MockMove::new();
+        // The success with no folder, and the root named behind it so that a job
+        // which ran on had somewhere to write the item it should not have written.
+        *lock(&mock.type_folder_body) = Some(SUCCESS_WITHOUT_FOLDER_REPLY.to_owned());
+        *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+            ],
+            "{what}: the type lookup ended the method at 198, so neither the root at \
+             639 nor the add at 652 nor the block behind it ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing, neither the create-update at \
+             1777 nor the alert at 1781: {delivered:?}"
+        );
+    }
+
+    /// The same lookup on the road its decode is strict for, which
+    /// [`SUCCESS_WITHOUT_FOLDER_REPLY`] does not walk: a healthy status carrying
+    /// a document the reader cannot parse. `folder_for_type` reads its reply
+    /// through `post_raw_stream`, because `MakePostDicRequest` (791) hands the
+    /// stream to the throwing overload at 841, whose parse has no `catch` of its
+    /// own: 844's catch logs at 846 and rethrows at 847. 190-199's body has no
+    /// `try`, `Scene.AddInventoryItem` (614-672) has none, and neither does
+    /// `Scene.CopyInventoryItem` (1592-1645), so the throw ends the packet.
+    ///
+    /// A leg that took `post_raw` instead would swallow these bytes into the
+    /// empty map 862 answers, `CheckReturn` (131-146) would read that as false,
+    /// and the lookup would answer the very `Ok(None)` the service's own empty
+    /// document reads as — so 628's fallback would fall through to 639's root,
+    /// find the folder this test named behind it, and write. That is the fold this
+    /// item's FIX 2 closed on the success-with-no-folder road, and it is measured
+    /// on this one too: reverting the line answers a timeline of eight calls where
+    /// the pin reached two, the packet's own block read twice and written twice.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s, recorded against the pin's own
+    /// connector at `MoveItems` and not at `GetFolderForType`; what this test
+    /// pins is Ferroan's strict decode and its consequence for the job, as
+    /// `a_folder_reply_the_reader_cannot_parse_ends_the_job_before_the_items`
+    /// does for the folders leg, and not a recorded answer at this call site,
+    /// which nothing records.
+    ///
+    /// The test above and the root's two are not each other's witness. This one
+    /// throws in the reader at 841 and answers an `Err`; the success that names no
+    /// folder passes the reader and throws at 198's index, and only that second is
+    /// what FIX 2's `_ => Err` arm turns. Both roads end the job, a revert reopens
+    /// each on its own body, and only a suite that sets both says so.
+    #[tokio::test]
+    async fn a_malformed_type_folder_reply_ends_the_copy_before_the_root_and_the_write() {
+        let what = "a malformed type folder reply";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        let mut blocks = fixture_array(&case["input"], "items", what);
+        blocks[0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        // The packet's own block a second time, so a job that ran on would read
+        // it and the timeline would carry a second `GETITEM`.
+        blocks.push(blocks[0].clone());
+        case["input"]["items"] = serde_json::Value::Array(blocks.clone());
+
+        let mock = MockMove::new();
+        // The undecodable body under a healthy status, and the root named behind
+        // it so that a job which ran on had somewhere to write the item it should
+        // not have written.
+        *lock(&mock.type_folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+            ],
+            "{what}: the throw left the reader at 841, so neither the root at 639 \
+             nor the add at 652 nor the block behind it ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing, neither the create-update at \
+             1777 nor the alert at 1781: {delivered:?}"
+        );
+    }
+
+    /// Q912 FIX 2's second half at the root, which is the pin's other index: the
+    /// type lookup answers the empty document — the state the walk on to 639
+    /// reads — and the root's own answer names no folder, so `GetRootFolder`
+    /// (180-188) throws at 187 and 652's add never runs.
+    ///
+    /// **The delivery is this test's witness and the timeline is not.** The old
+    /// fold answered `Ok(None)` here too, and 652's add then read that as the
+    /// refusal at 1779-1785 and posted the alert — so the timeline was already
+    /// these three entries, the root lookup having run either way, and the
+    /// assertion that reddened on the unfixed code is
+    /// `delivered.is_empty()`: the pin throws at 187, which ends the method
+    /// without 1781's alert and without 1777's create-update, and a viewer is
+    /// told nothing at all.
+    ///
+    /// The two knobs are two because the pin's two lines are two, and a fix that
+    /// answered only one of them would leave this road writing the item.
+    #[tokio::test]
+    async fn a_copy_whose_root_folder_answer_names_no_folder_stops_before_the_write() {
+        let what = "a copy whose root folder answer names no folder";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        case["input"]["items"][0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        let blocks = fixture_array(&case["input"], "items", what);
+
+        let mock = MockMove::new();
+        // The type folder's own empty answer, left at the knob's default, and the
+        // root's body the success with no folder.
+        *lock(&mock.root_folder_body) = Some(SUCCESS_WITHOUT_FOLDER_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+                "METHOD=GETROOTFOLDER".to_owned(),
+            ],
+            "{what}: the root lookup ended the method at 187, so the add at 652 never ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing: {delivered:?}"
+        );
+    }
+
+    /// The root lookup on the road its decode is strict for, the same distinction
+    /// the type folder above carries and for the same reason: 180-188 catches
+    /// nothing, `MakePostDicRequest`'s parse throws at 841 and 847 rethrows it,
+    /// and `Scene.AddInventoryItem` (614-672) has no `try` to catch it in.
+    ///
+    /// Under `post_raw` these bytes would answer the empty map 862 puts,
+    /// `CheckReturn` (131-146) would read it as false, and 639's lookup would
+    /// answer `Ok(None)` — a folder to fall through to that this packet's nil
+    /// destination never had either. The fallback then has nowhere to write,
+    /// answers `Ok(false)`, and `CreateNewInventoryItem` (1745-1786) reads that as
+    /// the refusal at 1779-1785 and posts the alert for a copy the pin abandoned.
+    ///
+    /// That is measured and not predicted. Reverting this one line reddens this
+    /// test alone, on `and the viewer was told nothing: [FailedToCreate]`, and
+    /// leaves the type folder's and the add's malformed-body witnesses green. The
+    /// test above holds the success that names no folder and reddens on the same
+    /// alert through the other exception; this one holds the body that never
+    /// reaches 187 at all.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s for the reason the type folder's
+    /// test gives: recorded at `MoveItems` and not at `GetRootFolder`, so what is
+    /// pinned is Ferroan's strict decode and the job's end, not a recorded answer
+    /// at this call site.
+    #[tokio::test]
+    async fn a_malformed_root_folder_reply_ends_the_copy_before_the_write() {
+        let what = "a malformed root folder reply";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        case["input"]["items"][0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        let blocks = fixture_array(&case["input"], "items", what);
+
+        let mock = MockMove::new();
+        // The type folder's own empty answer, left at the knob's default, and the
+        // root's body the reader cannot parse.
+        *lock(&mock.root_folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+                "METHOD=GETROOTFOLDER".to_owned(),
+            ],
+            "{what}: the throw left the reader at 841, so the add at 652 never ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing: {delivered:?}"
+        );
+    }
+
+    /// Q912 FIX 2's first half, at the write and with another block waiting
+    /// behind it. `update-a-write-that-throws` is the recording's own two-block
+    /// packet whose first `UpdateItem` throws at the pin, so both blocks are
+    /// served rows the editor owns and the second one is a block the pin never
+    /// reached: its calls stop at the first write and `threw` is true.
+    ///
+    /// The recorded case reaches that end through the transport road, the mock's
+    /// `update_status` at 500. This is the second road and the one FIX 2 added:
+    /// a healthy status carrying a document the reader cannot parse.
+    /// `XInventoryServicesConnector.UpdateItem` (448-485) catches nothing, its
+    /// `MakePostDicRequest` (791) tests the length at 838, hands the stream to
+    /// the throwing overload at 841, catches at 844, logs at 846 and rethrows at
+    /// 847 — and `Scene.UpdateInventoryItem` (1016-1166) has no `try`, so the
+    /// throw leaves the method at 1141 and out of the handler's loop at 10485.
+    /// The block behind is therefore neither read nor written nor answered.
+    ///
+    /// What the test says did **not** happen is the fold this code used to make.
+    /// `update_item` read its reply through the swallowing decoder, so these same
+    /// bytes answered the empty map at 862, `CheckReturn` (131-146) read it as
+    /// false, the pin's 1141 discarded that false and logged nothing, and the
+    /// loop went on to the second block: a second `GETITEM` and a second
+    /// `UPDATEITEM` for a packet the pin had already abandoned.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s, recorded against the pin's own
+    /// connector at `MoveItems` and not at `UpdateItem`; what this test pins is
+    /// Ferroan's strict decode and its consequence for the job, as
+    /// `a_folder_reply_the_reader_cannot_parse_ends_the_job_before_the_items`
+    /// does for the folders leg, and not a recorded answer at this call site,
+    /// which nothing records.
+    #[tokio::test]
+    async fn a_malformed_update_reply_ends_the_packet_before_the_next_block() {
+        let what = "a malformed update reply with another block behind it";
+        let case = recorded_edit_case("updates", "update-a-write-that-throws");
+        let blocks = fixture_array(&case["input"], "items", "update-a-write-that-throws");
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{what}: the recorded packet carries two blocks, so the second one is \
+             a block the pin never reached"
+        );
+
+        let mock = MockMove::new();
+        // The status stays healthy and the body is the undecodable one, so the
+        // only thing that can stop the job is the write's own reply.
+        *lock(&mock.update_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", "update-a-write-that-throws") {
+            serve_edit_row(&mock, &row);
+        }
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_update(&update_job_from(&case), &client, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "itemId", "update-a-write-that-throws")
+                ),
+                "METHOD=UPDATEITEM".to_owned(),
+            ],
+            "{what}: the job ends where the pin's rethrow escapes 1141, and the \
+             second block is never read"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{delivered:?}: {what}: and nothing is answered, because 1157 sits \
+             behind 1141 in the same method that threw"
+        );
+    }
+
+    /// Q912 FIX 2's second half, at the add and with another block waiting
+    /// behind it. `copy-two-blocks` is the recording's own two-block copy that
+    /// writes both, so the block behind the failing add is a block the pin would
+    /// have made.
+    ///
+    /// The add fails here on the transport road, `add_status` at 503, and the
+    /// body knob reaches the same end the other way; both are exceptions and
+    /// neither is the refusal. `XInventoryServicesConnector.AddItem` (413-445)
+    /// catches nothing, `MakePostDicRequest` rethrows at 847, and
+    /// `Scene.AddInventoryItem` (614-672) has no `try` — so the throw from 616's
+    /// add ends the method before 625's fallback folder, ends
+    /// `CopyInventoryItem` (1592-1645), whose own loop at 10485's counterpart
+    /// carries no `try` either, and leaves the block behind unmade.
+    ///
+    /// The fold this code used to make is the whole of what the test says did not
+    /// happen. `add_item`'s transport failure answered `false`, which is
+    /// indistinguishable from the refusal 616 also answers, so the method fell
+    /// through to 628's type folder and 639's root, wrote the item a **second**
+    /// time into a folder the pin never chose, and then answered 1781's alert.
+    /// Three wrong things from one folded `Err`: a second write, a fallback the
+    /// pin did not take, and an alert for a copy that threw.
+    #[tokio::test]
+    async fn a_failed_add_ends_the_copy_before_the_next_block() {
+        let what = "a failed add with another block behind it";
+        let case = recorded_edit_case("copies", "copy-two-blocks");
+        let blocks = fixture_array(&case["input"], "items", "copy-two-blocks");
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{what}: the recorded packet copies two items, so the second one is a \
+             block the pin would have made"
+        );
+
+        let mock = MockMove::new();
+        // The add leg fails and the folder knobs stay at their defaults, so a
+        // worker that folded the failure into a refusal would walk the fallback
+        // and the test would see those two calls on the timeline.
+        *lock(&mock.add_status) = 503;
+        for row in fixture_array(&case["input"], "stored", "copy-two-blocks") {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", "copy-two-blocks")
+                ),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "{what}: the throw left 625's fallback, the second block and every \
+             call either of them would have made"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{delivered:?}: {what}: and the viewer is told nothing, because 1777's \
+             create-update needs an add that answered and 1781's alert needs one \
+             that refused"
+        );
+    }
+
+    /// The add's second road to the same end, and the one the `add_body` knob was
+    /// added for. The test above reaches the exception through the transport,
+    /// `add_status` at 503, which `post` refuses at 624-626 whatever decode the
+    /// call site picks — so it witnesses that a failed add is not the refusal, and
+    /// nothing else. These bytes answer a healthy status, and the only thing that
+    /// can tell the two decodes apart is the body: `post_raw_stream` leaves them
+    /// an `Err` at the reader's parse (841, rethrown at 847), `post_raw` swallows
+    /// them into the empty map 862 answers, `CheckReturn` (131-146) reads that as
+    /// false, and 616's add then answers the very refusal it must not answer.
+    ///
+    /// What that fold costs is measured, and it is not the write this item's other
+    /// road makes. This packet's first block has a folder, so 616 runs and answers
+    /// false, 625's fallback walks 628's type lookup and 639's root, and the knob
+    /// leaves both empty — so the fallback has no folder to write into and answers
+    /// `Ok(false)`, which 1779-1785 reads as the refusal. **652 is never reached on
+    /// this road and this test does not claim a second write**; it is reached only
+    /// when a fallback finds a folder, which is the type folder's witness and not
+    /// this one. What the timeline below shows instead is the whole of it: the two
+    /// lookups the pin never made, and then the second block read and walked the
+    /// same two lookups, because an alert is a success to the copy's loop and the
+    /// block the pin abandoned was made.
+    ///
+    /// This is the test the `add_body` knob exists for. Before it, no test set the
+    /// knob, so reverting `add_item` to `post_raw` left the suite green while
+    /// restoring all of that.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s, recorded against the pin's own
+    /// connector at `MoveItems` and not at `AddItem`: what is pinned is Ferroan's
+    /// strict decode and the job's end, as
+    /// `a_malformed_update_reply_ends_the_packet_before_the_next_block` pins the
+    /// same road at the write, and not a recorded answer at this call site, which
+    /// nothing records.
+    #[tokio::test]
+    async fn a_malformed_add_reply_ends_the_copy_before_the_next_block() {
+        let what = "a malformed add reply with another block behind it";
+        let case = recorded_edit_case("copies", "copy-two-blocks");
+        let blocks = fixture_array(&case["input"], "items", what);
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{what}: the recorded packet copies two items, so the second one is a \
+             block the pin would have made"
+        );
+
+        let mock = MockMove::new();
+        // The status stays healthy and the add's own body is the undecodable one,
+        // so the only thing that can stop the job is that reply. The folder knobs
+        // stay at their defaults, and a worker that folded the failure into a
+        // refusal would walk both fallbacks and the test would see those calls.
+        *lock(&mock.add_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", "copy-two-blocks")
+                ),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "{what}: the throw left 625's fallback, the second block and every \
+             call either of them would have made"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{delivered:?}: {what}: and the viewer is told nothing, because 1777's \
+             create-update needs an add that answered and 1781's alert needs one \
+             that refused"
+        );
+    }
+
+    /// One link run under one gate, over the recording's own `link-a-new-item`
+    /// packet with its inventory type moved: the calls the mock served and the
+    /// deliveries the worker posted.
+    async fn link_run(inv_type: i32, gates: &EditGates) -> (Vec<String>, Vec<OpDelivery>) {
+        let frame = edit_frame();
+        let _feed = seated(&frame, editor()).await;
+        link_run_on(&frame, inv_type, gates).await
+    }
+
+    /// The same run over a frame the caller seated itself, which is what a case
+    /// whose viewer has to carry something specific asks for: Q912 FIX 7's
+    /// administrator is seated with an account level on its controller before
+    /// the gate is asked, and the gate reads it back off that viewer.
+    async fn link_run_on(
+        frame: &TerrainFrame,
+        inv_type: i32,
+        gates: &EditGates,
+    ) -> (Vec<String>, Vec<OpDelivery>) {
+        let mut case = recorded_edit_case("links", "link-a-new-item");
+        case["input"]["invType"] = serde_json::json!(inv_type);
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_link(
+            &link_job_from(&case),
+            frame,
+            &client,
+            gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
+        .await;
+        settled(frame, editor()).await;
+        (mock.timeline(), delivered)
+    }
+
+    /// `Permissions.CanCreateUserInventory`'s second half, which is the whole of
+    /// what Ferroan's create gate does, in both directions:
+    /// `PermissionsModule.CanCreateUserInventory` (`PermissionsModule.cs`
+    /// 2478-2488) refuses the LSL type under `m_allowedScriptCreators ==
+    /// UserSet.Administrators` at 2484 and an agent who is not an administrator,
+    /// and admits every other type whatever the state — 2481 answers `true` under
+    /// the bypass, and 2483's test is false for every type but LSL, so 2487 returns
+    /// `true`.
+    ///
+    /// `link-refused-by-the-create-gate` does not witness this: its rig subscribed
+    /// the permissions hub's handler with a fixed answer rather than registering the
+    /// module, so what it records is the hub's effect on an object type and not the
+    /// module's rule, and `every_recorded_link_replays` names that divergence rather
+    /// than comparing against it. The recorded case that does witness the rule is
+    /// `link-lsl-creation-restricted-to-administrators`, whose rig registered the
+    /// module, and that one the replay walks under the settings the recording names.
+    #[tokio::test]
+    async fn a_link_the_create_gate_refuses_sends_nothing() {
+        let enforced = EditGates {
+            bypass: false,
+            script_creators_admins_only: true,
+            staff: None,
+            library: Library::absent(),
+        };
+        let (timeline, delivered) = link_run(ferroan_scene::INV_TYPE_LSL, &enforced).await;
+        assert!(
+            timeline.is_empty(),
+            "{timeline:?}: 1812-1813 refused the link before any folder was read"
+        );
+        assert!(delivered.is_empty(), "and the viewer was told nothing");
+
+        // The same gate admits the type the recording's own links carry, which is
+        // what makes the refusal above the type's and not the state's.
+        let case = recorded_edit_case("links", "link-a-new-item");
+        let recorded = fixture_number(
+            &case["input"],
+            "invType",
+            "the recorded link's inventory type",
+        ) as i32;
+        let (timeline, delivered) = link_run(recorded, &enforced).await;
+        assert_eq!(
+            timeline,
+            ["METHOD=ADDITEM".to_owned()],
+            "2483's test is false for an object type, so 2487 admits it"
+        );
+        assert_eq!(delivered.len(), 1, "and the viewer is told");
+    }
+
+    /// A `StaffGate` on the shipped `[Permissions]` section with
+    /// `allow_grid_gods` on: enforcement, so the module's handler exists and
+    /// [`crate::staff::StaffGate::is_god`] runs its own rules, and the grid
+    /// clause live. Nothing calls `note_account`, so its level cache is empty
+    /// for as long as the gate lives — which is the state Q912 FIX 7's finding
+    /// names, and the state a region reaches without a fetch or after an hour's
+    /// expiry, and also the state a full cache leaves an agent in
+    /// (`staff.rs` 351-356).
+    fn grid_god_gate() -> crate::staff::StaffGate {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Permissions]\nallow_grid_gods=true\n",
+        )
+        .expect("the grid-god fixture server config parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the grid-god fixture region config parses");
+        let config = crate::config::RegionConfig::from_configs(&server, &regions)
+            .expect("the grid-god fixture region config builds");
+        crate::staff::StaffGate::from_config(&config)
+    }
+
+    /// Q912 FIX 7: the configured create gate with an active administrator in
+    /// front of it and an empty level cache behind it.
+    ///
+    /// `PermissionsModule.IsGridAdministrator` (`PermissionsModule.cs` 640-660)
+    /// reads the level off the **presence** at 650-652 — `ScenePresence sp =
+    /// m_scene.GetScenePresence(user); if (sp is not null) return
+    /// (sp.GodController.UserLevel >= 200);` — and only falls through to the
+    /// account service's `GetUserAccount` at 654-656 when there is none.
+    /// Ferroan's gate read that service's cache instead, whose one-hour entry
+    /// expires and which `note_account` refuses to write once the cache is full
+    /// (`staff.rs` 351-356), so a grid god the pin admits was refused here
+    /// whenever no account had been fetched for them or the entry had gone.
+    ///
+    /// The cache stays empty for the whole of this test and nothing writes to
+    /// it: `cached_level` is asserted `None` before the link runs, and the level
+    /// the gate answers on comes off the seated viewer's controller, which is
+    /// where an attach puts it (`StaffGate::god_controller` building the
+    /// controller `GodController.cs` 62-66 constructs). The control run seats
+    /// the same viewer at the field default 0 (53), below the pin's 200, and is
+    /// refused — so the admission above turned on the level and not on a gate
+    /// that admits everyone.
+    #[tokio::test]
+    async fn the_create_gate_reads_the_present_administrator_and_not_the_cache() {
+        let gate = grid_god_gate();
+        let agent = editor();
+
+        // The two reads, on one agent, with the cache empty between them.
+        assert!(
+            gate.cached_level(agent).is_none(),
+            "the level cache holds no entry for the administrator, so a gate reading it cannot admit them"
+        );
+        assert!(
+            !gate.is_administrator(agent),
+            "and `IsAdministrator` with no level in hand says no, because 654-656's account service has nothing to answer"
+        );
+        assert!(
+            gate.is_administrator_with_level(agent, Some(crate::staff::GOD_USER_LEVEL)),
+            "while the level a present agent's controller carries says yes at 650-652"
+        );
+
+        let gates = EditGates {
+            bypass: false,
+            script_creators_admins_only: true,
+            staff: Some(gate),
+            library: Library::absent(),
+        };
+
+        // 2483's LSL type, which is the only one the restriction reaches, on the
+        // recording's own link packet: admitted on the level in front of the
+        // gate.
+        let frame = edit_frame();
+        let _feed = seat(
+            &frame,
+            agent,
+            ferroan_scene::GodController::default().with_user_level(crate::staff::GOD_USER_LEVEL),
+        )
+        .await;
+        let (timeline, delivered) = link_run_on(&frame, ferroan_scene::INV_TYPE_LSL, &gates).await;
+        assert_eq!(
+            timeline,
+            ["METHOD=ADDITEM".to_owned()],
+            "1812-1813 admitted the link, because 650-652 found the administrator on the presence"
+        );
+        assert_eq!(delivered.len(), 1, "and 1777 told the viewer");
+
+        // The control: the same gate, the same empty cache, a viewer whose
+        // account level is the field default.
+        let plain = edit_frame();
+        let _feed = seated(&plain, agent).await;
+        let (timeline, delivered) = link_run_on(&plain, ferroan_scene::INV_TYPE_LSL, &gates).await;
+        assert!(
+            timeline.is_empty(),
+            "{timeline:?}: and the same gate refuses a level below 200, so the run above turned on the level"
+        );
+        assert!(delivered.is_empty(), "and the viewer was told nothing");
     }
 }
