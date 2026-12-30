@@ -2259,9 +2259,21 @@ pub enum SceneReply {
     /// [`SceneReply::Missing`]: the pin's guard at 278-279 returns
     /// `new List<UserData>()` before either pass runs, and
     /// `SendAvatarPickerReply` then writes a (28) whose count byte is zero
-    /// (3106-3112). So a (28) always goes out for a (26), whether or not the
-    /// grid has an account server, and [`SceneReply::Missing`] here would send
-    /// nothing at all.
+    /// (3106-3112). So an enabled module always answers a (26) with a (28),
+    /// whether or not the grid has an account server, and [`SceneReply::Missing`]
+    /// there would send nothing at all.
+    ///
+    /// The one configuration in which nothing goes out is one with no
+    /// subscriber: `AddRegion` subscribes `OnNewClient` only from an enabled
+    /// module (`UserManagementModule.cs` 121-136, the test at 123) and
+    /// `EventManager_OnNewClient` subscribes `OnAvatarPickerRequest` only from
+    /// there (190-195, the `+=` at 194), so `[Modules] UserManagementModule`
+    /// naming neither module — or no `[Modules]` section at all, which throws out
+    /// of `Initialise` at 97 and is caught by `DotNetCorePluginLoader.cs`
+    /// 190-194 — leaves a (26) with no handler and no reply. The region answers
+    /// that with [`SceneReply::Missing`] and not with the empty list, because the
+    /// empty list is what an *enabled* module with no account service answers and
+    /// it puts a (28) on the wire.
     ///
     /// The region cuts the list to **500** rows, `UserManagementModule.cs` 245's
     /// `GetUserData(query, 500, 1)` being the pin's own stated page size, and

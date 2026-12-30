@@ -5754,6 +5754,23 @@ mod tests {
         false
     }
 
+    /// A `[Modules]` section carrying one of the shipped standalone region's keys
+    /// and **not** `UserManagementModule`, which is `Standalone.ini` 7-33's shape:
+    /// the section present, the key absent, and the base module's own-Name default
+    /// at `UserManagementModule.cs` 97 against its `Name` at 111-114 enabling it.
+    ///
+    /// Every picker test below carries one, and the section is not decoration. An
+    /// ini with no `[Modules]` section makes `Configs["Modules"]` answer null, 97
+    /// dereferences it with no null test and throws — TB427 — which
+    /// `DotNetCorePluginLoader.cs` 169-194 catches per plugin, so `AddRegion`'s
+    /// test at 123 fails, `OnNewClient` is never subscribed (133),
+    /// `EventManager_OnNewClient` never subscribes `OnAvatarPickerRequest` (194) and
+    /// a (26) reaches a region with no subscriber and draws no (28). The key
+    /// `AuthenticationServices` is Standalone.ini 11's, quoted as the file spells
+    /// it, and nothing in Ferroan reads it; the point of the section is its heading.
+    const PICKER_MODULES: &str =
+        "[Modules]\nAuthenticationServices = \"LocalAuthenticationServicesConnector\"\n";
+
     /// The account service Q920's (26) is answered by: one route, the rows it was
     /// given, and every request body recorded.
     ///
@@ -5834,6 +5851,25 @@ mod tests {
             .collect()
     }
 
+    /// The picker gate's whole witness in one assertion: no search posted **and** no
+    /// (28) heard.
+    ///
+    /// Split into two asserts the first to fail would hide the second's figure, and
+    /// the review's 30 December probe saw both at once against a region carrying
+    /// `[Modules] UserManagementModule=Disabled` — one account search and one packet
+    /// 28 — so a reproduction has to show both. The message carries the two observed
+    /// figures and not the bodies, because a body is a form-encoded string and the
+    /// figure is what says whether the gate held.
+    fn assert_no_picker_witness(bodies: &Mutex<Vec<String>>, heard: bool, why: &str) {
+        let posted = searches(bodies);
+        assert!(
+            posted.is_empty() && !heard,
+            "{why}. Observed {} account search(es) posted to the stub and a (28) \
+             heard on the asker's socket = {heard}",
+            posted.len()
+        );
+    }
+
     /// One term of a posted form body, decoded. [`ferroan_http::parse_query_string`]
     /// is the region's own parser and the one the harness's mock service reads with,
     /// so a term read here is read the way the service read it — `+` and `%20`
@@ -5890,7 +5926,7 @@ mod tests {
             Duration::from_secs(120),
             Some(frame),
             GodAccount::plain(),
-            format!("[UserAccountService]\nUserAccountServerURI={account}\n"),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}"),
         )
         .await;
         let (asker, socket) = seated_viewer(&harness).await;
@@ -6033,7 +6069,7 @@ mod tests {
             Duration::from_secs(120),
             Some(frame),
             GodAccount::plain(),
-            format!("[UserAccountService]\nUserAccountServerURI={account}\n"),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}"),
         )
         .await;
         // The seated viewer is `Fixture Resident` and the region's cache holds it
@@ -6142,7 +6178,12 @@ mod tests {
             Duration::from_secs(120),
             Some(frame),
             GodAccount::plain(),
-            String::new(),
+            // The `[Modules]` section and nothing else: a region with no account
+            // service, which is the guard's precondition, and a module that is
+            // enabled, which is the subscription's. Without the section this would
+            // be silent for the wrong reason — no subscriber rather than 278-279 —
+            // and the empty (28) below would never arrive.
+            PICKER_MODULES.to_owned(),
         )
         .await;
         let (asker, socket) = seated_viewer(&harness).await;
@@ -6174,6 +6215,116 @@ mod tests {
              record loop at 3116-3153 never runs"
         );
 
+        harness.finish().await.unwrap();
+    }
+
+    /// Q920 finding 1, row P6.46: `[Modules] UserManagementModule` deciding whether
+    /// there is an answer at all.
+    ///
+    /// The review's 30 December probe ran a region carrying
+    /// `[Modules] UserManagementModule=Disabled` against a local UDP socket and saw
+    /// one account search and one (28). Neither should happen. The pin has two user
+    /// management modules and one key, and each turns itself on only when the value
+    /// equals **its own** `Name` — `UserManagementModule.cs` 97-104 against 111-114,
+    /// `HGUserManagementModule.cs` 46-60 — so a value naming neither leaves both off,
+    /// `AddRegion`'s test at 123 fails, `OnNewClient` is never subscribed (133),
+    /// `EventManager_OnNewClient` never subscribes `OnAvatarPickerRequest` (194), and
+    /// a (26) reaches a region with no subscriber. `GetUserData` (276-323) is a method
+    /// on a module that was never loaded, so nothing is posted and
+    /// `SendAvatarPickerReply` (3096-3160) is never reached.
+    ///
+    /// The silence is `SceneReply::Missing` and not the empty list, and the
+    /// difference is on the wire. `circuit_avatar_picker.rs` 289-294 answers `None`
+    /// for `Missing` and the circuit sends nothing; the frame's own fall-through arm
+    /// (`scene_call.rs` 715-736) answers an empty list, which puts a 43-byte
+    /// count-zero (28) on the wire — the shape the test above compares against the
+    /// recording's `zero-users`. An enabled module with no account service answers
+    /// that; a disabled one answers nothing.
+    ///
+    /// The account service is configured, so the gate is the only thing that can
+    /// make this silent, and the stub records every body it is posted so "no search"
+    /// is a witness and not an absence of one. The enabled half of the contrast is
+    /// the three tests above, which carry [`PICKER_MODULES`] and answer.
+    #[tokio::test]
+    async fn a_26_draws_no_reply_when_the_module_key_names_no_module() {
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(Vec::new()))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserAccountService]\nUserAccountServerURI={account}\n\
+                 [Modules]\nUserManagementModule=Disabled\n"
+            ),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let heard = picker_reply_heard(&socket, Duration::from_secs(3)).await;
+        assert_no_picker_witness(
+            &bodies,
+            heard,
+            "a region whose `[Modules]` key names no module has no subscriber for a \
+             (26): `GetUserData` (276-323) is a method on a module that was never \
+             loaded, so nothing is posted and `SendAvatarPickerReply` (3096-3160) \
+             is never reached",
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The same silence from an absent `[Modules]` **section**, which is TB427's
+    /// shape and a different reason for the same answer.
+    ///
+    /// Nini answers null for a section the file does not hold, `UserManagementModule.cs`
+    /// 97 dereferences it with no null test and `Initialise` throws, and
+    /// `DotNetCorePluginLoader.cs` 169-194 catches every exception per plugin and
+    /// moves on. So the pin's region starts — without the module, and with a log line
+    /// that says "Failed to load registered plugin" and nothing about a picker.
+    /// Ferroan does not throw and does not log the plugin's failure either; what it
+    /// reproduces is the consequence, that a (26) draws no (28).
+    ///
+    /// This is the one configuration in which the region is running, a viewer is
+    /// seated and the account service is reachable, and the people search is still
+    /// unanswered — which is why [`PICKER_MODULES`] is on every picker test above and
+    /// why the review's probe could see a (28) at all only by naming a module.
+    #[tokio::test]
+    async fn a_26_draws_no_reply_when_the_modules_section_is_absent() {
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(Vec::new()))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n"),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let heard = picker_reply_heard(&socket, Duration::from_secs(3)).await;
+        assert_no_picker_witness(
+            &bodies,
+            heard,
+            "no `[Modules]` section throws out of Initialise at 97, the loader \
+             catches it per plugin and the region starts without a subscriber, so \
+             the module never reached `m_Enabled = true` at 100",
+        );
         harness.finish().await.unwrap();
     }
 

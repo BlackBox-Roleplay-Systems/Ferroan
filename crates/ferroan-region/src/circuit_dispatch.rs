@@ -122,6 +122,13 @@ pub(super) async fn dispatch_circuits(
     let picker_names = names.clone();
     let picker_account_uri = config.user_account_server_uri.clone();
     let picker_scope = config.scope_id;
+    // …and the module that decides whether this door exists at all:
+    // `[Modules] UserManagementModule` (Q920's finding 1). The pin subscribes
+    // `OnNewClient` only from an enabled module (`UserManagementModule.cs`
+    // 121-136, the test at 123) and `OnAvatarPickerRequest` only from there
+    // (190-195, the `+=` at 194), so a region whose configuration names neither
+    // module has no subscriber and a (26) goes nowhere.
+    let picker_module = config.user_management;
     // WorldMapModule and MapSearchModule: a map click's rectangle and a map
     // name search go to the grid service, and the blocks come back on the Land
     // category with the search's alert on Task. One worker serves every
@@ -413,11 +420,26 @@ pub(super) async fn dispatch_circuits(
             // feeds, so the clone taken before `RegionOwners::new` is the same
             // `m_userCacheByID` the pin's second pass walks (311).
             if let SceneCall::AvatarPicker { query } = call {
+                // Q920's finding 1: the subscription is conditional on the module
+                // being enabled, so with `[Modules] UserManagementModule` naming
+                // neither module there is no subscriber and a (26) has no answer
+                // at all — no account-service call, no cache scan and no (28).
+                // `SceneReply::Missing` is that silence, because
+                // `circuit_avatar_picker.rs` 289-294 answers `None` for anything
+                // but an `Ok(SceneReply::AvatarPicker(..))` and the circuit then
+                // sends nothing. The empty list the frame's own fall-through arm
+                // answers (`scene_call.rs` 715-736) is **not** the same thing: it
+                // is what an enabled module with no account service answers, and
+                // it puts a count-zero (28) on the wire.
+                if !picker_module.enabled() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
                 return avatar_picker(
                     picker_account_uri.clone(),
                     picker_scope,
                     picker_names.clone(),
                     query,
+                    picker_module,
                 );
             }
             // Q860: the (261) generic messages join the same routing. The
