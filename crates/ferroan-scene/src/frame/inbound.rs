@@ -67,6 +67,15 @@ pub(super) enum Inbound {
         item_id: Uuid,
         running: bool,
     },
+    /// `ForceScriptControlRelease` (192), the viewer's "Release Keys" button
+    /// (Q930). The packet's own `AgentData` is carried and not read, as at the
+    /// pin, whose handler takes the packet as `_` and acts on the client's own
+    /// agent (`LLClientView.cs` 9614-9617); the body is
+    /// [`Scene::force_script_control_release`] in `scene_force_release`, which
+    /// runs `ScenePresence.HandleForceReleaseControls` (6542-6576).
+    ForceScriptControlRelease {
+        agent: Uuid,
+    },
     /// `ScriptReset` (246), the script editor's reset (Q846). As
     /// [`Self::SetScriptRunning`], the packet's `AgentData` is carried and not
     /// read; the body is [`Scene::reset_script`] in `scene_script_control`.
@@ -1338,6 +1347,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             item_id,
             running,
         } => scene.set_script_running(agent, object_id, item_id, running),
+        Inbound::ForceScriptControlRelease { agent } => scene.force_script_control_release(agent),
         Inbound::ScriptReset {
             agent,
             object_id,
