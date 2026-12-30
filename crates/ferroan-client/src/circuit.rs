@@ -111,30 +111,31 @@ use ferroan_protocol::msgs::{
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     AvatarInterestsReply, AvatarNotesUpdate, AvatarPropertiesReply, AvatarPropertiesRequest,
     ChatFromViewer, ClassifiedDelete, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket,
-    DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
-    GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
+    CopyInventoryItem, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
+    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
+    GenericMessage, GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
     GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupProfileReply,
     GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
-    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockReply,
-    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem,
-    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
-    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
-    RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
-    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
-    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode, ViewerEffect,
+    ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest,
+    MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
+    MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
+    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, PickDelete, RegionHandshakeReply, RemoveInventoryFolder,
+    RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
+    SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
+    UUIDNameRequest, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, ViewerEffect,
     agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
     group_profile_reply, group_titles_reply, logout_reply, offline_notification,
     online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
@@ -793,6 +794,37 @@ pub enum SceneCall {
     /// authenticated agent, which is what both scene methods pass as the
     /// principal, and no id in the post names an agent.
     InventoryRemove(ferroan_scene::inventory_ops::RemoveItems),
+    /// `UpdateInventoryItem` (Q912): every block of one packet, in packet order,
+    /// each with the item id, the transaction id and the fourteen fields
+    /// `LLClientView.HandleUpdateInventoryItem` (10479-10509) assigns. One post,
+    /// but not one answer: the pin raises `OnUpdateInventoryItem` once per block
+    /// and `Scene.UpdateInventoryItem` (`Scene.Inventory.cs` 1016-1166) runs per
+    /// invocation, writing the item only inside its `NextPermissions != 0` block
+    /// and sending a bulk element only on its two `sendUpdate` branches. The
+    /// editor is the `agent` the circuit posts with — the circuit's own
+    /// authenticated agent, which is the principal of the `GetItem` read at 1027
+    /// and the agent whose ownership the item must match at 1030-1031 — and no
+    /// block carries an agent id of its own.
+    InventoryUpdate(ferroan_scene::inventory_ops::UpdateItems),
+    /// `CopyInventoryItem` (Q912): every block of one packet, in packet order,
+    /// each with the callback id, the source agent and item ids, the destination
+    /// folder and the new name. One post, and one answer per block that is not
+    /// refused: `Scene.CopyInventoryItem` (`Scene.Inventory.cs` 1592-1645) runs
+    /// per invocation of the event `HandleCopyInventoryItem` (10511-10523) raises,
+    /// and each call that is not refused answers with the new item's
+    /// `SendInventoryItemCreateUpdate`. The copier is the `agent` the circuit
+    /// posts with; `old_agent_id` is carried to be compared at 1620-1623 and not
+    /// to be trusted, the read at 1605 using the circuit's agent.
+    InventoryCopy(ferroan_scene::inventory_ops::CopyItems),
+    /// `LinkInventoryItem` (Q912): the one block of one packet. A link is an item
+    /// whose asset id slot holds the id of the item it links to, and outfits are
+    /// made of them. One post and one answer when it is not refused:
+    /// `Scene.HandleLinkInventoryItem` (`Scene.Inventory.cs` 1804-1848) runs the
+    /// one invocation `HandleLinkInventoryItem` (10429-10442) raises, behind a
+    /// `CanCreateUserInventory` test and a presence test, and answers with the
+    /// link's `SendInventoryItemCreateUpdate`. The linker is the `agent` the
+    /// circuit posts with, which is the principal of both tests.
+    InventoryLink(ferroan_scene::inventory_ops::LinkItem),
     /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
     /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
@@ -6154,6 +6186,66 @@ impl State {
                     );
                 }
             }
+        } else if packet.id == UpdateInventoryItem::ID {
+            // `HandleUpdateInventoryItem` (LLClientView.cs 10479-10509) loops the
+            // packet's `InventoryData` blocks, builds one `InventoryItemBase` per
+            // block out of the fourteen fields it assigns, and raises
+            // `OnUpdateInventoryItem` once per block with that block's own
+            // `TransactionID` and `ItemID` (10505-10506); `Scene` subscribes it
+            // (`Scene.cs` 3679) and `Scene.UpdateInventoryItem`
+            // (`Scene.Inventory.cs` 1016-1166) runs once per invocation. So the
+            // post carries every block in packet order and the worker writes one
+            // update per block, in that order (Q912).
+            //
+            // Seven fields the block carries are read by no one and not carried:
+            // the handler assigns no `CallbackID`, `CreatorID`, `OwnerID`,
+            // `BaseMask`, `OwnerMask`, `Type` or `CRC` onto the item it builds,
+            // and `Scene.UpdateInventoryItem` reads no `itemUpd.BasePermissions`
+            // — every mask in its body is the *stored* item's (1071, 1105, 1109
+            // and 1113) — nor looks at the viewer's checksum. `FolderID` is the
+            // one field assigned and then dropped: 10498 puts it on
+            // `itemUpd.Folder` and 1125-1126 has the move it would act on
+            // commented out, so a viewer that renames an item into another
+            // folder by editing it renames it and moves it nowhere.
+            //
+            // `NeedValidateIDs` already compared the packet's `AgentData` ids
+            // with this circuit's, so the agent below is `expect.agent_id` and no
+            // block carries an agent id of its own. Both counts are the wire
+            // format's: `InventoryData` is a variable block list whose count is
+            // one byte (`Reader::block_count`), so a packet holds at most 255
+            // blocks, and each `Name` and `Description` is a `Variable 1` field
+            // whose length is one byte (`Reader::var1`), so at most 255 bytes.
+            // Neither count needs a bound of its own and neither gets a limit id.
+            // The two strings go through `Util.FieldToString` (`Util.cs`
+            // 1680-1740) the way 10490-10491 read them.
+            if let Ok(request) = packet.decode::<UpdateInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryUpdate(ferroan_scene::inventory_ops::UpdateItems {
+                        items: request
+                            .inventory_data
+                            .iter()
+                            .map(|block| ferroan_scene::inventory_ops::UpdateItem {
+                                id: block.item_id,
+                                transaction_id: block.transaction_id,
+                                folder: block.folder_id,
+                                name: ferroan_protocol::field_to_string(&block.name),
+                                description: ferroan_protocol::field_to_string(&block.description),
+                                group_id: block.group_id,
+                                group_owned: block.group_owned,
+                                group_permissions: block.group_mask,
+                                next_permissions: block.next_owner_mask,
+                                everyone_permissions: block.everyone_mask,
+                                creation_date: block.creation_date,
+                                inv_type: block.inv_type,
+                                sale_price: block.sale_price,
+                                sale_type: block.sale_type,
+                                flags: block.flags,
+                            })
+                            .collect(),
+                    }),
+                );
+            }
         } else if packet.id == MoveInventoryItem::ID {
             // `HandleMoveInventoryItem` (LLClientView.cs 10525-10545) reads
             // every `InventoryData` block into an `InventoryItemBase` built
@@ -6185,6 +6277,47 @@ impl State {
                                 id: block.item_id,
                                 folder: block.folder_id,
                                 name: ferroan_protocol::field_to_string(&block.new_name),
+                            })
+                            .collect(),
+                    }),
+                );
+            }
+        } else if packet.id == CopyInventoryItem::ID {
+            // `HandleCopyInventoryItem` (LLClientView.cs 10511-10523) loops the
+            // `InventoryData` blocks and raises `OnCopyInventoryItem` once per
+            // block with the five arguments it reads (10519-10521); `Scene`
+            // subscribes it (`Scene.cs` 3680) and `Scene.CopyInventoryItem`
+            // (`Scene.Inventory.cs` 1592-1645) runs once per invocation, so the
+            // post carries every block in packet order and the worker copies one
+            // item per block, in that order (Q912).
+            //
+            // `OldAgentID` is the one field of the three packets here that names
+            // an agent the viewer chose, and it is carried to be **compared**
+            // and never to be trusted: 1605 reads the source item with
+            // `remoteClient.AgentId`, this circuit's own agent, and 1620-1623
+            // only decide which of the two mask sets the copy takes. A viewer
+            // that names another agent therefore reads nothing it does not own.
+            //
+            // `NeedValidateIDs` has already compared the packet's `AgentData` ids
+            // with this circuit's. `InventoryData` is a variable block list whose
+            // count is one byte, so at most 255 blocks, and `NewName` is a
+            // `Variable 1` field of at most 255 bytes; neither count needs a bound
+            // of its own. `NewName` goes through `Util.FieldToString` the way
+            // 10521 reads it, and an empty one is the pin's "the source's name"
+            // (1617-1618), which the worker resolves and not this.
+            if let Ok(request) = packet.decode::<CopyInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryCopy(ferroan_scene::inventory_ops::CopyItems {
+                        items: request
+                            .inventory_data
+                            .iter()
+                            .map(|block| ferroan_scene::inventory_ops::CopyItem {
+                                callback_id: block.callback_id,
+                                old_agent_id: block.old_agent_id,
+                                old_item_id: block.old_item_id,
+                                new_folder_id: block.new_folder_id,
+                                new_name: ferroan_protocol::field_to_string(&block.new_name),
                             })
                             .collect(),
                     }),
@@ -6292,6 +6425,45 @@ impl State {
                         // (Q855's independent review).
                         folder_event: true,
                         item_event: true,
+                    }),
+                );
+            }
+        } else if packet.id == LinkInventoryItem::ID {
+            // `HandleLinkInventoryItem` (LLClientView.cs 10429-10442) reads the
+            // packet's one `InventoryBlock` — a `Single`, and not a variable list
+            // (`message_template.msg` 9133) — and raises `OnLinkInventoryItem`
+            // once (10432-10441); `Scene` subscribes it (`Scene.cs` 3672) and
+            // `Scene.HandleLinkInventoryItem` (`Scene.Inventory.cs` 1804-1848)
+            // runs that one invocation (Q912). Outfits are made of links, so
+            // clothing depends on this packet.
+            //
+            // `TransactionID` is carried and dropped: 10434 passes it to the
+            // scene method and the method never reads it, `CreateNewInventoryItem`'s
+            // private core (1745-1786) taking no transaction argument, so a link
+            // spends no asset transaction at the pin either. `Type` is the new
+            // item's *asset* type and `InvType` its inventory type, and the two
+            // are not interchangeable: 1839 passes `olditemID` as the new item's
+            // asset id and `type` as its asset type, which is the shape the
+            // viewer expects and the pin's own `<remarks>` at 1790-1793 records.
+            //
+            // `NeedValidateIDs` has already compared the packet's `AgentData` ids
+            // with this circuit's. `Name` and `Description` are `Variable 1`
+            // fields of at most 255 bytes each, so neither count needs a bound of
+            // its own, and both go through `Util.FieldToString` the way
+            // 10437-10438 read them.
+            if let Ok(request) = packet.decode::<LinkInventoryItem>() {
+                let block = &request.inventory_block;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryLink(ferroan_scene::inventory_ops::LinkItem {
+                        callback_id: block.callback_id,
+                        folder_id: block.folder_id,
+                        transaction_id: block.transaction_id,
+                        old_item_id: block.old_item_id,
+                        item_type: block.type_,
+                        inv_type: block.inv_type,
+                        name: ferroan_protocol::field_to_string(&block.name),
+                        description: ferroan_protocol::field_to_string(&block.description),
                     }),
                 );
             }
@@ -12187,6 +12359,9 @@ mod tests {
                 | SceneCall::InventoryResponse(_)
                 | SceneCall::InventoryMove(_)
                 | SceneCall::InventoryRemove(_)
+                | SceneCall::InventoryUpdate(_)
+                | SceneCall::InventoryCopy(_)
+                | SceneCall::InventoryLink(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::InTransit(_)
                 | SceneCall::AgentAnimation(_)
