@@ -19377,6 +19377,142 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q917 FIX 6's crossed leg, witnessed through `serve_agent` and not only
+    /// through the function that answers it.
+    ///
+    /// `the_next_login_reads_the_row_after_the_close_write_reaches_the_service`
+    /// above drives the real path and arranges for the held write to land inside
+    /// `WAIT_BOUND`'s five seconds, so `crossed` is false there and in every other
+    /// walk in this file: the wait ends in time, the row is a read of the record,
+    /// and both halves of the leg the round carried — `stored_attachments = None`
+    /// and `|| crossed` at `circuit_dispatch.rs` 1050-1052 and 1071 — do nothing.
+    /// A leg no test can fail is a leg a deletion would not notice, and this is
+    /// the walk that notices.
+    ///
+    /// The count is raised by hand rather than by a close flush, which is the state
+    /// and not a substitute for it: `after_queued_writes` reads nothing but the
+    /// count the frame thread raises at `frame.rs` 22426 when it queues a job, and
+    /// that count is what `PendingWrites::begin` raises. The walk above is the
+    /// witness that the real path raises it and that a login waits on it; this is
+    /// the witness that a count still standing when the bound expires changes what
+    /// the login does. Nothing finishes it here, so the five seconds run out on
+    /// their own and the crossing is the whole subject rather than a step toward
+    /// something else.
+    ///
+    /// Two things keep the assertion from passing for the wrong reason. The stub
+    /// answers the capture's own stored row, which carries two `Wearable` keys
+    /// (`fixtures/avatar/connector.json` scenario 0), so `stored.wearables` is not
+    /// empty and `unreadable` can only be true because `crossed` is; and the fold's
+    /// rows are asserted non-empty beside its seed, so a login whose `getavatar`
+    /// failed — which seeds unreadable too, and for a reason this walk is not about
+    /// — cannot stand in for the one that crossed.
+    ///
+    /// What this walk does **not** witness is the other half of the leg. The
+    /// capture's stored row carries no `_ap_` row at all (`grep -c _ap_` over
+    /// `fixtures/avatar/connector.json` is 0), so `stored.attachments` is already
+    /// what the crossing replaces it with and `stored_attachments = None` is
+    /// unobservable against this fixture. The fixtures that do carry attachment
+    /// rows are `fixtures/avatar/service.json` and `fixtures/avatar/appearance.json`,
+    /// and no walk in this file reads either.
+    #[tokio::test]
+    async fn a_login_that_waited_out_the_bound_seeds_its_baseline_unreadable() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/connector.json")).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the capture was taken against another revision of the reference"
+        );
+        let stored_reply = fixture["scenarios"][0]["stored_reply"]
+            .as_str()
+            .expect("the capture's first scenario carries the stored row")
+            .to_owned();
+
+        // The endpoint the login reads, answering `getavatar` with the capture's
+        // row. `setavatar` is never reached: this walk queues no save, and a write
+        // that could land would end the wait it is here to outlast.
+        let app = {
+            let stored = stored_reply.clone();
+            axum::Router::new().route(
+                "/avatar",
+                axum::routing::post(move |body: String| {
+                    let stored = stored.clone();
+                    async move {
+                        let method = body
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("METHOD="))
+                            .unwrap_or_default()
+                            .to_owned();
+                        match method.as_str() {
+                            "getavatar" => stored,
+                            _ => String::new(),
+                        }
+                    }
+                }),
+            )
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        // The agent the fixture's own login carries, read before the admission
+        // rather than taken from it, because the wait is the first thing
+        // `serve_agent` reaches and the count has to stand before the POST. The
+        // assertion below is what makes reading it early honest: were the two ever
+        // to diverge this fails there rather than crossing a different agent and
+        // passing quietly.
+        let login: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        let agent: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent id is a uuid");
+        frame.pending_writes().begin(agent);
+
+        let first = harness.admit(false, false).await;
+        assert_eq!(
+            first.agent_id, agent,
+            "the admission used another agent than the one the count was raised for"
+        );
+
+        // `WAIT_BOUND`'s five seconds run inside the arrival, so this bound is the
+        // wait plus a margin and not `scene_until`'s three. A timeout here is the
+        // leg that never ran, which is the thing under test, and the message says
+        // so rather than reporting a slow frame.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while frame.outfit_window().held(agent).is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the crossed login never posted its stored rows in 20 s, so the wait ran out and the arrival did not follow it"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let outfit = frame
+            .outfit_window()
+            .held(agent)
+            .expect("the loop above broke on this entry existing");
+        assert!(
+            outfit.seed.is_some(),
+            "the login waited out `region.appearance-save-wait`, so the rows are not a read of the record and the window keeps the baseline beside them (`outfit_window.rs` 116)"
+        );
+        assert!(
+            !outfit.rows.is_empty(),
+            "the fold holds the stored rows the stub answered, so `unreadable` came from the crossing and not from a read that failed"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("region.appearance-save-wait"),
+            "the crossing reported the limit the row under `docs/limits` ties to it"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// One `setavatar` form as the endpoint saw it: name and value, in the order
     /// `BuildQueryString` (`AvatarService.cs` 458-470) posted them.
     type Form = Vec<(String, String)>;
