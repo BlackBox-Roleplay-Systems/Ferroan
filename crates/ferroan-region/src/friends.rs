@@ -1244,6 +1244,8 @@ impl CacheLock for Arc<Mutex<FriendsCache>> {
 mod tests {
     use super::*;
 
+    use std::time::Duration;
+
     use ferroan_scene::region_info::{EstateInfo, RegionInfoModel};
 
     /// The parent the frame is set to answer, deliberately not the one
@@ -1295,18 +1297,39 @@ mod tests {
         assert_eq!(stamp.region_id, REGION, "and the region's own");
     }
 
-    /// **A frame that refuses the read leaves the startup parent** (1020-1032).
-    /// The frame that refuses is a stopped one — [`TerrainFrame::request`]
-    /// answers [`ferroan_scene::TerrainError::Stopped`] once the worker has
-    /// returned — and a
-    /// stopped frame also refuses `seated`, so no door delivers a message to
-    /// assert on and this direct call is the only witness the two fallback arms
-    /// have. The frame carries [`LIVE_PARENT`] before it stops, so the 1 below
-    /// is the startup constant and not an answer the frame gave.
+    /// **A frame that refuses the read leaves the startup parent.** The pin has
+    /// no case of one, which is why the miss is ours:
+    /// `GridInstantMessage.cs` 97 reads `scene.RegionInfo.EstateSettings.ParentEstateID`
+    /// off a scene that is always up. The frame that refuses is a stopped one —
+    /// [`TerrainFrame::request`] answers [`ferroan_scene::TerrainError::Stopped`]
+    /// once the worker has returned — and a stopped frame also refuses `seated`,
+    /// so no door delivers a message to assert on and this direct call is the
+    /// only witness the fallback arm has. The frame carries [`LIVE_PARENT`]
+    /// before it stops, so the value below is the startup constant and not an
+    /// answer the frame gave.
+    ///
+    /// [`TerrainFrame::stop`] only posts the request, so the case waits for the
+    /// worker to be **gone** before it reads, with the same bound-on-tries shape
+    /// `src/main.rs` uses for a stopped frame. Without the wait the case is a
+    /// race between [`Friendships::stamp`]'s two `Err` arms: a read posted while
+    /// the worker is still draining is accepted and then never answered, so the
+    /// fallback comes from the answer's dropped sender rather than from the
+    /// refused send, and both arms answer the same value. Only a refused send
+    /// says the loop returned.
     #[tokio::test]
     async fn a_frame_that_refuses_the_read_leaves_the_startup_parent() {
         let frame = frame_with(LIVE_PARENT).await;
         frame.stop();
+        let mut refused = false;
+        for _ in 0..400 {
+            if frame.region_info_state().is_err() {
+                refused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(refused, "the frame's worker never left its run loop");
+
         let stamp = module().stamp(&frame).await;
         assert_eq!(
             stamp.parent_estate_id,
