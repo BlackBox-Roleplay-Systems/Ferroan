@@ -652,13 +652,7 @@ async fn walk_course(
     // own, so the watcher starts the script knowing nothing about it.
     watcher.seen.peer_terse = None;
     for index in 0..SCRIPT_STEPS {
-        let update = script_update(
-            walker.session.agent(),
-            origin,
-            facing,
-            index,
-            world::CONTROL_AT_POS,
-        );
+        let update = script_update(walker.session.agent(), origin, facing, index);
         walker
             .session
             .send(&update, false)
@@ -667,7 +661,7 @@ async fn walk_course(
         walker.step().await?;
         watcher.step().await?;
     }
-    let stop = script_update(walker.session.agent(), origin, facing, SCRIPT_STEPS, 0);
+    let stop = script_update(walker.session.agent(), origin, facing, SCRIPT_STEPS);
     walker
         .session
         .send(&stop, false)
@@ -708,6 +702,14 @@ fn scripted(origin: Vec3, forward: Vec3, index: usize) -> Vec3 {
 /// rests on - the point the script would have reached next, and no flags - is held
 /// here and not by two callers remembering it.
 ///
+/// The control flags are chosen here and not passed in, and that is what makes the
+/// test below a witness and not an echo. With a `control` parameter the test handed
+/// this function the value it then asserted, so the assertion proved only that the
+/// parameter came back out, and a change to what [`walk_course`] sends at either
+/// call site would have left it green. The rule is [`SCRIPT_STEPS`] and nothing
+/// else - every index below it holds forward, the index at it carries none - and
+/// the test asserts both outcomes against literals written in the test.
+///
 /// Every argument is a fact about the arrival or about the two constants
 /// [`SCRIPT_STEPS`] and [`SCRIPT_STRIDE`], and none is a fact the region reported:
 /// the position is [`scripted`]'s, the facing is the arrival's, and the agent is
@@ -715,14 +717,13 @@ fn scripted(origin: Vec3, forward: Vec3, index: usize) -> Vec3 {
 /// function over all [`SCRIPT_STEPS`] + 1 indices and reads the packets back, so
 /// "the script reads nothing off the server" is a claim about the bytes the two
 /// circuits send and not only about the position they carry.
-fn script_update(
-    agent: Agent,
-    origin: Vec3,
-    facing: Quat,
-    index: usize,
-    control: u32,
-) -> AgentUpdate {
+fn script_update(agent: Agent, origin: Vec3, facing: Quat, index: usize) -> AgentUpdate {
     let forward = world::horizontal_forward(facing);
+    let control = if index == SCRIPT_STEPS {
+        0
+    } else {
+        world::CONTROL_AT_POS
+    };
     world::agent_update(agent, scripted(origin, forward, index), facing, control)
 }
 
@@ -1501,7 +1502,18 @@ mod tests {
     /// every update it sends from, over all [`SCRIPT_STEPS`] + 1 indices and reads
     /// the packets back and not only the position: the control flags, the body
     /// rotation and the number of updates are the other things the first item names,
-    /// and nothing asserted them before. Two identities that differ in all three of
+    /// and nothing asserted them before.
+    ///
+    /// The control flags are the one of the three where what is witnessed has to be
+    /// said carefully. [`script_update`] chooses them from the index and takes no
+    /// flags argument, so the literals below are the only statement of the rule
+    /// outside the function both call sites go through, and they are compared
+    /// against the packet and not against a value handed to it. An earlier form of
+    /// this test passed the flags in and asserted them back out, which proved only
+    /// that the argument came back and would have stayed green had [`walk_course`]
+    /// changed what it sends.
+    ///
+    /// Two identities that differ in all three of
     /// their fields produce the same script fields, so none of those fields is read
     /// off the session either.
     ///
@@ -1531,7 +1543,7 @@ mod tests {
 
         // The first update aims at the arrival itself, and not at somewhere the
         // region has to catch up to.
-        let first = script_update(agent, origin, facing, 0, world::CONTROL_AT_POS);
+        let first = script_update(agent, origin, facing, 0);
         assert!(
             (first.agent_data.camera_center - origin).length() <= 1.0e-6,
             "the script's first update is at {:?}, not the arrival's {origin:?}",
@@ -1554,13 +1566,16 @@ mod tests {
         let mut previous = first.agent_data.camera_center;
         for index in 1..=SCRIPT_STEPS {
             // Every update the script holds forward carries the flags, and the one
-            // after them carries none. That is the whole of the stop update.
-            let control = if index == SCRIPT_STEPS {
-                0
+            // after them carries none. That is the whole of the stop update. The
+            // rule is restated here rather than imported from the function under
+            // test, so that what is compared below is two independent statements of
+            // it and not one value twice.
+            let want = if index == SCRIPT_STEPS {
+                0u32
             } else {
                 world::CONTROL_AT_POS
             };
-            let here = script_update(agent, origin, facing, index, control);
+            let here = script_update(agent, origin, facing, index);
             let position = here.agent_data.camera_center;
             let step = position - previous;
             assert!(
@@ -1582,8 +1597,9 @@ mod tests {
                 step.z
             );
             assert_eq!(
-                here.agent_data.control_flags, control,
-                "update {index} carries the wrong control flags"
+                here.agent_data.control_flags, want,
+                "update {index} carries {} and not the {want} the rule gives",
+                here.agent_data.control_flags
             );
             assert_eq!(
                 here.agent_data.body_rotation, facing,
@@ -1594,7 +1610,7 @@ mod tests {
                 "update {index} turns the head off the arrival's facing"
             );
             // And none of those fields belongs to the identity that sent it.
-            let again = script_update(other, origin, facing, index, control);
+            let again = script_update(other, origin, facing, index);
             assert_eq!(
                 again.agent_data.camera_center, position,
                 "update {index}'s position moves with the agent"
@@ -1604,7 +1620,7 @@ mod tests {
                 "update {index}'s body rotation moves with the agent"
             );
             assert_eq!(
-                again.agent_data.control_flags, control,
+                again.agent_data.control_flags, want,
                 "update {index}'s control flags move with the agent"
             );
             previous = position;
