@@ -1591,11 +1591,11 @@ mod tests {
     /// that null into a `Connector load error`. `[FriendsService]
     /// FriendsServerURI` (62-81) throws at 65-69 with no section and at 74-78
     /// with an empty one, and the same 187-190 catches it. So the shapes below
-    /// divide in two: the two that leave the module off, and the seven a selected
+    /// divide in two: the two that leave the module off, and the eight a selected
     /// connector fails on — every one of them a region that does not start, which
     /// is the outcome the pin reaches by throwing. `tests/friendships.rs`
     /// witnesses the open shape against a real service and the off shape through
-    /// all three doors. The last of the seven is not the pin's: `check_uri` and
+    /// all three doors. The last of the eight is not the pin's: `check_uri` and
     /// the `Url::parse` behind it are two producers of the same `Value`, a URI
     /// that will not parse reaches both and they answer it with the same text, so
     /// only a URI that parses and is still refused tells the two lines apart.
@@ -1687,7 +1687,7 @@ mod tests {
              another class leaves the connector off with every other key present"
         );
 
-        // --- the seven a selected connector fails on ---
+        // --- the eight a selected connector fails on ---
 
         refuses(
             &ini(&format!(
@@ -1740,7 +1740,7 @@ mod tests {
         unparseable.set("FriendsService", "FriendsServerURI", "not a uri");
         refuses(&unparseable, "FriendsService", "FriendsServerURI");
 
-        // The seventh shape, and the only one that is not the pin's: a URI that
+        // The eighth shape, and the only one that is not the pin's: a URI that
         // parses and is still refused. `check_uri` and the parse below it are two
         // producers of the same error and answer a URI that will not parse with
         // the same text, so this is the shape that tells them apart.
