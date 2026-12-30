@@ -18,6 +18,7 @@
 //! [`crate::first_hour::judge`]'s job, on the xtask side, where the two
 //! servers' recordings meet.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use ferroan_protocol::msgs::{
@@ -30,7 +31,7 @@ use ferroan_protocol::{IncomingPacket, Msg, MsgId, message_info};
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
-use super::{Harness, Session, world};
+use super::{Harness, Session, edit_transform::near, world};
 use crate::first_hour::{self, Observed, Step, Verdict};
 use crate::session::Agent;
 
@@ -45,6 +46,12 @@ const HERE: Vec3 = Vec3::new(128.0, 128.0, 24.0);
 /// How far apart the two viewers stand, and how far the walking one goes.
 const APART: f32 = 4.0;
 const WALKED: f32 = 6.0;
+
+/// How close a reported position has to be for an update to count as the answer
+/// to the step that rezzed the prim. `rez_prim` proves 0.05 for a box rezzed at a
+/// known place; this is wider to survive the region settling it, and still far
+/// under the two metres that separate this walk's two boxes.
+const PLACE_TOLERANCE: f32 = 0.5;
 
 /// The text the chat step says. A name and a number, so a reader of the
 /// recording can tell this run's chat from any other without a fixture.
@@ -88,10 +95,18 @@ enum Knock {
     Refused(String),
 }
 
-/// The state two object steps share: the local ids the build step left behind.
+/// The state the object steps share: the local id the build step left behind,
+/// and every full id the circuits have carried since the walk began.
+///
+/// The set is what makes a build's answer identifiable. The region allocates the
+/// local id and the full id alike, and the inbox still holds whatever arrived
+/// after the previous step's wait returned, so an update for an object that was
+/// already in the region is the one thing that must not be read as a new one.
+/// [`built_local`] refuses anything in it.
 #[derive(Default)]
 struct Built {
     first: Option<u32>,
+    known: BTreeSet<Uuid>,
 }
 
 /// Walk every step on one pair of circuits, write the recording, and say how
@@ -130,6 +145,8 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
 async fn walk(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Result<(), String> {
     let gaps = read_gaps();
     let mut built = Built::default();
+    seed_known(owner, &mut built);
+    seed_known(chat, &mut built);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
         let row = step_once(harness, owner, chat, step, &gaps, &mut built).await;
@@ -147,26 +164,25 @@ async fn walk(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Res
 }
 
 /// This run's recording, read back and parsed. An unreadable file is an empty
-/// list: every step then prints MISSING and the xtask half says why.
+/// list: every step then prints MISSING and the xtask half says why. The read is
+/// the capped one, so a file replaced between the write and this read cannot put
+/// more than [`first_hour::RECORD_BYTES`] into memory.
 fn read_recording(harness: &Harness) -> Vec<Observed> {
     let path = harness.region_log.with_extension(first_hour::RECORD_NAME);
-    std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| first_hour::parse_recording(&bytes).ok())
-        .unwrap_or_default()
+    first_hour::read_recording_file(&path).unwrap_or_default()
 }
 
 /// The expected-gap list, read from the repository. An unreadable list is not a
 /// run failure: the walk records every step and the xtask half refuses the run
 /// there, where both servers' recordings are in one place.
 fn read_gaps() -> Vec<first_hour::Gap> {
+    // `CARGO_MANIFEST_DIR` is this crate's own folder, `tools/bot`, and the
+    // fixtures folder is the repository's, so the climb is two levels and not one.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
+        .join("..")
         .join(first_hour::GAPS_PATH);
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| first_hour::parse_gaps(&text).ok())
-        .unwrap_or_default()
+    first_hour::read_gaps_file(&path).unwrap_or_default()
 }
 
 /// One step: knock, wait, and say what came back.
@@ -257,41 +273,33 @@ async fn knock(
             Ok(()) => Knock::Sent,
             Err(error) => Knock::Refused(error.to_string()),
         },
-        "build-object" => match owner
-            .send(
-                &world::box_at(agent, HERE + Vec3::Y * 2.0, Vec3::splat(1.0)),
-                true,
-            )
-            .await
-        {
-            Ok(()) => {
-                built.first = first_local(owner);
-                Knock::Sent
+        "build-object" => {
+            let placed = HERE + Vec3::Y * 2.0;
+            match owner
+                .send(&world::box_at(agent, placed, Vec3::splat(1.0)), true)
+                .await
+            {
+                Ok(()) => {
+                    let first = built_local(owner, built, placed).await;
+                    built.first = first;
+                    Knock::Sent
+                }
+                Err(error) => Knock::Refused(error.to_string()),
             }
-            Err(error) => Knock::Refused(error.to_string()),
-        },
+        }
         "link-objects" => {
             if built.first.is_none() {
                 return Knock::Unbuilt("the build step left no object to link");
             }
-            let second = world::box_at(agent, HERE + Vec3::Y * 4.0, Vec3::splat(1.0));
+            let placed = HERE + Vec3::Y * 4.0;
+            let second = world::box_at(agent, placed, Vec3::splat(1.0));
             if let Err(error) = owner.send(&second, true).await {
                 return Knock::Refused(error.to_string());
             }
-            let Some(second) = first_local(owner) else {
+            let Some(second) = built_local(owner, built, placed).await else {
                 return Knock::Unbuilt("the second box came back with no local id");
             };
-            let link = ObjectLink {
-                agent_data: object_link::AgentData {
-                    agent_id: agent.agent_id,
-                    session_id: agent.session_id,
-                },
-                object_data: vec![object_link::ObjectData {
-                    object_local_id: second,
-                }],
-                omitted_trailing_blocks: 0,
-            };
-            match owner.send(&link, true).await {
+            match owner.send(&link_of(agent, second), true).await {
                 Ok(()) => Knock::Sent,
                 Err(error) => Knock::Refused(error.to_string()),
             }
@@ -300,22 +308,7 @@ async fn knock(
             let Some(local) = built.first else {
                 return Knock::Unbuilt("the build step left no object to copy");
             };
-            let duplicate = ObjectDuplicate {
-                agent_data: object_duplicate::AgentData {
-                    agent_id: agent.agent_id,
-                    session_id: agent.session_id,
-                    group_id: Uuid::nil(),
-                },
-                shared_data: object_duplicate::SharedData {
-                    offset: Vec3::new(2.0, 0.0, 0.0),
-                    duplicate_flags: 0,
-                },
-                object_data: vec![object_duplicate::ObjectData {
-                    object_local_id: local,
-                }],
-                omitted_trailing_blocks: 0,
-            };
-            match owner.send(&duplicate, true).await {
+            match owner.send(&duplicate_of(agent, local), true).await {
                 Ok(()) => Knock::Sent,
                 Err(error) => Knock::Refused(error.to_string()),
             }
@@ -451,18 +444,99 @@ async fn wait_for_answer(
     None
 }
 
-/// The first object local id on a circuit, from the updates the region just
-/// sent. The build step keeps it so the link and copy steps have something to
-/// act on.
-fn first_local(session: &mut Session) -> Option<u32> {
+/// Every full id a circuit carries before the walk begins, so that a build's
+/// answer cannot be an object the region was already serving. Only an
+/// `ObjectUpdate` block carries a full id, and that is enough: the two boxes this
+/// walk rezzes are told apart by position as well.
+fn seed_known(session: &mut Session, built: &mut Built) {
     while let Some(packet) = session.poll_inbox() {
-        if packet.id == ObjectUpdate::ID
-            && let Some(seen) = world::objects_in(&packet).first()
+        for object in world::objects_in(&packet) {
+            built.known.insert(object.full_id);
+        }
+    }
+}
+
+/// The prim this step rezzed, if the packet carries one, and the local id it was
+/// given. A prim the region has not told us about before, at the place the box
+/// was sent to, and not an avatar.
+///
+/// Three markers, because the inbox is not empty when a step begins and the
+/// region allocates the local id and the full id alike: an update for an object
+/// already in `built.known` is not this step's answer, neither is one for an
+/// avatar, and neither is one for a prim anywhere but `at`. The tolerance is the
+/// one `rez_prim` proves for a box rezzed at a known place, widened to survive
+/// the region settling it, and still far under the two metres that separate this
+/// walk's two boxes. A prim this function accepts is added to `known`, so the
+/// same object arriving twice in one wait is reported once.
+fn built_in(built: &mut Built, packet: &IncomingPacket, at: Vec3) -> Option<u32> {
+    for object in world::objects_in(packet) {
+        if object.pcode == world::PCODE_PRIM
+            && !built.known.contains(&object.full_id)
+            && near(object.position, at.to_array(), PLACE_TOLERANCE)
         {
-            return Some(seen.local_id);
+            built.known.insert(object.full_id);
+            return Some(object.local_id);
         }
     }
     None
+}
+
+/// Drive one circuit until the region answers with the prim this step rezzed,
+/// and return its local id, or `None` inside [`first_hour::STEP_WAIT`].
+///
+/// The circuit is driven and not merely drained: the previous step's wait
+/// returns on the first answer it finds and the box this step rezzes has not been
+/// sent yet when the wait begins, so a loop that only read the inbox would find
+/// nothing and report no object -- which is what made the link and copy steps
+/// say "the build step left no object" while the build had in fact answered.
+async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Option<u32> {
+    let deadline = Instant::now() + first_hour::STEP_WAIT;
+    while Instant::now() < deadline {
+        if session.drive(SLICE).await.is_err() {
+            continue;
+        }
+        while let Some(packet) = session.poll_inbox() {
+            if let Some(local) = built_in(built, &packet, at) {
+                return Some(local);
+            }
+        }
+    }
+    None
+}
+
+/// The `ObjectLink` the link step sends: the second box's local id, which the
+/// region links to the root of the current selection.
+fn link_of(agent: Agent, second: u32) -> ObjectLink {
+    ObjectLink {
+        agent_data: object_link::AgentData {
+            agent_id: agent.agent_id,
+            session_id: agent.session_id,
+        },
+        object_data: vec![object_link::ObjectData {
+            object_local_id: second,
+        }],
+        omitted_trailing_blocks: 0,
+    }
+}
+
+/// The `ObjectDuplicate` the copy step sends: the local id the build step
+/// reported, offset two metres along x so the copy does not land inside it.
+fn duplicate_of(agent: Agent, local: u32) -> ObjectDuplicate {
+    ObjectDuplicate {
+        agent_data: object_duplicate::AgentData {
+            agent_id: agent.agent_id,
+            session_id: agent.session_id,
+            group_id: Uuid::nil(),
+        },
+        shared_data: object_duplicate::SharedData {
+            offset: Vec3::new(2.0, 0.0, 0.0),
+            duplicate_flags: 0,
+        },
+        object_data: vec![object_duplicate::ObjectData {
+            object_local_id: local,
+        }],
+        omitted_trailing_blocks: 0,
+    }
 }
 
 fn instant_message(agent: Agent, to: Uuid) -> InstantMessagePacket {
@@ -491,9 +565,47 @@ fn instant_message(agent: Agent, to: Uuid) -> InstantMessagePacket {
 }
 #[cfg(test)]
 mod tests {
-    use super::{NO_REASON, answers, no_builder, witness};
+    use super::{
+        Built, HERE, NO_REASON, answers, built_in, duplicate_of, link_of, no_builder, read_gaps,
+        witness,
+    };
+    use crate::session::Agent;
+    use crate::world;
     use ferroan_protocol::msgs::{ObjectUpdate, object_update};
     use ferroan_protocol::{IncomingPacket, Msg, Writer};
+    use glam::Vec3;
+    use uuid::Uuid;
+
+    /// The runtime path and not `include_str!`. The two xtask halves read the
+    /// same file with `include_str!` from the repository root, and a climb one
+    /// level short here yields an empty list that turns every missing step into
+    /// "no gaps line names it" while the compare beside it still sees the real
+    /// list -- so the walk and the judge would disagree about the same file.
+    #[test]
+    fn read_gaps_reaches_the_shipped_list() {
+        let gaps = read_gaps();
+        assert!(
+            !gaps.is_empty(),
+            "the gaps list did not parse from the runtime path"
+        );
+        assert_eq!(
+            gaps.len(),
+            crate::first_hour::STEPS.len() - crate::first_hour::KNOCKED.len(),
+            "the list names every step this part does not knock"
+        );
+        for gap in &gaps {
+            assert!(
+                crate::first_hour::Step::find(&gap.step).is_some(),
+                "{} is not a step of the first hour",
+                gap.step
+            );
+            assert!(
+                !gap.closes.is_empty(),
+                "{} names nothing that closes it",
+                gap.step
+            );
+        }
+    }
 
     /// One `ObjectUpdate` carrying a single block, built the way the region
     /// sends it. The block's pcode is the only thing the walk's witness reads,
@@ -538,6 +650,118 @@ mod tests {
         assert!(witness("chat").is_none());
         assert!(witness("look-at-profile").is_none());
         assert!(witness("nothing-like-this").is_none());
+    }
+
+    /// One `ObjectUpdate` carrying a single block the way the region sends it:
+    /// seventy-six bytes and the position three little-endian floats at offset
+    /// sixteen, which is the form `position_in_object_data` reads.
+    fn prim_update(local: u32, full: Uuid, pcode: u8, at: Vec3) -> IncomingPacket {
+        let mut data = vec![0u8; 76];
+        for (index, value) in at.to_array().into_iter().enumerate() {
+            let start = 16 + index * 4;
+            data[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut update = ObjectUpdate::default();
+        update.object_data.push(object_update::ObjectData {
+            id: local,
+            full_id: full,
+            p_code: pcode,
+            object_data: data,
+            ..Default::default()
+        });
+        let mut writer = Writer::new();
+        update.encode_body(&mut writer);
+        IncomingPacket {
+            flags: 0,
+            sequence: 1,
+            id: ObjectUpdate::ID,
+            body: writer.buf,
+            acks: Vec::new(),
+            extra: Vec::new(),
+            expanded_len: 0,
+        }
+    }
+
+    /// The three object steps share one state and the build's answer is the only
+    /// thing the other two act on, so the chain is witnessed here without a
+    /// region: the build's packet goes to the same matcher the walk feeds it, and
+    /// the two packets the link and copy steps send are built from what the
+    /// matcher reported. What this does **not** witness is the circuit -- driving
+    /// it needs a region, and the live clause stays pending -- but the defect it
+    /// was written for was that the matcher never ran, so the build left no id
+    /// and the link and copy steps said "the build step left no object" while the
+    /// build had in fact answered.
+    #[test]
+    fn the_object_steps_share_the_id_the_build_reports() {
+        let agent = Agent {
+            agent_id: Uuid::from_u128(0xA1),
+            session_id: Uuid::from_u128(0x51),
+            circuit_code: 7,
+        };
+        let mut built = Built::default();
+        let first_place = HERE + Vec3::Y * 2.0;
+        let second_place = HERE + Vec3::Y * 4.0;
+        let first = Uuid::from_u128(0x11);
+        let second = Uuid::from_u128(0x22);
+
+        let local = built_in(
+            &mut built,
+            &prim_update(4, first, world::PCODE_PRIM, first_place),
+            first_place,
+        )
+        .expect("the build reports the box it placed");
+        assert_eq!(local, 4);
+        built.first = Some(local);
+        let other = built_in(
+            &mut built,
+            &prim_update(5, second, world::PCODE_PRIM, second_place),
+            second_place,
+        )
+        .expect("the second box is reported too");
+        assert_eq!(other, 5);
+
+        // The three things a build's answer must not be.
+        assert_eq!(
+            built_in(
+                &mut built,
+                &prim_update(4, first, world::PCODE_PRIM, first_place),
+                first_place
+            ),
+            None,
+            "an object already known to the region is not this step's answer"
+        );
+        assert_eq!(
+            built_in(
+                &mut built,
+                &prim_update(6, Uuid::from_u128(3), world::PCODE_AVATAR, first_place),
+                first_place
+            ),
+            None,
+            "an avatar is not a built prim"
+        );
+        assert_eq!(
+            built_in(
+                &mut built,
+                &prim_update(
+                    6,
+                    Uuid::from_u128(4),
+                    world::PCODE_PRIM,
+                    first_place + Vec3::X * 40.0
+                ),
+                first_place
+            ),
+            None,
+            "a prim elsewhere in the region is not this step's answer"
+        );
+
+        // The copy step duplicates the id the build reported and the link step
+        // links the id the second box was given, so neither can act on a stranger.
+        assert_eq!(
+            duplicate_of(agent, built.first.expect("the build reported one")).object_data[0]
+                .object_local_id,
+            local
+        );
+        assert_eq!(link_of(agent, other).object_data[0].object_local_id, other);
     }
 
     /// The set of steps [`answers`] knocks on is the set [`crate::first_hour`]

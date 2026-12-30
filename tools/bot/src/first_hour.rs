@@ -22,6 +22,8 @@
 //! a number a viewer could change.
 
 use std::fmt;
+use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
 use ferroan_diag::{self, Kind};
@@ -40,16 +42,18 @@ pub const STEP_WAIT: Duration = Duration::from_secs(15);
 /// character boundary so a multibyte answer cannot panic the table.
 pub const NOTE_BYTES: usize = 240;
 
-/// The bytes of a gaps file and of a recording, both read back from disk.
-/// [`crate::first_hour::GAP_BYTES`] and [`crate::first_hour::RECORD_BYTES`] are
-/// the two ids they report under.
+/// The bytes of a gaps file and of a recording, both read back from disk. Each
+/// reports under its own limit id, `bot.first-hour-gaps-bytes` and
+/// `bot.first-hour-record-bytes`.
+///
+/// These two are the only size bounds either file carries, and that is not an
+/// omission. A row count bound would be dead: both parsers refuse an unknown or
+/// repeated step, so a list names at most `STEPS.len()` steps and a recording
+/// carries at most that many, whatever the file holds -- a test holds both
+/// parsers to that number. A count bound set above it could never fire, and set
+/// below it would refuse a legitimate list the day the step list grows past it.
 pub const GAPS_BYTES: usize = 16 * 1024;
 pub const RECORD_BYTES: usize = 64 * 1024;
-
-/// The rows a gaps file and a recording may hold. A step is one row, so these
-/// are the step count with room for a header comment.
-pub const GAPS_ROWS: usize = 128;
-pub const RECORD_ROWS: usize = 256;
 
 /// The expected-gap list, one line per step whose door does not exist yet.
 pub const GAPS_PATH: &str = "fixtures/first-hour/gaps.txt";
@@ -500,13 +504,86 @@ fn word_of(observed: &[Observed], id: &str) -> &'static str {
         })
 }
 
+/// Read a file through a byte cap, the cap running inside the read and not
+/// after it.
+///
+/// A file read whole and then measured has already cost the memory the bound
+/// exists to refuse, so the cap is handed to `Read::take` and one byte past it
+/// is all the file can put into memory. The parsers below hold the same bound
+/// again for a caller that hands them bytes from somewhere else; this is the
+/// bound at the boundary where the bytes come from a file.
+fn read_within(
+    path: &Path,
+    limit: usize,
+    id: &'static str,
+    route: &'static str,
+) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() > limit {
+        ferroan_diag::refuse(id, Kind::Hard, limit as u64, bytes.len() as u64, route);
+        return Err(format!(
+            "{} is {} bytes, past the {} this reads",
+            path.display(),
+            bytes.len(),
+            limit
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Read the expected-gap list through [`GAPS_BYTES`], and [`parse_gaps`] after
+/// it. The two are one step so a caller cannot read the file uncapped and parse
+/// it by accident.
+pub fn read_gaps_file(path: &Path) -> Result<Vec<Gap>, String> {
+    let bytes = read_within(
+        path,
+        GAPS_BYTES,
+        ferroan_diag::BOT_FIRST_HOUR_GAPS_BYTES,
+        GAPS_ROUTE,
+    )?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    parse_gaps(text)
+}
+
+/// Read one run's recording through [`RECORD_BYTES`], and [`parse_recording`]
+/// after it, for the reason [`read_gaps_file`] gives.
+pub fn read_recording_file(path: &Path) -> Result<Vec<Observed>, String> {
+    parse_recording(&read_within(
+        path,
+        RECORD_BYTES,
+        ferroan_diag::BOT_FIRST_HOUR_RECORD_BYTES,
+        RECORD_ROUTE,
+    )?)
+}
+
+/// The bytes of one run's recording, read through [`RECORD_BYTES`] without
+/// being parsed. A caller that needs the file's own text -- the side its header
+/// claims -- reads it this way once and parses the same bytes for its rows, so
+/// the file is opened once and bounded once.
+pub fn read_recording_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    read_within(
+        path,
+        RECORD_BYTES,
+        ferroan_diag::BOT_FIRST_HOUR_RECORD_BYTES,
+        RECORD_ROUTE,
+    )
+}
+
 /// Parse a gaps file. One line per step: `step<TAB>closes<TAB>why`. A line
 /// whose first field is `#` is a comment and a blank line is skipped.
 ///
-/// The file is bounded before it is parsed: [`GAPS_BYTES`] bytes and
-/// [`GAPS_ROWS`] rows, each reported through `ferroan_diag` under its own id.
-/// A duplicate step, an unknown step and a line that does not hold three
-/// fields are errors, because a gaps file that cannot be read is not a gap.
+/// The file is bounded before it is parsed: [`GAPS_BYTES`] bytes, reported
+/// through `ferroan_diag` under its own id. The rows need no bound of their own
+/// -- an unknown or repeated step is an error, so the list cannot hold more than
+/// `STEPS.len()` of them however long the file is. A duplicate step, an unknown
+/// step and a line that does not hold three fields are errors, because a gaps
+/// file that cannot be read is not a gap.
 pub fn parse_gaps(text: &str) -> Result<Vec<Gap>, String> {
     if text.len() > GAPS_BYTES {
         ferroan_diag::refuse(
@@ -524,20 +601,6 @@ pub fn parse_gaps(text: &str) -> Result<Vec<Gap>, String> {
     }
     let mut gaps = Vec::new();
     for (number, line) in text.lines().enumerate() {
-        if gaps.len() >= GAPS_ROWS {
-            ferroan_diag::refuse(
-                ferroan_diag::BOT_FIRST_HOUR_GAP_ROWS,
-                Kind::Hard,
-                GAPS_ROWS as u64,
-                gaps.len() as u64,
-                GAPS_ROUTE,
-            );
-            return Err(format!(
-                "the gaps file holds more than {} steps at line {}",
-                GAPS_ROWS,
-                number + 1
-            ));
-        }
         let line = line.trim_end();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -573,8 +636,12 @@ pub fn parse_gaps(text: &str) -> Result<Vec<Gap>, String> {
 /// Parse one run's recording. The first non-comment line of every row is the
 /// step's id and the second its verdict word; the rest of the line is the note.
 ///
-/// Bounded by [`RECORD_BYTES`] and [`RECORD_ROWS`] before it is parsed, and a
-/// row whose verdict is not one of the three words is an error.
+/// Bounded by [`RECORD_BYTES`] before it is parsed, and a row whose verdict is
+/// not one of the three words is an error. As with [`parse_gaps`], the rows need
+/// no bound of their own: a repeated step is an error, so a recording carries at
+/// most `STEPS.len()` of them. A caller that reads the file from disk has to
+/// apply the byte bound *while* reading, or the whole file is in memory before
+/// this function ever sees a byte of it.
 pub fn parse_recording(bytes: &[u8]) -> Result<Vec<Observed>, String> {
     if bytes.len() > RECORD_BYTES {
         ferroan_diag::refuse(
@@ -594,20 +661,6 @@ pub fn parse_recording(bytes: &[u8]) -> Result<Vec<Observed>, String> {
         .map_err(|error| format!("the recording is not UTF-8: {error}"))?;
     let mut observed = Vec::new();
     for (number, line) in text.lines().enumerate() {
-        if observed.len() >= RECORD_ROWS {
-            ferroan_diag::refuse(
-                ferroan_diag::BOT_FIRST_HOUR_RECORD_ROWS,
-                Kind::Hard,
-                RECORD_ROWS as u64,
-                observed.len() as u64,
-                RECORD_ROUTE,
-            );
-            return Err(format!(
-                "the recording holds more than {} steps at line {}",
-                RECORD_ROWS,
-                number + 1
-            ));
-        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -948,6 +1001,135 @@ mod tests {
         }
         let error = parse_recording(text.as_bytes()).expect_err("it is too big");
         assert!(error.contains("past the"), "{error}");
+    }
+
+    /// Neither parser carries a row limit, because a row limit could not fire:
+    /// an unknown or repeated step is an error, so the step list is the row
+    /// bound. This is the test that says so -- a file naming every step parses
+    /// to exactly `STEPS.len()` rows well inside its byte bound, and naming one
+    /// of them twice is the only way past it. A count bound of 128 or 256 would
+    /// have sat above that number unreachable and below it a tripwire for the
+    /// day the step list grew.
+    #[test]
+    fn a_file_naming_every_step_parses_inside_its_byte_bound() {
+        let mut gaps = String::from("# every step of the first hour\n");
+        let mut rows = String::from("# side: csharp\n");
+        for step in STEPS {
+            gaps.push_str(&format!("{}\tQ922\tthe door does not exist yet\n", step.id));
+            rows.push_str(&format!("{} PASS the region answered\n", step.id));
+        }
+        assert!(
+            gaps.len() <= GAPS_BYTES,
+            "the whole list is {} bytes, past {}",
+            gaps.len(),
+            GAPS_BYTES
+        );
+        assert_eq!(
+            parse_gaps(&gaps).expect("the whole list parses").len(),
+            STEPS.len()
+        );
+        assert!(
+            rows.len() <= RECORD_BYTES,
+            "the whole recording is {} bytes, past {}",
+            rows.len(),
+            RECORD_BYTES
+        );
+        assert_eq!(
+            parse_recording(rows.as_bytes())
+                .expect("the whole recording parses")
+                .len(),
+            STEPS.len()
+        );
+
+        gaps.push_str(&format!("{}\tQ923\ta second time\n", STEPS[0].id));
+        assert!(
+            parse_gaps(&gaps).is_err(),
+            "a step named twice is the only way past the step list"
+        );
+        rows.push_str(&format!("{} PASS again\n", STEPS[0].id));
+        assert!(parse_recording(rows.as_bytes()).is_err());
+    }
+
+    /// A scratch directory this test owns and removes, named for the test so two
+    /// of them cannot land on one another in a parallel run.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("q922-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        dir
+    }
+
+    /// The cap runs inside the read and not after it, and the refusal says so:
+    /// the file is four times the bound and the bytes it names are the bound plus
+    /// one, which is all `Read::take` kept. A reader that measured the file after
+    /// reading it whole would name the file's own length here, so this is the
+    /// assertion that tells the two apart -- the parsers would refuse the file
+    /// either way and prove nothing about where the bound runs.
+    #[test]
+    fn a_file_past_its_cap_is_refused_while_it_is_read() {
+        let dir = scratch("cap-over");
+        let record = dir.join("region.first-hour.txt");
+        let mut text = String::from("# side: ferroan\n");
+        while text.len() <= RECORD_BYTES * 4 {
+            text.push_str("walk PASS padding padding padding padding padding\n");
+        }
+        std::fs::write(&record, &text).expect("the recording");
+        assert!(text.len() > RECORD_BYTES);
+
+        let error = read_recording_bytes(&record).expect_err("it is past the cap");
+        assert!(error.contains("past the"), "{error}");
+        assert!(
+            error.contains(&format!("{} bytes", RECORD_BYTES + 1)),
+            "the read kept one byte past the bound and not the file: {error}"
+        );
+
+        let gaps = dir.join("gaps.txt");
+        let mut list = String::from("# a list past its own cap\n");
+        while list.len() <= GAPS_BYTES * 4 {
+            list.push_str("walk\tQ922\tthe door does not exist yet\n");
+        }
+        std::fs::write(&gaps, &list).expect("the list");
+        let error = read_gaps_file(&gaps).expect_err("it is past the cap");
+        assert!(error.contains("past the"), "{error}");
+        assert!(
+            error.contains(&format!("{} bytes", GAPS_BYTES + 1)),
+            "the read kept one byte past the bound and not the file: {error}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_inside_its_cap_reads_whole_and_parses() {
+        let dir = scratch("cap-under");
+        let record = dir.join("region.first-hour.txt");
+        std::fs::write(
+            &record,
+            recording_text(
+                "ferroan",
+                &[Observed {
+                    step: "walk".to_owned(),
+                    verdict: Verdict::Pass,
+                    note: "an avatar update".to_owned(),
+                }],
+            ),
+        )
+        .expect("the recording");
+        let rows = read_recording_file(&record).expect("it reads");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].step, "walk");
+
+        let gaps = dir.join("gaps.txt");
+        std::fs::write(&gaps, "walk\tQ922\tthe door does not exist yet\n").expect("the list");
+        let list = read_gaps_file(&gaps).expect("it reads");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].closes, "Q922");
+
+        // An absent file is an error and not an empty list: a run that reads no
+        // gaps has every step unlisted and missing, which is not the same as a
+        // run whose gaps were read.
+        assert!(read_gaps_file(&dir.join("absent.txt")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

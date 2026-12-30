@@ -30,6 +30,19 @@ const GAPS: &str = include_str!("../../fixtures/first-hour/gaps.txt");
 /// The table, written into the run directory beside the two recordings.
 const TABLE: &str = "first-hour-table.txt";
 
+/// The entries one scan may visit, directories and files alike.
+///
+/// A run root holds one directory per run and a run holds its region's log, its
+/// recording and whatever else the harness left beside it, so a few hundred runs
+/// is far inside this. Past it the scan refuses rather than stops early: a scan
+/// that stopped would report that one side left no recording when the recording
+/// is sitting under an entry it never reached.
+const SCAN_ENTRIES: usize = 4096;
+
+/// The route the scan's own refusal reports under, distinct from the recording's
+/// so the two readouts say which of the two bounds was hit.
+const SCAN_ROUTE: &str = "live compare first-hour";
+
 /// The gaps list, parsed. A list that does not parse is a refusal, not a run
 /// with no gaps: every step would then be an unlisted missing one.
 fn gaps() -> Result<Vec<first_hour::Gap>, String> {
@@ -98,11 +111,16 @@ fn collect(
     found: &mut Vec<(String, std::time::SystemTime, PathBuf)>,
 ) -> Result<(), String> {
     let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
+            visited += 1;
+            if visited > SCAN_ENTRIES {
+                return Err(scan_refused(visited, &dir));
+            }
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
@@ -117,10 +135,16 @@ fn collect(
             if !named {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            // The capped read, so a file replaced under the scan costs the scan
+            // no more than the bound allows. A file the scan cannot read is
+            // skipped rather than fatal, for the reason in the doc above.
+            let Ok(bytes) = first_hour::read_recording_bytes(&path) else {
                 continue;
             };
-            let Ok(side) = first_hour::side_of(&text) else {
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            let Ok(side) = first_hour::side_of(text) else {
                 continue;
             };
             let when = entry
@@ -137,19 +161,55 @@ fn collect(
     Ok(())
 }
 
+fn scan_refused(visited: usize, dir: &Path) -> String {
+    ferroan_diag::refuse(
+        ferroan_diag::LIVE_FIRST_HOUR_SCAN_ENTRIES,
+        ferroan_diag::Kind::Hard,
+        SCAN_ENTRIES as u64,
+        visited as u64,
+        SCAN_ROUTE,
+    );
+    format!(
+        "the run directories hold more than {SCAN_ENTRIES} entries; the scan stops at \
+         {} rather than guess which recording is the newest",
+        dir.display()
+    )
+}
+
+/// One recording: its rows and the side its own header claims.
+///
+/// Both come from one bounded read of the file, so a compare opens a recording
+/// once and the side check cannot disagree with the rows beside it.
+#[derive(Debug)]
+struct Recording {
+    side: String,
+    rows: Vec<Observed>,
+}
+
+fn record_at(path: &Path) -> Result<Recording, String> {
+    let bytes = first_hour::read_recording_bytes(path)?;
+    let rows = first_hour::parse_recording(&bytes)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    Ok(Recording {
+        side: first_hour::side_of(text)?.to_owned(),
+        rows,
+    })
+}
+
 /// One side of the comparison: read its recording, check the side it claims,
 /// and report what the walk got.
 pub(crate) fn side(home_log: &Path, ferroan: bool) -> Result<String, String> {
-    let observed = read(home_log)?;
-    let claimed = first_hour::side_of(&text_of(home_log)?)?;
+    let record = record_at(&recording_of(home_log))?;
     let wanted = if ferroan { "ferroan" } else { "csharp" };
-    if claimed != wanted {
+    if record.side != wanted {
         return Err(format!(
-            "the recording beside {} says it is the {claimed} side and this run is {wanted}",
-            home_log.display()
+            "the recording beside {} says it is the {} side and this run is {wanted}",
+            home_log.display(),
+            record.side
         ));
     }
-    Ok(summary(&observed))
+    Ok(summary(&record.rows))
 }
 
 /// Both sides: judge the two recordings against the gap list, write the table
@@ -164,13 +224,13 @@ fn compare_with(
     ferroan: &Path,
     gaps: &[first_hour::Gap],
 ) -> Result<String, String> {
-    let left = read(csharp)?;
-    let right = read(ferroan)?;
-    check_sides(csharp, "csharp")?;
-    check_sides(ferroan, "ferroan")?;
+    let left = record_at(&recording_of(csharp))?;
+    let right = record_at(&recording_of(ferroan))?;
+    check_sides(&left, csharp, "csharp")?;
+    check_sides(&right, ferroan, "ferroan")?;
 
-    let failures = first_hour::judge(&left, &right, gaps);
-    let table = first_hour::render_table(&left, &right, gaps);
+    let failures = first_hour::judge(&left.rows, &right.rows, gaps);
+    let table = first_hour::render_table(&left.rows, &right.rows, gaps);
     let path = root.join(TABLE);
     std::fs::write(&path, &table)
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
@@ -178,7 +238,7 @@ fn compare_with(
     if failures.is_empty() {
         return Ok(format!(
             "first-hour: {} steps, both servers agree, the table is at {}",
-            left.len(),
+            left.rows.len(),
             path.display()
         ));
     }
@@ -191,28 +251,18 @@ fn compare_with(
     ))
 }
 
-/// The recording beside a region log, parsed and bounded.
-fn read(home_log: &Path) -> Result<Vec<Observed>, String> {
-    let bytes = std::fs::read(recording_of(home_log))
-        .map_err(|error| format!("could not read the first-hour recording: {error}"))?;
-    first_hour::parse_recording(&bytes)
-}
-
+/// The recording beside a region log. The name is the bot's own: it writes with
+/// `with_extension`, so the two halves have to derive it the same way.
 fn recording_of(home_log: &Path) -> PathBuf {
     home_log.with_extension(RECORDING)
 }
 
-fn text_of(home_log: &Path) -> Result<String, String> {
-    std::fs::read_to_string(recording_of(home_log))
-        .map_err(|error| format!("could not read the first-hour recording: {error}"))
-}
-
-fn check_sides(home_log: &Path, wanted: &str) -> Result<(), String> {
-    let claimed = first_hour::side_of(&text_of(home_log)?)?;
-    if claimed != wanted {
+fn check_sides(record: &Recording, home_log: &Path, wanted: &str) -> Result<(), String> {
+    if record.side != wanted {
         return Err(format!(
-            "the recording beside {} says it is the {claimed} side and this compare wants {wanted}",
-            home_log.display()
+            "the recording beside {} says it is the {} side and this compare wants {wanted}",
+            home_log.display(),
+            record.side
         ));
     }
     Ok(())
@@ -234,8 +284,18 @@ fn summary(observed: &[Observed]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{RECORDING, compare_with, gaps, read, summary};
-    use ferroan_bot::first_hour::{Observed, Verdict, recording_text};
+    use super::{
+        RECORDING, SCAN_ENTRIES, collect, compare_with, gaps, record_at, recording_of, summary,
+    };
+    use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
+
+    /// A scratch directory this test owns and removes, named for the test so two
+    /// of them cannot land on one another in a parallel run.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("q922-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        dir
+    }
 
     fn observed(steps: &[(&str, Verdict)]) -> Vec<Observed> {
         steps
@@ -255,17 +315,71 @@ mod tests {
 
     #[test]
     fn a_recording_is_read_back_from_the_name_the_bot_writes() {
-        let dir = std::env::temp_dir().join(format!("q922-recording-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let dir = scratch("recording");
         let log = dir.join("region.log");
         std::fs::write(
             log.with_extension(RECORDING),
             recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
         )
         .expect("the recording");
-        let read_back = read(&log).expect("the recording parses");
-        assert_eq!(read_back.len(), 1);
-        assert_eq!(read_back[0].verdict, Verdict::Pass);
+        // One read gives both the rows and the side, so the two cannot disagree
+        // about which file they came from.
+        let record = record_at(&recording_of(&log)).expect("the recording parses");
+        assert_eq!(record.rows.len(), 1);
+        assert_eq!(record.rows[0].verdict, Verdict::Pass);
+        assert_eq!(record.side, "ferroan");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bound runs inside the read and not after it, so a recording past
+    /// `bot.first-hour-record-bytes` is refused while the file is still being read
+    /// rather than once the whole of it is in memory. The file is four times the
+    /// bound and the refusal names the bound plus one and the path, which is what
+    /// the reader says and not what the parser says: the parser would refuse the
+    /// file either way and so proves nothing about where the bound runs.
+    #[test]
+    fn a_recording_past_its_cap_is_refused_before_it_is_judged() {
+        let dir = scratch("cap");
+        let log = dir.join("csharp.log");
+        let mut text = String::from("# side: csharp\n");
+        while text.len() <= ferroan_bot::first_hour::RECORD_BYTES * 4 {
+            text.push_str("walk PASS padding padding padding padding padding\n");
+        }
+        let path = log.with_extension(RECORDING);
+        std::fs::write(&path, &text).expect("the recording");
+        assert!(text.len() > ferroan_bot::first_hour::RECORD_BYTES);
+
+        let error = record_at(&path).expect_err("it is past the cap");
+        assert!(error.contains("past the"), "{error}");
+        assert!(
+            error.contains(&format!(
+                "{} bytes",
+                ferroan_bot::first_hour::RECORD_BYTES + 1
+            )),
+            "the read kept one byte past the bound and not the file: {error}"
+        );
+        assert!(
+            error.contains(&path.display().to_string()),
+            "the refusal names the file the read stopped on: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The scan is bounded too, and it refuses rather than stops early: a scan
+    /// that stopped would say one side left no recording when the recording is
+    /// under an entry it never reached.
+    #[test]
+    fn a_scan_past_its_entry_bound_refuses_rather_than_stops_early() {
+        let dir = scratch("scan");
+        // One past the bound: the bound counts the entries visited, so the
+        // bound-many themselves are still inside it.
+        for index in 0..=SCAN_ENTRIES {
+            std::fs::write(dir.join(index.to_string()), b"# not a recording\n").expect("an entry");
+        }
+        let mut found = Vec::new();
+        let error = collect(&dir, &mut found).expect_err("the scan is past its bound");
+        assert!(error.contains("more than"), "{error}");
+        assert!(found.is_empty(), "nothing was collected past the bound");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

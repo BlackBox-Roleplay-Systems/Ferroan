@@ -1861,6 +1861,13 @@ pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 /// build a list of consequence; a count that disagrees with the rows the file
 /// carries is refused by name instead.
 pub const LIVE_COURSE_SAMPLES_BYTES: &str = "live.course-samples-bytes";
+/// The entries one `live compare first-hour` scan may visit under the run roots,
+/// directories and files alike. The run roots are a directory tree this harness
+/// wrote and the scan is the comparator's own, so this sits with the other
+/// `live.` bounds and not with the bot's; past it the scan refuses instead of
+/// stopping early, because a scan that stopped would report a missing recording
+/// for one it never reached.
+pub const LIVE_FIRST_HOUR_SCAN_ENTRIES: &str = "live.first-hour-scan-entries";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
@@ -1896,18 +1903,20 @@ pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
 /// list holds one line per step and the item that closes it, so its size is a
 /// function of the step count and not of anything a region sends; a file past
 /// the bound is a file that is not this list, and the read stops.
+///
+/// There is no row id beside it, and the absence is deliberate: a list may name
+/// at most one line per step of the first hour because an unknown or a repeated
+/// step is refused, so the step list is the row bound and a count above it could
+/// never be reached.
 pub const BOT_FIRST_HOUR_GAPS_BYTES: &str = "bot.first-hour-gaps-bytes";
-/// The steps one Q922 first-hour expected-gap list may name. A step is one
-/// line, so this is the step count with room for the header comments.
-pub const BOT_FIRST_HOUR_GAP_ROWS: &str = "bot.first-hour-gap-rows";
 /// The bytes of one Q922 first-hour recording, read back from a run directory
 /// before a single line of it is parsed. A recording is written by the bot on
 /// one leg of the harness and read by the comparator on the other, so it is
-/// outside input to the process that judges it.
+/// outside input to the process that judges it, and the read is capped while it
+/// runs rather than after the whole file is in memory. As with
+/// [`BOT_FIRST_HOUR_GAPS_BYTES`], the step list is the row bound and no row id
+/// is needed beside it.
 pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
-/// The steps one Q922 first-hour recording may carry. Every step of the list
-/// appears exactly once, so this is the step count with room for the header.
-pub const BOT_FIRST_HOUR_RECORD_ROWS: &str = "bot.first-hour-record-rows";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";

@@ -1,0 +1,5 @@
+# `live.first-hour-scan-entries`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.first-hour-scan-entries` | 4,096 entries | `xtask/src/first_hour.rs` | hard | no | The pin has no counterpart: this bounds the directory walk `live compare first-hour` runs to find the recording each side left. The run roots are a tree this harness wrote -- one directory per run, each holding its region log, its recording and whatever else the run left beside it -- so a few hundred runs is far inside the bound, and the walk also follows a directory symlink, which is why it is bounded at all. Past it the scan refuses rather than stops early: a scan that stopped would report that one side left no recording when the recording is sitting under an entry it never reached. |
