@@ -27814,10 +27814,15 @@ fn recorded_uuid(value: &serde_json::Value) -> Uuid {
 }
 
 /// The sixteen bytes at `offset`, the way `new UUID(Params, offset)` at
-/// 10225-10227 reads them: the package's constructor takes a `byte[]` and an
-/// int and does not bound-check, so a short block reads past its end and
-/// throws, which is why [`crate::asset_transfer`'s own `uuid_at` in
-/// `ferroan-scene`] zero-fills instead.
+/// 10225-10227 reads them. A probe over the package's own 1.2.9 constructor
+/// measured it copying `min(16, Params.Length - offset)` bytes and zero-filling
+/// the rest, so a short block answers a uuid whose missing tail is zero rather
+/// than throwing an `IndexOutOfRangeException`; `ferroan-scene`'s
+/// `asset_transfer::uuid_at` reproduces that rule rather than replacing a throw,
+/// and its `a_short_array_zero_fills_rather_than_throwing` pins the boundary.
+/// This helper reads the recording's own blocks, which the transfer row below
+/// measures at 96 bytes, so the `expect` cannot fire and the two agree at all
+/// four offsets it is called with.
 fn params_uuid(params: &[u8], offset: usize) -> Uuid {
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(
