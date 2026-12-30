@@ -376,6 +376,7 @@ impl Scene {
     /// not consulted: 2273-2309 reads no friend rule, and the one place the pin's
     /// permissions code does — `GetObjectPermissions` 969 — is behind
     /// `CanEditObjectInventory` and not behind this.
+    #[allow(clippy::too_many_arguments)]
     fn can_copy_object_inventory(
         agent: Uuid,
         root_owner: Uuid,
