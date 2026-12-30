@@ -75,7 +75,8 @@
 //      HandleLinkInventoryItem, which is why all three events reach this worker
 //      and why a packet of N blocks is N invocations of the one method)
 //   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
-//     (CanCreateUserInventory 2478-2488, the link's one gate;
+//     (CanCreateUserInventory 2478-2488, the gate 170-171 refuses a create
+//      with and 1812-1813 refuses a link with;
 //      CanCopyUserInventory 2496-2502, which reads neither of its two arguments;
 //      IsAdministrator 617-631; m_bypassPermissionsValue's initializer at 82 and
 //      m_allowedScriptCreators at 96, read from the `allowed_script_creators`
@@ -502,6 +503,29 @@ impl EditGates {
             .as_ref()
             .is_some_and(|gate| gate.is_administrator_with_level(agent, level))
     }
+
+    /// 2481-2484's three clauses that read nothing outside this struct,
+    /// asked before [`EditGates::can_create_user_inventory`]'s level argument
+    /// is gathered. True when a create of this type in this configuration can
+    /// be refused, and so the agent's level has to be read.
+    ///
+    /// The C# short-circuits in the same order: `m_bypassPermissions` at
+    /// 2481 returns before the type is tested, `(int)InventoryType.LSL ==
+    /// invType` at 2483 returns before the state is tested, and
+    /// `m_allowedScriptCreators == UserSet.Administrators` at 2483's second
+    /// clause returns before `IsAdministrator(userID)` — the only clause that
+    /// reads anything from outside. A create that cannot be refused therefore
+    /// never asks for a level, and the default configuration puts no request
+    /// on the frame's channel for any create at all. Q911 finding 2.
+    ///
+    /// This is a question about cost and not about the answer: a false here is
+    /// also a true from [`EditGates::can_create_user_inventory`], each of the
+    /// three clauses being one of that function's own early returns.
+    fn create_gate_may_refuse(&self, inv_type: i8) -> bool {
+        !self.bypass
+            && i32::from(inv_type) == ferroan_scene::INV_TYPE_LSL
+            && self.script_creators_admins_only
+    }
 }
 
 /// Spawn the one inventory-operations worker. The inbox comes from
@@ -537,7 +561,9 @@ async fn run(
         match job {
             OpJob::Move(job) => move_job(job, &frame, &inventory).await,
             OpJob::Remove(job) => remove_job(job, &inventory).await,
-            OpJob::Create(job) => create_job(job, &frame, &inventory, assets.as_ref()).await,
+            OpJob::Create(job) => {
+                create_job(job, &frame, &inventory, &gates, assets.as_ref()).await
+            }
             OpJob::Folder(job) => folder_job(job, &inventory).await,
             OpJob::Update(job) => update_job(job, &frame, &inventory).await,
             OpJob::Copy(job) => copy_job(job, &frame, &inventory, &gates).await,
@@ -860,14 +886,15 @@ enum CreateEnd {
 /// `InventoryAccessModule.CreateNewInventoryItem` (162-302) in its own order,
 /// then the answer a made item earns.
 ///
-/// The order is the pin's and one place in it matters: the folder gate
-/// (173-183) runs before anything is asked of the frame, so a create the pin
-/// would refuse costs Ferroan no request and no read. The gate's own rule is
-/// not applied, for the reason at its call.
+/// The order is the pin's and two places in it matter: 170-171's
+/// permissions gate and 173-183's folder gate both run before anything is
+/// asked of the frame, so a create the pin would refuse costs Ferroan no
+/// request, no read and no frame call.
 async fn create_job(
     job: CreateJob,
     frame: &TerrainFrame,
     inventory: &InventoryClient,
+    gates: &EditGates,
     assets: Option<&AssetClient>,
 ) {
     let actor = job.actor;
@@ -886,18 +913,14 @@ async fn create_job(
         folder = job.item.folder_id,
         transaction = job.item.transaction_id,
     );
-    // 170-171: `Permissions.CanCreateUserInventory(invType, agentId)` is not
-    // applied. Its one refusal (`PermissionsModule.cs` 2478-2488) needs an LSL
-    // item, `m_allowedScriptCreators == UserSet.Administrators` and a creator
-    // who is not an administrator, and Ferroan reads the
-    // `allowed_script_creators` key nowhere in the workspace, so the field
-    // cannot move off its `UserSet.All` initializer (96) and the gate answers
-    // true for every creator under every configuration this region can be
-    // given. The two records beside the sibling key say the same of it
-    // (`crates/ferroan-scene/src/object_permissions.rs` 303-306 and
-    // `crates/ferroan-scene/src/frame/scene_script_control.rs` 551-554), and
-    // [docs/found/Q911.md](../../../docs/found/Q911.md) names this gate as the
-    // third reader.
+    // 170-171: `if (!m_Scene.Permissions.CanCreateUserInventory(invType,
+    // remoteClient.AgentId)) return;` — the configured create gate, and ahead
+    // of 173's `GetFolder`, which is the first service call this create makes.
+    // Q911 finding 2.
+    if !create_gate_admits(frame, gates, actor, job.item.inv_type).await {
+        drop(job.slot);
+        return;
+    }
     // 185-197: the agent-transaction branch is skipped, `m_Scene.AgentTransactionsModule`
     // being the pin's null here and 190's test sending the create to 199.
     if !folder_admits(inventory, actor, job.item.folder_id, job.item.inv_type).await {
@@ -943,7 +966,8 @@ async fn create_job(
                     "ferroan-region: the 267 for the created item {id} was not posted to {actor}: {error}; the creator is not told the create landed"
                 );
             }
-            if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
+            if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot))
+            {
                 tracing::error!(
                     "ferroan-region: the end of the create of {actor} was not posted to the frame: {error}"
                 );
@@ -974,7 +998,8 @@ async fn create_job(
                 "ferroan-region: Failed to add item for {actor} in CreateNewInventoryItem! (item {}; the pin names the creator's name here)",
                 item.id
             );
-            if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
+            if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot))
+            {
                 tracing::error!(
                     "ferroan-region: the end of the create of {actor} was not posted to the frame: {error}"
                 );
@@ -983,6 +1008,84 @@ async fn create_job(
         // No item was made and the pin sent nothing, so nothing is posted and
         // the worker frees the place itself, as a removal's does.
         CreateEnd::Nothing => drop(job.slot),
+    }
+}
+
+/// 170-171's gate over the create: `CanCreateUserInventory` answered before
+/// the first service call, and its false is 171's bare `return`. Q911 finding
+/// 2.
+///
+/// [`PermissionsModule.CanCreateUserInventory`] (2478-2488) refuses one thing
+/// and nothing else: an LSL item (2483's first clause) under
+/// `m_allowedScriptCreators == UserSet.Administrators` (2483's second) from an
+/// agent who is not an administrator (2484). Every other type reaches 2487 and
+/// is admitted whatever the configuration, and so is an LSL item in a region
+/// set to `UserSet.All`.
+///
+/// The pin's clauses short-circuit in that order and so does this: 2481's
+/// bypass, 2483's type test and 2483's state test are three field reads of this
+/// struct, and only a create that survives all three pays for the frame read
+/// 2484's `IsAdministrator` needs. [`EditGates::create_gate_may_refuse`] asks
+/// those three, which is what keeps the default configuration — bypass on, and
+/// nothing refused — from putting a request on the frame's channel for every
+/// item every viewer creates.
+///
+/// The refusal is 171's and it is silent: no alert, no log line and no item, and
+/// the job's place in the bound freed with it. 1781's alert belongs to an add
+/// that answered and refused, which a create the gate stopped never reaches,
+/// and a creator that is told nothing is what the pin gives.
+///
+/// The rule itself is Q912's and shared with 1812's link refusal, so what the
+/// two call sites differ in is only what follows a false: 1813's is a `return`
+/// out of a method that has read nothing, and 171's is the same.
+async fn create_gate_admits(
+    frame: &TerrainFrame,
+    gates: &EditGates,
+    actor: Uuid,
+    inv_type: i8,
+) -> bool {
+    if !gates.create_gate_may_refuse(inv_type) {
+        return true;
+    }
+    let level = agent_level(frame, actor).await;
+    gates.can_create_user_inventory(inv_type, actor, level)
+}
+
+/// 2484's second half, read the way the pin reads it: the **present** agent's
+/// account level off the `GodController` the frame carries on their viewer
+/// link, and `None` when no viewer carries that agent or the read is refused.
+/// `PermissionsModule.IsAdministrator` (617-631) reaches `IsGridAdministrator`
+/// last, and that reads the presence first at `PermissionsModule.cs`
+/// 650-652 — `ScenePresence sp = m_scene.GetScenePresence(user); if (sp is not
+/// null) return (sp.GodController.UserLevel >= 200);` — and only falls through
+/// to the account service at 654-656 when there is none. Ferroan's
+/// [`crate::staff::StaffGate::cached_level`] is that fallback and no more: its
+/// one-hour entry expires and `note_account` refuses to write once the cache is
+/// full (`staff.rs` 351-356), so a level read from it alone refuses a grid god
+/// the pin admits — Q912 FIX 7.
+///
+/// A refused or failed read answers `None`, which is the pin's `sp is not
+/// null` failing and sends the gate to its 654-656 fallback rather than to a
+/// false, so a read that fails cannot itself refuse an edit. Both create
+/// (170-171) and link (1812-1813) ask it, which is why it is one function and
+/// not two copies of it.
+async fn agent_level(frame: &TerrainFrame, actor: Uuid) -> Option<i32> {
+    match frame.viewer_level(actor) {
+        Ok(pending) => match pending.wait().await {
+            Ok(level) => level,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the level read for {actor} failed: {error}; the gate falls back to the account service as 654-656 does"
+                );
+                None
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the level read for {actor} was refused: {error}; the gate falls back to the account service as 654-656 does"
+            );
+            None
+        }
     }
 }
 
@@ -1491,7 +1594,6 @@ async fn perform_folder(job: &FolderJob, inventory: &InventoryClient) {
         }
     }
 }
-
 
 /// One admitted update (Q912): the blocks in packet order, then the job's place
 /// given back. Split from [`perform_update`] the way [`move_job`] is split from
@@ -2015,26 +2117,10 @@ async fn perform_link(
     //
     // A refused or failed read answers `None`, which is the pin's `sp is not
     // null` failing and sends the gate to its 654-656 fallback rather than to a
-    // false — so this read failing cannot itself refuse a link.
-    let level = match frame.viewer_level(job.actor) {
-        Ok(pending) => match pending.wait().await {
-            Ok(level) => level,
-            Err(error) => {
-                tracing::warn!(
-                    "ferroan-region: the level read for {} failed: {error}; the gate falls back to the account service as 654-656 does",
-                    job.actor
-                );
-                None
-            }
-        },
-        Err(error) => {
-            tracing::warn!(
-                "ferroan-region: the level read for {} was refused: {error}; the gate falls back to the account service as 654-656 does",
-                job.actor
-            );
-            None
-        }
-    };
+    // false — so this read failing cannot itself refuse a link. 170-171's
+    // create gate asks the same question of the same agent, which is why the
+    // read is one function and not two copies of it (Q911 finding 2).
+    let level = agent_level(frame, job.actor).await;
     // 1812-1813: `if (!Permissions.CanCreateUserInventory(invType, remoteClient.AgentId)) return;`
     if !gates.can_create_user_inventory(job.link.inv_type, job.actor, level) {
         return;
@@ -2338,9 +2424,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        AssetClient, CreateEnd, EditGates, InventoryClient, create_update_item, folder_admits,
-        perform_copy, perform_create, perform_folder, perform_link, perform_move, perform_remove,
-        perform_update,
+        AssetClient, CreateEnd, EditGates, InventoryClient, create_job, create_update_item,
+        folder_admits, perform_copy, perform_create, perform_folder, perform_link, perform_move,
+        perform_remove, perform_update,
     };
 
     /// [`EditGates`] for a test that is not about a gate: bypass on, so the
@@ -5194,19 +5280,17 @@ mod tests {
                     // each in the document `AssetServerPostHandler.cs` 108-112
                     // writes for it.
                     let (status, text) = match lock(&mock.asset_answer).clone() {
-                        AssetAnswer::Echo => (
-                            axum::http::StatusCode::OK,
-                            decoded.asset.id.to_string(),
-                        ),
+                        AssetAnswer::Echo => {
+                            (axum::http::StatusCode::OK, decoded.asset.id.to_string())
+                        }
                         AssetAnswer::Replaced(id) => (axum::http::StatusCode::OK, id.to_string()),
                         AssetAnswer::Zero => (axum::http::StatusCode::OK, Uuid::nil().to_string()),
                         AssetAnswer::Garbage => {
                             (axum::http::StatusCode::OK, "not-a-uuid".to_owned())
                         }
-                        AssetAnswer::Outage => (
-                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                            String::new(),
-                        ),
+                        AssetAnswer::Outage => {
+                            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new())
+                        }
                     };
                     (status, serializer_document(&text)).into_response()
                 }
@@ -5472,7 +5556,8 @@ mod tests {
             "218 reads `asset.FullID`, which 372's assignment moved onto the service's id"
         );
         assert_ne!(
-            made.asset_id, mock.stored_asset().id,
+            made.asset_id,
+            mock.stored_asset().id,
             "the asset that was stored carries the drawn id, and the item does not name it"
         );
         let added = form_fields(&mock.of_method("ADDITEM")[0]);
@@ -5482,7 +5567,8 @@ mod tests {
             "1775's add carries the replacement, so the item the service holds names it"
         );
         assert_eq!(
-            create_update_item(&made).asset_id, REPLACED_ASSET,
+            create_update_item(&made).asset_id,
+            REPLACED_ASSET,
             "and 1777's 267 carries it too, the block copying the item's own field"
         );
     }
@@ -5504,18 +5590,12 @@ mod tests {
             mock.seed(packet_folder(), creator());
             mock.answer_asset_with(answer);
             let (client, assets) = create_service(mock.clone()).await;
-            let made = match perform_create(
-                &create(12, 3, 0),
-                facts(),
-                &client,
-                Some(&assets),
-            )
-            .await
-            {
-                CreateEnd::Made(item) => item,
-                CreateEnd::Refused(item) => panic!("the add was served: {}", item.id),
-                CreateEnd::Nothing => panic!("a landmark create always makes an item"),
-            };
+            let made =
+                match perform_create(&create(12, 3, 0), facts(), &client, Some(&assets)).await {
+                    CreateEnd::Made(item) => item,
+                    CreateEnd::Refused(item) => panic!("the add was served: {}", item.id),
+                    CreateEnd::Nothing => panic!("a landmark create always makes an item"),
+                };
             assert_eq!(
                 made.asset_id,
                 mock.stored_asset().id,
@@ -8177,6 +8257,167 @@ mod tests {
             "2483's test is false for an object type, so 2487 admits it"
         );
         assert_eq!(delivered.len(), 1, "and the viewer is told");
+    }
+
+    /// Q911 finding 2, over the create's own call site: 170-171's gate runs ahead
+    /// of 173's `GetFolder`, and a create it refuses costs the inventory service
+    /// nothing at all.
+    ///
+    /// The rule is Q912's and `a_link_the_create_gate_refuses_sends_nothing`
+    /// covers it for the link. What is new here is the create's call and its place
+    /// in the order, and both directions are over one rig: the refusal as the
+    /// absence of every call, which is what puts the gate ahead of the folder read
+    /// and not merely ahead of the add, and the admission as the folder read and
+    /// the add the pin would have made.
+    ///
+    /// The gates are the shipped configuration's enforcing half — `bypass` off and
+    /// `script_creators_admins_only` on, which `config.rs` 3706-3709 reads off
+    /// `[Permissions]` and then `[Startup]` — and `staff: None` is the pin's
+    /// `IsAdministrator` for a user id it knows nothing about (617-631), which is
+    /// false.
+    #[tokio::test]
+    async fn a_create_the_script_gate_refuses_makes_no_call() {
+        let enforced = EditGates {
+            bypass: false,
+            script_creators_admins_only: true,
+            staff: None,
+            library: Library::absent(),
+        };
+        let frame = edit_frame();
+        let _feed = seated(&frame, creator()).await;
+
+        // A script: 2483's first clause holds on the LSL type, so the gate is
+        // asked, 2484's administrator clause fails, and 171 returns. No `GETFOLDER`
+        // follows it, which is the whole of the order this finding is about.
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        let (client, _assets) = create_service(mock.clone()).await;
+        create_job(
+            create(10, ferroan_scene::INV_TYPE_LSL as i8, 3),
+            &frame,
+            &client,
+            &enforced,
+            None,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            Vec::<String>::new(),
+            "170-171 refused before 173's `GetFolder`, so the service was never asked"
+        );
+
+        // The control over the same rig and the same gate: a notecard, whose type
+        // 2483's first clause is false for, so 2487 admits it and the create
+        // reaches the calls the pin makes. Without this the empty timeline above
+        // could be the rig refusing everything.
+        let admitted = MockCreate::new();
+        admitted.seed(packet_folder(), creator());
+        let (client, _assets) = create_service(admitted.clone()).await;
+        create_job(create(7, 7, 0), &frame, &client, &enforced, None).await;
+        settled(&frame, creator()).await;
+        assert_eq!(
+            admitted.timeline(),
+            vec![
+                format!("METHOD=GETFOLDER:{}", packet_folder()),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "2483's type test is false for 7, so the gate admits and 173 reads the folder"
+        );
+    }
+
+    /// Q911 finding 2's third direction: 2484 refuses only an agent who is not an
+    /// administrator, and the level it decides on is the **present** one
+    /// (`PermissionsModule.cs` 650-652) — Q912 FIX 7's rule, now read at the
+    /// create's call site and not only at the link's.
+    #[tokio::test]
+    async fn an_administrator_s_script_create_is_admitted_and_an_ordinary_one_is_not() {
+        let gates = EditGates {
+            bypass: false,
+            script_creators_admins_only: true,
+            staff: Some(grid_god_gate()),
+            library: Library::absent(),
+        };
+        let agent = creator();
+
+        // 650-652's presence read finds the level on the seated viewer's
+        // controller, so 2484 does not refuse and the create is made.
+        let frame = edit_frame();
+        let _feed = seat(
+            &frame,
+            agent,
+            ferroan_scene::GodController::default().with_user_level(crate::staff::GOD_USER_LEVEL),
+        )
+        .await;
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), agent);
+        let (client, _assets) = create_service(mock.clone()).await;
+        create_job(
+            create(10, ferroan_scene::INV_TYPE_LSL as i8, 3),
+            &frame,
+            &client,
+            &gates,
+            None,
+        )
+        .await;
+        settled(&frame, agent).await;
+        assert_eq!(
+            mock.timeline(),
+            vec![
+                format!("METHOD=GETFOLDER:{}", packet_folder()),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "650-652 found the administrator on the presence, so the create was made"
+        );
+
+        // The control: the same gate and the same job over a viewer whose account
+        // level is the field default (53), below the pin's 200.
+        let plain = edit_frame();
+        let _feed = seated(&plain, agent).await;
+        let refused = MockCreate::new();
+        refused.seed(packet_folder(), agent);
+        let (client, _assets) = create_service(refused.clone()).await;
+        create_job(
+            create(10, ferroan_scene::INV_TYPE_LSL as i8, 3),
+            &plain,
+            &client,
+            &gates,
+            None,
+        )
+        .await;
+        assert!(
+            refused.timeline().is_empty(),
+            "{:?}: and the same gate refuses a level below 200, so the run above turned on the level and not on a gate that admits everyone",
+            refused.timeline()
+        );
+    }
+
+    /// Q911 finding 2's cost clause over all six states the gate can be in. A
+    /// create that cannot be refused never asks for the agent's level, so the
+    /// shipped default — bypass on — puts no request on the frame's channel for
+    /// any create at all, however many viewers make them.
+    #[test]
+    fn the_create_gate_asks_for_a_level_only_when_it_can_refuse() {
+        for bypass in [false, true] {
+            for admins_only in [false, true] {
+                let gates = EditGates {
+                    bypass,
+                    script_creators_admins_only: admins_only,
+                    staff: None,
+                    library: Library::absent(),
+                };
+                assert_eq!(
+                    gates.create_gate_may_refuse(ferroan_scene::INV_TYPE_LSL as i8),
+                    !bypass && admins_only,
+                    "bypass {bypass}, admins-only {admins_only}, the LSL type"
+                );
+                for inv_type in [1i8, 4, 7, 12] {
+                    assert!(
+                        !gates.create_gate_may_refuse(inv_type),
+                        "bypass {bypass}, admins-only {admins_only}, type {inv_type}: 2483's first clause is false for every type but LSL"
+                    );
+                }
+            }
+        }
     }
 
     /// A `StaffGate` on the shipped `[Permissions]` section with
