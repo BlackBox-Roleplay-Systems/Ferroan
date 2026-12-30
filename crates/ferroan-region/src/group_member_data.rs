@@ -161,10 +161,26 @@
 //! and `cargo xtask group-members members-verify` requires the same document, so
 //! a pin move moves the fixture instead of passing quietly.
 //! `every_recorded_cap_row_answers_the_pinned_bytes` at the foot of this file
-//! replays all 30 cap rows through the real handler over a stub connector that
+//! replays all 31 cap rows through the real handler over a stub connector that
 //! answers the rows the recording stubbed, and compares the status, the content
-//! type and the whole body; 29 of them are compared byte for byte and one sits
+//! type and the whole body; 30 of them are compared byte for byte and one sits
 //! on that test's `NOT_REPRODUCED` table, naming the deviation it stands for.
+//!
+//! The role sort at 2229 is a port of its own. `List<T>.Sort(Comparison<T>)` is
+//! .NET's introsort and not a stable sort, so its order among roles of an equal
+//! member count is the runtime's and not the input's. The engine is
+//! `ferroan_scene::dotnet_sort`, which this crate already depends on and which
+//! Q731 wrote for the LLRAW lookup table over finite heights; D-Q731 deferred
+//! sharing one engine until a second caller arrived, and
+//! [D-Q762](../../../docs/decisions/D-Q762-region-shares-the-scenes-introsort.md)
+//! records this one. [tools/sort-oracle](../../../tools/sort-oracle/README.md)
+//! records the runtime's order over 305 deterministic inputs under this cap's
+//! comparator into
+//! [fixtures/dotnet-sort/battery.txt](../../../fixtures/dotnet-sort/battery.txt),
+//! and the engine's own tests replay them. The cap's `titles-mixed-tie` row is
+//! what tells the two orders apart in the bytes the handler answers: three roles
+//! at 2, 2 and 3 members come out M, A, Z from the pin and M, Z, A from a stable
+//! sort.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -346,12 +362,18 @@ impl GroupMemberDataCaps {
         let member_count = i32::try_from(members.len()).unwrap_or(i32::MAX);
         // 2229: `roles.Sort(CompareRolesByMembersDesc)`, which is
         // `-(x.Members.CompareTo(y.Members))` (2085-2088) over .NET's unstable
-        // `List.Sort`. The comparator is total, so the order is decided except
-        // among roles of an equal member count, and there .NET's three-element
-        // network performs no swap at all when the comparator answers zero — the
-        // order a stable sort gives. The recording's `titles-tie` row measures
-        // three such roles rather than leaving it to that argument.
-        roles.sort_by_key(|role| std::cmp::Reverse(role.members));
+        // `List.Sort`. That sort is `ArraySortHelper`'s introsort and its order
+        // among roles of an equal member count is decided by the pivot and the two
+        // scans around it and not by the input order, so a stable sort answers a
+        // different document on a mixed tie: the recording's `titles-mixed-tie`
+        // row holds three roles at 2, 2 and 3 members and the pin emitted M, A, Z
+        // where `sort_by_key` emits M, Z, A. `ferroan_scene::dotnet_sort` is the
+        // port of that sort, made public for this caller by D-Q762 rather than
+        // duplicated, and the comparator here is the pin's read the other way
+        // round.
+        ferroan_scene::dotnet_sort::sort(&mut roles, |left, right| {
+            right.members.cmp(&left.members)
+        });
         // 2231-2251: the tally, in the sorted order. The pin's `powers` is
         // a `Dictionary<ulong, int>` that enumerates in insertion order and sees
         // no removal, so the vector keeps that order for the tie at 2260 and the
@@ -518,7 +540,7 @@ mod tests {
     )];
 
     /// The rows each targeted test replays, by name. The full replay covers all
-    /// thirty; these name one refusal each, so that a change to one leg of the
+    /// thirty-one; these name one refusal each, so that a change to one leg of the
     /// guard chain fails the test that says which leg it is and not only the one
     /// that happens to come first in the recording's order.
     const METHOD_ROWS: &[&str] = &["get-is-404", "put-is-404", "delete-is-404"];
@@ -1172,7 +1194,7 @@ mod tests {
             "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
             "the recording is of Pin10, the revision docs/REFERENCES.md pins"
         );
-        assert_eq!(cap_cases().len(), 30, "the cap rows");
+        assert_eq!(cap_cases().len(), 31, "the cap rows");
         assert_eq!(
             recording["packet_cases"]
                 .as_array()
@@ -1225,7 +1247,7 @@ mod tests {
             expect_row(&answer, row);
             replayed += 1;
         }
-        assert_eq!(replayed, 29, "every row but the one the table names");
+        assert_eq!(replayed, 30, "every row but the one the table names");
         assert_eq!(replayed, cap_cases().len() - NOT_REPRODUCED.len());
         service.stop().await;
     }

@@ -110,7 +110,9 @@ pub mod descendents;
 pub mod dialog;
 mod dialog_seats;
 mod dialog_wire;
-mod dotnet_sort;
+// Public since Q762, which made the region's `GroupMemberData` cap this engine's
+// second caller — the revisit trigger D-Q731 names.
+pub mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;

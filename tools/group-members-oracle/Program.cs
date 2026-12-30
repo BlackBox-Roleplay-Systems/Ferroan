@@ -462,6 +462,22 @@ public static class Program
                       Member.Row(Id(1), title: "A"),
                       Member.Row(Id(2), title: "M")]));
 
+        // The same three roles with one count changed, so the sort has a role
+        // above the tie and not only a tie: `titles-tie` cannot tell a stable
+        // sort from the pin's, because every element is equal and both keep the
+        // input order. Here the pin's introsort puts Middle first and then
+        // swaps the two tied roles, which a stable sort leaves as Z, A. The
+        // case exists to tell the two orders apart.
+        cases.Add(CapCase(
+            "titles-mixed-tie", "POST", Llsd.GroupId(Group),
+            withModule: true, withPresence: true,
+            roles: [MemberRole(0, "Zeta", "Z", 1, 2),
+                    MemberRole(1, "Alpha", "A", 2, 2),
+                    MemberRole(2, "Middle", "M", 4, 3)],
+            members: [Member.Row(Id(0), title: "Z"),
+                      Member.Row(Id(1), title: "A"),
+                      Member.Row(Id(2), title: "M")]));
+
         // A null title and an empty one fold onto the same `string.Empty` key
         // (2238-2250), so two roles contribute one array entry and one index.
         cases.Add(CapCase(

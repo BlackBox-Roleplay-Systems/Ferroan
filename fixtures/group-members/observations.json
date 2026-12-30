@@ -2181,6 +2181,84 @@
       ]
     },
     {
+      "case": "titles-mixed-tie",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Z",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "A",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "M",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Zeta",
+          "title": "Z",
+          "description": "Zeta description",
+          "powers": "1",
+          "members": 2
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Alpha",
+          "title": "A",
+          "description": "Alpha description",
+          "powers": "2",
+          "members": 2
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007802",
+          "name": "Middle",
+          "title": "M",
+          "description": "Middle description",
+          "powers": "4",
+          "members": 3
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E333C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E343C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D3C2F737472696E673E3C737472696E673E413C2F737472696E673E3C737472696E673E5A3C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E323C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E4\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EM\u003C/string\u003E\u003Cstring\u003EA\u003C/string\u003E\u003Cstring\u003EZ\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
       "case": "null-and-empty-title-fold",
       "method": "POST",
       "module": true,
