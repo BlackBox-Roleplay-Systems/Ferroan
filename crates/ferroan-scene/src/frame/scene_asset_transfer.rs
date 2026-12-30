@@ -562,7 +562,7 @@ impl Scene {
             // The seat generation, read off the seat this request arrived on.
             // `None` is a request the frame holds no seat for; the circuit posts
             // a (153) with the authenticated circuit's own agent id
-            // (`crates/ferroan-client/src/circuit.rs` 7565-7574) and holds no rule
+            // (`crates/ferroan-client/src/circuit.rs` 7738-7747) and holds no rule
             // that the seat exists, so the arm is reachable and
             // `transfer_fetched` drops such a claim rather than answering it: a
             // claim with no generation cannot be tied to the seat an answer finds.

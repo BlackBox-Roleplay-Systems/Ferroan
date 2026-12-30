@@ -40,7 +40,7 @@
 //! every scene call on its own loop (D6, D39), so both reads go to the region's
 //! worker and come back through [`Scene::transfer_fetched`] the way Q375's
 //! notecard fetch does. A scene built by hand has no worker behind it
-//! (`frame.rs` 43422-43426 says why), so [`Rig::seated`] takes the receiver out
+//! (`frame.rs` 43593-43597 says why), so [`Rig::seated`] takes the receiver out
 //! and wraps it in the same [`TransferInbox`] the region's
 //! `asset_transfer_drive.rs` holds. [`Rig::answer_queued`] then stands in for the
 //! worker's loop: it takes each admitted job, answers it with what the recorded
@@ -2435,7 +2435,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
     assert_ne!(
         left, returned,
         "and it draws a fresh generation, which is what the guard compares: `LocalIds::allocate` \
-         is monotonic (`frame.rs` 18047-18053), so a recycled id would make a stale answer \
+         is monotonic (`frame.rs` 18212-18218), so a recycled id would make a stale answer \
          indistinguishable from a current one and no figure could tell them apart"
     );
 
