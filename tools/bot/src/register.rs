@@ -972,7 +972,7 @@ pub const SCENARIOS: &[Scenario] = &[
         Bot::Attach,
         Compare::Attach,
     )
-    .help(116, HELP_ATTACH),
+    .help(118, HELP_ATTACH),
     row(
         "seated-cross",
         Flags::Pin8,
@@ -1103,7 +1103,7 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .seed(Seed::Empty)
     .settle_second()
-    .help(117, HELP_GROUP_ACTIVATE),
+    .help(116, HELP_GROUP_ACTIVATE),
     row(
         "physics-course",
         Flags::Any,
