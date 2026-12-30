@@ -234,7 +234,25 @@ async fn copy_job(
     };
     // `AddInventoryItem(item)`'s checked result (230–239): the reply rides
     // the success, the inventory-unavailable alert the refusal.
-    if add_inventory_item(inventory, &mut item).await {
+    //
+    // The `Err` is a service exception and not a refusal (Q912 FIX 2), and the
+    // buy is not one of the three handlers that finding names, so it keeps the
+    // fold it has always had — the exception reads as the refusal 230–239
+    // answers — and logs, so the two are still told apart in a log and only in
+    // a log. The pin's `BuySellModule` has no `try` over 230–239 either and its
+    // throw leaves the branch, so the alert is a divergence and not the pin's;
+    // closing it belongs with the buy and not with these three.
+    let added = match add_inventory_item(inventory, &mut item).await {
+        Ok(added) => added,
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the add of bought item {} failed: {error}; the buy reads it as the refusal and answers as 230–239 does",
+                item.id
+            );
+            false
+        }
+    };
+    if added {
         // `SendInventoryItemCreateUpdate(item, 0)` (232). The frame resolves
         // the recipient: the item's owner is the buyer, so the buyer hears it.
         let reply = CreateUpdateItem {
@@ -361,7 +379,16 @@ async fn contents_job(
             }
             Ok(built) => {
                 let mut item = moved_item(&built, new_folder.id, job.buyer);
-                add_inventory_item(inventory, &mut item).await;
+                // The pin ignores the add's `bool` here (2264–2277), and the
+                // fold keeps ignoring the exception too for the reason
+                // `copy_job`'s add gives: the buy is not one of Q912 FIX 2's
+                // three handlers. The log is what the fold costs.
+                if let Err(error) = add_inventory_item(inventory, &mut item).await {
+                    tracing::error!(
+                        "ferroan-region: the add of bought task item {} failed: {error}; the buy ignores it, as it ignores the `bool`",
+                        item.id
+                    );
+                }
                 if removes_from_prim(task, bypass) {
                     removals.push(task.item_id);
                 }
@@ -747,7 +774,7 @@ mod tests {
             creation_date: 1_700_000_001,
             experience_id: Uuid::nil(),
         };
-        add_inventory_item(inventory, &mut link_item).await;
+        add_inventory_item(inventory, &mut link_item).await.unwrap();
         let mut normal_item = InvItem {
             id: normal_item_id,
             asset_id: Uuid::from_u128(0xA56),
@@ -757,7 +784,9 @@ mod tests {
             creation_date: 1_700_000_002,
             ..link_item
         };
-        add_inventory_item(inventory, &mut normal_item).await;
+        add_inventory_item(inventory, &mut normal_item)
+            .await
+            .unwrap();
         (link_item_id, normal_item_id, link_asset)
     }
 
@@ -1918,7 +1947,7 @@ mod tests {
                 creation_date: dates[index],
                 experience_id: Uuid::nil(),
             };
-            add_inventory_item(&inventory, &mut item).await;
+            add_inventory_item(&inventory, &mut item).await.unwrap();
         }
         let root_folder = InvFolder {
             id: root_folder_id,
@@ -2244,7 +2273,7 @@ mod tests {
             creation_date: 1_700_000_003,
             experience_id: Uuid::nil(),
         };
-        add_inventory_item(&inventory, &mut second).await;
+        add_inventory_item(&inventory, &mut second).await.unwrap();
         services
             .linked
             .lock()
@@ -2347,7 +2376,8 @@ mod tests {
                 experience_id: Uuid::nil(),
             },
         )
-        .await;
+        .await
+        .unwrap();
         // The new-folder update's folder: the short-named item rides its side,
         // the long-named subfolder's side is not fetched.
         inventory
@@ -2388,7 +2418,8 @@ mod tests {
                 experience_id: Uuid::nil(),
             },
         )
-        .await;
+        .await
+        .unwrap();
 
         // The root update's shape: the folders fetch, the items do not.
         let packets = send_inventory_update(
