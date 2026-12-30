@@ -5103,11 +5103,14 @@ impl Gz {
     /// never reached.
     ///
     /// At the real end of the body the pending byte is decided as every other
-    /// remainder is, and that is what .NET answers: measured on 10.0.14, a member
-    /// followed by a lone `0x1f` decodes to the member with no error and a whole
-    /// document followed by one decodes to the whole document, so the stream ends
-    /// with the member in front of the byte and the byte is left unread with it
-    /// (`.scratch/gzprobe4/probe.cs`, its output at `.scratch/log/gzprobe4.txt`).
+    /// remainder is, and that is what .NET answers: measured on 10.0.14 and on
+    /// 10.0.15 alike, a member followed by a lone `0x1f` decodes to the member with
+    /// no error and a whole document followed by one decodes to the whole document,
+    /// so the stream ends with the member in front of the byte and the byte is left
+    /// unread with it. The measured run is `.scratch/gzprobe4/probe.cs`, built once
+    /// and run under `dotnet exec --fx-version` against both runtimes, whose eleven
+    /// rows are identical apart from the version line
+    /// (`.scratch/log/gzprobe4-10.0.14.txt`, `.scratch/log/gzprobe4-10.0.15.txt`).
     fn settle(&mut self) {
         let Stream::Parked(feed) = &mut self.state else {
             return;
@@ -7093,7 +7096,9 @@ mod tests {
     /// to check it at all. The measured run is `.scratch/gzprobe3` — .NET 10's
     /// `GZipStream` over two members with the second one's trailer damaged
     /// answers `InvalidDataException`, while bytes after the last member that are
-    /// not gzip answer no error at all.
+    /// not gzip answer no error at all. `.scratch/gzprobe4` damages the byte this
+    /// test damages and not one near it, `Length - 8` flipped with `0x01`, and
+    /// answers the same on both runtimes it was run against.
     #[test]
     fn a_damaged_second_member_trailer_is_refused() {
         let body = grid_call(&spanning_message());
@@ -7139,8 +7144,9 @@ mod tests {
     /// The pin never faces the cut: `BaseHttpServer.cs` 1161 wraps the request
     /// stream once and 1181 reads from the wrapper, so where the transport cut the
     /// body is not a fact the decoder can see. The measured run is
-    /// `.scratch/gzprobe4/probe.cs` over this host's dotnet 10, its output at
-    /// `.scratch/log/gzprobe4.txt`.
+    /// `.scratch/gzprobe4/probe.cs` over this host's dotnet 10.0.14 and 10.0.15,
+    /// its output at `.scratch/log/gzprobe4-10.0.14.txt` and
+    /// `.scratch/log/gzprobe4-10.0.15.txt`.
     fn members_under_a_lone_header_byte(body: &str) -> (Vec<u8>, usize) {
         let head = "<methodCall>";
         assert!(
