@@ -16,6 +16,13 @@
 //! to over HTTP. The bytes compared are the pin's, recorded by the oracle; nothing
 //! here is compared against a Ferroan round trip.
 //!
+//! One test goes past the recording to the region's own construction: it resolves
+//! an ini carrying `[SimulatorFeatures] ExportSupported = true`, builds the
+//! [`SimulationState`] the way the region does and serves the store that state
+//! filled, so the fill inside the constructor is witnessed and not assumed. Every
+//! other row in this file drives a store the test filled itself, and a
+//! constructor that stopped filling it would leave them all green.
+//!
 //! Four rows are compared **byte for byte** ([`BYTE_EXACT_REQUESTS`] and
 //! [`BYTE_EXACT_STORE_ROWS`]): they are the rows whose store holds nothing but
 //! what both sides write, so the pin's full default set is not in them and the
@@ -35,6 +42,7 @@ use ferroan_client::{CapExchange, CapService, CapsRegistry};
 use ferroan_llsd::{Llsd, Map, from_xml, to_xml};
 use ferroan_region::caps_policy;
 use ferroan_region::config::RegionConfig;
+use ferroan_region::simulation::SimulationState;
 use ferroan_region::simulator_features::{SIMULATOR_FEATURES_CAP, SimulatorFeaturesCaps};
 use ferroan_scene::features::{SimulatorFeatures, SimulatorFeaturesConfig};
 use serde_json::Value;
@@ -187,6 +195,14 @@ fn string_list(value: &Value, name: &str) -> Vec<String> {
 /// the bind are the four the region's own startup makes; nothing here builds a
 /// handler by hand.
 async fn region(features: SimulatorFeatures) -> Served {
+    region_store(Arc::new(Mutex::new(features))).await
+}
+
+/// The same chain over a store the caller already holds, which is what lets a
+/// test serve the store the region's own state built rather than one it filled
+/// by hand. The four steps below are the region's own startup's and in the same
+/// order.
+async fn region_store(store: Arc<Mutex<SimulatorFeatures>>) -> Served {
     let server = config();
     let grants = caps_policy::cap_grants(&server).expect("grants");
     assert!(
@@ -201,7 +217,6 @@ async fn region(features: SimulatorFeatures) -> Served {
     let service = caps.service();
     let registry =
         CapsRegistry::with_grants(&base, grants, Some(Arc::clone(&service))).expect("registry");
-    let store = Arc::new(Mutex::new(features));
     caps.bind(Arc::clone(&store), registry.clone());
 
     let seed_path = "/CAPS/q918replay00000000000000000/".to_owned();
@@ -632,6 +647,98 @@ fn the_registration_names_one_cap_at_a_uuid_shaped_path() {
 }
 
 // -------------------------------------------------------------- the requests
+
+/// The store a **running region** answers from. Every other test in this file
+/// builds a `SimulatorFeatures` by hand and calls `add_default_features` itself,
+/// so none of them drives the line that fills the region's own store: the pin's
+/// `Initialise` (78–89) reads `[SimulatorFeatures]` and then fills the defaults
+/// (88), and `SimulationState::new` does the same two steps in that order with
+/// the region's resolved config. This test takes the state the way the region
+/// builds it, from an ini carrying `ExportSupported = true`, and drives the
+/// document a viewer is answered with out of that state's own store.
+///
+/// It is red if the fill is deleted, if a default config is passed in place of
+/// the region's, or if the config read loses the section: the first two empty the
+/// served document and the third drops the one extra the section moves.
+#[tokio::test]
+async fn the_regions_own_state_fills_the_store_the_cap_answers_from() {
+    let server = ferroan_config::Config::parse(
+        "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+         [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+         [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+         [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+         [Map]\nGenerateMaptiles=false\n\
+         [SimulatorFeatures]\nExportSupported = true\n",
+    )
+    .expect("the ini parses");
+    let regions = ferroan_config::Config::parse(
+        "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+         Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+         ExternalHostName=127.0.0.1\n",
+    )
+    .expect("the region ini parses");
+    let config = RegionConfig::from_configs(&server, &regions).expect("the ini resolves");
+    assert!(
+        config.simulator_features.export_supported,
+        "the config the region resolved lost the section's value, so the state \
+         below cannot witness the fill"
+    );
+
+    // Nothing admits an agent in this test, so the receiving end is not held;
+    // `SimulationState::new` only stores the sender.
+    let (agents, _accepted) = tokio::sync::mpsc::channel(4);
+    let state = SimulationState::new(
+        &config,
+        CapsRegistry::new("http://127.0.0.1:9").expect("a registry"),
+        agents,
+    );
+    let store = state.features();
+
+    // The store is filled before any request arrives, and filled with the pin's
+    // set and the region's own extra. `MaxAgentGroups` stands for the default
+    // set because the state reads it from the module that enforces it and not
+    // from a second literal.
+    let held = store.lock().expect("store").get_features();
+    assert_eq!(
+        held.get("MaxAgentGroups"),
+        Some(&Llsd::Integer(60)),
+        "the region's own state did not fill the default set"
+    );
+    assert_eq!(
+        held.get("OpenSimExtras")
+            .and_then(Llsd::as_map)
+            .and_then(|extras| extras.get("ExportSupported")),
+        Some(&Llsd::Boolean(true)),
+        "the region's config asked for the export extra and the state's store \
+         does not hold it"
+    );
+    drop(held);
+
+    // And the document a viewer is answered with is the pin's own for the same
+    // section, served from that same store and not from a copy of it.
+    let served = region_store(Arc::clone(&store)).await;
+    let url = seed_url(&served, &[SIMULATOR_FEATURES_CAP]).await;
+    let reply = get(&served, &url).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "the region's store answered 404"
+    );
+    assert_eq!(
+        reply.content_type, DEFAULT_CONTENT_TYPE,
+        "the content type is not the layer default the pin's rows carry"
+    );
+    let case = row("defaults", "export-supported-true");
+    assert_recording_is_self_consistent(&case);
+    let answered = strip_document(&reply.body, false);
+    assert_eq!(
+        pins_document(&case, false),
+        answered,
+        "the document the running region answers differs from the pin's for the \
+         same section"
+    );
+    assert_document(&case, &answered);
+}
 
 /// The cap's answer for every shape of request the pin's handler branches on,
 /// driven over a real listener: the viewer seeds for the name, is answered with
