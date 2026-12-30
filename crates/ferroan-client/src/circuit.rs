@@ -7742,6 +7742,21 @@ impl State {
         let avatar = self.arrival.avatar.clone();
         let region_handle = self.arrival.region_handle;
         let position = self.login_position(expect.agent_id).await?;
+        // `ScenePresence.cs` 1253 runs `ControllingClient.RefreshGroupMembership`
+        // at the tail of the presence constructor, so the session's cached active
+        // group is resolved before the viewer can ask the `GroupMemberData` cap
+        // anything, and the cap's zero-id fallback at `BunchOfCaps.cs`
+        // 2208–2213 reads that group instead of the zero the fresh presence
+        // holds. `login_position` above has already awaited the `Arrive` that
+        // builds it, so this lands after it on the same inbound queue. Zero posts
+        // nothing: the presence already holds zero, and a zero post could land
+        // after a crossing's restore (`SceneCall::Complete`) and take a group the
+        // agent holds — the pin writes its zero at 13232–13237 only where the
+        // constructor runs first and no restore follows (Q762).
+        let active_group = self.arrival.active_group;
+        if active_group != Uuid::nil() {
+            self.forward_active_group(expect.agent_id, active_group);
+        }
         let look_at = self.arrival.look_at;
         reply.data.position = position.into();
         self.send_message(sock, to, &reply, true).await?;

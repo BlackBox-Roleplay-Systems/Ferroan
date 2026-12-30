@@ -952,16 +952,33 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     let mut root_arrived = false;
     let view_child = agent.return_slot.is_view();
     let already_stopped = *stop.borrow_and_update();
-    let (position, land, members, group_powers) = if already_stopped {
-        (agent.start_pos, Vec::new(), BTreeSet::new(), HashMap::new())
+    let (position, land, members, group_powers, active_group) = if already_stopped {
+        (
+            agent.start_pos,
+            Vec::new(),
+            BTreeSet::new(),
+            HashMap::new(),
+            Uuid::nil(),
+        )
     } else {
         // RefreshGroupMembership runs in the ScenePresence constructor, before
         // the viewer connects. A transport error leaves the map empty: the
         // overlay still goes out, and every group cell reads as non-member.
+        //
+        // Its second leg is the active group. `GetActiveMembershipData`
+        // (`GroupsModule.cs` 943–946) reads the grid's row, and 13221–13237
+        // keeps it only when the membership map above holds that id, writing the
+        // zero defaults when it does not, when no row answers, or when the
+        // lookup failed. Both legs go out together because the pin runs the whole
+        // method at one statement (`ScenePresence.cs` 1253), and the
+        // `GroupMemberData` cap's zero-id fallback (`BunchOfCaps.cs`
+        // 2208–2213) reads the result on the first request, before any group
+        // update can arrive (Q762).
         let frame = terrain.as_deref();
-        let ((position, land), memberships) = tokio::join!(
+        let ((position, land), memberships, active) = tokio::join!(
             terrain_login(frame, agent.start_pos, !view_child),
             config.groups.memberships(agent.expect.agent_id),
+            config.groups.active_membership(agent.expect.agent_id),
         );
         let group_powers = match memberships {
             Ok(rows) => rows.into_iter().collect(),
@@ -970,8 +987,16 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 HashMap::new()
             }
         };
+        let active_group = match active {
+            Ok(Some(active)) if group_powers.contains_key(&active.group_id) => active.group_id,
+            Ok(_) => Uuid::nil(),
+            Err(error) => {
+                tracing::error!("ferroan-region: active group lookup failed: {error}");
+                Uuid::nil()
+            }
+        };
         let members = group_powers.keys().copied().collect();
-        (position, land, members, group_powers)
+        (position, land, members, group_powers, active_group)
     };
     // Q829: the arrival this region reports is the centre the frame creates the
     // character at on a region whose pose owner is the character leg, and the
@@ -1026,6 +1051,11 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         arrival.land = land;
         arrival.teleport_flags = agent.teleport_flags;
         arrival.crossing_flags = 0;
+        // The constructor's `RefreshGroupMembership` result (Q762). The circuit
+        // posts it to the frame after the `Arrive` that builds the presence, so
+        // the cap's zero-id fallback reads this group rather than the zero the
+        // fresh presence holds. Zero posts nothing.
+        arrival.active_group = active_group;
         // `sendClientInitialLandInfo` → `SendParcelOverlay` reads the live
         // `LandData`, so the overlay is built on the frame thread from the map
         // the frame holds now: a parcel edit this region made replaces that

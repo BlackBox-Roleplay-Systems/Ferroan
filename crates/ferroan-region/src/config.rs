@@ -1370,6 +1370,9 @@ impl RegionConfig {
             // `serve_agent` overwrites this from the accepted login.
             teleport_flags: 0,
             crossing_flags: 0,
+            // `serve_agent` overwrites this from the grid's active membership
+            // once it has resolved the agent's memberships (Q762).
+            active_group: Uuid::nil(),
             avatar: None,
             teleport: None,
             source_hop: None,

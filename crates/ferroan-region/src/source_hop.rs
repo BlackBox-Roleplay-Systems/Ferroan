@@ -1411,6 +1411,7 @@ mod tests {
             overlay: Vec::new(),
             teleport_flags: 1 << 7,
             crossing_flags: 0,
+            active_group: Uuid::nil(),
             avatar: None,
             teleport: Some(region),
             source_hop: Some(hop),

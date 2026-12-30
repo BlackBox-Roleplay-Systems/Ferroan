@@ -5268,6 +5268,7 @@ async fn a_return_forwards_the_whole_agent_data_to_the_scene() {
             ..crate::AgentAnimations::standing()
         },
         attachments: Vec::new(),
+        active_group: None,
     };
     state
         .finish_return(expect.agent_id, pose.clone())
@@ -5419,6 +5420,7 @@ async fn complete_movement_send_path_matches_captured_csharp_arrival() {
         overlay: Vec::new(),
         teleport_flags: 1 << 7,
         crossing_flags: 0,
+        active_group: Uuid::nil(),
         avatar: None,
         teleport: None,
         source_hop: None,
@@ -17855,6 +17857,93 @@ async fn wrong_agent_or_session_cannot_acknowledge_the_window() {
             .unwrap()
     );
     assert!(!state.unacked.contains(1));
+}
+
+/// The constructor's `RefreshGroupMembership` (`ScenePresence.cs` 1253) resolves
+/// the session's cached active group before the viewer can ask the
+/// `GroupMemberData` cap anything, and the cap's zero-id fallback
+/// (`BunchOfCaps.cs` 2208–2213) reads that cache with no service call. The
+/// region resolves it and the arrival posts it, after the `Arrive` that builds
+/// the presence it lands on (Q762).
+///
+/// Zero posts nothing. The presence the `Arrive` built already holds zero, and a
+/// zero post could land after a crossing's restore (`SceneCall::Complete`) and
+/// take a group the agent holds — the pin writes its zero at 13232–13237 only
+/// where the constructor runs first and no restore follows.
+#[tokio::test]
+async fn the_arrival_posts_the_resolved_active_group_after_the_arrive() {
+    for group in [Uuid::from_u128(0x0a), Uuid::nil()] {
+        let expect = identity(Uuid::from_u128(7));
+        let config = ArrivalConfig {
+            position: [10.0, 20.0, 30.0],
+            active_group: group,
+            ..ArrivalConfig::default()
+        };
+        let mut state = State::new(captured_config(), config);
+        state.peer = Some(peer());
+        let io = Arc::new(FakeIo::default());
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&order);
+        state.login_scene = Some(Arc::new(move |_agent, call| {
+            seen.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call.clone());
+            match call {
+                SceneCall::Arrive(pose, _) => {
+                    let mut stored = pose;
+                    stored.position[2] = 41.5;
+                    Ok(SceneReply::Pose(stored)).into()
+                }
+                SceneCall::InitialLand | SceneCall::ActiveGroup(_) => {
+                    Ok(SceneReply::Applied).into()
+                }
+                other => panic!("the arrival posted {other:#?}"),
+            }
+        }));
+        state
+            .send_arrival(io.as_ref(), peer(), &expect)
+            .await
+            .unwrap();
+        release_throttled(&mut state, &io).await;
+        let calls = order.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            matches!(calls[0], SceneCall::Arrive(..)),
+            "the arrival starts with the Arrive that builds the presence, got {:#?}",
+            calls[0]
+        );
+        if group == Uuid::nil() {
+            assert_eq!(
+                calls.len(),
+                2,
+                "a zero group posts nothing: the presence the Arrive built already \
+                 holds it, and a zero post could take a crossing's restore"
+            );
+            assert!(
+                matches!(calls[1], SceneCall::InitialLand),
+                "the parcel element follows the Arrive, got {:#?}",
+                calls[1]
+            );
+        } else {
+            assert_eq!(
+                calls.len(),
+                3,
+                "the cache post and the parcel element, and nothing else"
+            );
+            let SceneCall::ActiveGroup(cached) = &calls[1] else {
+                panic!(
+                    "the group the region resolved posts right after the Arrive it \
+                     lands on, got {:#?}",
+                    calls[1]
+                );
+            };
+            assert_eq!(*cached, group, "the group the region resolved");
+            assert!(
+                matches!(calls[2], SceneCall::InitialLand),
+                "the parcel element follows the cache post, got {:#?}",
+                calls[2]
+            );
+        }
+    }
 }
 
 #[tokio::test]

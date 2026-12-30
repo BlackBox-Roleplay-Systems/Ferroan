@@ -18188,6 +18188,94 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The arrival seats the group the grid reports active, which is the
+    /// constructor's `RefreshGroupMembership` (`ScenePresence.cs` 1253, its
+    /// active-membership leg `LLClientView.cs` 13218–13237) and what the
+    /// `GroupMemberData` cap's zero-id fallback (`BunchOfCaps.cs` 2208–2213)
+    /// reads with no service call (Q762).
+    ///
+    /// This walks the shipped path — the region's own connector over the seeded
+    /// store, `serve_agent`'s resolution, the circuit's post and the frame's
+    /// presence — because neither end carries the middle: the client's test
+    /// drives `send_arrival` against a scene that only records the post, and the
+    /// region's `PUT` test reads a hop the frame never lands. A `serve_agent`
+    /// that asked the grid nothing, or that kept the answer without the 13221
+    /// membership test, would pass both.
+    ///
+    /// The seat is the harness's first viewer, the East member
+    /// [`HARNESS_SEAT_ROLE`] seats, given the principal row the pin's own
+    /// `SetAgentActiveGroup` would have written: the seed stores no active group
+    /// for it, and without the row 13232 writes the zero this test exists to
+    /// refuse.
+    #[tokio::test]
+    async fn the_arrival_seats_the_groups_active_group_on_the_presence() {
+        let east = Uuid::from_u128(0x0a);
+        let seat = "00000000-0000-4000-8000-000000000001";
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q762-seated");
+        let (groups_db, user_db) = seeded_store(&scratch, true).await;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&groups_db)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "INSERT OR REPLACE INTO os_groups_principals(PrincipalID,ActiveGroupID) \
+             VALUES ('{seat}','00000000-0000-0000-0000-00000000000a')"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+        let mut harness =
+            Harness::with_group_chat(Some(Arc::clone(&frame)), &groups_db, &user_db, false).await;
+        assert!(
+            harness.groups.registered(),
+            "the region's connector did not open, so the arrival read no group"
+        );
+        let (viewer, _socket) = seated_viewer(&harness).await;
+        assert!(
+            harness
+                .groups
+                .memberships(Uuid::parse_str(seat).unwrap())
+                .await
+                .unwrap()
+                .contains_key(&east),
+            "the seat is no longer a member of East, so the arrival reads no group"
+        );
+        // The post rides the frame's inbound queue beside the arrival and a query
+        // queued behind it can overtake the wake, so the seat is read until it
+        // holds something rather than once.
+        let seated = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let read = frame
+                    .seated(viewer.agent_id)
+                    .expect("the frame answers")
+                    .wait()
+                    .await
+                    .expect("the seat reads");
+                if let Some(seated) = read
+                    && seated.active_group != Uuid::nil()
+                {
+                    return seated.active_group;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the arrival seated a group");
+        assert_eq!(
+            seated, east,
+            "the cap's zero-id fallback reads the seat's cached group, so a zero here \
+             is an empty member list on the viewer's first request"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The rows an arriving agent wears are the ones the avatar service
     /// answered: `serve_agent` fetches them, posts them between the attach and
     /// the arrival `serve_login` raises, and the presence that arrival builds
@@ -19526,6 +19614,7 @@ mod tests {
                 animations: ferroan_scene::AnimationTransfer::default(),
             },
             attachments: Vec::new(),
+            active_group: None,
         }
     }
 

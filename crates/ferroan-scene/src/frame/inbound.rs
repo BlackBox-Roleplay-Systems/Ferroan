@@ -1275,14 +1275,22 @@ pub(super) struct Avatar {
     /// record, as `sp.ControllingClient` reaches one from the other.
     ///
     /// The field carries no initialiser at `LLClientView.cs` 418 and so starts
-    /// at `UUID.Zero`, which is what this does. Two writers fill it and both are
-    /// the pin's: `SendAgentDataUpdate` (3164-3168) writes the store's active
-    /// membership into it on every (386) it sends for this agent, zero included
-    /// when the store holds none, and the crossing arrival at
-    /// `ScenePresence.cs` 5468 restores it from the arriving agent's crossing
-    /// record when the client is a member of it. Ferroan has the first and not
-    /// the second -- its hop carries no active group -- and
-    /// `docs/found/Q762.md` records that.
+    /// at `UUID.Zero`, which is what this does. Three writers fill it and all
+    /// three are the pin's: `SendAgentDataUpdate` (3164-3168) writes the store's
+    /// active membership into it on every (386) it sends for this agent, zero
+    /// included when the store holds none; the constructor's
+    /// `RefreshGroupMembership` (`ScenePresence.cs` 1253, whose
+    /// active-membership leg is `LLClientView.cs` 13218-13237) resolves it at
+    /// the arrival; and the crossing arrival at `ScenePresence.cs` 5468 restores
+    /// it from the arriving agent's crossing record when the client is a member
+    /// of it. Ferroan carries all three (Q762). The first goes through
+    /// [`TerrainFrame::set_active_group`] on the circuit's send. The other two
+    /// are the region's, because only it reads the group store: the arrival
+    /// posts `ferroan_client::ArrivalConfig::active_group` after the `Arrive`
+    /// that builds this record, and a crossing rides
+    /// [`HopReturn::active_group`] into the frame's `Complete` arm, which
+    /// overwrites this only when the hop carried a group. `docs/found/Q762.md`
+    /// records the three.
     pub(super) active_group: Uuid,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
@@ -2012,7 +2020,11 @@ impl Avatar {
             // `LLClientView.m_activeGroupID` has no initialiser at 418, so a
             // fresh session's cached active group is `UUID.Zero` and the cap's
             // zero-id fallback at 2210 breaks rather than reading the store.
-            // Q762.
+            // The region posts the constructor's `RefreshGroupMembership`
+            // result (`ScenePresence.cs` 1253) right after this `Arrive`, so the
+            // fallback reads the resolved group from the first request on. A
+            // zero posts nothing, which leaves this the value a region with no
+            // active group — or one whose lookup failed — leaves it (Q762).
             active_group: Uuid::nil(),
             interest,
             owner: Uuid::nil(),

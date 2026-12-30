@@ -214,6 +214,12 @@ pub(super) fn scene_call_with_address(
                     // the frame's receiver lands them once the pose is stored
                     // (Q571i).
                     attachments: cross_attachments(pose.attachments),
+                    // The crossing's group restore, resolved at the PUT against
+                    // the membership the group service answers (`ScenePresence.cs`
+                    // 5462–5479). `None` for a teleport, which carries no group
+                    // and so leaves the presence's own cached active group alone
+                    // (Q762).
+                    active_group: pose.active_group,
                 },
             ),
             |stored| Ok(pose_reply(stored)),
@@ -1545,6 +1551,7 @@ mod tests {
                 overlay: Vec::new(),
                 teleport_flags: VIA_LOGIN,
                 crossing_flags: 0,
+                active_group: Uuid::nil(),
                 avatar: None,
                 teleport: Some(TeleportRegion {
                     world_x: OWN_WORLD_X,
