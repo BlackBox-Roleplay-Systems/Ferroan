@@ -511,7 +511,8 @@ fn a_denial_the_full_command_queue_refused_is_held_and_is_re_offered_once_it_dra
     );
 }
 
-/// Q721's review FIX 5, second half: the bound, and which end of it is refused.
+/// Q721's review FIX 5, second half, and FIX C: the bound, which end of it is
+/// refused, and what the refused row is left in.
 ///
 /// 65 granted items, one walk, one queue that refuses every post. 64 are held and
 /// the **newest** is refused, which is the rule `hold_experience_denial` states
@@ -519,11 +520,19 @@ fn a_denial_the_full_command_queue_refused_is_held_and_is_re_offered_once_it_dra
 /// the held rows below are compared as a set of items in the order the walk
 /// visits them, so a head eviction leaves the right count and the wrong rows.
 ///
-/// The mutation this reddens is the bound's own test in `hold_experience_denial`:
-/// without it the list grows to 65 and the first assertion fails, and with an
-/// eviction it stays at 64 and the set comparison fails. The readout is the
-/// second witness and not the first, because a refusal that logged and returned
-/// silently would pass every assertion above it.
+/// The refused row's grant then **stands** (FIX C). The bound is asked in
+/// `end_experience_grant` before the clear at 707-708 and not in
+/// `hold_experience_denial` after it, so the walk clears 64 and leaves the 65th
+/// with the words it started with rather than clearing it and discarding the only
+/// record left that it was ever denied.
+///
+/// The mutations this reddens are three. Without the bound the list grows to 65
+/// and the first assertion fails; with an eviction it stays at 64 and the set
+/// comparison fails; and with the check put back after the clear — the shape FIX C
+/// replaced — the count and the set both still read right and only the refused
+/// row's two words fail. The readout is a fourth witness and not the first,
+/// because a refusal that logged and returned silently would pass every
+/// assertion above it.
 #[test]
 fn the_bound_holds_one_full_queue_of_denials_and_refuses_the_newest() {
     let count = (EXPERIENCE_DENIED_PENDING + 1) as u128;
@@ -585,15 +594,27 @@ fn the_bound_holds_one_full_queue_of_denials_and_refuses_the_newest() {
          or left more than one for one refusal"
     );
 
-    // Every grant is cleared even though 64 posts are not delivered and the 65th
-    // is refused: the walk's half is done and the bound costs the walk nothing.
-    let (first, _) = grant_of(&scene, 0);
-    let (last, _) = grant_of(&scene, count - 1);
+    // Q721's review FIX C: the walk stops short of clearing the row whose denial
+    // cannot be held. The first 64 grants are cleared and their denials held; the
+    // 65th grant **stands** with the words it started with. A clear whose denial
+    // was discarded leaves nothing in the region that remembers the item was ever
+    // denied — 705's words have just been overwritten with zeroes — and draining
+    // the script queue afterwards has nothing to re-offer. A grant left standing
+    // is recoverable in a way that is not: the avatar's next parcel entry or next
+    // block re-derives 666's intersection from the lists as they then stand, and
+    // by then the queue has usually drained.
+    let (first_granter, first_mask) = grant_of(&scene, 0);
+    let (last_granter, last_mask) = grant_of(&scene, count - 1);
     assert_eq!(
-        (first, last),
-        (Uuid::nil(), Uuid::nil()),
-        "the walk cleared the grant of every row it visited, including the one \
-         whose post was refused"
+        (first_granter, first_mask),
+        (Uuid::nil(), 0),
+        "a row whose denial was held had its grant cleared, as 707-708 does"
+    );
+    assert_eq!(
+        (last_granter, last_mask),
+        (agent(), EXPERIENCE_GRANT_MASK),
+        "the refused row's grant was cleared anyway, so the bound is asked after \
+         the clear at 707-708 and not before it (Q721's review FIX C)"
     );
 
     release.send(()).expect("the worker is released");

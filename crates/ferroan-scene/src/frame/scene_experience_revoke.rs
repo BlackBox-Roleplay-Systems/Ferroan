@@ -405,6 +405,31 @@ impl Scene {
         // 705, read before the clear.
         let revoked_mask = item.perms_mask;
         let experience = item.experience_id;
+        // Q721's review FIX C: the bound is asked **here**, ahead of the clear,
+        // and a full bound leaves this grant standing instead of clearing it and
+        // then throwing its denial away.
+        //
+        // The pin clears at 707-708 and posts at 712 unconditionally, and its own
+        // recipient-depth check (`PhloxExecutionScheduler.cs` 1828) drops the
+        // event when the queue is full — so the pin at saturation also loses a
+        // notification. What it cannot lose is the *pairing*, because a dropped
+        // event still belongs to a grant that was cleared and whose script has
+        // been told the grant ended at 718. Ferroan's held list is a different
+        // shape: the denial it discards at the bound is the only record left that
+        // this item was ever denied, 705's words have just been overwritten with
+        // zeroes, and draining the script queue afterwards has nothing to
+        // re-offer. So the clear is the thing that waits, not the notification.
+        //
+        // A grant left standing is recoverable in a way a discarded denial is not:
+        // the next cause — the avatar's next parcel entry, or its next block —
+        // re-derives 666's intersection from the lists as they then stand, and by
+        // then the queue has usually drained. The divergence from the pin is
+        // recorded in the crate's entry and in
+        // `docs/limits/region.experience-denied-pending.md`.
+        if !self.denial_slot_free() {
+            self.refuse_experience_denial(item.item_id, agent);
+            return;
+        }
         // 707-708: the grant the pin's `EndExperienceGrant` clears. `set_item_grant`
         // is the one writer of the two words and Q809's is its only caller
         // today, so the clear and an answered request leave the item in the one
@@ -483,26 +508,50 @@ impl Scene {
     /// The **newest** is refused past the bound and not the oldest: everything
     /// already held is a denial whose grant has been cleared and whose script
     /// may still be running, so evicting the head would trade a certain delivery
-    /// for a probable one, and the readout then names the count the list would
-    /// have reached exactly as `estate.experience-inflight` names its own. The
-    /// refusal is reported and not only logged, because a denied post that never
-    /// reaches a script is invisible to the viewer and to the region log alike
-    /// otherwise, and the grant is already gone.
+    /// for a probable one. The refusal is reported and not only logged, because a
+    /// denied post that never reaches a script is invisible to the viewer and to
+    /// the region log alike otherwise.
+    ///
+    /// On the walk's own path this check does not fire: [`Self::end_experience_grant`]
+    /// asks [`Self::denial_slot_free`] before it clears at 707-708 and leaves a
+    /// grant standing rather than reach it (Q721's review FIX C). It stays as the
+    /// backstop for any future caller of `post_experience_denied` that clears
+    /// first, and the readout it leaves is the same one.
+    /// Whether one more denial can be held (Q721's review FIX C).
+    ///
+    /// [`Self::end_experience_grant`] asks this **before** the clear at 707-708,
+    /// and the answer decides whether that grant is cleared at all. Nothing runs
+    /// between the ask and the push that follows it — the walk is on the frame
+    /// thread and `post_experience_denied` has one caller — so a walk that passes
+    /// this check cannot push past the bound, and the check in
+    /// [`Self::hold_experience_denial`] is the backstop rather than the rule.
+    fn denial_slot_free(&self) -> bool {
+        self.experience_denials.len() < EXPERIENCE_DENIED_PENDING
+    }
+
+    /// Report one denial the bound refused, and log it. The readout names the
+    /// count the list would have reached, exactly as `estate.experience-inflight`
+    /// names its own, and it fires once per refusal and not once per held row.
+    fn refuse_experience_denial(&self, item: Uuid, agent: Uuid) {
+        ferroan_diag::refuse(
+            ferroan_diag::REGION_EXPERIENCE_DENIED_PENDING,
+            ferroan_diag::Kind::Hard,
+            EXPERIENCE_DENIED_PENDING as u64,
+            (self.experience_denials.len() + 1) as u64,
+            "experience denied",
+        );
+        log::warn!(
+            "ferroan-scene: the script thread's command queue is full and \
+             {}/EXPERIENCE_DENIED_PENDING denials are already held, so the \
+             experience_permissions_denied for {item} and {agent} was refused \
+             and its grant was left standing",
+            self.experience_denials.len()
+        );
+    }
+
     fn hold_experience_denial(&mut self, item: Uuid, agent: Uuid, reason: i32) {
-        if self.experience_denials.len() >= EXPERIENCE_DENIED_PENDING {
-            ferroan_diag::refuse(
-                ferroan_diag::REGION_EXPERIENCE_DENIED_PENDING,
-                ferroan_diag::Kind::Hard,
-                EXPERIENCE_DENIED_PENDING as u64,
-                (self.experience_denials.len() + 1) as u64,
-                "experience denied",
-            );
-            log::warn!(
-                "ferroan-scene: the script thread's command queue is full and \
-                 {}/EXPERIENCE_DENIED_PENDING denials are already held, so the \
-                 experience_permissions_denied for {item} and {agent} was refused",
-                self.experience_denials.len()
-            );
+        if !self.denial_slot_free() {
+            self.refuse_experience_denial(item, agent);
             return;
         }
         self.experience_denials.push_back(DeniedPost {
