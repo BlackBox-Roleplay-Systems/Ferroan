@@ -11451,7 +11451,12 @@ impl TerrainFrame {
     /// An arrival. An existing record keeps its x and y and gets a physics actor
     /// at rest. With no record, `pose` is stored with an actor. Either way the
     /// actor exists after this one call, and either way the record's own z ends
-    /// it as the arrival centre where the region lifts one (Q910).
+    /// it as the arrival centre where the region lifts one -- or, where the
+    /// landing ray raised the newcomer onto something above that centre, at the
+    /// height the ray gave it, because `ArrivalCentreZ` answers the higher of the
+    /// two and never lowers one (`JoltScene.cs` 1216-1217 at Pin10, and
+    /// `character::arrival_seated`'s own doc). A region the stand-in owns lifts
+    /// neither, so there the record keeps the z it was seated with. Q910.
     pub fn arrive(
         &self,
         agent: Uuid,

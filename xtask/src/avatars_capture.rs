@@ -994,7 +994,7 @@ mod tests {
     ///
     /// The encoder writes `data.OffsetPosition` (`LLClientView.cs` 7529, inside
     /// `CreateAvatarUpdateBlock` at 7507), the property returns the cached `m_pos`
-    /// and nothing else (`ScenePresence.cs` 855-857), and the cache is written by a
+    /// and nothing else (`ScenePresence.cs` 856-858), and the cache is written by a
     /// read of `AbsolutePosition` alone (784-790), which takes
     /// `PhysicsActor.Position` once an actor exists (5548-5560). The physics thread
     /// moves the actor without writing the cache (`JoltScene.cs` 3214 into
@@ -1010,10 +1010,20 @@ mod tests {
     ///
     /// This is the field Q910's account has to describe, and it is not a number
     /// that rig can assert: the fixture is Pin8 `c401bceecd` on ubODE rather than
-    /// the pin Q910 stands on, and it records no circuit
-    /// ([`fixtures/avatars/README.md`](../../fixtures/avatars/README.md)). The
-    /// bystander expectation stays on
+    /// the pin Q910 stands on. The bystander expectation stays on
     /// `fixtures/arrival-centre/exchanges.json`, the Pin10 Jolt capture.
+    ///
+    /// **What the file does not say, and where the circuit in the messages below
+    /// comes from.** `avatars.cap` carries no endpoint: a `FERROCAP1` record is
+    /// `kind`, `time_ms` and `bytes`
+    /// (`crates/ferroan-capture/src/format.rs` 53-57), and the capture patch says
+    /// of `DatagramCapture` that "The socket address is not written"
+    /// (`tools/capture/tranquillity-capture.patch` 21). So no assertion here
+    /// decodes a circuit, and the two messages below do not claim to: which
+    /// circuit took each block is
+    /// [`fixtures/avatars/README.md`](../../fixtures/avatars/README.md) 5's account
+    /// of the run, which they name. What the decode witnesses is the blocks
+    /// themselves -- their order, their numbers and their zero velocities.
     #[test]
     fn the_csharp_bystander_block_is_a_cache_that_moves() {
         let records = super::super::login_capture::records(
@@ -1055,13 +1065,16 @@ mod tests {
         assert_eq!(
             heights(owner),
             [25.960001, 26.016367],
-            "the owner's own block and the one sent about it on another circuit"
+            "the owner's own block and the one sent about it on another circuit, \
+             which circuit being fixtures/avatars/README.md 5's account of the run \
+             and not a decode: the file carries no endpoint"
         );
         assert_eq!(
             heights(chat),
             [27.960001, 27.960001, 28.131824],
             "the second bot's block on both circuits at its arrival and the one \
-             the owner's `SendInitialData` sent later"
+             the owner's `SendInitialData` sent later (fixtures/avatars/README.md 5; \
+             the file itself carries no endpoint)"
         );
         for (agent, blocks) in &per_agent {
             for (position, velocity) in blocks {

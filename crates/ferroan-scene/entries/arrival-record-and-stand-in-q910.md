@@ -158,8 +158,10 @@ in [`xtask/src/avatars_capture.rs`](../../../xtask/src/avatars_capture.rs)
 decodes the five avatar blocks [fixtures/avatars/avatars.cap](../../../fixtures/avatars/README.md)
 holds and requires the movement the account predicts -- 0.056366 m and
 0.171823 m under an avatar whose velocity block reads zero in all five. The
-fixture is Pin8 `c401bceecd` on ubODE and records no circuit, so it witnesses the
-field and not a number this row's rig can assert. **A Pin10 bystander block is
+fixture is Pin8 `c401bceecd` on ubODE and the file carries no endpoint, so the
+per-circuit grouping is [the fixture README](../../../fixtures/avatars/README.md) 5's
+account of the run and not a decode, and what the fixture witnesses is the field
+rather than a number this row's rig can assert. **A Pin10 bystander block is
 not obtainable from anything committed, and the reason is the capture format
 rather than the grid**: `tools/capture/tranquillity-capture.patch` 21 says of
 `DatagramCapture` that "The socket address is not written", and
