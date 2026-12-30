@@ -901,6 +901,17 @@ pub(super) enum Inbound {
         position: [f32; 3],
         look_at: [f32; 3],
     },
+    /// `ViewerEffect` (packet 17, Q865): one viewer's effect blocks, and the
+    /// frame walks the presences to decide who sees them.
+    /// `Scene.ProcessViewerEffect` (`Scene.PacketHandlers.cs` 493-529) is the
+    /// pin's walk and `frame/scene_viewer_effect.rs` is the port;
+    /// the sender is excluded and a discardable packet is limited to the
+    /// viewers whose camera is near the sender's body. One post, no answer, as
+    /// `LLClientView.HandleViewerEffect` (9026-9048) returns void.
+    ViewerEffect {
+        agent: Uuid,
+        effects: Vec<crate::viewer_effect::Block>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1751,6 +1762,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::EstateCovenantRequest { agent } => scene.estate_covenant_request(agent),
         Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
+        Inbound::ViewerEffect { agent, effects } => scene.process_viewer_effect(agent, &effects),
         Inbound::ObjectLink {
             agent,
             parent,

@@ -320,6 +320,7 @@ pub(super) fn scene_call_with_address(
             queued(frame.set_in_transit(agent, transit, local_transit))
         }
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
+        SceneCall::ViewerEffect(effects) => queued(frame.viewer_effect(agent, effects)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
