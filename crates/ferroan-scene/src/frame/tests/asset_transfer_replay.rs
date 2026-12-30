@@ -45,8 +45,8 @@
 //! `asset_transfer_drive.rs` holds. [`Rig::answer_queued`] then stands in for the
 //! worker's loop: it takes each admitted job, answers it with what the recorded
 //! world holds and posts the answer back, so a road that admits two reads — the
-//! viewer's own inventory's, which posts the asset read once its item has passed
-//! the gate at 1358-1361 — is answered twice, in order.
+//! viewer's own inventory's, which posts the asset read once its item has
+//! passed the view gate at 1362-1377 — is answered twice, in order.
 //!
 //! Every asset body the rig answers with is the pattern the recording's own
 //! `pattern` line names: "byte i of the file is (i % modulus) as a byte". The
@@ -192,7 +192,7 @@ const RECORDED_CHANNEL: i32 = 2;
 /// `tools/xfer-oracle/Program.cs` 164's `XferPlainModulus` fills every body with.
 const XFER_PLAIN_MODULUS: usize = 251;
 
-/// 1366's sentence, which the notecard arm at 1373 repeats with "notecard" in it.
+/// 1366's sentence, which the notecard arm at 1374 repeats with "notecard" in it.
 const VIEW_SCRIPT: &str = "Insufficient permissions to view script";
 
 /// The full item permissions mask the recorded items carry: 2147483647, which is
@@ -972,7 +972,7 @@ fn compare_feed(at: &str, sent: &[Sent], seen: &[AvatarPacket]) {
                 // encodes, and 3238's own prepend is what the recorded body holds.
                 assert_eq!(
                     text, VIEW_SCRIPT,
-                    "{at}: 1366's sentence, which the notecard arm at 1373 repeats with \"notecard\" in it"
+                    "{at}: 1366's sentence, which the notecard arm at 1374 repeats with \"notecard\" in it"
                 );
                 let body = hex_to_bytes(want(at, "body", entry.body.as_deref()));
                 assert_eq!(
@@ -1351,7 +1351,8 @@ fn a_script_in_the_viewers_own_inventory_that_cannot_be_viewed_alerts_and_sends_
     assert_eq!(
         rig.waiting(),
         0,
-        "and the asset read at 13307 was never posted, because the gate at 1358-1361 refused first"
+        "and the asset read at 13307 was never posted, because the script gate at 1364-1367 \
+         refused first"
     );
 }
 

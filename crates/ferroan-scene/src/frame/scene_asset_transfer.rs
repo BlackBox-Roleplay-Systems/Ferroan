@@ -108,7 +108,7 @@
 //! * a **zero task id** names the viewer's own inventory, and the gate is
 //!   `InventoryAccessModule.CanGetAgentInventoryItem` (10320, 1343-1389), which
 //!   reads the item through the inventory service, applies `CanViewScript` or
-//!   `CanViewNotecard` with a zero object id (1364, 1373) — the
+//!   `CanViewNotecard` with a zero object id (1364, 1372) — the
 //!   user-inventory branches at 2092-2126 and 2183-2201 — and then compares the
 //!   item's asset against the packet's at 1379-1386. Every other asset type is
 //!   admitted with no check at all, by the comment at 1358-1361.
@@ -117,7 +117,7 @@
 //! on the prim road a `LogWarning` the pin writes and Ferroan writes with the
 //! same words. The one refusal that answers is the viewer's own inventory's
 //! view gate, which sends an `AgentAlertMessage` before it refuses (1366,
-//! 1373) — "[Insufficient permissions to view script / notecard]", non-modal,
+//! 1374) — "[Insufficient permissions to view script / notecard]", non-modal,
 //! so `SendAgentAlertMessage` (3232-3244) prepends the slash and the viewer
 //! reads it in the top right.
 //!
@@ -500,7 +500,7 @@ impl Scene {
             }
         });
         if !allowed {
-            // 1366, 1373. The gate reads no target, so the two view gates take
+            // 1366, 1374. The gate reads no target, so the two view gates take
             // no mask and reach only the module's own arms and the item's own
             // current permissions.
             self.send(

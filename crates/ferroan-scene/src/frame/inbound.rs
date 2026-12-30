@@ -847,7 +847,7 @@ pub(super) enum Inbound {
     /// `TransferPacket`s on the asking viewer's feed, or silence — every refusal
     /// in `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) is a
     /// bare `return`, and the one that answers is
-    /// `CanGetAgentInventoryItem`'s agent alert (1366, 1373). `agent` is the
+    /// `CanGetAgentInventoryItem`'s agent alert (1366, 1374). `agent` is the
     /// client the packet arrived on and the only one answered.
     TransferRequest {
         agent: Uuid,
