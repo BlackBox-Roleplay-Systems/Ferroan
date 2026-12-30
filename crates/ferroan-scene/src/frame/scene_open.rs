@@ -205,9 +205,11 @@ impl TerrainFrame {
             .keys("GridInfoService")
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
-        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 310) reads
-        // the engine's two anti-abuse switches beside the gate, in the same
-        // throw-on-a-bad-boolean shape (Q348).
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 307, 310,
+        // 311) reads the engine's anti-abuse switches beside the gate, in the
+        // same throw-on-a-bad-boolean shape (Q348). Ferroan reads the four its
+        // own rows implement; the pin reads nine and the other five gate
+        // slowdowns it has and this port does not.
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
         // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
         // `[Chat]` distances beside the gate and the throttles, and a
@@ -239,6 +241,9 @@ impl TerrainFrame {
         // runs under — the frame's own reading of the engine's third switch,
         // the script thread's engine state carrying no copy of it.
         let http_in_flight_throttle = throttles.http_in_flight_throttle;
+        // `LinkMessageThrottle` (P4.23/Q275): the switch the linked message's
+        // back-pressure walks under, read the same way as the one above.
+        let link_message_throttle = throttles.link_message_throttle;
         // `[Network] shard` (Q372): the `X-SecondLife-Shard` header's value.
         // The pin reads it per call through Nini's `GetString` with the
         // default "OpenSim" (`LSLSystemAPI.cs` 15317 at Pin10); Ferroan
@@ -375,6 +380,12 @@ impl TerrainFrame {
         // producer on `ACCOUNT_JOBS`' queue would stale that row's arithmetic,
         // which D-Q790 puts out of this row's reach.
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
+        // Q876's group-powers revalidation queue, its own for the reason
+        // `docs/limits/region.group-powers-jobs.md` records: a second producer on
+        // another queue would stale that row's arithmetic, which D-Q790 puts out
+        // of this row's reach.
+        let (group_powers_tx, group_powers_rx) =
+            tokio::sync::mpsc::channel(crate::group_powers::GROUP_POWERS_JOBS);
         let name_places = Arc::new(AtomicUsize::new(0));
         let name_waiters = Arc::new(AtomicUsize::new(0));
         let name_entered = Arc::new(AtomicUsize::new(0));
@@ -499,6 +510,8 @@ impl TerrainFrame {
             allow_land_resell: true,
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
+            group_powers: HashMap::new(),
+            group_powers_generation: 0,
             remote_data: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
             // the region's config before the engine runs
@@ -508,6 +521,7 @@ impl TerrainFrame {
             http_request: None,
             http_shard,
             http_in_flight_throttle,
+            link_message_throttle,
             instant_message: None,
             off_region_send: None,
             experience_door: None,
@@ -603,6 +617,8 @@ impl TerrainFrame {
             owner_names: None,
             owner_name_tx: owner_name_tx.clone(),
             _owner_name_hold: None,
+            group_powers_tx: group_powers_tx.clone(),
+            _group_powers_hold: None,
             name_places: Arc::clone(&name_places),
             name_waiters: Arc::clone(&name_waiters),
             name_entered: Arc::clone(&name_entered),
@@ -629,7 +645,6 @@ impl TerrainFrame {
             perms_questions: HashMap::new(),
             control_records: HashMap::new(),
             remote_load_tx,
-            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
@@ -702,6 +717,7 @@ impl TerrainFrame {
             notecard_rx: Mutex::new(Some(notecard_rx)),
             account_rx: Mutex::new(Some(account_rx)),
             owner_name_rx: Mutex::new(Some(owner_name_rx)),
+            group_powers_rx: Mutex::new(Some(group_powers_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
@@ -860,6 +876,20 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(OwnerNameInbox::new)
+    }
+
+    /// The region's group-powers worker takes this once and runs each stale
+    /// viewer's re-fetch (Q876). `None` when it was already taken. A raw
+    /// receiver and not an inbox newtype, as [`Self::appearance_inbox`] and
+    /// [`Self::item_delete_inbox`] are: the job carries the agent and nothing
+    /// else, so there is no second handle for the inbox to hold.
+    pub fn group_powers_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::group_powers::GroupPowersJob>> {
+        self.group_powers_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places

@@ -293,7 +293,7 @@ fn stored_part(local: u128) -> (ObjectPart, RegionScriptItem) {
 fn throttle_frame(in_flight_throttle: bool) -> (TerrainFrame, [RegionScriptItem; 2]) {
     let value = if in_flight_throttle { "true" } else { "false" };
     let config = Config::parse(&format!(
-        "[Startup]\nphysics = Jolt\n[InWorldz.Phlox]\nHttpInFlightThrottle = {value}\n"
+        "[Startup]\nphysics = Jolt\n[InWorldz.Phlox]\nChatThrottle = false\nHttpInFlightThrottle = {value}\n"
     ))
     .expect("the test's own config parses");
     let (first, first_item) = stored_part(FIRST_PART);

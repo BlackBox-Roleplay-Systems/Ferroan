@@ -401,6 +401,9 @@ fn start(
             viewer_cache: false,
             probe_parts: false,
             sit_store: false,
+            // `live memory` takes no flags, so neither of its two regions
+            // carries a scripted-object set (Q895).
+            scripted: None,
             physics_course: false,
             // `live memory` measures the two servers on the C# regions'
             // BasicPhysics form; the Ferroan side carries no selection.

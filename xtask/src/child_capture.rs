@@ -1070,7 +1070,7 @@ mod tests {
             ..ObjectUpdate::default()
         };
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(&message, 4, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(&message, 4, true, false, &[], &mut bytes).unwrap();
         let receipt = parse_packet(&bytes).unwrap();
         let udp = [
             Record {

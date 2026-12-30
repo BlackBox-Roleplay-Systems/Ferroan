@@ -147,7 +147,12 @@ pub struct Session {
     latest_sequence: Option<u32>,
     logged_out: bool,
     region_id: Option<Uuid>,
-    inbox: VecDeque<IncomingPacket>,
+    /// Packets waiting to be read, each with the `Instant` its datagram came
+    /// off the wire. A scenario that records when something arrived must not
+    /// record when it was read: the gap between the two is however long the
+    /// reader took to pump other circuits first, and a figure measured across
+    /// that gap is a measurement of the scheduler, not of the wire.
+    inbox: VecDeque<(Instant, IncomingPacket)>,
     coarse: VecDeque<CoarseLocationUpdate>,
     last_ping: Instant,
     received: u64,
@@ -245,6 +250,14 @@ impl Session {
 
     /// The next packet that was not part of the handshake, if one is waiting.
     pub fn poll_inbox(&mut self) -> Option<IncomingPacket> {
+        self.inbox.pop_front().map(|(_, packet)| packet)
+    }
+
+    /// The next waiting packet with the `Instant` its datagram arrived, for a
+    /// scenario that records a time of its own. Same order, same drain; the
+    /// arrival is the one the wire gave, taken in `receive_datagram` and
+    /// carried here, not one sampled when the inbox happens to be read.
+    pub fn poll_inbox_at(&mut self) -> Option<(Instant, IncomingPacket)> {
         self.inbox.pop_front()
     }
 
@@ -509,6 +522,9 @@ impl Session {
         bytes: &[u8],
         from: SocketAddr,
     ) -> Result<(), SessionError> {
+        // The arrival clock is read here, at the first thing the session does
+        // with the datagram, and carried with the packet into the inbox.
+        let arrived = Instant::now();
         if from != self.circuit.addr {
             return Ok(());
         }
@@ -540,7 +556,7 @@ impl Session {
             self.circuit.flush_acks().await;
             return Ok(());
         }
-        self.dispatch(packet).await;
+        self.dispatch(packet, arrived).await;
         self.circuit.flush_acks().await;
         Ok(())
     }
@@ -568,7 +584,7 @@ impl Session {
         Ok(())
     }
 
-    async fn dispatch(&mut self, packet: IncomingPacket) {
+    async fn dispatch(&mut self, packet: IncomingPacket, arrived: Instant) {
         let flags = packet.flags;
         let sequence = packet.sequence;
         if packet.id == StartPingCheck::ID {
@@ -697,7 +713,7 @@ impl Session {
         if self.inbox.len() >= MAX_INBOX {
             self.inbox.pop_front();
         }
-        self.inbox.push_back(packet);
+        self.inbox.push_back((arrived, packet));
     }
 }
 
@@ -755,7 +771,7 @@ mod tests {
         reliable: bool,
     ) {
         let mut bytes = Vec::new();
-        build_packet(msg, *seq, reliable, false, &[], &mut bytes);
+        build_packet(msg, *seq, reliable, false, &[], &mut bytes).unwrap();
         *seq = seq.wrapping_add(1);
         sock.send_to(&bytes, to).await.unwrap();
     }
@@ -1179,7 +1195,7 @@ mod tests {
         let mut session = Session::connect(peer, agent()).await.unwrap();
         session.capture_prim_arrival(PrimTrace::Arrival(8000.0));
         let mut first = Vec::new();
-        build_packet(&ObjectUpdate::default(), 41, true, false, &[], &mut first);
+        build_packet(&ObjectUpdate::default(), 41, true, false, &[], &mut first).unwrap();
         let mut resend = first.clone();
         resend[0] |= ferroan_protocol::PacketFlags::RESENT;
         session.receive_datagram(&first, peer).await.unwrap();
@@ -1215,13 +1231,13 @@ mod tests {
             },
         };
         let mut fresh = Vec::new();
-        build_packet(&override_message, 7, true, false, &[], &mut fresh);
+        build_packet(&override_message, 7, true, false, &[], &mut fresh).unwrap();
         let mut again = Vec::new();
-        build_packet(&override_message, 8, true, false, &[], &mut again);
+        build_packet(&override_message, 8, true, false, &[], &mut again).unwrap();
         let mut resend = fresh.clone();
         resend[0] |= ferroan_protocol::PacketFlags::RESENT;
         let mut wrong = Vec::new();
-        build_packet(&other, 9, true, false, &[], &mut wrong);
+        build_packet(&other, 9, true, false, &[], &mut wrong).unwrap();
         session.receive_datagram(&fresh, peer).await.unwrap();
         session.receive_datagram(&resend, peer).await.unwrap();
         session.receive_datagram(&wrong, peer).await.unwrap();
@@ -1369,7 +1385,7 @@ mod tests {
                 .is_err()
         );
         let mut bytes = Vec::new();
-        build_packet(&arrival(), arrival_seq, true, true, &[], &mut bytes);
+        build_packet(&arrival(), arrival_seq, true, true, &[], &mut bytes).unwrap();
         sim.send_to(&bytes, to).await.unwrap();
         session
             .run_until_ready(&http, "", Duration::from_secs(1))
@@ -1535,8 +1551,10 @@ mod tests {
         session.arrived_generation = Some(session.generation);
         session.movement_sent = true;
         let mut stale = Vec::new();
-        build_packet(&arrival(), 42, false, false, &[], &mut stale);
-        session.inbox.push_back(parse_packet(&stale).unwrap());
+        build_packet(&arrival(), 42, false, false, &[], &mut stale).unwrap();
+        session
+            .inbox
+            .push_back((Instant::now(), parse_packet(&stale).unwrap()));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         // The visit posts the seed itself, as a teleport does, and the server
         // holds the reply past the visit's first pumps, so the acceptance
@@ -1718,12 +1736,12 @@ mod tests {
         session.latest_sequence = Some(10);
         session.accept_crossing_arrival = true;
         let mut stale = Vec::new();
-        build_packet(&arrival(), 5, true, false, &[], &mut stale);
+        build_packet(&arrival(), 5, true, false, &[], &mut stale).unwrap();
         session.receive_datagram(&stale, peer).await.unwrap();
         assert!(session.arrived_generation.is_none());
         assert!(session.accept_crossing_arrival);
         let mut fresh = Vec::new();
-        build_packet(&arrival(), 11, true, false, &[], &mut fresh);
+        build_packet(&arrival(), 11, true, false, &[], &mut fresh).unwrap();
         session.receive_datagram(&fresh, peer).await.unwrap();
         assert_eq!(session.arrived_generation, Some(1));
         assert!(!session.accept_crossing_arrival);

@@ -555,7 +555,7 @@ mod tests {
             block.data[5] = 0;
         }
         let mut bytes = Vec::new();
-        build_packet(&wrong_type, 1, false, false, &[], &mut bytes);
+        build_packet(&wrong_type, 1, false, false, &[], &mut bytes).unwrap();
         watcher
             .record(&parse_packet(&bytes).unwrap(), OWNER, WALKER)
             .unwrap();
@@ -640,7 +640,7 @@ mod tests {
             .unwrap()
             .id += 1;
         let mut bytes = Vec::new();
-        build_packet(&update, 3, true, false, &[], &mut bytes);
+        build_packet(&update, 3, true, false, &[], &mut bytes).unwrap();
         assert!(
             observer
                 .record(&parse_packet(&bytes).unwrap(), OWNER, WALKER)
@@ -790,7 +790,7 @@ mod tests {
             block.data[0..4].copy_from_slice(&STRANGER.to_le_bytes());
         }
         let mut bytes = Vec::new();
-        build_packet(&stranger, 1, false, false, &[], &mut bytes);
+        build_packet(&stranger, 1, false, false, &[], &mut bytes).unwrap();
         let renamed = parse_packet(&bytes).unwrap();
 
         let mut alone = ObservedAvatar {

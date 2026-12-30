@@ -95,10 +95,12 @@
 //!
 //! The rules the recording cannot carry are left to the rows that own them:
 //! the 50 ms back-pressure (`LinkMessageBackPressure`, `LSLSystemAPI.cs`
-//! 305-323) is P4.23/Q275's, which is not merged, and this row leaves the
-//! sleep to it; `OfferToOtherEngines` has no other engine to offer, Ferroan
-//! running one script engine per region; and the null host's
-//! `osMessageObject` dereference the pin would die on is a gap
+//! 305-323) P4.23/Q275 landed in `scene_link_object_message.rs` under
+//! `[InWorldz.Phlox] LinkMessageThrottle`, and this replay still drives no call
+//! that raises it, the section of `sleeps.txt` that measures it needing the
+//! receiver's queue filled by sixty-three real posts; `OfferToOtherEngines` has
+//! no other engine to offer, Ferroan running one script engine per region; and
+//! the null host's `osMessageObject` dereference the pin would die on is a gap
 //! `docs/found/Q371.md` records — the pin's harness cannot rez a script into
 //! a part that is not there, so the recording carries no such section.
 
@@ -957,13 +959,18 @@ fn assert_sessions_read_back(
 /// as written. The os sections' tests round-trip it through [`ossl_keys`].
 fn lom_ini(section: &LomSection) -> String {
     if section.ossl.len() == 1 && section.ossl[0] == "(shipped)" {
-        return "[Startup]\nphysics = Jolt\n".to_owned();
+        return "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = false\n".to_owned();
     }
     let mut ini = String::from("[Startup]\nphysics = Jolt\n[OSSL]\n");
     for line in &section.ossl {
         ini.push_str(line);
         ini.push('\n');
     }
+    // Written last, and after the loop rather than inside the literal: the
+    // section's own keys are appended below the literal's `[OSSL]` header, so a
+    // `[InWorldz.Phlox]` written in the literal would take them as its own and
+    // [`ossl_keys`] would read an empty `[OSSL]` back off the ini.
+    ini.push_str("\n[InWorldz.Phlox]\nChatThrottle = false\n");
     ini
 }
 
@@ -2739,4 +2746,259 @@ fn an_over_bound_text_is_refused_once_before_the_fan_out() {
         );
         assert_spies_hold_nothing(&frame, &LOM_SPY_OBJECT_ITEMS);
     }
+}
+
+// ── The fan-out's own count bound ───────────────────────────────────────────
+
+/// The bound's figure as the record carries it: 4,096 items per call, the
+/// number [`script.link-message-fanout`](../../../docs/limits/script.link-message-fanout.md)
+/// and both entries hold, and `64 × 64` — `script.region-held`'s held scripts
+/// times `script.event-queue`'s queued events, the figure
+/// `script.linkset-data-fanout` carries for the other event of this shape.
+///
+/// The witnesses build their group from this literal and not from the
+/// production constant, so a retune of the bound reddens them here instead of
+/// moving with it: the pair is the boundary's record as much as its behaviour,
+/// and a bound whose figure changes is a decision the record has to carry.
+const LOM_FANOUT_BOUND: usize = 4_096;
+
+/// The bound witness's ids. They sit in Q275's own block, clear of the
+/// recording's Q371 ids above, which the replay's hash lines tie to the pin's
+/// sources; the two scripts are Ferroan's own witnesses and have no recording,
+/// and the fillers are rows the script thread holds nothing for.
+const LOM_FANOUT_LISTENER: u128 = 0x2750_0002;
+const LOM_FANOUT_SENDER: u128 = 0x2750_0003;
+const LOM_FANOUT_FILLER: u128 = 0x2750_0100;
+
+/// The witness's listener, first in the prim's inventory order so the walk
+/// offers it the message before any filler item — which is what tells a fan-out
+/// that dropped its whole call apart from one that posted up to the bound and
+/// cut the rest. The entry says a line because the rez path's default-script
+/// runner refuses a run whose `state_entry` says nothing (`state_entry did not
+/// say`, `run_compiled` in `executor.cpp` 11222).
+const LOM_FANOUT_LISTENER_SOURCE: &str = r#"// Q275's fan-out bound witness: the listener.
+default
+{
+    state_entry()
+    {
+        llSay(101, "fanout listener entry");
+    }
+    link_message(integer sender_num, integer num, string str, key id)
+    {
+        llSay(101, "fanout listener got " + (string)num + " " + str);
+    }
+}
+"#;
+
+/// The witness's sender: one `llMessageLinked` inside `state_entry` and a line
+/// after it, so the sender's own lines carry the call's answer being the void
+/// the refusal gives. `LINK_SET` is -1, the one link argument whose target list
+/// is the whole linkset, so the walk reaches every item of the prim the witness
+/// lives in — a wide group one script can select on its own.
+const LOM_FANOUT_SENDER_SOURCE: &str = r#"// Q275's fan-out bound witness: the sender.
+default
+{
+    state_entry()
+    {
+        llSay(101, "fanout sender entry");
+        llMessageLinked(LINK_SET, 101, "fanout", NULL_KEY);
+        llSay(101, "fanout sender fired");
+    }
+}
+"#;
+
+/// The witness's items: the listener first, the sender after it, and then
+/// fillers up to `total`, each an `AssetType.LSLText` item the thread holds
+/// nothing for. The fillers are what widens the group past the bound without
+/// starting thousands of scripts — the region holds 64 (`script.region-held`) —
+/// and the walk counts and offers every one of them, held or not, as the pin's
+/// `ScriptItemsIn` does (`LSLSystemAPI.cs` 326-338 at Pin10).
+fn fanout_items(total: usize) -> Vec<u128> {
+    let mut items = vec![LOM_FANOUT_LISTENER, LOM_FANOUT_SENDER];
+    let mut filler = LOM_FANOUT_FILLER;
+    while items.len() < total {
+        items.push(filler);
+        filler += 1;
+    }
+    items.truncate(total);
+    items
+}
+
+/// The bound witness's frame: the recording's root prim holding the whole
+/// witness group, on the recording's own owner and link number so the call's
+/// owner resolves the way the seven section compares resolve it.
+fn fanout_frame(items: &[u128]) -> TerrainFrame {
+    let recording = lom_recording();
+    let root = recording.section("root-sender").prim("root");
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![lom_group(vec![lom_part(
+            root.uuid, root.owner, root.link, items,
+        )])]),
+        None,
+    )
+    .expect("the frame opens")
+}
+
+/// Both witness scripts of one frame, started through the production
+/// region-start path with the listener first as the oracle rezzes it so every
+/// receiver is loaded before the sender's entry posts, then drained: the two
+/// scripts' own note streams, each read inside its pump's quiet window.
+fn run_fanout_witness(frame: &TerrainFrame) -> (Vec<RegionNote>, Vec<RegionNote>) {
+    let recording = lom_recording();
+    let root = recording.section("root-sender").prim("root");
+    let (listener_tx, listener_rx) = mpsc::channel();
+    let listener = start_lom_script(
+        frame,
+        root.uuid,
+        LOM_FANOUT_LISTENER,
+        LOM_ZERO_KEY,
+        LOM_FANOUT_LISTENER_SOURCE,
+        listener_tx,
+    );
+    assert_started("fanout listener", &listener, None);
+    let (sender_tx, sender_rx) = mpsc::channel();
+    let sender = start_lom_script(
+        frame,
+        root.uuid,
+        LOM_FANOUT_SENDER,
+        LOM_ZERO_KEY,
+        LOM_FANOUT_SENDER_SOURCE,
+        sender_tx,
+    );
+    assert_started("fanout sender", &sender, None);
+    let listener_notes = pump_and_drain(frame, &listener_rx);
+    let sender_notes = pump_and_drain(frame, &sender_rx);
+    (listener_notes, sender_notes)
+}
+
+/// Every said line the witness's notes carry, in arrival order, and a panic on
+/// the fault or the kill that would mean the drive died instead of answering.
+fn fanout_says(what: &str, notes: &[RegionNote]) -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    for note in notes {
+        match note {
+            RegionNote::Says(says) => {
+                for say in says {
+                    all.push(say.message.clone());
+                }
+            }
+            RegionNote::Fault(text) => panic!("the {what} drive faulted: {text}"),
+            RegionNote::Killed { message } => {
+                panic!("the {what} script was killed: {message}");
+            }
+            RegionNote::Ran(_) => {}
+        }
+    }
+    all
+}
+
+/// A linkset one item wider than the fan-out's bound is refused before the
+/// first post: one readout on `script.link-message-fanout`, no script of the
+/// linkset hearing the message, and the sender's own lines unchanged.
+///
+/// The bound is the fan-out's own count bound beside the `str` bound. The pin
+/// appends every LSL item of every targeted prim to its receiver list with no
+/// cap (`LSLSystemAPI.cs` 326-338 at Pin10), and Ferroan's two factor bounds —
+/// `region.linkset-prims` 10,000 parts and `object.task-items` 10,000 items —
+/// cap neither their product nor the list it makes, so one call could grow a
+/// receiver list of 16-byte ids to the 1.6 GB that product is.
+///
+/// The group holds the listener first, in the position the walk offers first,
+/// then the sender, then fillers past the bound. The listener's silence is what
+/// tells a drop apart from a cut: a fan-out that posted up to the bound and
+/// dropped the rest would have offered the listener its message, and the
+/// listener would have said what it heard. The counter moving by exactly one is
+/// the other half — a bound checked per item past it would read as one refusal
+/// per item past it.
+#[test]
+fn a_linkset_wider_than_the_fanout_bound_is_refused_before_the_first_post() {
+    let _limits = crate::parcels::limits_lock();
+    let before = lom_limit_hits(ferroan_diag::SCRIPT_LINK_MESSAGE_FANOUT);
+
+    let items = fanout_items(LOM_FANOUT_BOUND + 1);
+    assert_eq!(
+        items.len(),
+        LOM_FANOUT_BOUND + 1,
+        "the witness group is not one item wider than the bound"
+    );
+    let frame = fanout_frame(&items);
+    let (listener_notes, sender_notes) = run_fanout_witness(&frame);
+
+    assert_eq!(
+        fanout_says("listener", &listener_notes),
+        vec![b"fanout listener entry".to_vec()],
+        "the listener heard the message the bound refuses"
+    );
+    assert_eq!(
+        fanout_says("sender", &sender_notes),
+        vec![
+            b"fanout sender entry".to_vec(),
+            b"fanout sender fired".to_vec(),
+        ],
+        "the sender's lines are not its entry and the line after the refused call"
+    );
+
+    let after = lom_limit_hits(ferroan_diag::SCRIPT_LINK_MESSAGE_FANOUT);
+    assert_eq!(
+        after - before,
+        1,
+        "a linkset one item past the bound left {} refusals on the fan-out's id, where one \
+         call in front of the fan-out leaves one",
+        after - before
+    );
+
+    assert_spies_hold_nothing(&frame, &[LOM_FANOUT_LISTENER]);
+}
+
+/// A linkset exactly as wide as the fan-out's bound is not refused: the bound
+/// stops a walk that would offer the message to more items than the region can
+/// hold, and a group at the bound is posted to in full.
+///
+/// This is the other half of the pair above. The listener is offered first and
+/// runs the event with the sender's own `num` and `str`, so a bound one item
+/// tighter, or one that refused the call before the walk rather than at its
+/// end, reddens here while the test above stays green. The command channel's
+/// own 64 (`script.command-queue`) refuse the posts past it however wide the
+/// group is — that bound is the channel's and not this one — so what this proves
+/// is the walk's reach and the listener's delivery, not that every post was
+/// taken.
+#[test]
+fn a_linkset_exactly_as_wide_as_the_fanout_bound_is_posted_to_in_full() {
+    let _limits = crate::parcels::limits_lock();
+    let before = lom_limit_hits(ferroan_diag::SCRIPT_LINK_MESSAGE_FANOUT);
+
+    let items = fanout_items(LOM_FANOUT_BOUND);
+    assert_eq!(
+        items.len(),
+        LOM_FANOUT_BOUND,
+        "the witness group is not exactly as wide as the bound"
+    );
+    let frame = fanout_frame(&items);
+    let (listener_notes, sender_notes) = run_fanout_witness(&frame);
+
+    assert_eq!(
+        fanout_says("listener", &listener_notes),
+        vec![
+            b"fanout listener entry".to_vec(),
+            b"fanout listener got 101 fanout".to_vec(),
+        ],
+        "the listener's lines are not its entry and the message at the bound"
+    );
+    assert_eq!(
+        fanout_says("sender", &sender_notes),
+        vec![
+            b"fanout sender entry".to_vec(),
+            b"fanout sender fired".to_vec(),
+        ],
+        "the sender's lines are not its entry and the line after the call"
+    );
+
+    let after = lom_limit_hits(ferroan_diag::SCRIPT_LINK_MESSAGE_FANOUT);
+    assert_eq!(
+        after, before,
+        "a linkset exactly as wide as the bound is not a refusal"
+    );
+
+    assert_spies_hold_nothing(&frame, &[LOM_FANOUT_LISTENER]);
 }

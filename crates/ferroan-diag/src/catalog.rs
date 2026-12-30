@@ -134,6 +134,38 @@ pub const UDP_CIRCUIT_INBOX: &str = "udp.circuit-inbox";
 pub const UDP_PENDING_LOGINS: &str = "udp.pending-logins";
 pub const UDP_PENDING_LOGIN_BURST: &str = "udp.pending-login-burst";
 pub const UDP_DATAGRAM: &str = "udp.datagram";
+/// The variable block count one datagram's count byte carries
+/// (`ferroan_protocol::split::COUNT_MAX`). C# writes `(byte)Count` and wraps
+/// past it; Ferroan's splitter caps a section per datagram and continues in
+/// the next, so this fires only on a message the pin does not split, whose
+/// list then refuses with `SplitError::ListTooLong` (`LLUDPServer.cs`
+/// `SendPacket`, `Packet.ToBytesMultiple` in libopenmetaverse). The observed
+/// value is the list's own length (Q884).
+pub const UDP_COUNT_BYTE: &str = "udp.count-byte";
+/// The fixed part of one split message — the header, the message number, the
+/// Single and Multiple blocks and one count byte per Variable section —
+/// against `Packet.MTU` (`ferroan_protocol::split::PACKET_MTU`). At or over
+/// it no block can join any datagram; C# then repeats zero-count datagrams
+/// for ever and Ferroan refuses with `SplitError::PrefixTooLarge`. The
+/// observed value is the fixed length (Q884).
+pub const UDP_SPLIT_PREFIX: &str = "udp.split-prefix";
+/// The datagrams one split message may answer with, against the reliable
+/// window's 256 (`ferroan_protocol::split::MAX_DATAGRAMS`, which is
+/// `reliability::MAX_UNACKED`). C#'s `Packet.ToBytesMultiple` loops until
+/// every block is written and `SendPacket` sends as many datagrams as that
+/// answers, so the pin allocates one per block it cannot fit; Ferroan stops at
+/// the budget with `SplitError::TooManyDatagrams` instead, because no
+/// admission can ever take a message that leaves as more. The observed value
+/// is the budget (Q884).
+pub const UDP_SPLIT_DATAGRAMS: &str = "udp.split-datagrams";
+/// The blocks one Variable section may hold for that budget to be worth
+/// encoding them (`ferroan_protocol::split::MAX_SECTION_BLOCKS`, the budget
+/// times `split::COUNT_MAX`). Every datagram writes one count byte per section
+/// and caps it at 255, so a longer section can never leave in the budget and
+/// is refused before a block is copied rather than after the packing has
+/// allocated the datagrams that would carry it. The observed value is the
+/// section's own length (Q884).
+pub const UDP_SPLIT_SECTION: &str = "udp.split-section";
 pub const UDP_ZERO_EXPANSION: &str = "udp.zero-expansion";
 pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";
@@ -151,6 +183,66 @@ pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 /// without end.
 pub const UDP_MAP_NAME_QUEUE: &str = "udp.map-name-queue";
 pub const UDP_UNACKED: &str = "udp.unacked";
+/// The datagrams one circuit's task outbox holds waiting to be sent
+/// (`crates/ferroan-client/src/circuit.rs` `MAX_TASK_OUTBOX`). Every writer of
+/// that queue is inside the bound, and the five are not alike: a message that
+/// leaves as one datagram joins the outbox whatever the reliable window leaves,
+/// because that is the entry the window's own sends already count slot by slot
+/// and refusing it would drop the local teleport a backlog is queued behind, so
+/// the outbox is what bounds it while the task throttle stalls and `drain_task`
+/// puts the head back (`State::admits_whole`, which gates the two reply paths);
+/// the entity and avatar paths take the window's remaining room and so cannot
+/// exceed the window's 256 on their own; and the name search's alert in
+/// `State::drain_map_blocks` is refused whole here too, being the last writer
+/// that could push past the bound on its own. C#'s
+/// `LLUDPClient.EnqueueOutgoing` queues on an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` and bounds nothing. The observed value
+/// is the datagrams already waiting (Q884).
+pub const UDP_TASK_OUTBOX: &str = "udp.task-outbox";
+/// The avatar message one circuit holds while the reliable window is short of
+/// the slots its whole message needs (`crates/ferroan-client/src/circuit.rs`
+/// `held_avatar`). C# never holds: `SendPacket` splits and enqueues every
+/// datagram it makes, so a reply whose datagrams do not all fit leaves anyway
+/// and the viewer gets part of it. Ferroan refuses a split reply whole
+/// (`udp.unacked`), which would drop a valid reply the window could carry once
+/// it drains, so the head waits here — one message, never a queue — and the
+/// messages behind it stay in the feed in the order the region sent them. The
+/// observed value is 1 while a message waits (Q884).
+pub const UDP_AVATAR_HOLD: &str = "udp.avatar-hold";
+/// The datagrams the land bucket and the reliable window may hold together
+/// before an avatar message that would join the bucket waits
+/// (`State::land_room` and `State::bucket_room` gate `take_avatar_packets`;
+/// `State::take_terrain_patches` takes the same room for the frame's patches).
+/// The bucket is a queue of its own that `drain_land` empties on the ack gate
+/// and the Land token bucket, so what it holds is a window commitment exactly as
+/// the task outbox's is, and a producer that does not count it grows the bucket
+/// past the window: the dwell replies a region writes for the avatar join it
+/// (`OutPacket(pd, ThrottleOutPacketType.Land)`, `LLClientView.cs` 4437-4450)
+/// accumulated 4,096 datagrams against a 256 window while the outstanding count
+/// stayed at 51 (Q884). C# bounds the Land category's rate and not its depth:
+/// `EnqueueOutgoing` appends to `m_packetOutboxes[Land]`, an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156, 513-528), and
+/// `DequeueOutgoing` spends the category's token bucket on what is already
+/// queued there (546-580). The observed value is the datagrams the bucket and
+/// the window hold when the message waits (Q884).
+pub const UDP_LAND_ADMISSION: &str = "udp.land-admission";
+/// The map replies one circuit holds while the land bucket has no room for the
+/// rest of that request's set (`State::drain_map_blocks`, `State::held_map`).
+/// One request's reply set and never a queue of sets: the pass takes another
+/// set only once the one before it has gone whole, so a request's replies keep
+/// the order `WorldMapModule.cs` 1095-1105 wrote them in — ten blocks to a
+/// `SendMapBlock` call and the last region alone in the final call — and the
+/// sets behind it wait in the worker's channel under
+/// `region.map-block-replies`. The set's size is the grid read's own bound and
+/// no cap is added on the rows, a `MapBlockRequest` returning what the pin
+/// sends for it. C# holds nothing here either: `EnqueueOutgoing` appends to an
+/// unbounded `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156,
+/// 513-528), so the pin's 261st reply for a 51 × 51 rectangle queues late and
+/// still arrives, while the refusal this replaced let the bucket's 256
+/// datagrams through and dropped the other five. The observed value is 1 while
+/// a set waits, reported when the tail is held and once per episode rather than
+/// again on every frame it stays held (Q884).
+pub const UDP_MAP_HOLD: &str = "udp.map-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
@@ -241,6 +333,44 @@ pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";
 /// need no bound. The configured count is the bound and the observed count is
 /// the text's length in bytes before the cut.
 pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
+/// The bridges one circuit has running for the viewer's (169)
+/// (`client.avatar-properties`, Q885, row P5.47d). `LLClientView.cs` 8542
+/// registers `PacketType.AvatarPropertiesRequest` async
+/// (`new(HandleAvatarPropertiesRequest, true)`) and so runs it on the client's
+/// one `m_asyncPacketProcess` engine (555), bounded at 5000 jobs per client and
+/// dropped past that with a warning (`JobEngine.cs` 66, 182-215). Ferroan
+/// spawns each bridge off the circuit loop and caps the in-flight bridges at 4
+/// per circuit, because every one holds a post to the frame thread and the pin
+/// runs these one at a time at a concurrency of one; a request past the cap is
+/// dropped with a readout and that (169) gets no reply, which is the shape the
+/// pin's 5000-job drop has from the viewer at a far tighter figure. A finished
+/// answer past the channel's 4 slots is dropped with the same readout. This
+/// counts a queue of its own and not `client.group-requests` or
+/// `client.profile-requests`: the pin's one engine carries all three, but each
+/// answers from a different place — the groups connector, the profile service
+/// and the frame — and a cap shared between them would let a flood of one starve
+/// the other two of slots they had not used. The configured count is the bound
+/// and the observed count is the bridges out plus the one refused.
+pub const CLIENT_AVATAR_PROPERTIES: &str = "client.avatar-properties";
+/// The outbound room one (171)+(172) pair reserves before either packet is
+/// queued (`client.avatar-properties-outbound`, Q885, row P5.47d). The NPC arm
+/// raises two packets for every answered (169) (`UserProfileModule.cs`
+/// 1650-1654) and both ride the task outbox, which `enqueue_task` appends to
+/// with no capacity check, so a viewer that stops acknowledging — `drain_task`
+/// holds while the unacked feed is past `ACK_STALL` — or a stalled task throttle
+/// would let finished answers accumulate past every bound this row has. The
+/// reservation is the reliable window's own headroom, `MAX_UNACKED` less the
+/// task queue and the unacked feed, the measure `take_avatar_packets` and
+/// `take_entity_updates` already take before they queue: a pair goes out only
+/// while two slots are free and neither packet is queued when they are not.
+/// C# has no outbound queue on this path to bound — `LLClientView.OutPacket`
+/// (12928-12971) hands the packet to `LLUDPServer.SendPacket` (687-709) on the
+/// calling thread and both replies leave there — so `pending_task` is
+/// Ferroan's own queue and this bound is Ferroan's own figure, two being the
+/// pair's width and no room for traffic that never came. The configured count
+/// is the pair's width and the observed count is the window's free slots when
+/// the pair was refused.
+pub const CLIENT_AVATAR_PROPERTIES_OUTBOUND: &str = "client.avatar-properties-outbound";
 /// The rows one (42) carries (`client.classifieds-rows`, Q860, row P5.107).
 /// `LLClientView.SendAvatarClassifiedReply` builds
 /// `new DataBlock[classifieds.Count]` with no cap (`LLClientView.cs` 4425 at
@@ -1096,6 +1226,45 @@ pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
 /// tasks. A packet past the bound is dropped with this reported: the viewer
 /// gets no answer from the pin either, so nothing it can read changes.
 pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
+/// The age a viewer's group-service copy may reach before the frame reports it
+/// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
+/// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,
+/// and it is the pin's own: `RemoteConnectorCacheWrapper` holds a
+/// `GroupMembershipData` for `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
+/// (`RemoteConnectorCacheWrapper.cs` 49, written at 83 through
+/// `ExpiringCacheOS.AddOrUpdate`, which turns seconds into milliseconds at
+/// 168–170) between reads of the group service, and an entry past it is removed
+/// (`ExpiringCacheOS.cs` 130) so the next read fetches again
+/// (`RemoteConnectorCacheWrapper.cs` 350). Ferroan's frame does no I/O (D39), so
+/// the region's arrival fetch stands in for the read — stamped at
+/// `Request::Attach`, refreshed by an `Inbound::DeleteRights` push, by the
+/// (386) `AgentDataUpdateRequest`'s own read and, past this age, by a
+/// revalidation the frame posts and the region's worker fetches
+/// (`region.group-powers-jobs`) — and this is how long one such fetch is served
+/// before it is reported. A check that finds the copy past the age reports here
+/// once per entry and serves it anyway: dropping the copy would refuse every
+/// group right in the region a minute after each login while the revalidation is
+/// out, and that is a wrong the pin never makes, because the pin's own read
+/// blocks until its fetch answers. It stops serving that copy once a revalidation
+/// for it fails — the pin's own answer, not a Ferroan harshness: a purged entry
+/// is a miss (378), the miss fetches (396), a thrown delegate leaves nothing
+/// `Put` (397). The configured count is the bound, the observed the age in
+/// seconds. [D-Q876](../../../docs/decisions/D-Q876-group-powers-copy-age.md).
+pub const REGION_GROUP_POWERS_AGE: &str = "region.group-powers-age";
+/// Group-powers revalidations the frame's queue holds
+/// (`region.group-powers-jobs`, Q876). One job is one viewer whose copy of the
+/// group service's answer has reached `GROUP_POWERS_MAX_AGE` and is waiting for
+/// the region's worker to fetch it again, because the frame thread does no I/O
+/// (D39) and the pin's own connector re-reads the service once its cache entry
+/// expires (`RemoteConnectorCacheWrapper.cs` 350). One job per agent per cache
+/// life and not one per read: the frame marks the copy before it posts, which is
+/// the pin's `m_ActiveRequests` rule (52, 385, 401) that a read finding a fetch
+/// already out starts none. A job past the bound is dropped and reported here —
+/// the copy keeps answering, as the age bound serves it, and the mark is cleared
+/// so the next read past the age posts again. Its own queue and not
+/// [`REGION_ACCOUNT_LOOKUP_JOBS`]'s, because a second producer on that queue
+/// would stale the arithmetic its row records.
+pub const REGION_GROUP_POWERS_JOBS: &str = "region.group-powers-jobs";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself
@@ -1630,6 +1799,12 @@ pub const LIVE_EVIDENCE_LOG_BYTES: &str = "live.evidence-log-bytes";
 /// measured, counted together because the witness concatenates them. Each read
 /// is bounded before it allocates and the refusal names this id.
 pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
+/// The bytes one read of the Q892 temporary-object recording may hold
+/// (`xtask/src/temp_objects.rs`): the comparator reads the file the bot wrote
+/// beside the region's own log, stops at the bound and refuses past it, so an
+/// oversized file costs the bound plus one byte and a refusal rather than an
+/// allocation. The readout names this id, the bound and the observed length.
+pub const LIVE_TEMP_OBJECT_RECORDING_BYTES: &str = "live.temp-object-recording-bytes";
 
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
@@ -1643,6 +1818,32 @@ pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
 /// override the NGC 1.2 revision's `sdk` stanza (Q37a1c): the read refuses
 /// past the bound, so nothing oversized reaches the clone.
 pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
+/// One `set.json` the live grid harness reads to install a scripted-object set
+/// (Q895): the read stops at the bound and refuses past it, so an oversized
+/// set costs a refusal and not an allocation. Every other `live.scripted-*`
+/// bound is charged against what this file says, so one read carries the whole
+/// set's shape.
+pub const LIVE_SCRIPTED_SET_BYTES: &str = "live.scripted-set-bytes";
+/// How many objects one `set.json` may name (Q895). The count is read before
+/// any store row is built, so a set that names too many objects is refused
+/// rather than installed part way.
+pub const LIVE_SCRIPTED_OBJECTS: &str = "live.scripted-objects";
+/// How many scripts one object in a `set.json` may name (Q895). Each script
+/// costs one `primitems` row and one asset row, so the count bounds the rows one
+/// set writes into the disposable region store and the asset store.
+pub const LIVE_SCRIPTED_SCRIPTS: &str = "live.scripted-scripts";
+/// One fixed-text field a `set.json` names - an object name, a script name or a
+/// witness line (Q895): each goes into a database column and into the report the
+/// harness prints, so each read stops at the bound and refuses past it. The
+/// witness line is compared exactly by the bot's waiter, so a bound on it also
+/// bounds what one run waits for.
+pub const LIVE_SCRIPTED_NAME_BYTES: &str = "live.scripted-name-bytes";
+/// One `.lsl` file a set names (Q895): the read stops at the bound and refuses
+/// past it, so an oversized source is not loaded into the asset row. The
+/// aggregate of every source one set installs is bounded by this bound and
+/// `live.scripted-objects` times `live.scripted-scripts` together, which is the
+/// most files one `set.json` can name.
+pub const LIVE_SCRIPTED_SOURCE_BYTES: &str = "live.scripted-source-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 /// The bytes one pose-samples recording may hold while Q834's two-server motion
@@ -2219,6 +2420,70 @@ pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_STAT_DIGITS: &str = "script.stat-digits";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
+/// The script ends waiting for the frame's drain (`script.exit-pending`,
+/// Q841): the groups that left the scene and the script items that left a
+/// prim's contents, recorded by the store and drained by the frame loop in the
+/// iteration they arrived in. The frame never waits for the script thread, and
+/// nothing is retained across the frames a post is refused: a batch past the
+/// figure, and any post the command queue refuses with a backlog, goes as one
+/// retirement debt — a single atomic flag on the shared runtime rather than one
+/// row per end and not one slot of the command queue (Q841's sixth review) —
+/// which the worker reads and clears at the top of every pass of its own and
+/// before it takes a command, and whose ends the thread recovers from the
+/// shared runtime's record of admitted items and not from a second copy. It is
+/// therefore a **soft** readout and not a bound: no end is lost for crossing
+/// the figure, `observe` reports the recorded length
+/// against it as a high water under `action="high-water"`, and what stops the
+/// list growing without end is the store's own contents,
+/// since an end is recorded only for a row that has left. A hit is not proof
+/// that the thread is wedged either. `send_reserved` is a `try_send` on a
+/// 64-slot channel (`crates/ferroan-scripting/src/thread.rs`), so any 64
+/// commands pending refuse the next post, and a thread that is healthy and
+/// takes them a frame later still reports the figure. A length past it says
+/// the departure is bigger than one itemised post, and not that ends pile up
+/// behind a refused one: the list is emptied every frame however long the
+/// thread refuses, and `script.command-queue` is the readout that says a
+/// queue is wedged. The pin bounds nothing here —
+/// `m_PendingUnloads` is unbounded and `PostUnloadRequest` never drops — and
+/// `docs/limits/script.exit-pending.md` carries the row.
+pub const SCRIPT_EXIT_PENDING: &str = "script.exit-pending";
+/// The let-go record the script thread's retirement sweep reads
+/// (`script.let-go-queue`, Q841): `SharedRuntime::retired` in
+/// `crates/ferroan-scripting/src/runtime.rs`, the pin's
+/// `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874-906 at Pin10
+/// `7dbaf74dd6`), one entry per item the region has let go and whose unload has
+/// not run, holding that item's count of outstanding ends and of those the
+/// count whose itemised batch the command queue refused. The pin's own value is
+/// an `int` raised by `LetGo` (881) and lowered by `LetGoUnloaded` (892-893)
+/// with no figure on it, and this is the same record with the same two
+/// operations, so the figure here is a **soft** readout and not a bound: no end
+/// is dropped for crossing it, `observe` reports the largest per-item count
+/// after each raise under `action="high-water"`, and what keeps the map from
+/// growing without end is the pass over the debt (Q841's sixth review). A
+/// refusal raises one atomic flag beside the record rather than a command on the
+/// channel, so no producer that keeps posting can take the slot the sweep needs;
+/// the worker reads and clears that flag at the top of every pass and before it
+/// takes a command, and every pass takes off exactly the owed number it read for
+/// every item whose load is not still posted. The map's standing length is
+/// therefore bounded by posted loads plus held sessions — the thread holds no
+/// more sessions than `script.region-held` reports and has no more loads
+/// outstanding for than `script.command-queue` and `script.thread-mailbox`
+/// report — and an entry with neither behind it stands only until the next pass,
+/// which a full queue still guarantees. The admission bound is the other half
+/// and bounds something else: `let_go` keeps an id only where an admission
+/// record or a posted load stands, so the map never holds an item the region
+/// never admitted. The
+/// per-item count is bounded by the carrier guarantee rather than by a figure:
+/// the frame's drain records every end it takes and then answers it exactly
+/// once, as one `ScriptThread::end_scripts` batch or as the number the pass over
+/// the owed debt takes off, so an entry stands exactly while an end
+/// of that item is outstanding and the count is the number of those ends. A
+/// wedge therefore holds the count up for as long as the region keeps recording
+/// ends of one item, which is the store's own contents and not a size the
+/// script thread allocates; `script.command-queue` is the readout that says a
+/// queue is wedged. The counter is a `u32` raised with `saturating_add`, so no
+/// path panics on it. `docs/limits/script.let-go-queue.md` carries the row.
+pub const SCRIPT_LET_GO_QUEUE: &str = "script.let-go-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
 pub const SCRIPT_REZZED: &str = "script.rezzed";
@@ -2328,6 +2593,17 @@ pub const SCRIPT_OPEN_AGENT_REQUESTS: &str = "script.open-agent-requests";
 /// the script-supplied text another boundary copies. Ferroan's own bound —
 /// the pin's `llMessageLinked` caps no text — refused before the copy.
 pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
+/// The items one `llMessageLinked` call may reach (Q275): the fan-out's own
+/// count bound beside that text bound's bytes — the region's held-script
+/// capacity times the events one held script queues, the same figure
+/// `script.linkset-data-fanout` carries for the other event of this shape.
+/// Ferroan's own bound: the pin's `ScriptItemsIn` builds its receiver list
+/// uncapped (`LSLSystemAPI.cs` 326-338 at Pin10), and Ferroan's two factor
+/// bounds — `region.linkset-prims` 10,000 parts and `object.task-items`
+/// 10,000 items — cap neither their product nor the list it makes. Refused
+/// before the first post, so one call cannot walk a linkset wider than the
+/// region can serve, and the message is dropped rather than cut.
+pub const SCRIPT_LINK_MESSAGE_FANOUT: &str = "script.link-message-fanout";
 /// The bytes a posted `linkset_data` event's name and value may carry, each
 /// (Q440): the script-chunk buffer bound, the number the other
 /// script-supplied-text bounds reuse. Ferroan's own bound — the pin's
