@@ -17144,7 +17144,9 @@ async fn a_held_update_carries_the_presence_word_and_not_the_circuits_wider_mark
         );
         assert!(
             matches!(
-                seen.lock().unwrap_or_else(|poison| poison.into_inner()).as_slice(),
+                seen.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .as_slice(),
                 [SceneCall::Departure]
             ),
             "the request posted its departure and raised the wider mark only"
@@ -17157,14 +17159,16 @@ async fn a_held_update_carries_the_presence_word_and_not_the_circuits_wider_mark
         refuse_update.store(false, Ordering::Relaxed);
         state.maintain(&io).await.unwrap();
         let drained = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(SceneCall::AgentUpdate(update)) =
-            drained
-                .iter()
-                .find(|call| matches!(call, SceneCall::AgentUpdate(_)))
+        let Some(SceneCall::AgentUpdate(update)) = drained
+            .iter()
+            .find(|call| matches!(call, SceneCall::AgentUpdate(_)))
         else {
             panic!("the hold never drained: {drained:?}");
         };
-        assert_eq!(update.sequence, 5, "the update that was held is the one posted");
+        assert_eq!(
+            update.sequence, 5,
+            "the update that was held is the one posted"
+        );
         assert_eq!(
             update.in_transit, reached_transition,
             "reached_transition = {reached_transition}: the word a drained hold \
@@ -18281,10 +18285,7 @@ async fn a_return_whose_crossing_restored_a_group_posts_no_initialize_over_it() 
             active_group: restored,
             ..Default::default()
         };
-        state
-            .finish_return(expect.agent_id, pose)
-            .await
-            .unwrap();
+        state.finish_return(expect.agent_id, pose).await.unwrap();
         state
             .send_arrival(io.as_ref(), peer(), &expect)
             .await
@@ -18309,7 +18310,9 @@ async fn a_return_whose_crossing_restored_a_group_posts_no_initialize_over_it() 
         match restored {
             Some(group) => {
                 assert!(
-                    !calls.iter().any(|call| matches!(call, SceneCall::ActiveGroup(_))),
+                    !calls
+                        .iter()
+                        .any(|call| matches!(call, SceneCall::ActiveGroup(_))),
                     "a crossing that restored {group} leaves the initialize owed to \
                      no one: the pin's CopyFrom at 5466-5472 runs after the \
                      constructor's RefreshGroupMembership at 1253 and wins, so \
