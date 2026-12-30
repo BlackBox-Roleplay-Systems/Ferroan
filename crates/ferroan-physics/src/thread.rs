@@ -3681,9 +3681,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // the character job, because the frame that owns the record is the
             // only reader of it. A heartbeat with no character job leaves the
             // scene's flag off, so nothing is captured for nobody to read.
-            let record_steps = character_job
-                .as_ref()
-                .is_some_and(|job| job.work.record);
+            let record_steps = character_job.as_ref().is_some_and(|job| job.work.record);
             let mut character_answer = match character_job.as_ref() {
                 Some(job) => match engine.scene.as_mut() {
                     Some(scene) => scene.apply_character_work(&job.work),
@@ -5319,8 +5317,8 @@ mod tests {
     /// already ran, and a region that never asked must still count them.
     #[test]
     fn a_heartbeat_of_four_steps_records_each_step_but_the_last() {
-        let config =
-            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n").expect("ini");
+        let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n")
+            .expect("ini");
         let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
         let cells = crate::native::REGION_METRES.pow(2);
         physics
@@ -5360,7 +5358,11 @@ mod tests {
         );
         assert_eq!(answer.created.len(), 1, "refused: {:?}", answer.refused);
         assert_eq!(
-            answer.step_records.iter().map(|record| record.step).collect::<Vec<_>>(),
+            answer
+                .step_records
+                .iter()
+                .map(|record| record.step)
+                .collect::<Vec<_>>(),
             vec![0, 1, 2],
             "the steps before the last one, in the order they ran"
         );

@@ -3949,8 +3949,7 @@ carried, in hex, unnormalised\n\
         );
         assert!(
             planes[0].contains("normal is 2.")
-                && planes[0]
-                    .contains("the normal within 1 degree on an isolated flat face"),
+                && planes[0].contains("the normal within 1 degree on an isolated flat face"),
             "the failure does not cite the table's one degree:\n{}",
             context()
         );
@@ -4034,7 +4033,8 @@ carried, in hex, unnormalised\n\
         // difference under "at most 1 mm of depth against an isolated flat face, away
         // from edges" and fails it a third time.
         assert_eq!(
-            report.failures, 3,
+            report.failures,
+            3,
             "the fabricated tilt was not judged at three failures:\n{}",
             context()
         );
