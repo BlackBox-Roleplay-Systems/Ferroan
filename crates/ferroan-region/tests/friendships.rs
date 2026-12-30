@@ -615,7 +615,7 @@ async fn the_offer_stores_the_backwards_half_and_reaches_the_friend() {
     assert_eq!(sent.message_block.dialog, DIALOG_FRIENDSHIP_OFFERED, "38");
     assert_eq!(
         sent.message_block.id, OFFERER,
-        "703 puts the offerer's own id in the session, the hack the pin's comment at 700-702 describes"
+        "702 puts the offerer's own id in the session, the hack the pin's comment at 700-701 describes"
     );
     assert_eq!(
         sent.message_block.parent_estate_id, LIVE_ESTATE,
