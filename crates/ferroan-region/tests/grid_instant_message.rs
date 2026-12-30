@@ -56,7 +56,7 @@ use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, GodController, ObjectGroup, Presence, TerrainFrame,
     ViewerLink,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 /// The recipient who is here.
@@ -331,6 +331,128 @@ async fn xml_post(client: &reqwest::Client, base: &str, body: &str) -> (u16, boo
     let status = posted.status().as_u16();
     let text = String::from_utf8_lossy(&posted.bytes().await.expect("the reply")).to_string();
     (status, cors, text)
+}
+
+/// The address a listener's URL names, for the posts that go over a socket of
+/// their own rather than through `reqwest`.
+fn address_of(base: &str) -> SocketAddr {
+    base.trim_start_matches("http://")
+        .trim_end_matches('/')
+        .parse()
+        .expect("the listener bound an address")
+}
+
+/// How long one raw post waits for the reply. A port that answers its bound has
+/// answered by the time it has read what the bound asks for, so a post still
+/// waiting at this point is one that never answered, and that is the failure this
+/// budget reports rather than a slow host.
+const REPLY_BUDGET: Duration = Duration::from_secs(60);
+
+/// The head of one raw post: the request line, the host, the content type, an
+/// optional content encoding and a declared length.
+fn raw_head(address: SocketAddr, encoding: Option<&str>, declared: usize) -> String {
+    let mut head = format!("POST / HTTP/1.1\r\nHost: {address}\r\nContent-Type: text/xml\r\n");
+    if let Some(encoding) = encoding {
+        head.push_str(&format!("Content-Encoding: {encoding}\r\n"));
+    }
+    head.push_str(&format!("Content-Length: {declared}\r\n\r\n"));
+    head
+}
+
+/// What one raw post got back.
+struct RawReply {
+    /// The status line's code.
+    status: u16,
+    /// Everything past the blank line, which a refusal must not carry.
+    body: Vec<u8>,
+}
+
+/// Write one request over a plain socket and read the reply to the end of it.
+///
+/// # Why a socket and not `reqwest`
+///
+/// A body over the cap cannot be posted with `reqwest` on every host. The port
+/// answers 413 and closes while the client is still writing the body, and
+/// `windows-latest` reports that out of the send as `WSAECONNABORTED` (10053), so
+/// the reply is lost and the test fails on the one host whose log cannot show it;
+/// Linux usually finishes the write first and reads the answer. `reqwest` offers
+/// no way to write only what the port reads, and a retry or a Windows-only skip
+/// would hide the bound instead of proving it, so the over-cap posts here go over
+/// a socket of their own the way `an_oversized_body_is_refused` in
+/// `tests/remote_admin.rs` does.
+///
+/// The caller writes the head and **only the bytes the port reads before it
+/// answers**, so the port holds nothing unread in its receive queue when it
+/// closes and the connection ends with the port's `FIN` and not with a reset.
+/// `read_to_end` answering `Ok` is the witness for that budget: a port that closed
+/// with bytes it had not read resets the connection, and that arrives here as an
+/// error and not as an end of stream.
+async fn raw_post(address: SocketAddr, head: &str, body: &[u8]) -> RawReply {
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("the port is listening");
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .expect("the head goes out");
+    stream.write_all(body).await.expect("the body goes out");
+    stream.flush().await.expect("the request is flushed");
+    let mut wire = Vec::new();
+    let read = tokio::time::timeout(REPLY_BUDGET, stream.read_to_end(&mut wire)).await;
+    match read {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => panic!("the port reset the connection before it answered: {error}"),
+        Err(_) => panic!(
+            "the port never answered a request of {} bytes within {REPLY_BUDGET:?}",
+            head.len() + body.len()
+        ),
+    }
+    let split = wire
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the reply carries a blank line");
+    let reply_head = String::from_utf8_lossy(&wire[..split]).to_string();
+    let status = reply_head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("the status line carries a code");
+    RawReply {
+        status,
+        body: wire[split + 4..].to_vec(),
+    }
+}
+
+/// The head and the body of one over-cap post to `address`, and so the bytes the
+/// port reads before it answers.
+///
+/// The two mounts refuse at different places and so read different amounts, and
+/// the budget has to follow or the client is writing into a socket the port has
+/// already closed. The layer mount's own cap is the message cap and
+/// `HttpRequest.cs` 327-328 refuses a declared length past it before a body byte
+/// is read, so its budget is no body at all. The shared mount's raw cap is the
+/// admin's 250 MiB, which a message-sized body does not reach, so it reads frames
+/// until the message cap is crossed and its budget is the cap and one byte — the
+/// opening that names the method included, because the cap the rest of the body is
+/// read under is chosen by that name.
+///
+/// A body exactly one byte past the cap is the smallest one whose every proper
+/// prefix is the cap or less, so the frame that crosses it is the one carrying its
+/// last byte, and all of it has been read by the time the port answers.
+fn over_cap_post(address: SocketAddr, layer: bool, sample: &[u8]) -> (String, Vec<u8>) {
+    let budget = grid_instant_message::MAX_REQUEST_BODY + 1;
+    assert!(
+        sample.len() >= budget,
+        "the sample does not reach the budget: {} of {budget}",
+        sample.len()
+    );
+    let body = if layer {
+        Vec::new()
+    } else {
+        sample[..budget].to_vec()
+    };
+    (raw_head(address, None, budget), body)
 }
 
 fn settings() -> RemoteAdminSettings {
@@ -689,15 +811,26 @@ fn oversized() -> String {
     )
 }
 
-/// `im.grid-inbound-body` on both mounts. The layer mount reads no more than the
-/// cap off the socket; the shared-server mount names the method from the body's
-/// opening and bounds the rest under the same cap before it parses anything, so
-/// the handler's own leg is what refuses here and not the admin's wider one. A
-/// leg missing from either answers something other than 413, and the body's own
-/// message is over `im.message-bytes` so a 413 says the bound ran before the
-/// parse and not the field cap after it. The order that leg has to run in is
+/// `im.grid-inbound-body` on both mounts. The layer mount refuses a declared
+/// length past its own cap at `HttpRequest.cs` 327-328 and reads no body byte at
+/// all; the shared-server mount's raw cap is the admin's 250 MiB, so that leg does
+/// not reach it and it names the method from the body's opening and bounds the
+/// rest under the same cap before it parses anything, which makes the handler's
+/// own leg what refuses here and not the admin's wider one. A leg missing from
+/// either answers something other than 413, and the body's own message is over
+/// `im.message-bytes` so a 413 says the bound ran before the parse and not the
+/// field cap after it. The order that leg has to run in is
 /// [`the_shared_mount_bounds_a_grid_body_before_it_parses_it`], over a body this
 /// one's parse would answer 404 for.
+///
+/// What the layer mount answers here is the declared length and not the frame
+/// that crosses the cap, because a socket cannot send the second without also
+/// sending a body the port refuses to read: the declared length is the first of
+/// the two legs and the one `HttpRequest.cs` 327-328 puts ahead of it. The frame
+/// leg under `Mount::Inbound`'s raw cap is
+/// `a_frame_past_the_raw_bound_is_refused_before_it_is_copied` in the crate's own
+/// tests, which feeds `Source` a frame past that cap; the shared mount's frame leg
+/// is the one this file's next test reaches.
 #[tokio::test]
 async fn an_oversized_body_is_refused_before_it_is_parsed() {
     let frame = region().await;
@@ -707,26 +840,18 @@ async fn an_oversized_body_is_refused_before_it_is_parsed() {
     let route = layer_listener(handler.clone()).await;
     let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
     let shared = shared_listener(Arc::clone(&admin), handler).await;
-    let client = reqwest::Client::new();
     let body = oversized();
     assert!(
         body.len() > grid_instant_message::MAX_REQUEST_BODY,
         "the sample is not over the cap"
     );
 
-    for (mount, base) in [("route", route), ("shared", shared)] {
-        let posted = client
-            .post(&base)
-            .header(reqwest::header::CONTENT_TYPE, "text/xml")
-            .body(body.clone())
-            .send()
-            .await
-            .expect("the root answers");
-        assert_eq!(posted.status().as_u16(), 413, "{mount} mount at {base}");
-        assert!(
-            posted.bytes().await.expect("the reply").is_empty(),
-            "{mount} mount answers no body"
-        );
+    for (mount, base, layer) in [("route", route, true), ("shared", shared, false)] {
+        let address = address_of(&base);
+        let (head, sent) = over_cap_post(address, layer, body.as_bytes());
+        let posted = raw_post(address, &head, &sent).await;
+        assert_eq!(posted.status, 413, "{mount} mount at {base}");
+        assert!(posted.body.is_empty(), "{mount} mount answers no body");
     }
 
     assert!(
@@ -780,12 +905,16 @@ fn over_cap_and_unparseable() -> String {
 /// The gzip post is the half that isolates the inflate. The wire is a couple of
 /// kilobytes, so the mount's own read of raw frames admits it whatever bound that
 /// read runs under; only the stream's length is at issue, and only the staged
-/// read can choose the cap on it before spending the admin's 250 MiB.
+/// read can choose the cap on it before spending the admin's 250 MiB. Its budget
+/// is the whole wire, which is what the decoder has to read to reach the cap it
+/// crosses, and it is small enough to be written before the port reads any of it.
 ///
 /// The last two posts are the control. A well-formed message under the cap still
 /// runs through the staged read and, compressed, through the staged inflate, and
 /// still answers the presence search's `TRUE` — which is what tells a bound that
-/// fires from a read that no longer delivers.
+/// fires from a read that no longer delivers. They are under the cap, so the port
+/// reads all of them before it answers and `reqwest` carries them as it carries
+/// every other post in this file.
 #[tokio::test]
 async fn the_shared_mount_bounds_a_grid_body_before_it_parses_it() {
     let frame = region().await;
@@ -793,7 +922,11 @@ async fn the_shared_mount_bounds_a_grid_body_before_it_parses_it() {
     seat(&frame, RECIPIENT, &feed).await;
     let handler = handler(&frame);
     let mounts = [
-        ("the layer mount", layer_listener(handler.clone()).await),
+        (
+            "the layer mount",
+            layer_listener(handler.clone()).await,
+            true,
+        ),
         (
             "the shared mount",
             shared_listener(
@@ -801,6 +934,7 @@ async fn the_shared_mount_bounds_a_grid_body_before_it_parses_it() {
                 handler,
             )
             .await,
+            false,
         ),
     ];
     let cut = over_cap_and_unparseable();
@@ -814,27 +948,24 @@ async fn the_shared_mount_bounds_a_grid_body_before_it_parses_it() {
     );
     let client = reqwest::Client::new();
     let whole = call("AA==", "AA==", &seconds().to_string(), RECIPIENT);
+    let compressed = gzipped(&cut);
 
-    for (mount, base) in mounts {
-        for (shape, wire) in [
-            ("plain", Vec::from(cut.as_bytes())),
-            ("gzip", gzipped(&cut)),
+    for (mount, base, layer) in mounts {
+        let address = address_of(&base);
+        let (plain_head, plain_body) = over_cap_post(address, layer, cut.as_bytes());
+        let gz_head = raw_head(address, Some("gzip"), compressed.len());
+        for (shape, head, wire) in [
+            ("plain", plain_head, plain_body),
+            ("gzip", gz_head, compressed.clone()),
         ] {
-            let mut request = client
-                .post(&base)
-                .header(reqwest::header::CONTENT_TYPE, "text/xml");
-            if shape == "gzip" {
-                request = request.header(reqwest::header::CONTENT_ENCODING, "gzip");
-            }
-            let posted = request.body(wire).send().await.expect("the root answers");
+            let posted = raw_post(address, &head, &wire).await;
             assert_eq!(
-                posted.status().as_u16(),
-                413,
+                posted.status, 413,
                 "{mount}, {shape}: a body over the cap is refused before the parse \
                  that would answer 404 for it"
             );
             assert!(
-                posted.bytes().await.expect("the reply").is_empty(),
+                posted.body.is_empty(),
                 "{mount}, {shape}: a refusal carries no body"
             );
         }
@@ -914,6 +1045,13 @@ fn name_past_the_cap() -> String {
 /// the order, because both of these bodies are ones the layer mount's own parse
 /// would answer 404 for and the shared mount's byte scan answered 404 for as
 /// well.
+///
+/// Both bodies are posted over a socket of their own with the budget
+/// [`over_cap_post`] gives the shared mount, which is the cap and one byte: the
+/// name each one carries stands inside that prefix or past it, and either way the
+/// port reads no more than the prefix before it answers. Sending the whole sample
+/// would leave its tail unread in the port's receive queue, which is the reset
+/// `raw_post` documents.
 #[tokio::test]
 async fn a_grid_body_the_reader_must_name_before_it_bounds_is_refused_at_the_message_cap() {
     let frame = region().await;
@@ -925,6 +1063,7 @@ async fn a_grid_body_the_reader_must_name_before_it_bounds_is_refused_at_the_mes
         handler,
     )
     .await;
+    let address = address_of(&base);
 
     let opening = "<methodCall><methodName>grid_instant_message</methodName>";
     for (case, body) in [
@@ -940,23 +1079,14 @@ async fn a_grid_body_the_reader_must_name_before_it_bounds_is_refused_at_the_mes
             "{case}: the body must not carry the sample's exact opening, or the \
              ordering test above already covers it"
         );
-        let posted = reqwest::Client::new()
-            .post(&base)
-            .header(reqwest::header::CONTENT_TYPE, "text/xml")
-            .body(body)
-            .send()
-            .await
-            .expect("the shared mount answers");
+        let (head, sent) = over_cap_post(address, false, body.as_bytes());
+        let posted = raw_post(address, &head, &sent).await;
         assert_eq!(
-            posted.status().as_u16(),
-            413,
+            posted.status, 413,
             "{case}: a body over the message cap is refused under that cap and not \
              parsed under the admin's"
         );
-        assert!(
-            posted.bytes().await.expect("the reply").is_empty(),
-            "{case}: a refusal carries no body"
-        );
+        assert!(posted.body.is_empty(), "{case}: a refusal carries no body");
     }
     assert!(
         wait_for_message(&feed, Instant::now() + QUIET)
@@ -1002,11 +1132,7 @@ async fn a_raw_body_that_never_ends_is_refused_at_the_frame_that_crosses_the_cap
         handler,
     )
     .await;
-    let address: SocketAddr = base
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .parse()
-        .expect("the listener bound an address");
+    let address = address_of(&base);
 
     // The method's opening, complete in the first frame.
     let opening = b"<methodCall><methodName>grid_instant_message</methodName>\
