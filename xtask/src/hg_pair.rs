@@ -3964,12 +3964,15 @@ mod tests {
             assert_eq!(edge / REGION_SIZE * REGION_SIZE, LINK_WORLD_Y);
         }
         // The store's filter (`MySQLRegionData.cs` 208-213) keeps a row when
-        // `posX + sizeX > startX && posX <= endX` on both axes.
+        // `posX + sizeX > startX && posX <= endX` on both axes, and the edges it
+        // compares against are the snapped ones above: `GetRegionRange` hands
+        // `Get` `xmaxSnap`/`ymaxSnap` (`GridService.cs` 733), so `endX` and
+        // `endY` are the cell's own base and not the last byte the wire carried.
         let keeps = |x: u32, y: u32| {
             x + REGION_SIZE > LINK_WORLD_X
-                && x <= LINK_CELL_X_MAX
+                && x <= LINK_WORLD_X
                 && y + REGION_SIZE > LINK_WORLD_Y
-                && y <= LINK_CELL_Y_MAX
+                && y <= LINK_WORLD_Y
         };
         assert!(
             keeps(LINK_WORLD_X, LINK_WORLD_Y),
@@ -3985,6 +3988,19 @@ mod tests {
         assert!(
             !keeps(1004 * 256, 1000 * 256),
             "grid b's own region is dropped"
+        );
+        // The cell's base is the last coordinate kept and the next one refused,
+        // on each axis. No region row sits at a coordinate the region grid does
+        // not hold, so these two bind the model to the edge the store is given
+        // and not to an answer the pin's database gives: a model written on the
+        // raw edges would keep both and pass the three rows above unchanged.
+        assert!(
+            !keeps(LINK_WORLD_X + 1, LINK_WORLD_Y),
+            "the snapped X edge, not the last byte the wire carried"
+        );
+        assert!(
+            !keeps(LINK_WORLD_X, LINK_WORLD_Y + 1),
+            "the snapped Y edge, not the last byte the wire carried"
         );
     }
 
