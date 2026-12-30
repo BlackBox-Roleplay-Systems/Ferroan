@@ -803,6 +803,23 @@ fn the_arrival_puts_one_number_on_the_wire() {
     // `announce` filters this one out.
     let _arriving_viewer = super::open_stored_viewer(&mut scene, agent);
 
+    // Q910 FIX 2: the neighbour subscribes **before** the request, so the block
+    // asserted below is the one the production `announce` inside
+    // `Request::Arrive` (`frame.rs` 13541) delivers and not one this test drives
+    // by hand. Subscribing after the arrival made the assertion pass whatever the
+    // record held — the arrival had already announced, and the hand-driven second
+    // `announce` reported the record as it stood at the call. A neighbour
+    // subscribed before the request read `[128, 128, 0]` against the captured
+    // `[128, 128, 26.06]` while this test stayed green.
+    let neighbour = Uuid::from_u128(0x910_0002);
+    let neighbour_feed = super::open_stored_viewer(&mut scene, neighbour);
+    let subscribed = neighbour_feed.take_avatar_packets(usize::MAX);
+    assert!(
+        subscribed.is_empty(),
+        "the neighbour subscribed to an empty region and holds nothing yet, so \
+         the block below can only have come from the arrival: {subscribed:?}"
+    );
+
     let reported = q910_arrive(&mut scene, agent, &map, seat);
     assert_eq!(reported, centre, "the arriving viewer's packet");
     assert_eq!(
@@ -813,15 +830,11 @@ fn the_arrival_puts_one_number_on_the_wire() {
          re-derives at `frame/character.rs` 658"
     );
 
-    // The production door, driven here and in the window the repair closes:
-    // between the arrival and the first drain, which is the whole gap lifting a
-    // copy of the pose left open. `announce` filters the arriving agent out of
-    // its own list (`frame.rs` 24517), so the viewer below has to be another
-    // one or the block never goes out.
-    let neighbour = Uuid::from_u128(0x910_0002);
-    let neighbour_feed = super::open_stored_viewer(&mut scene, neighbour);
-    let _ = neighbour_feed.take_avatar_packets(usize::MAX);
-    scene.announce(agent);
+    // The production door, in the window the repair closes: between the arrival
+    // and the first drain, which is the whole gap lifting a copy of the pose left
+    // open. `announce` filters the arriving agent out of its own list
+    // (`frame.rs` 24517), so the neighbour has to be another one or the block
+    // never goes out.
     let announced = neighbour_feed.take_avatar_packets(usize::MAX);
     let Some(crate::AvatarPacket::Full(full)) = announced
         .iter()
