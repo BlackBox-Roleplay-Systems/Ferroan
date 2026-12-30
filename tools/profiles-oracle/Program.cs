@@ -126,6 +126,21 @@ if (args.Length == 1 && args[0] == "botprofile")
     }
 }
 
+// Q921: the one packet `LLClientView.SendUserInfoReply` writes for a viewer's (399)
+// `UserInfoRequest`, taken off the wire the pinned `LLClientView` writes it to.
+if (args.Length == 1 && args[0] == "userinfo")
+{
+    try
+    {
+        return UserInfoCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
 if (args.Length == 1 && args[0] == "dump")
 {
     string dumpBackend = Environment.GetEnvironmentVariable("FERROAN_PROFILES_BACKEND") ?? "";
@@ -204,7 +219,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile|userinfo, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 
