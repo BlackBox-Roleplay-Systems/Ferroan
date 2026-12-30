@@ -171,7 +171,7 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     };
@@ -986,12 +986,17 @@ fn a_temp_group_at_the_point_is_not_lifted() {
 
 /// [`attach_group`]'s box with the owner masks the take tests give their own
 /// box (`frame.rs`'s `part` helper, 73120–73129): a `blank_part` carries none,
-/// and 1198–1202's copy leg runs through `derez_objects`' `can_take`, whose
-/// `CanTakeCopyObject` arm needs `PERM_COPY` in the effective owner mask. A
-/// group the packet could not copy would answer the same "no job" as one that
-/// needed no copy, so both arms below use this shape and differ in nothing but
-/// the item id. The masks are set here and not in [`attach_group`] because
-/// twenty-odd cases read that fixture's plain part. `pub(super)` because Q512's
+/// and 1198–1202's copy leg narrows the group's `NextOwnerMask` off these
+/// (`crate::take::copy_next_owner_mask`, which is the pin's 538–544). They used
+/// to decide admission as well: the copy ran through `derez_objects`'
+/// `can_take`, whose `CanTakeCopyObject` arm needs `PERM_COPY` in the effective
+/// owner mask, so a group the packet could not copy answered the same "no job"
+/// as one that needed no copy. Q571g closed that — the pin tests nothing on the
+/// attachment copy, so the leg asks with [`crate::take::DerezGate::None`] and a
+/// `blank_part` group copies too — but both arms below still use this shape and
+/// differ in nothing but the item id, and the snapshot above still reads the
+/// masks. They are set here and not in [`attach_group`] because twenty-odd cases
+/// read that fixture's plain part. `pub(super)` because Q512's
 /// `attach_copy_handoff` wears and drops the same shape through the same two
 /// doors, and a case that rebuilt the masks would be reading its own copy of
 /// them and not this fixture's.
@@ -2108,7 +2113,7 @@ fn post_rows(scene: &mut Scene, rows: Vec<crate::attachments::StoredAttachment>)
     assert!(answer(
         Request::StoredAttachments {
             agent: wearer(),
-            rows,
+            rows: Some(rows),
         },
         scene,
         None,
@@ -2171,7 +2176,7 @@ fn an_arrival_drains_the_rows_the_region_posted() {
     );
     assert_eq!(
         scene.pending_attachments.get(&wearer()),
-        Some(&rows),
+        Some(&Some(rows.clone())),
         "the post holds the rows until an arrival drains them"
     );
 
@@ -2220,7 +2225,7 @@ fn a_departure_takes_the_rows_an_arrival_never_drained() {
     assert!(answer(
         Request::StoredAttachments {
             agent: stranger,
-            rows: vec![stored_row(5, 0x00a2)],
+            rows: Some(vec![stored_row(5, 0x00a2)]),
         },
         &mut scene,
         None,
@@ -2257,7 +2262,7 @@ fn a_departure_takes_the_rows_an_arrival_never_drained() {
     );
     assert_eq!(
         scene.pending_attachments.get(&stranger),
-        Some(&vec![stored_row(5, 0x00a2)]),
+        Some(&Some(vec![stored_row(5, 0x00a2)])),
         "the second attached agent's rows stand"
     );
 }
@@ -2274,7 +2279,7 @@ fn a_second_post_replaces_the_first() {
 
     assert_eq!(
         scene.pending_attachments.get(&wearer()),
-        Some(&vec![stored_row(5, 0x00a2)]),
+        Some(&Some(vec![stored_row(5, 0x00a2)])),
         "the second post replaces the first"
     );
 
@@ -2284,6 +2289,133 @@ fn a_second_post_replaces_the_first() {
         worn_rows(&scene, wearer()),
         vec![(5, stored_row_item(0x00a2), Uuid::nil())],
         "the presence wears the second post's rows and not the first's"
+    );
+}
+
+/// The scene above with the save queue's receiver kept, so a case can read the
+/// job the arriving presence arms and not only the presence it builds.
+fn pre_arrival_scene_with_save() -> (Scene, tokio::sync::mpsc::Receiver<AppearanceSave>) {
+    let mut scene = object_scene(vec![], attach_interest());
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(wearer(), 0)));
+    let (save_tx, save_rx) = appearance_channel();
+    scene.save_tx = Some(save_tx);
+    open_stored_viewer(&mut scene, wearer());
+    (scene, save_rx)
+}
+
+/// The save the presence arms, driven off 861's deadline and not off a direct
+/// call, because the rows are read when the save fires and not when it is
+/// queued.
+fn armed_save(
+    scene: &mut Scene,
+    mut save_rx: tokio::sync::mpsc::Receiver<AppearanceSave>,
+) -> AppearanceSave {
+    scene.queue_appearance_save(wearer(), Instant::now());
+    scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
+    save_rx.try_recv().expect("the save the presence arms")
+}
+
+/// A post of `None` is a login `getavatar` that failed, and the presence then
+/// wears nothing *because it knows nothing* (Q571g's third FIX). The arrival
+/// marks it, and the save the presence arms carries `None` and not an empty
+/// list: the service's write deletes every stored row the written appearance
+/// does not carry (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so an empty
+/// list here would take a resident's saved attachments off at the first save
+/// after one transient service failure at the login.
+#[test]
+fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
+    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+
+    assert!(answer(
+        Request::StoredAttachments {
+            agent: wearer(),
+            rows: None,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+
+    arrive(&mut scene);
+
+    assert!(worn_rows(&scene, wearer()).is_empty());
+    assert!(
+        scene.presences[&wearer()].attachments_unread,
+        "the presence remembers that its rows were never read"
+    );
+    assert_eq!(
+        armed_save(&mut scene, save_rx).attachments,
+        None,
+        "the job carries no list, which is not the same as an empty one"
+    );
+}
+
+/// The other two answers, side by side, because the distinction is the whole of
+/// the fix: a read that answered with no rows is a read, and its save writes an
+/// empty set over the stored ones exactly as the pin's does.
+#[test]
+fn an_arrival_that_read_empty_rows_arms_a_save_that_carries_an_empty_set() {
+    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+
+    post_rows(&mut scene, Vec::new());
+
+    arrive(&mut scene);
+
+    assert!(worn_rows(&scene, wearer()).is_empty());
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "a read that answered nothing was still a read"
+    );
+    assert_eq!(
+        armed_save(&mut scene, save_rx).attachments,
+        Some(Vec::new()),
+        "the stored rows go with the list this presence read"
+    );
+}
+
+/// A re-arrival clears the mark: the second login reads the rows and wears them,
+/// and its save must carry them rather than keep a stored set the resident has
+/// since changed.
+#[test]
+fn a_re_arrival_that_reads_the_rows_clears_the_unread_mark() {
+    let (mut scene, save_rx) = pre_arrival_scene_with_save();
+
+    assert!(answer(
+        Request::StoredAttachments {
+            agent: wearer(),
+            rows: None,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    arrive(&mut scene);
+    assert!(scene.presences[&wearer()].attachments_unread);
+
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the second arrival read the rows"
+    );
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![(4, stored_row_item(0x00a1), Uuid::nil())]
+    );
+    assert_eq!(
+        armed_save(&mut scene, save_rx).attachments,
+        Some(vec![WornAttachment {
+            point: 4,
+            item: stored_row_item(0x00a1)
+        }]),
+        "and the save carries what it read"
     );
 }
 
@@ -2429,7 +2561,8 @@ fn an_arrival_walk_for_a_viewer_that_never_rooted_answers_not_real_login() {
         .get_mut(&wearer())
         .expect("the viewer")
         .link
-        .teleport_flags = 0;
+        .teleport_flags
+        .store(0, Ordering::Release);
 
     assert_eq!(
         arrival_walk(&mut scene, wearer()),
@@ -2460,7 +2593,8 @@ fn an_arrival_walk_for_a_hypergrid_login_answers_not_real_login() {
         .get_mut(&wearer())
         .expect("the viewer")
         .link
-        .teleport_flags = (1 << 7) | (1 << 30);
+        .teleport_flags
+        .store((1 << 7) | (1 << 30), Ordering::Release);
 
     assert_eq!(
         arrival_walk(&mut scene, wearer()),
