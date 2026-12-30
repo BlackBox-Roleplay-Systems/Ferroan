@@ -2315,16 +2315,31 @@ impl RegionHeld {
     /// for and the channel carried ahead of the save is therefore not in the
     /// applied flag yet, and a row written from the flag alone saves the script as
     /// enabled and the restore's own gate on `lifecycle.general_enable` runs it
-    /// again after the restart: the owner's stop is lost. The pin cannot meet that
-    /// reading, because its stop clears the flag and asks for the save in one arm
-    /// — `GeneralEnable = false` at 2064 and `StateManager?.ScriptChanged(script)`
-    /// at 2072, whose own comment is "a stopped script never runs again to get
-    /// itself saved" — so the row its final flush writes (`StateManager.cs`
-    /// 250-258, `StopExcept` capturing the dirty set) always carries the cleared
-    /// flag. [`Self::running`] is the figure the owner's stop is visible in until
-    /// the apply reaches it, the pin's `GetScriptRunning` order of 931-937
-    /// ("a start or stop asked for and not yet applied answers first"), and it is
-    /// the one the row takes.
+    /// again after the restart: the owner's stop is lost. The pin does not lose it
+    /// on the path that writes the row because of the stop, because that arm clears
+    /// the flag and asks for the save in one breath — `GeneralEnable = false` at
+    /// 2064 and `StateManager?.ScriptChanged(script)` at 2072, whose own comment is
+    /// "a stopped script never runs again to get itself saved" — so the row its
+    /// final flush writes (`StateManager.cs` 250-258, `StopExcept` capturing the
+    /// dirty set) carries the cleared flag. [`Self::running`] is the figure the
+    /// owner's stop is visible in until the apply reaches it, the pin's
+    /// `GetScriptRunning` order of 931-937 ("a start or stop asked for and not yet
+    /// applied answers first"), and it is the one the row takes.
+    ///
+    /// **The start direction is Ferroan's rule and not the pin's**, and
+    /// `docs/found/Q509a.md` carries it rather than leaving it under the stop's
+    /// justification. The pin's row is the applied flag and nothing else
+    /// (`SerializedRuntimeState.cs` 224); its start arm sets that flag at 2048 and
+    /// calls no `ScriptChanged`, the dirty mark belonging to the stop arm at 2072,
+    /// the crash at 3469 and `ResetNow`'s stopped arm at 890; and its `WorkLoop`
+    /// breaks on `m_Stop` *before* the `DoWork` that would apply the queue
+    /// (`PhloxMasterScheduler.cs` 132 ahead of 134) with no final drain behind it,
+    /// `SaveStateAtStop` queueing the events a script had not taken up
+    /// (`PhloxEngine.cs` 972-974) and never the enable requests. A start asked for
+    /// shortly before the pin's shutdown is therefore unapplied at the capture and
+    /// its row restores the script stopped: the owner's start lost, the same harm
+    /// as the stop's. Ferroan takes the figure the owner asked for in both
+    /// directions — one rule, and a rule the pin does not have.
     ///
     /// A terminated session is the one exception and keeps the applied flag. The
     /// pin's answer to an enable on a script the engine ended is `ResetNow`
@@ -19546,17 +19561,35 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// route it takes from outside, and the one session whose row is not the
     /// applied flag's.
     ///
-    /// The expected figures are the pin's and not this code's. A stop clears
-    /// `GeneralEnable` and asks for the save in the same arm
+    /// Four of these five arms take their figure from the pin and one does not, and
+    /// the one that does not is named rather than left under a blanket claim. A
+    /// stop clears `GeneralEnable` and asks for the save in the same arm
     /// (`PhloxExecutionScheduler.cs` 2064 and 2072), so the row the pin's final
-    /// flush writes (`StateManager.cs` 250-258) carries the cleared flag; the
-    /// figure the owner's stop is visible in until the apply reaches it is
-    /// `GetScriptRunning`'s, 931-937. A crashed session's row is the stopped pair
+    /// flush writes (`StateManager.cs` 250-258) carries the cleared flag: that is
+    /// the first arm. No request outstanding, the row *is* the flag
+    /// (`SerializedRuntimeState.cs` 224, `serState.Enabled = state.GeneralEnable`):
+    /// the third and the fourth. A crashed session's row is the stopped pair
     /// `TerminateWithError` writes together (3460-3461 and 3469), and the pin's
     /// answer to an enable on one is `ResetNow`, which deletes the saved state
     /// (850) instead of saving an enable beside a reason — so no arm here pairs a
     /// reason with an enable, which is the combination the exception exists to
     /// keep out of the row.
+    ///
+    /// **The second arm is Ferroan's reading and not the pin's.** The pin never
+    /// writes a row out of a pending request: its row is the applied flag (224),
+    /// its start arm sets that flag at 2048 and calls no `ScriptChanged` (2043-2060
+    /// against the stop arm's 2072), and its `WorkLoop` breaks on `m_Stop` *before*
+    /// the `DoWork` that would apply the queue (`PhloxMasterScheduler.cs` 132 ahead
+    /// of 134) with no final drain behind it, `SaveStateAtStop` queueing the events
+    /// a script had not taken up (`PhloxEngine.cs` 972-974) and never the enable
+    /// requests. A start asked for shortly before the pin's shutdown is therefore
+    /// unapplied at the capture and its row restores the script stopped. Ferroan
+    /// answers a save inside the window and the window holds the drain off, so the
+    /// two routes are not the same route and only the figure a reader of the row
+    /// would expect agrees. The arm is kept because dropping it would leave
+    /// Ferroan's only reading of the start direction witnessed by nothing;
+    /// [`RegionHeld::saved_lifecycle`]'s doc and `docs/found/Q509a.md` both carry
+    /// it as a divergence in the mechanism and not in the result.
     #[test]
     fn the_saved_row_carries_the_state_change_before_it() {
         // A stop asked for and not applied, ahead of a save the window answers in
@@ -19570,7 +19603,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert_eq!(stopped.terminated, None, "a stop wrote a reason");
 
         // A start asked for and not applied over a stopped flag: the row carries
-        // the start, the same order the read answers in.
+        // the start, the same order the read answers in. Ferroan's reading and not
+        // the pin's — the doc above names the three figures it turns on.
         assert!(
             probe_held(false, Some((true, 8)), None)
                 .saved_lifecycle()
