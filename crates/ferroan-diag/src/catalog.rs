@@ -3636,14 +3636,14 @@ pub const LIVE_ATTACH_TOKENS: &str = "live.attach-tokens";
 /// all, so a few hundred compressed bytes carry a gigabyte of LLSD. The bound is
 /// on the **inflated** size and not on the compressed one, and it is checked
 /// before a single LLSD node exists; a hit refuses the request, which the pin's
-/// own decompress `catch` answers with HTTP 400 (536-540, 713-719). The
+/// own decompress `catch` answers with HTTP 400 (534-539, 718-723). The
 /// configured value is the byte cap and the observed value is the compressed
 /// length the element carried, the two numbers that say whether the payload was
 /// large or merely dense.
 pub const MATERIALS_ZIPPED_BYTES: &str = "materials.zipped-bytes";
 
 /// The most material ids one `RenderMaterials` POST may name (Q923): the pin's
-/// `RenderMaterialsPostCap` (505-535 at Pin10 `7dbaf74dd6`) loops over whatever
+/// `RenderMaterialsPostCap` (498-531 at Pin10 `7dbaf74dd6`) loops over whatever
 /// the viewer sent with no count in sight, and every element is a dictionary
 /// lookup and a seventeen-key encode. `[Materials] MaxMaterialsPerTransaction`
 /// (58, read at 78) is published as a simulator feature and never compared

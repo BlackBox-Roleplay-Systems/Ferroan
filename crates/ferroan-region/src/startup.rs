@@ -1256,17 +1256,20 @@ async fn stage_caps(
     // names, so the service holds no state and no scene; its name is disjoint
     // from every name below, so it is tried first.
     let map_layer = ferroan_region::world_map::map_layer_service();
-    // MaterialsModule.OnRegisterCaps (230-240) registers RenderMaterials on the
-    // region's own event, so it is granted in `caps_policy`'s unconditional
-    // group and answered here. Its name is disjoint from every name in the chain
-    // below, so its place in the nesting decides nothing; it sits beside the map
-    // layer, the other cap whose handler holds no scene.
+    // MaterialsModule.OnRegisterCaps (230-243) registers two names on every
+    // agent's cap set with no config gate: RenderMaterials, the older-materials
+    // pair this row grants, and ModifyMaterialParams, the PBR pair whose scene
+    // side is Q505 and whose UDP send is Q65c3b. Only the first is granted
+    // here, because a grant whose handler is a refusal is a URL a viewer is
+    // given and cannot use. Its name is disjoint from every name in the chain
+    // below, so its place in the nesting decides nothing; it sits beside the
+    // map layer, the other cap whose handler holds no scene.
     //
     // The store it answers is the region's own and nothing fills it yet. The pin
     // fills `m_Materials` two ways: from a part's texture entry as an object
-    // joins the scene (`EventManager_OnObjectAddedToScene` 212-218 through
+    // joins the scene (`EventManager_OnObjectAddedToScene` 212-219 through
     // `GetStoredMaterialsInPart` 339-372, reading the asset service at
-    // 388-396) and from a viewer's PUT (553-733). Ferroan has no object-added
+    // 392-397) and from a viewer's PUT (553-733). Ferroan has no object-added
     // event to hang the first on and no path from a capability handler to a
     // stored prim for the second, so a region built here answers the empty
     // document — which is what the pin answers for a region with no legacy
