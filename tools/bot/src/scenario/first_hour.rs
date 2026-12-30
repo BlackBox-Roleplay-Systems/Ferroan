@@ -1222,9 +1222,12 @@ async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Rez 
 /// `SceneGraph.LinkObjects` says that is the only thing a link sends, "since no
 /// other actions occur on link to invoke this elsewhere" (1995-1996). Neither
 /// header is in [`answers`], so the wait behind this step cannot see the link's
-/// reply and a PASS it records is some other prim update in the same window.
-/// What witnesses the link is the region's own log: not one `[LINK]` line, where
-/// the one-entry block left one.
+/// own reply, and the row is knocked on the object update the region sends next.
+/// That is [`linked_read`], and it asks for the named child reported with
+/// `ParentID` set to the root -- the only field on the wire that says a child has
+/// been given one, and zero in the same child's block before the link, which both
+/// of this row's captures carry. A PASS is therefore a witness of the link and
+/// not of a window some other prim update happened to land in.
 fn link_of(agent: Agent, root: u32, child: u32) -> ObjectLink {
     ObjectLink {
         agent_data: object_link::AgentData {
