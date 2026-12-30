@@ -10508,7 +10508,9 @@
         "description": "an outfit piece",
         "transactionId": "00000000-0000-4000-8000-0000000000c9",
         "present": true,
-        "allowCreate": true
+        "allowCreate": true,
+        "refuseFirstAdd": false,
+        "scriptCreatorsAreAdminsOnly": false
       },
       "expected": {
         "calls": [
@@ -10559,7 +10561,9 @@
         "description": "",
         "transactionId": "00000000-0000-0000-0000-000000000000",
         "present": true,
-        "allowCreate": false
+        "allowCreate": false,
+        "refuseFirstAdd": false,
+        "scriptCreatorsAreAdminsOnly": false
       },
       "expected": {
         "calls": [],
@@ -10580,7 +10584,9 @@
         "description": "",
         "transactionId": "00000000-0000-0000-0000-000000000000",
         "present": false,
-        "allowCreate": true
+        "allowCreate": true,
+        "refuseFirstAdd": false,
+        "scriptCreatorsAreAdminsOnly": false
       },
       "expected": {
         "calls": [],
@@ -10601,7 +10607,9 @@
         "description": "",
         "transactionId": "00000000-0000-0000-0000-000000000000",
         "present": true,
-        "allowCreate": true
+        "allowCreate": true,
+        "refuseFirstAdd": false,
+        "scriptCreatorsAreAdminsOnly": false
       },
       "expected": {
         "calls": [
@@ -10638,6 +10646,144 @@
         "callbackIds": [
           24
         ]
+      }
+    },
+    {
+      "input": {
+        "name": "link-into-a-nil-folder",
+        "callbackId": 25,
+        "folderId": "00000000-0000-0000-0000-000000000000",
+        "oldItemId": "00000000-0000-4000-8000-0000000000c4",
+        "type": 24,
+        "invType": 6,
+        "itemName": "Jacket In The Root",
+        "description": "",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "present": true,
+        "allowCreate": true,
+        "refuseFirstAdd": false,
+        "scriptCreatorsAreAdminsOnly": false
+      },
+      "expected": {
+        "calls": [
+          "rootFolder",
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c4",
+            "folder": "00000000-0000-4000-8000-000000000012",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Jacket In The Root",
+            "description": "",
+            "assetType": 24,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 581632,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          25
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "link-the-first-add-is-refused",
+        "callbackId": 26,
+        "folderId": "00000000-0000-4000-8000-0000000000c1",
+        "oldItemId": "00000000-0000-4000-8000-0000000000c4",
+        "type": 24,
+        "invType": 6,
+        "itemName": "Jacket Moved To The Root",
+        "description": "",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "present": true,
+        "allowCreate": true,
+        "refuseFirstAdd": true,
+        "scriptCreatorsAreAdminsOnly": false
+      },
+      "expected": {
+        "calls": [
+          "addItem",
+          "rootFolder",
+          "addItem",
+          "getFolder",
+          "removeInventoryItems",
+          "bulkUpdateArrays",
+          "agentAlert",
+          "createUpdate"
+        ],
+        "agentAlerts": [
+          "The item was placed in folder root under the root\u0027s parent"
+        ],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c4",
+            "folder": "00000000-0000-4000-8000-000000000012",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Jacket Moved To The Root",
+            "description": "",
+            "assetType": 24,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 581632,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          26
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "link-lsl-creation-restricted-to-administrators",
+        "callbackId": 27,
+        "folderId": "00000000-0000-4000-8000-0000000000c1",
+        "oldItemId": "00000000-0000-4000-8000-0000000000c4",
+        "type": 24,
+        "invType": 10,
+        "itemName": "An LSL Script",
+        "description": "",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "present": true,
+        "allowCreate": true,
+        "refuseFirstAdd": false,
+        "scriptCreatorsAreAdminsOnly": true
+      },
+      "expected": {
+        "calls": [],
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": []
       }
     }
   ],

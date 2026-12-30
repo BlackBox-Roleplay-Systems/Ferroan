@@ -11,6 +11,7 @@ using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenCaps;
 using OpenSim.Region.CoreModules.Avatar.Inventory.Transfer;
+using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
@@ -773,10 +774,34 @@ static class Program
         /// answers true (`Scene.Permissions.cs` 1185-1197), which is what a region
         /// with no `DefaultPermissionsModule` sees; a region with one has
         /// `PermissionsModule` subscribed at 315, whose handler is
-        /// `PermissionsModule.cs` 2478-2488. The rig subscribes this handler
-        /// directly rather than registering the module, so what is recorded is the
-        /// gate's effect and not the module's own LSL rule.
-        bool AllowCreate = true);
+        /// `PermissionsModule.cs` 2478-2488.
+        ///
+        /// The rig can answer that gate two ways, and a case may ask for only one.
+        /// `false` subscribes a handler written here that answers `false` and
+        /// nothing else, so the case witnesses the hub's walk and the gate's effect
+        /// over 1812 and no part of the module's own rule; that is what
+        /// `link-refused-by-the-create-gate` records.
+        /// `LinkCase.ScriptCreatorsAreAdminsOnly` registers the pin's own
+        /// `DefaultPermissionsModule` and lets 2478-2488 answer, so the refusal is
+        /// the shipped policy's and not this file's. Asking for both would put two
+        /// handlers on the hub and leave the recording unable to say which one
+        /// refused, so `ObserveLink` refuses the combination.
+        bool AllowCreate = true,
+        /// Q912: the fake `AddItem` answers `false` on this case's FIRST call and
+        /// `true` on the second. That is the shape 652-664 needs: the packet's own
+        /// folder is refused, the fallback folder takes the item, 658's
+        /// `originalFolder.IsNotZero()` holds and `ChangePlacement` (674-688) tells
+        /// the viewer the item did not go where the packet said. Every other link
+        /// case answers `true` on the first call. `CopyCase.RefuseAdd`, which
+        /// refuses every call and so reaches 1779-1785's alert instead, is a
+        /// different flag on a different case and is left alone.
+        bool RefuseFirstAdd = false,
+        /// Q912: register the pin's own `DefaultPermissionsModule` over a config
+        /// that restricts script creation to administrators, so 1812's gate is
+        /// answered by `PermissionsModule.cs` 2478-2488 rather than by a handler
+        /// this file wrote. See `link-lsl-creation-restricted-to-administrators`
+        /// for the two settings and what the case records.
+        bool ScriptCreatorsAreAdminsOnly = false);
 
     /// <summary>
     /// A row's default asset type, named because a record's parameter shadows the
@@ -835,6 +860,24 @@ static class Program
     static readonly UUID EditLibraryRoot = new("00000000-0000-4000-8000-0000000000C7");
     static readonly UUID EditLibraryItem = new("00000000-0000-4000-8000-0000000000C8");
     static readonly UUID EditGroup = new("00000000-0000-4000-8000-0000000000C9");
+    static readonly UUID EditParentFolder = new("00000000-0000-4000-8000-0000000000CA");
+
+    /// <summary>
+    /// The name the rig's <c>GetFolder</c> fake gives the folder
+    /// <c>Scene.ChangePlacement</c>'s 680 read answers, which is the text 685
+    /// appends to the placement alert after <c>" under "</c>.
+    ///
+    /// The read is <c>GetFolder(f.Owner, f.ParentID)</c> over the *fallback*
+    /// folder, and the fallback a link reaches is the root
+    /// <see cref="EditRootFolder"/> builds, whose own <c>ParentID</c> is
+    /// <c>UUID.Zero</c> — so a real inventory tree has no folder to answer and the
+    /// pin's 684-685 would take its <c>null</c> branch and leave the alert at
+    /// <c>"The item was placed in folder root"</c>. The fake answers a folder
+    /// instead, which is what witnesses the <c>" under "</c> clause at all, and the
+    /// name says what the fake is standing in for rather than reading like a folder
+    /// a shipped service returned.
+    /// </summary>
+    const string EditParentFolderName = "the root's parent";
 
     /// <summary>The id a packet's nil fields carry, written out because a record's
     /// default has to be a compile-time constant and a `UUID` is not one.</summary>
@@ -1230,6 +1273,46 @@ static class Program
             "link-an-animation-set",
             24, EditFolderB.ToString(), EditItemC.ToString(),
             (sbyte)AssetType.Object, (sbyte)CustomInventoryType.AnimationSet, "An Outfit"),
+        // 616's `IsNotZero` refuses a nil folder before the first add, so the order
+        // starts at the fallback and carries no first `addItem`. `AssetType.Link` is
+        // 24 and `FolderType` declares no 24, so 628's `Enum.IsDefined` is false and
+        // 639's root folder is the one the item lands in — no `folderForType`
+        // entry appears. 658's test is then false, because the original folder was
+        // nil, so there is no `ChangePlacement` and no placement alert; the reply
+        // carries the root folder and not the nil one the packet named.
+        new(
+            "link-into-a-nil-folder",
+            25, NoUuid, EditItemC.ToString(),
+            (sbyte)AssetType.Link, (sbyte)InventoryType.Object, "Jacket In The Root"),
+        // 616's add is refused on this case's first call, so the item walks the
+        // fallback and 652's second add takes it; 658's test holds because the
+        // packet named a folder, and `ChangePlacement` (674-688) runs against a
+        // presence that is installed and active. The three viewer messages are 681's
+        // remove, 682's bulk update — the array overload at 13618 and not the
+        // single-node one at 2843 the give's rows reach — and 686's alert, whose
+        // text carries the name 680's parent folder answers. The create-update at
+        // 1777 follows, and its folder is the root the fallback chose and not
+        // `EditFolderB`, which is the fact 658-662 exists to tell the viewer.
+        new(
+            "link-the-first-add-is-refused",
+            26, EditFolderB.ToString(), EditItemC.ToString(),
+            (sbyte)AssetType.Link, (sbyte)InventoryType.Object, "Jacket Moved To The Root",
+            RefuseFirstAdd: true),
+        // 1812's gate answered by the shipped rule and not by a handler this file
+        // wrote. `DefaultPermissionsModule` is configured with `allowed_script_creators
+        // = Administrators`, so 2483-2485's LSL clause runs and asks `IsAdministrator`,
+        // which with `allow_grid_gods = true` reaches 648-652 and reads the linker's
+        // own `GodController.UserLevel`. The presence is built with no user account, so
+        // that level is 0 (`ScenePresence.cs` 1208-1218) and the answer is false: an
+        // ordinary, present, non-administrator user creating an LSL item. The gate
+        // returns at 1813, so nothing is written, nothing is delivered and no callback
+        // id is answered — the four recorded sequences are empty, and a replay
+        // compares them as empty instead of asserting a divergence.
+        new(
+            "link-lsl-creation-restricted-to-administrators",
+            27, EditFolderB.ToString(), EditItemC.ToString(),
+            (sbyte)AssetType.Link, (sbyte)InventoryType.LSL, "An LSL Script",
+            ScriptCreatorsAreAdminsOnly: true),
     ];
 
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
@@ -2125,11 +2208,23 @@ static class Program
         var rig = new Rig { Scene = scene, RecordElements = false };
 
         var items = new Dictionary<UUID, InventoryItemBase>();
+        // Q912: the counter `LinkCase.RefuseFirstAdd` closes over. 616's add and
+        // 652's are the two calls one item makes, so refusing the first and
+        // answering the second is what puts the item in the fallback folder with
+        // 658's `originalFolder.IsNotZero()` still true. The counter is local to
+        // this case, so no other link case can see it, and the short circuit keeps
+        // it at zero where the flag is false.
+        var adds = 0;
         var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
         {
-            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], false),
+            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], c.RefuseFirstAdd && adds++ == 0),
             "GetFolderForType" => EditFolderForType(rig, (UUID)a[0], (FolderType)a[1]),
             "GetRootFolder" => EditRootFolder(rig, (UUID)a[0]),
+            // 680's read, reached only when 652's add succeeded in a folder other
+            // than the one the packet named. The pin passes the *fallback* folder's
+            // own owner and parent, which for the root `EditRootFolder` builds is
+            // `Sender` and `UUID.Zero`.
+            "GetFolder" => EditGetFolder(rig, (UUID)a[0]),
             _ => Unexpected(rig, m),
         });
         rig.Inventory = inventoryService;
@@ -2138,8 +2233,11 @@ static class Program
         // The presence constructor's own read, `ScenePresence.cs` 1208, which
         // throws a `NullReferenceException` on a scene with no user account
         // service. The two observers that install a presence already register
-        // one (1563, 2967); this is the same fake answering null, so the
-        // presence is built with no account and no god controller.
+        // one (1563, 2967); this is the same fake answering null, so 1209's test
+        // fails and 1217 builds the presence with no account and a
+        // `GodController` whose `UserLevel` is 0 — which is the ordinary user
+        // `LinkCase.ScriptCreatorsAreAdminsOnly` asks about, and not an absence of
+        // a god controller.
         scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
         {
             "GetUserAccount" => null,
@@ -2148,12 +2246,52 @@ static class Program
         rig.Events = new EventQueueGetModule();
         rig.Queue = NewQueue(rig);
 
+        if (!c.AllowCreate && c.ScriptCreatorsAreAdminsOnly)
+        {
+            throw new InvalidOperationException(
+                "a link case cannot ask for the rig's synthetic create-gate refusal and the shipped permissions module at once");
+        }
+
+        if (c.ScriptCreatorsAreAdminsOnly)
+        {
+            // 1812's gate answered by the pin's own module. `Initialise` reads the
+            // two settings below out of the config and `AddRegion` subscribes
+            // `CanCreateUserInventory` (315) on the same hub the synthetic handler
+            // below subscribes, so the case witnesses 2478-2488 running and not a
+            // handler this file wrote.
+            //
+            // `allowed_script_creators = Administrators` is the restriction 2481
+            // tests; the default at 96 is `All`, which would answer true.
+            // `allow_grid_gods = true` is what makes the refusal rest on the
+            // *linker*: 648 opens, 650 finds the present presence and 652 reads its
+            // `GodController.UserLevel`, which 1217 built at 0 because the account
+            // fake answers null. Left at its default of false, 659 would answer
+            // false for everybody including an administrator, and the case would
+            // witness a region that recognises no grid god rather than one that
+            // restricts script creation to them.
+            //
+            // `serverside_object_permissions` is left alone: 158's default of true
+            // makes `m_bypassPermissions` false, which is the state in which any of
+            // these checks run at all.
+            //
+            // The config is the module's own and not the scene's, so the section it
+            // adds cannot reach anything `FixtureScene` reads.
+            var permissionsConfig = new IniConfigSource();
+            var permissionsSection = permissionsConfig.AddConfig("Permissions");
+            permissionsSection.Set("allowed_script_creators", "Administrators");
+            permissionsSection.Set("allow_grid_gods", "true");
+            var permissionsModule = new DefaultPermissionsModule();
+            permissionsModule.Initialise(permissionsConfig);
+            permissionsModule.AddRegion(scene);
+        }
+
         if (!c.AllowCreate)
         {
             // 1812's gate. The hub walks subscribed handlers and answers true when
             // none is subscribed (`Scene.Permissions.cs` 1185-1197), so this is the
-            // handler that turns the answer to false; `Rig`'s doc on
-            // `LinkCase.AllowCreate` records what a real region subscribes here.
+            // handler that turns the answer to false; `LinkCase.AllowCreate`'s doc
+            // records what a real region subscribes here and why this case is not
+            // that.
             scene.Permissions.OnCreateUserInventory += (int _, UUID _) => false;
         }
 
@@ -2244,6 +2382,28 @@ static class Program
     {
         rig.Calls.Add("rootFolder");
         return new InventoryFolderBase(RootFolder, "root", principal, UUID.Zero);
+    }
+
+    /// <summary>
+    /// Q912: <c>Scene.ChangePlacement</c>'s 680 read of the fallback folder's own
+    /// parent, the one 684-685's <c>" under "</c> clause names. The call string is
+    /// the give's and the response rig's <c>getFolder</c>, for the reason
+    /// <see cref="EditFolderForType"/> records.
+    ///
+    /// The folder it answers is invented, and <see cref="EditParentFolderName"/>
+    /// records why: the fallback a link reaches is the root
+    /// <see cref="EditRootFolder"/> builds, whose <c>ParentID</c> is
+    /// <c>UUID.Zero</c>, so a real inventory tree has no folder there and the pin
+    /// would take 684's <c>null</c> branch. Answering one is what witnesses the
+    /// clause, and the name says the fake is standing in for a read rather than
+    /// reading like a folder a shipped service returned. The folder's id is not
+    /// recorded anywhere — 680's result is used for its <c>Name</c> at 685 and for
+    /// nothing else — so only the text reaches the recording.
+    /// </summary>
+    static InventoryFolderBase EditGetFolder(Rig rig, UUID principal)
+    {
+        rig.Calls.Add("getFolder");
+        return new InventoryFolderBase(EditParentFolder, EditParentFolderName, principal, UUID.Zero);
     }
 
     /// <summary>
@@ -2505,7 +2665,18 @@ static class Program
                 // transaction (384, 339); the offer's folder give calls the
                 // one-argument form and the pin draws a random one, which the
                 // rig replaces with its sentinel. `BulkUpdate` reads `a[1]`.
-                case "SendBulkUpdateInventory": return BulkUpdate(rig, (InventoryNodeBase)a[0], agent, a);
+                //
+                // Q912: `LLClientView` declares a second overload of this name,
+                // `(InventoryFolderBase[] folders, InventoryItemBase[] items)`
+                // (13618-13700), which `Scene.ChangePlacement`'s 682 reaches. `a.Length`
+                // cannot tell the two apart, because 2843's second parameter is
+                // optional and arrives as one argument in the offer's folder give and
+                // two in Q665's, while 13618's is always two; the first argument's own
+                // type does. Casting the array to `InventoryNodeBase` would throw an
+                // `InvalidCastException` out of the pin's 682 and take the case with it.
+                case "SendBulkUpdateInventory":
+                    if (a[0] is InventoryFolderBase[]) return BulkUpdateArrays(rig);
+                    return BulkUpdate(rig, (InventoryNodeBase)a[0], agent, a);
                 // Q665: the item branch of a decline or a task accept sends the
                 // moved item's create-update (371, 325), with callback id 0.
                 case "SendInventoryItemCreateUpdate": return CreateUpdate(rig, (InventoryItemBase)a[0], (uint)a[1]);
@@ -2767,6 +2938,44 @@ static class Program
             rig.BulkTransaction = transaction;
             rig.BulkFolder = PacketWalk.Walk(agent, transaction ?? WalkTransaction, folder, rig.Inventory);
         }
+        return null;
+    }
+
+    /// <summary>
+    /// Q912: <c>Scene.ChangePlacement</c>'s 682 call, the array overload of
+    /// <c>SendBulkUpdateInventory</c> (13618-13700) that the single-node form at
+    /// 2843 does not cover. Only the call is recorded, and the reason is that its
+    /// bytes cannot be.
+    ///
+    /// The rig's viewer is an `IClientAPI` proxy, so 13618 never runs and anything
+    /// recorded from it would be a transcription written here rather than the pin's
+    /// own output — a weaker claim than the give's and the moves' elements, where
+    /// the rig hands a real `EventQueueGetModule` the real item and the bytes in
+    /// `rig.Elements` are that method's. Three more things stand in the way, each on
+    /// its own enough. The rig registers no `IEventQueue` on the scene at all, so
+    /// 13620's `RequestModuleInterface` has nothing to answer and 13622-13626 would
+    /// return before writing. The element's random values — the transaction 13632
+    /// draws, the item id 1756 drew, the CRC 13685 computes and the creation date
+    /// 1841 stamps — are exactly what `Placehold` replaces, so what would survive is
+    /// the field order and the empty `FolderData` array, and the field order is this
+    /// file's reading of 13618-13700 restated as evidence. And 13685-13692's CRC is
+    /// a third mask set, `PermissionMask.All` where the give's is `BulkFullMask`;
+    /// putting it through `ObserveElementCrc` would add a mismatch that is not one
+    /// and leave `crc.element.matched` below `elements`, which is the whole of what
+    /// that block witnesses, while leaving it out would record a CRC no block pins.
+    ///
+    /// What the case therefore carries is the order of the viewer's three messages —
+    /// 681's remove, this call, 686's alert — and the alert's own text, which is
+    /// what comparing "the viewer's messages in order" needs. The same reasoning
+    /// leaves `SendRemoveInventoryItems` — 681's own target, 13561-13586 — at its
+    /// call string: 13563-13568 returns before writing when the scene has no
+    /// `IEventQueue`, which the rig does not register, and had one run, the
+    /// `RemoveInventoryItem` event's 13574 `SessionID` would be the rig's fake
+    /// session and its field order this file's reading of the pin restated.
+    /// </summary>
+    static object BulkUpdateArrays(Rig rig)
+    {
+        rig.Calls.Add("bulkUpdateArrays");
         return null;
     }
 
