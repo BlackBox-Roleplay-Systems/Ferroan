@@ -39,7 +39,7 @@
 //! posts nothing. Both halves are the store's own answer and not a sink's, so
 //! neither depends on the script thread's timing.
 //!
-//! The clear's fourth test moves the owed row into a **child** part and addresses
+//! The clear's second test moves the owed row into a **child** part and addresses
 //! the rez at the **root**, because 609-611 calls 1999 once per part and the clear
 //! at 2030 is on the holder's own row: a walk that cleared against the part the
 //! rez addressed would find no such item in a linkset root's inventory, keep the
