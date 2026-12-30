@@ -260,11 +260,16 @@ pub struct UpdateItem {
     pub id: Uuid,
     /// `InventoryData.TransactionID`, the event's first argument (10505). The
     /// pin spends it on one branch only: a non-zero id goes to
-    /// `AgentTransactionsModule.HandleItemUpdateFromTransaction` (1146) and a
-    /// zero one to the `sendUpdate` bulk reply (1156-1157). Ferroan has no
-    /// asset-transaction machinery, so a non-zero id takes the pin's other
-    /// observable — the item is stored and nothing is sent — and
-    /// [docs/found/Q912.md](../../../docs/found/Q912.md) records it.
+    /// `AgentTransactionsModule.HandleItemUpdateFromTransaction` (1146), which
+    /// holds the reply until the upload the viewer attached completes
+    /// (`AssetXferUploader.cs` 363 and 434-439), and a zero one to the
+    /// `sendUpdate` bulk reply (1156-1157). Ferroan has no `AssetUploadRequest`
+    /// yet, so there is no upload here to attach and a non-zero id takes the
+    /// pin's other observable — the item is stored and nothing is sent, with a
+    /// debug line that names the transaction. **Q931** is the item that ports
+    /// the transaction module and the reply this field cannot answer; nothing
+    /// here claims that work, and [docs/found/Q912.md](../../../docs/found/Q912.md)
+    /// records the gap.
     pub transaction_id: Uuid,
     /// `InventoryData.FolderID`, copied onto `itemUpd.Folder` at 10498 and
     /// read by nothing downstream (the comment above).

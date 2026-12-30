@@ -895,10 +895,15 @@ async fn perform_update(
                 }
             }
         }
-        // 1144-1158: the transaction id decides who is told. Ferroan has no
-        // asset-transaction machinery, so a non-zero id takes the pin's other
-        // observable — the item is stored above whatever the id is and nothing
-        // is sent — and docs/found/Q912.md records it.
+        // 1144-1158: the transaction id decides who is told. A non-zero id goes
+        // to `AgentTransactionsModule.HandleItemUpdateFromTransaction` (1146),
+        // which holds the reply until the upload the viewer attached completes
+        // (`AssetXferUploader.cs` 363 and 434-439). Ferroan has no
+        // `AssetUploadRequest` yet, so there is no upload here to attach and the
+        // id buys nothing: the item is stored above whatever the id is and
+        // nothing is sent, with a debug line that names the transaction. Q931 is
+        // the item that ports the transaction module and this reply, and this
+        // branch claims none of that work; docs/found/Q912.md records the gap.
         if !item.transaction_id.is_nil() {
             tracing::debug!(
                 "ferroan-region: item {} was updated for {} under transaction {}; the reply is not sent because the region has no asset transactions",
