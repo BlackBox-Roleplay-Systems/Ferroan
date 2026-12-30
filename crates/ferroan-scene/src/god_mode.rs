@@ -83,11 +83,39 @@
 /// threshold; this is the one the controller compares against.
 pub const GOD_LEVEL: i32 = 200;
 
-/// `GodController`'s five level fields and the one config key that steers
-/// them. Built by [`GodController::new`] at a viewer's attach and moved by
-/// [`GodController::request_god_mode`] while it is attached.
+/// `GodController`'s five level fields, the one config key that steers them
+/// and the account level [`GodController::with_user_level`] carries beside
+/// them. Built by [`GodController::new`] at a viewer's attach; the four levels
+/// the viewer can move are moved by [`GodController::request_god_mode`] while
+/// it is attached, and `user_level` is not one of them — the pin's
+/// `UserLevel` setter (261) is called by nothing in the tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GodController {
+    /// `m_userLevel` (`GodController.cs` 53): the **account** level, and the
+    /// one field of the five the constructor takes as a parameter rather than
+    /// derives from the config (`GodController.cs` 62-66, `m_userLevel =
+    /// userlevel;` at 66). It is the level [`Self::user_level`] answers and the
+    /// one `PermissionsModule.IsGridAdministrator` (`PermissionsModule.cs`
+    /// 640-660) reads off a **present** agent at 650-652, ahead of the account
+    /// service's own answer at 654-656.
+    ///
+    /// It is a separate field from [`Self::rights`] and not the same number
+    /// under another name. `m_rightsGodLevel` (55) is `CalcRightsGodLevel`'s
+    /// result, which folds the account level into the estate identities and the
+    /// two config keys, so an estate manager's rights level is the implicit
+    /// constant whatever its account says; `m_userLevel` is the account and
+    /// nothing else.
+    ///
+    /// The two answers to "is this agent an administrator" differ by which of
+    /// the two the read reaches, and Q912's review found the create gate taking
+    /// the wrong one. The pin's 650-652 reads the presence in front of it, so
+    /// its answer cannot expire; the account service's fallback at 654-656 sits
+    /// behind a one-hour local entry that `StaffGate::note_account` also refuses
+    /// to write once the cache is full (`staff.rs` 351-356). A grid god whose
+    /// entry had expired, or whose agent was never written because the cache was
+    /// full, is an administrator to the pin and not to a gate reading only the
+    /// cache. This field is what lets the gate read the presence instead.
+    user_level: i32,
     /// `m_rightsGodLevel` (`GodController.cs` 55): the region's
     /// `CalcRightsGodLevel`. Fixed for the presence's life — the pin's
     /// `UserLevel` setter (261) is never called anywhere in the tree, and
@@ -134,6 +162,30 @@ impl GodController {
         controller
     }
 
+    /// [`Self::user_level`]'s door, and the only one this type has.
+    ///
+    /// The pin fills `m_userLevel` in its constructor and nowhere else: the
+    /// parameter at `GodController.cs` 62 carries it and 66 assigns it, and
+    /// the `UserLevel` setter at 261 — which does exist — is called by nothing
+    /// in the tree. Ferroan's [`Self::new`] cannot take it as a fourth
+    /// parameter for the same reason it cannot take the pin's first two: it is
+    /// fed the *derived* rights level (`StaffGate::rights_god_level`,
+    /// `GodController.cs` 135-152) rather than the scene and the presence the
+    /// pin's constructor reads the account from, so at the point it is called
+    /// the caller has the level in hand and passes it on afterwards. One
+    /// production site does that (`StaffGate::god_controller` in
+    /// `ferroan-region`, whose `level` argument is the fetched account); every
+    /// other caller is a test rig that builds a controller for the four levels
+    /// the toggle moves and leaves the account at the field default 0 (53).
+    ///
+    /// It is a builder on a value under construction and not a setter on a
+    /// live one, so it does not open the door the pin's 261 leaves shut:
+    /// nothing here moves `m_userLevel` while a viewer is attached.
+    pub fn with_user_level(mut self, user_level: i32) -> Self {
+        self.user_level = user_level;
+        self
+    }
+
     /// `GodController.CanBeGod` (156-159): the rights level alone, with no
     /// setting in front of it. Below 200 the toggle can only clear.
     pub fn can_be_god(&self) -> bool {
@@ -169,6 +221,21 @@ impl GodController {
     /// `m_lastLevelToViewer` (60).
     pub fn last_level_to_viewer(&self) -> i32 {
         self.last_level_to_viewer
+    }
+
+    /// `m_userLevel` (53), as `UserLevel`'s getter (`GodController.cs`
+    /// 258-262) reads it: the **account** level, fetched at the attach and not
+    /// derived from any setting. It is the number
+    /// `PermissionsModule.IsGridAdministrator` compares against 200 at
+    /// `PermissionsModule.cs` 650-652 — `ScenePresence sp =
+    /// m_scene.GetScenePresence(user); if (sp is not null) return
+    /// (sp.GodController.UserLevel >= 200);` — which is why the frame carries
+    /// it on the viewer's link, and why the read `TerrainFrame::viewer_level`
+    /// makes beside `viewer_god` in `frame.rs` goes to that link and not to the
+    /// region's account cache (Q912 FIX 7). It answers 0 for a controller no
+    /// attach built.
+    pub fn user_level(&self) -> i32 {
+        self.user_level
     }
 
     /// `GodController.UpdateGodLevels` (161-198), the whole of it.

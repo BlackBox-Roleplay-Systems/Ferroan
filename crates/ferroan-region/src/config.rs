@@ -317,6 +317,16 @@ pub struct RegionConfig {
     /// the rule names one, so the field is the rule's own truth and not a copy
     /// of the enum.
     pub script_editors_admins_only: bool,
+    /// `PermissionsModule.m_allowedScriptCreators` (96), which the
+    /// `allowed_script_creators` key moves (175-176) and
+    /// `CanCreateUserInventory` (2482-2485) tests against
+    /// `UserSet.Administrators`. True is that value: on a region that sets the
+    /// key to administrators, an ordinary owner may not create an LSL item in
+    /// their own inventory and an administrator may. The shipped key is
+    /// commented out with `all` as its documented default
+    /// (`RegionServerDefaults.ini` 590-594), so a stock region admits every
+    /// owner. Q912's link leg is the one reader of it.
+    pub script_creators_admins_only: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -1218,6 +1228,7 @@ impl RegionConfig {
             staff_permissions,
             propagate_permissions,
             script_editors_admins_only: script_editors_admins_only(server),
+            script_creators_admins_only: script_creators_admins_only(server),
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
@@ -3658,6 +3669,44 @@ fn script_editors_admins_only(config: &Config) -> bool {
     let raw = config
         .get("Permissions", "allowed_script_editors")
         .or_else(|| config.get("Startup", "allowed_script_editors"));
+    raw.is_some_and(user_set_is_administrators)
+}
+
+/// The same read for the `allowed_script_creators` key, which moves
+/// `m_allowedScriptCreators` off its `UserSet.All` initializer (96, 175-176) and
+/// whose only test in the module is `CanCreateUserInventory`'s
+/// `== UserSet.Administrators && !IsAdministrator(userID)` (2484).
+///
+/// Every part of it but the name is [`script_editors_admins_only`]'s: 175-176
+/// reads the key through the same `Util.GetConfigVarFromSections` over
+/// `{"Startup", "Permissions"}` that 177-178 reads the editors key with, and
+/// both keys go through the one `ParseUserSetConfigSetting` (583-608), so the
+/// parse recorded behind `user_set_is_administrators` —
+/// `fixtures/permissions/script-editors.json`, written from the pin's own
+/// `Initialise` and `CanEditScript` — is the pin's answer to this key's text
+/// too.
+///
+/// What that recording does **not** witness is the gate's other two clauses:
+/// 2483's `(int)InventoryType.LSL == invType`, which keeps every other inventory
+/// type admitted whatever the key says, and 2484's `!IsAdministrator(userID)`,
+/// which the region answers through [`crate::staff::StaffGate::is_administrator`].
+///
+/// Nor does it witness the hub this field reaches through. `Scene.Inventory.cs`
+/// 1812 calls `Permissions.CanCreateUserInventory`, and `Permissions` is the
+/// `ScenePermissions` (`SceneBase.cs` 169), whose gate walks the subscribed
+/// handlers and answers `true` when there are none
+/// (`Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs` 1185-1197);
+/// this module's 2478-2488 is the handler `AddRegion` subscribes to it (315). A
+/// region that loaded no `DefaultPermissionsModule` therefore never reads this
+/// field at all, and the link is admitted whatever the key says.
+///
+/// The link leg that reads this field is Q912's, and
+/// [docs/found/Q912.md](../../../docs/found/Q912.md) records what was measured
+/// and what was not.
+fn script_creators_admins_only(config: &Config) -> bool {
+    let raw = config
+        .get("Permissions", "allowed_script_creators")
+        .or_else(|| config.get("Startup", "allowed_script_creators"));
     raw.is_some_and(user_set_is_administrators)
 }
 
@@ -8474,6 +8523,101 @@ mod tests {
             !RegionConfig::from_configs(&refused, &regions())
                 .unwrap()
                 .script_editors_admins_only
+        );
+    }
+
+    /// `allowed_script_creators` reads through the conversion the editors key
+    /// proved against the recording.
+    ///
+    /// The tables above are this file's reading of 583-608 for one key name;
+    /// 175-176 reads the creators key through the same `Util.GetConfigVarFromSections`
+    /// and the same `ParseUserSetConfigSetting`, so this test is the cheap half:
+    /// it witnesses the key name, the two sections and the default, and leaves the
+    /// parse itself to `script_editors_setting_matches_the_recorded_parse`, which
+    /// compares this file's conversion against the pin's recorded answer for a
+    /// table of texts.
+    ///
+    /// Two rows keep it from passing vacuously: `All` must read false, so the loop
+    /// is not answering "any value at all", and `automatic_gods` is set beside an
+    /// unreadable creators value so that the same startup which admits it still
+    /// refuses a genuinely malformed boolean.
+    #[test]
+    fn the_script_creators_key_reads_the_pins_alias_and_its_two_sections() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            !config.script_creators_admins_only,
+            "the pin's initializer is UserSet.All (96), so the key absent admits everybody"
+        );
+
+        for value in [
+            "gods",
+            "GODS",
+            "administrators",
+            " administrators ",
+            "1",
+            "01",
+            "+1",
+            "All, Administrators",
+        ] {
+            let mut permissions = server();
+            permissions.set("Permissions", "allowed_script_creators", value);
+            assert!(
+                RegionConfig::from_configs(&permissions, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "{value:?} is UserSet.Administrators to the parse at 598"
+            );
+
+            let mut startup = server();
+            startup.set("Startup", "allowed_script_creators", value);
+            assert!(
+                RegionConfig::from_configs(&startup, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "[Startup] carries the key too (155, 587-588)"
+            );
+        }
+
+        for value in ["all", "everyone", "maybe", "", "0", "2", "All, All", "All,"] {
+            let mut server = server();
+            server.set("Permissions", "allowed_script_creators", value);
+            assert!(
+                !RegionConfig::from_configs(&server, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "{value:?} is not UserSet.Administrators"
+            );
+        }
+
+        // The later section overwrites, in both directions.
+        let mut both = server();
+        both.set("Startup", "allowed_script_creators", "gods");
+        both.set("Permissions", "allowed_script_creators", "all");
+        assert!(
+            !RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+        both.set("Permissions", "allowed_script_creators", "gods");
+        both.set("Startup", "allowed_script_creators", "all");
+        assert!(
+            RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+
+        let mut refused = server();
+        refused.set("Permissions", "allowed_script_creators", "maybe");
+        refused.set("Permissions", "automatic_gods", "maybe");
+        assert!(
+            RegionConfig::from_configs(&refused, &regions()).is_err(),
+            "the sibling boolean key still refuses, so the answer below is not vacuous"
+        );
+        refused.set("Permissions", "automatic_gods", "false");
+        assert!(
+            !RegionConfig::from_configs(&refused, &regions())
+                .unwrap()
+                .script_creators_admins_only
         );
     }
 
