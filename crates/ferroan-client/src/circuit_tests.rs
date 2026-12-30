@@ -6110,6 +6110,8 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 home: None,
                 name: None,
                 landmark: None,
+                landmark_asset: None,
+                region_handle: None,
                 throttles: None,
                 peers: None,
                 seated: None,
@@ -9585,6 +9587,8 @@ async fn serve_until_datagram(
                 home: None,
                 name: None,
                 landmark: None,
+                landmark_asset: None,
+                region_handle: None,
                 throttles: None,
                 peers: None,
                 seated: None,
@@ -23104,6 +23108,293 @@ async fn the_landmark_door_bounds_its_concurrent_reads() {
     }
     assert_eq!(
         state.landmark_reads.load(Ordering::Acquire),
+        0,
+        "every read freed its slot"
+    );
+}
+
+/// A landmark-asset source whose reads stay in flight until the test releases
+/// the gate, as [`HeldLandmark`] is for the row leg. A closed gate ends the wait
+/// the way a finished serve ends the read.
+struct HeldLandmarkAsset {
+    calls: Arc<AtomicUsize>,
+    gate: tokio::sync::broadcast::Sender<()>,
+}
+
+impl LandmarkAssetSource for HeldLandmarkAsset {
+    fn landmark_asset(
+        &self,
+        _landmark_id: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LandmarkAssetOutcome> + Send + '_>>
+    {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let mut gate = self.gate.subscribe();
+        Box::pin(async move {
+            let _ = gate.recv().await;
+            LandmarkAssetOutcome::Failed
+        })
+    }
+}
+
+/// A region-handle source whose reads stay in flight until the test releases the
+/// gate, as [`HeldLandmarkAsset`] is for the asset leg.
+struct HeldRegionHandle {
+    calls: Arc<AtomicUsize>,
+    gate: tokio::sync::broadcast::Sender<()>,
+}
+
+impl RegionHandleSource for HeldRegionHandle {
+    fn region_handle(
+        &self,
+        _scope: Uuid,
+        _region_id: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RegionHandleOutcome> + Send + '_>> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let mut gate = self.gate.subscribe();
+        Box::pin(async move {
+            let _ = gate.recv().await;
+            RegionHandleOutcome::Failed
+        })
+    }
+}
+
+/// The `client.server-teleport-landmark-asset-reads` drops the process-wide
+/// metrics carry, read the way [`landmark_read_drop_count`] reads its own.
+fn landmark_asset_read_drop_count(metrics: &str) -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+        ferroan_diag::CLIENT_SERVER_TELEPORT_ASSET_READS
+    );
+    metrics
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The `client.region-handle-reads` drops, the same reading.
+fn region_handle_read_drop_count(metrics: &str) -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+        ferroan_diag::CLIENT_REGION_HANDLE_READS
+    );
+    metrics
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The identifier a `TeleportLandmarkRequest` carries on the asset leg. Not nil:
+/// a nil one is the whole home request and takes the `Home` path, reading no
+/// asset at all (`LLClientView.cs` 10744-10749 at Pin10).
+const LANDMARK_ASSET_ID: Uuid = Uuid::from_u128(0x916);
+/// The region a `RegionHandleRequest` asks for the handle of.
+const HANDLE_REGION: Uuid = Uuid::from_u128(0x917);
+
+async fn send_landmark_asset_request(
+    state: &mut State,
+    io: &FakeIo,
+    expect: &CircuitExpect,
+    landmark_id: Uuid,
+) {
+    state
+        .teleport_landmark_request(io, peer(), expect, landmark_id)
+        .await
+        .unwrap();
+}
+
+/// The spawned read's answer, off the seat's own queue — the reading
+/// [`landmark_answer`] makes, shared by the two Q916 doors whose read answers
+/// the seat and nothing else.
+async fn seat_read_answer(state: &mut State) -> ServerTeleportCommand {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        state
+            .teleport_seat
+            .as_mut()
+            .expect("the seat")
+            .rx
+            .recv()
+            .await
+    })
+    .await
+    .expect("the spawned read answered")
+    .expect("the seat is open")
+}
+
+/// One `RegionHandleRequest` through the door. It takes no socket, peer or
+/// circuit expectation, because the pin's handler raises its event with the
+/// region identifier and nothing else (`LLClientView.cs` 10824 at Pin10).
+async fn send_region_handle_request(state: &mut State, region_id: Uuid) {
+    state.region_handle_request(region_id).await.unwrap();
+}
+
+/// The landmark asset door's concurrent-read bound
+/// (`client.server-teleport-landmark-asset-reads`), the argument
+/// [`the_landmark_door_bounds_its_concurrent_reads`] makes one step earlier
+/// along the pin's path: `HandleTeleportLandmarkRequest` runs
+/// `c.m_assetService.Get(lmid)` synchronously on the viewer's own packet thread
+/// (`LLClientView.cs` 10723 at Pin10) and only then invokes the module whose
+/// destination read the sibling bound covers (10754), so the two reads are
+/// sequential per viewer and each needs its own count. Sixteen reads hold on the
+/// gate; the seventeenth spawns none.
+#[tokio::test]
+async fn the_landmark_asset_door_bounds_its_concurrent_reads() {
+    let (mut state, expect, io) =
+        seated_teleport(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]));
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    let (gate, _receiver) = tokio::sync::broadcast::channel::<()>(16);
+    let asset = Arc::new(HeldLandmarkAsset {
+        calls: Arc::new(AtomicUsize::new(0)),
+        gate: gate.clone(),
+    });
+    let calls = Arc::clone(&asset.calls);
+    state.landmark_asset_source = Some(asset);
+
+    // The number `docs/limits/client.server-teleport-landmark-asset-reads.md`
+    // records, asserted beside the loop that reads the constant: the loop
+    // witnesses the door's behaviour at whatever the cap holds and stays green
+    // at any value, so this is what makes a cap changed without its recorded
+    // bound redden a test and not only a document.
+    assert_eq!(MAX_LANDMARK_ASSET_READS, 16, "docs/limits/ records sixteen");
+    for _ in 0..MAX_LANDMARK_ASSET_READS {
+        send_landmark_asset_request(&mut state, &io, &expect, LANDMARK_ASSET_ID).await;
+    }
+    let before = landmark_asset_read_drop_count(&ferroan_diag::metrics());
+    // The seventeenth is past the cap: dropped with a readout, no packet, and no
+    // read spawned for it.
+    send_landmark_asset_request(&mut state, &io, &expect, LANDMARK_ASSET_ID).await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "the dropped request sends no packet"
+    );
+    for _ in 0..1000 {
+        if landmark_asset_read_drop_count(&ferroan_diag::metrics()) > before {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        landmark_asset_read_drop_count(&ferroan_diag::metrics()),
+        before + 1,
+        "the dropped read reports its own limit id"
+    );
+    // Every spawned read arrives and waits on the gate...
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) >= MAX_LANDMARK_ASSET_READS {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        MAX_LANDMARK_ASSET_READS,
+        "the cap holds: no read spawned past it"
+    );
+    // ...and the gate releases them: every read frees its slot.
+    gate.send(()).unwrap();
+    for _ in 0..MAX_LANDMARK_ASSET_READS {
+        assert!(matches!(
+            seat_read_answer(&mut state).await,
+            ServerTeleportCommand::LandmarkAssetResolved(LandmarkAssetOutcome::Failed)
+        ));
+    }
+    for _ in 0..1000 {
+        if state.landmark_asset_reads.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.landmark_asset_reads.load(Ordering::Acquire),
+        0,
+        "every read freed its slot"
+    );
+}
+
+/// The region handle door's concurrent-read bound
+/// (`client.region-handle-reads`), and the one of the four whose pin already
+/// counts: `ServiceThrottleModule.OnRegionHandleRequest` queues its row read on
+/// the processor job engine (`ServiceThrottleModule.cs` 110-121 at Pin10) and
+/// not on the packet thread, so the pin's bound is that engine's worker count
+/// and a request past it waits. Ferroan counts the reads its own task holds
+/// instead, and a request past the cap takes the silence the pin answers a
+/// missing row with: no packet, and the viewer's own landmark list times out.
+#[tokio::test]
+async fn the_region_handle_door_bounds_its_concurrent_reads() {
+    let (mut state, expect, io) =
+        seated_teleport(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]));
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    let (gate, _receiver) = tokio::sync::broadcast::channel::<()>(16);
+    let handles = Arc::new(HeldRegionHandle {
+        calls: Arc::new(AtomicUsize::new(0)),
+        gate: gate.clone(),
+    });
+    let calls = Arc::clone(&handles.calls);
+    state.region_handle_source = Some(handles);
+
+    // The number `docs/limits/client.region-handle-reads.md` records, for the
+    // reason the asset case's comment gives: the loop below reads the constant
+    // and so witnesses the door and not the value.
+    assert_eq!(MAX_REGION_HANDLE_READS, 16, "docs/limits/ records sixteen");
+    for _ in 0..MAX_REGION_HANDLE_READS {
+        send_region_handle_request(&mut state, HANDLE_REGION).await;
+    }
+    let before = region_handle_read_drop_count(&ferroan_diag::metrics());
+    // The seventeenth is past the cap: dropped with a readout, no packet, and no
+    // read spawned for it.
+    send_region_handle_request(&mut state, HANDLE_REGION).await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "the dropped request sends no packet"
+    );
+    for _ in 0..1000 {
+        if region_handle_read_drop_count(&ferroan_diag::metrics()) > before {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        region_handle_read_drop_count(&ferroan_diag::metrics()),
+        before + 1,
+        "the dropped read reports its own limit id"
+    );
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) >= MAX_REGION_HANDLE_READS {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        MAX_REGION_HANDLE_READS,
+        "the cap holds: no read spawned past it"
+    );
+    gate.send(()).unwrap();
+    for _ in 0..MAX_REGION_HANDLE_READS {
+        match seat_read_answer(&mut state).await {
+            ServerTeleportCommand::RegionHandleResolved { region_id, outcome } => {
+                // The reply carries the identifier the request named and not one
+                // read back off the row (132), so the answer names the region
+                // this circuit was asked about.
+                assert_eq!(region_id, HANDLE_REGION);
+                assert_eq!(outcome, RegionHandleOutcome::Failed);
+            }
+            other => panic!("the seat carries the read's answer: {other:?}"),
+        }
+    }
+    for _ in 0..1000 {
+        if state.region_handle_reads.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.region_handle_reads.load(Ordering::Acquire),
         0,
         "every read freed its slot"
     );

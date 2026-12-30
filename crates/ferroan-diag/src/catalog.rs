@@ -423,6 +423,30 @@ pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name
 /// loop's drain, so the seat queue's bound does not bound a drained read
 /// either.
 pub const CLIENT_SERVER_TELEPORT_LANDMARK_READS: &str = "client.server-teleport-landmark-reads";
+/// A `TeleportLandmarkRequest` dropped for an agent whose circuit already runs
+/// its sixteen landmark asset reads in flight (Q916). The same argument as
+/// [`CLIENT_SERVER_TELEPORT_LANDMARK_READS`] one step earlier along the pin's
+/// path: `HandleTeleportLandmarkRequest` runs `c.m_assetService.Get(lmid)`
+/// synchronously on the viewer's own packet thread (`LLClientView.cs` 10723 at
+/// Pin10 `7dbaf74dd6`) and only then invokes the module whose destination read
+/// the sibling bound covers (10754), so the two reads are sequential per viewer
+/// and each needs its own count. Ferroan bounds both because its circuit loop
+/// must not block on HTTP (D6) and its seat queue's bound does not bound a read
+/// drained out of it. A dropped request is silent, where the pin's own null
+/// asset leg is not: the pin answers a grid outage with
+/// `SendTeleportFailed("Could not find the landmark asset data")` (10735) and
+/// Ferroan drops the request.
+pub const CLIENT_SERVER_TELEPORT_ASSET_READS: &str = "client.server-teleport-landmark-asset-reads";
+/// A `RegionHandleRequest` dropped for an agent whose circuit already runs its
+/// sixteen region-handle reads in flight (Q916). The pin has the same shape and
+/// no count: `ServiceThrottleModule.OnRegionHandleRequest` queues the row read
+/// on its processor job engine (`ServiceThrottleModule.cs` 110-121 at Pin10
+/// `7dbaf74dd6`) rather than running it on the packet thread, so its bound is
+/// that engine's worker count and a request past it waits. Ferroan counts the
+/// reads its own task holds instead, the four teleport siblings' shape, and
+/// answers a request past the cap with the silence the pin answers a missing row
+/// with: no packet, and the viewer's own landmark list times out.
+pub const CLIENT_REGION_HANDLE_READS: &str = "client.region-handle-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -1338,6 +1362,17 @@ pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
 /// lossy copy on the frame thread. A body past it is answered the empty text the
 /// pin's null-asset branch posts, and reports here.
 pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
+/// The landmark asset's bytes one viewer landmark read may run to before the
+/// circuit parses it (Q916). The same ceiling as [`REGION_LANDMARK_TEXT_BYTES`]
+/// at a second door and for the same reason: `asset.remote-body` (16 MiB)
+/// bounds the body before the read answers, and this is the ceiling on the work
+/// the read's own task then does with it. The pin caps nothing on either route,
+/// and its viewer route parses inside `HandleTeleportLandmarkRequest` on the
+/// packet thread (`LLClientView.cs` 10740-10746 at Pin10
+/// `7dbaf74dd6`), so a body past it is Ferroan's own refusal and is answered
+/// with the pin's own unreadable-asset sentence. A body past it reports here and
+/// the script route's reports under its own id.
+pub const REGION_LANDMARK_ASSET_TEXT_BYTES: &str = "region.landmark-asset-text-bytes";
 /// The account lookups one region's queue holds and the region's account worker
 /// has not taken yet (Q484b). The pin blocks on its connector inside the script
 /// engine's own body, so it queues nothing; Ferroan's frame thread does no I/O

@@ -104,6 +104,7 @@ pub mod terrain_decode;
 pub mod terrain_save;
 pub mod url_host;
 pub mod viewer_bakes;
+pub mod viewer_reads;
 pub mod world_map;
 pub mod xmlrpc;
 pub mod xmlrpc_door;

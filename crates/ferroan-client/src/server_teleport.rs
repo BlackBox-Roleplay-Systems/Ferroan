@@ -40,6 +40,18 @@
 //! two reads; each runs off the loop and pushes its answer back onto the same
 //! seat, and each carries the spec's own destination with it so the resolved
 //! teleport is the one the frame queued.
+//!
+//! Q916 adds two more legs to the same seat, and neither is a
+//! `ServerTeleport` spec: `TeleportLandmarkRequest` (65) and
+//! `RegionHandleRequest` (309) arrive on the viewer's own circuit and never
+//! reach the frame at all, because the pin runs both reads from
+//! `LLClientView`'s packet handler (`LLClientView.cs` 10709-10755 and 10822-10826
+//! at Pin10 `7dbaf74dd6`) and not from a module subscribed to it.
+//! [`LandmarkAssetSource`] is the first of the two reads the landmark handler
+//! makes and [`RegionHandleSource`] the only one the second makes; both run off
+//! the loop and push their answer back onto the agent's seat, where the serve
+//! loop turns it into either a further read — the landmark's destination row,
+//! through [`LandmarkRegionSource`] — or a packet.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -291,6 +303,130 @@ pub struct TeleportLandmarkDestination {
     pub look_at: [f32; 3],
 }
 
+/// What the region's landmark-asset source answered for one `TeleportLandmarkRequest`
+/// (Q916). The pin's viewer route reads the landmark before it reaches the
+/// module: `HandleTeleportLandmarkRequest` (`LLClientView.cs` 10709-10755 at
+/// Pin10 `7dbaf74dd6`) calls `c.m_assetService.Get(lmid.ToString())` at 10723,
+/// falls back to the user's own asset server at 10727, and answers
+/// `SendTeleportFailed("Could not find the landmark asset data")` when both come
+/// back null (10731-10736). The body then goes through
+/// `new AssetLandmark(lma)` in a `try`/`catch` (10740-10750), whose catch sends
+/// `SendTeleportFailed("Could not read the landmark asset data")`. This outcome
+/// is the first of those two answers and nothing else: it carries the asset's
+/// **bytes and no type**, because the pin's viewer route never looks at the
+/// asset's type — unlike the script route, whose `llTeleportAgent` landmark leg
+/// tests `asset.Type == (sbyte)AssetType.Landmark` (`LSLSystemAPI.cs` 4622) and
+/// whose Ferroan sibling `scene_landmark_teleport.rs` carries that test.
+#[derive(Clone, Debug)]
+pub enum LandmarkAssetOutcome {
+    /// The grid's asset service answered the row, its body passed the ceiling
+    /// and `AssetLandmark` parsed it: the landmark the asset names, exactly as
+    /// `decode_asset_landmark` reads it. The parse happens on the task that ran
+    /// the read and not on the serve loop, because the decode is the same
+    /// O(body) work the frame's landmark leg bounds under
+    /// `region.landmark-text-bytes` and this loop must not pay it either
+    /// (`D6`). The landmark carries no look-at, and the look the pin's module
+    /// caller hands `RequestTeleportLandmark` is the circuit's to add —
+    /// `Vector3.Zero` at `EntityTransferModule.cs` 1640 — so the answer becomes
+    /// a [`TeleportLandmarkDestination`] on the resolved path and goes straight
+    /// into the destination lookup the pin invokes next (10754).
+    Parsed(ferroan_scene::landmark_asset::AssetLandmark),
+    /// No such asset — both the region's asset service and the user asset server
+    /// answered null, which is the pin's `SendTeleportFailed("Could not find the
+    /// landmark asset data")` (10735), sent as `crate::teleport::LANDMARK_NO_ASSET`.
+    /// The pin's second leg, `FindAssetInUserAssetServer` (10762-10775), reads
+    /// the client's own `AssetServerURI` cap and is **not** ported: a landmark
+    /// held on another grid's asset server is the foreign-asset-server part the
+    /// Q916 brief defers, and the null this leg answers covers it.
+    Missing,
+    /// The asset was read and its body refused by `AssetLandmark`: the pin's
+    /// `catch` around `new AssetLandmark(lma)` (10740-10746), whose comment
+    /// names the three bodies it covers — "empty, cut short or of another
+    /// format" — and whose sentence is
+    /// `SendTeleportFailed("Could not read the landmark asset data")` (10747),
+    /// sent as `crate::teleport::LANDMARK_UNREADABLE`. An empty body is one of
+    /// the three: the pin's null check at 10729 is `lma == null` alone, so an
+    /// empty `Data` reaches `InternData` and throws there, which Ferroan's
+    /// `decode_asset_landmark` answers as `LandmarkDecode::NoRegionId`.
+    Unreadable,
+    /// The asset was read but its body is past this region's ceiling on the
+    /// decode (`region.landmark-asset-text-bytes`). Ferroan's own answer and not
+    /// the pin's, which caps nothing and would parse the body; it carries the
+    /// same sentence as [`Self::Unreadable`], because from the viewer's side a
+    /// body too long to read is a body that could not be read, and the two are
+    /// told apart in the limit's readout alone: neither arm writes a log line,
+    /// and the viewer hears one sentence for both.
+    Oversize,
+    /// The read itself failed. This leg sends nothing, matching
+    /// [`LandmarkRegionOutcome::Failed`], [`TeleportNameOutcome::Failed`] and
+    /// [`HomeOutcome::Failed`], and diverging from the pin as they do: the pin's
+    /// `AssetService.Get` answers null on a transport failure, which is
+    /// [`Self::Missing`] there and a dropped command here.
+    Failed,
+}
+
+/// The region's read of one landmark asset by identifier: the
+/// `m_assetService.Get` of `HandleTeleportLandmarkRequest` (10723).
+///
+/// The same split as [`LandmarkRegionSource`] and for the same reason. The pin
+/// runs this lookup synchronously on the viewer's own packet thread, and
+/// Ferroan's circuit loop must not block on HTTP (D6), so the read leaves the
+/// loop and its answer comes back on the same seat.
+pub trait LandmarkAssetSource: Send + Sync {
+    /// Read the asset named by `landmark_id`. Runs on the task the circuit
+    /// spawns for the request; the boxed future is the shape the workspace's
+    /// dyn-friendly async traits keep.
+    fn landmark_asset(
+        &self,
+        landmark_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = LandmarkAssetOutcome> + Send + '_>>;
+}
+
+/// What the region's region-handle source answered for one
+/// `RegionHandleRequest` (Q916). The pin's handler is
+/// `ServiceThrottleModule.OnRegionHandleRequest`
+/// (`ServiceThrottleModule.cs` 107-134 at Pin10 `7dbaf74dd6`), which queues a
+/// job on its processor engine and inside it reads
+/// `m_scenes[0].GridService.GetRegionByUUID(UUID.Zero, regionID)` at 124 and
+/// sends `SendRegionHandle(regionID, r.RegionHandle)` at 132 **only** when the
+/// client is still active, the row is not null and its `RegionHandle` is not
+/// zero. Everything else — a missing row, a zero handle, a shutting-down scene,
+/// an inactive client — sends nothing at all, so this outcome's `NotFound` is
+/// both of the pin's silent answers and the circuit sends no packet for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RegionHandleOutcome {
+    /// The row answered with a non-zero `GridRegion.RegionHandle`, which is
+    /// what `RegionIDAndHandleReply.ReplyBlock.RegionHandle` carries.
+    Found(u64),
+    /// No row, or a row whose handle is zero (124-131): the pin sends nothing.
+    NotFound,
+    /// The lookup itself failed, and this leg sends nothing, as its three
+    /// siblings do. The pin's `GetRegionByUUID` answers null on a connector
+    /// failure and would then take the silent branch above.
+    Failed,
+}
+
+/// The region's read of one region's handle by identifier: the
+/// `GetRegionByUUID(UUID.Zero, regionID)` of `ServiceThrottleModule` (124).
+///
+/// [`RegionHandleSource`] is the same split as [`LandmarkRegionSource`], with
+/// one difference worth naming: the two read the *same* grid row through the
+/// same connector call, and they are still separate traits, because they answer
+/// different questions with different bounds — this one answers a handle for a
+/// viewer that is about to show or use a landmark, and the other answers a whole
+/// row for a teleport already under way. Sharing one trait would tie the two
+/// doors' in-flight limits together.
+pub trait RegionHandleSource: Send + Sync {
+    /// Read the handle of the region named by `region_id`, at `scope`. Runs on
+    /// the task the circuit spawns for the request; the boxed future is the
+    /// shape the workspace's dyn-friendly async traits keep.
+    fn region_handle(
+        &self,
+        scope: Uuid,
+        region_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = RegionHandleOutcome> + Send + '_>>;
+}
+
 /// One command on a seat's queue.
 #[derive(Clone, Debug)]
 pub enum ServerTeleportCommand {
@@ -321,6 +457,28 @@ pub enum ServerTeleportCommand {
         destination: TeleportLandmarkDestination,
         /// What the grid answered.
         outcome: LandmarkRegionOutcome,
+    },
+    /// The landmark asset read the circuit's task pushed back for one
+    /// `TeleportLandmarkRequest` (Q916), and the answer.
+    ///
+    /// No identifier rides back, unlike [`ServerTeleportCommand::NameResolved`]'s
+    /// name: the pin's two asset sentences carry no interpolation (10735, 10747)
+    /// and the name it does send is the identifier's own log line (10734, 10746)
+    /// — which this crate has no writer for. A field nothing reads would be
+    /// dead weight on every queued command, so it comes back with a logger.
+    LandmarkAssetResolved(LandmarkAssetOutcome),
+    /// The region-handle read the circuit's task pushed back for one
+    /// `RegionHandleRequest` (Q916): the identifier the viewer asked about and
+    /// the answer. Both ride back for the same reason the landmark's does, and
+    /// the identifier is what `RegionIDAndHandleReply.ReplyBlock.RegionID`
+    /// echoes — the pin passes its own `regionID` parameter to
+    /// `SendRegionHandle` (`ServiceThrottleModule.cs` 132) rather than reading
+    /// it back off the row, because the row may answer null.
+    RegionHandleResolved {
+        /// `RegionHandleRequest.RequestBlock.RegionID`, the row that was read.
+        region_id: Uuid,
+        /// What the grid answered.
+        outcome: RegionHandleOutcome,
     },
     /// A caller's pre-start `TeleportStart` (Q663): the packet the pin's
     /// estate handler sends to the prey's own client **before**
