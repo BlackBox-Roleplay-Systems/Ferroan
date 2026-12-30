@@ -58,6 +58,8 @@
 //! flight is abandoned the way the pin's worker thread dies with the process.
 
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::{
@@ -2273,7 +2275,7 @@ mod tests {
                         height: 1.9,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -2693,7 +2695,7 @@ mod tests {
                         height: 1.9,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },

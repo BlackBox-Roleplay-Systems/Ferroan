@@ -269,10 +269,13 @@ fn the_real_worker_seats_the_viewer_on_the_part_it_holds() {
     let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
     scene.physics_sit_gate = true;
     // A viewer that has sent its camera: the sit ray runs from the presence's
-    // `camera_center` (`ScenePresence.cs` 3695), and a fixture that never sent
-    // one leaves the camera at the body's origin, where a part at the origin
-    // makes the ray degenerate and the worker ignore it — the pin's own guard
-    // (`JoltSitAvatar.cs` 85–92), and not a missing body.
+    // `camera_center` (`ScenePresence.cs` 3695). A fixture that never sent one
+    // now leaves the camera where the pin's 1226-1227 puts it, at the arrival
+    // pose rather than the origin (Q865), so the ray starts above the body
+    // instead of under it — a part at the origin would still make it
+    // degenerate and the worker would still ignore it, the pin's own guard
+    // (`JoltSitAvatar.cs` 85–92), and not a missing body. This case sends one
+    // either way, so what it reads is the update and not the arrival.
     let now = clock_ms(Instant::now());
     apply(
         Inbound::Agent {

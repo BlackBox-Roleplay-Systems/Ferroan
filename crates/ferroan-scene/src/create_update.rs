@@ -320,8 +320,10 @@ fn text_field(text: &str) -> Vec<u8> {
 
 /// [`text_field`] with the reporting id and route left to the caller: the
 /// bulk-update packet (Q683) cuts its names and descriptions with the same
-/// conversion and reports under its own limit id.
-pub(crate) fn text_field_with(text: &str, id: &'static str, route: &'static str) -> Vec<u8> {
+/// conversion and reports under its own limit id, and Q754's (P5.23g) group
+/// chat bucket calls it over a group's name — `Util.StringToBytes256` at
+/// `GroupsMessagingModule.cs` 338 — under `region.group-chat-bucket`.
+pub fn text_field_with(text: &str, id: &'static str, route: &'static str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }

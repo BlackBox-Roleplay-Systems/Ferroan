@@ -115,6 +115,42 @@ pub enum DerezAction {
     /// (`CopyBundleToInventory` 624-625), and the prim leaves.
     Return,
 }
+
+/// Whether a group's own rights decide its copy. This is the one thing the
+/// pin's two derez callers do not agree on, and neither may borrow the other's
+/// answer.
+///
+/// [`DerezGate::Rights`] is the packet door's, and `DeRezObjects` tests every
+/// group before it admits a copy (`Scene.Inventory.cs` 2930–2982:
+/// `CanTakeCopyObject`, `CanTakeObject` and `CanDeleteObject`, then
+/// `CanReturnObjects` on a parcel return, with the alerts at 3000 and 3012).
+///
+/// [`DerezGate::None`] is the attachment copy's, and the pin tests nothing on
+/// that road end to end. `AttachObjectInternal`'s four refusals (625, 674, 690
+/// and 706) are sitting avatars, an invalid point, an object already worn and
+/// `MaxAgentAttachments`; 725–726 tests `addToInventory` and the presence type
+/// and nothing else; `AddSceneObjectAsNewAttachmentInInv` (1189–1208) tests
+/// nothing; and `CopyToInventory` bundles by owner and copies
+/// (`InventoryAccessModule.cs` 442–482), with no permission test anywhere in
+/// `CopyBundleToInventory` (496–650) — the only masks it writes are the narrowed
+/// `NextOwnerMask` at 538–544, and its only null is `CreateItemForObject`'s at
+/// 575–576. Ferroan routed that copy through `derez_objects` and inherited the
+/// packet door's `can_take` with it, so a group whose owner masks lack
+/// `PERM_COPY` was refused here and copied there. That divergence was recorded
+/// and left open in
+/// `crates/ferroan-scene/entries/attach-inventory-copy-q571g.md`; Q571g's review
+/// closed it by making the wear follow the copy's answer, and a refusal that
+/// leaves the group on the ground has to be one the pin withholds its seat for
+/// too. A gate the pin does not have would turn a nil `FromItemID` — which costs
+/// a drop — into a group that never wears at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DerezGate {
+    /// Test each group's masks against the agent's rights, as the packet does.
+    Rights,
+    /// Test nothing, as the pin's attachment copy does.
+    None,
+}
+
 /// `InventoryType.Landmark`, skipped by the permission folds. The pin's
 /// OpenMetaverse dependency (utopiaskye.openmetaverse.types 1.2.9) declares
 /// it 3, beside Texture 0, Sound 1 and CallingCard 2.

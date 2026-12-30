@@ -73,6 +73,8 @@ use ferroan_scene::inventory_rez::{AttachmentRez, RezObjectRequest};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -554,7 +556,7 @@ mod tests {
                         hover: 0.0,
                     }),
                     // `Constants.TeleportFlags.ViaLogin`, the bit 2532 reads.
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },
@@ -566,10 +568,10 @@ mod tests {
         frame
             .stored_attachments(
                 avatar,
-                vec![attachments::StoredAttachment {
+                Some(vec![attachments::StoredAttachment {
                     point: 1,
                     item: Some(agent(0x0001)),
-                }],
+                }]),
             )
             .unwrap();
         frame
