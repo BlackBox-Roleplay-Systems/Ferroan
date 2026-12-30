@@ -614,11 +614,14 @@ Cap_GetAsset = localhost
 
     /// The seventeen names `BunchOfCaps.RegisterInventoryServiceHandlers`
     /// registers at the pin (`fixtures/viewer-bakes/cases.json`,
-    /// `saved_item_asset.registration`), and of those the three the shipped
-    /// configuration grants: the upload path this row followed, and the two
-    /// savers this row adds.
+    /// `saved_item_asset.registration`), and of those the four the shipped
+    /// configuration grants: the upload path this row followed, the two savers
+    /// this row adds, and the `CreateInventoryCategory` the pin registers last
+    /// of the seventeen at 293-294 and Q911 grants. The thirteen that no
+    /// shipped configuration asks for stay ungranted, the assertion below
+    /// naming how many.
     #[test]
-    fn the_saved_item_registration_seventeen_names_and_three_granted() {
+    fn the_saved_item_registration_seventeen_names_and_four_granted() {
         let document: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -654,10 +657,12 @@ Cap_GetAsset = localhost
             vec![
                 "NewFileAgentInventory",
                 "UpdateNotecardAgentInventory",
-                "UpdateScriptAgent"
+                "UpdateScriptAgent",
+                "CreateInventoryCategory"
             ],
             "in the pin's own order: the upload path granted before this row, \
-             then the two savers it adds, and none of the other fourteen"
+             then the two savers it adds, then the category the pin registers \
+             last at 293-294, and none of the other thirteen"
         );
     }
 
