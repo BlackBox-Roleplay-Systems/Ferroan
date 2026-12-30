@@ -125,7 +125,7 @@ use ferroan_region::region_restart;
 use scene_call::scene_call;
 use startup::start_region;
 #[cfg(test)]
-use startup::{build_admin_region, build_admin_services, build_admin_startup, serve, start_config};
+use startup::{serve, stage_listeners, start_config};
 
 #[derive(Debug, thiserror::Error)]
 enum RunError {
@@ -12451,20 +12451,50 @@ mod tests {
         );
     }
 
-    /// The production mount run end to end (Q694d's FIX 4).
+    /// A loopback TCP port nothing is listening on, found by binding one and
+    /// letting it go. The stage binds the ports its configuration names for real,
+    /// so a test naming a fixed one would collide with the next test in this
+    /// binary or with another lane on this machine; the window between the probe
+    /// and the bind is the only race and a lost one fails the bind loudly.
+    async fn free_port() -> u16 {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = probe.local_addr().expect("the probe's address").port();
+        drop(probe);
+        port
+    }
+
+    /// The UDP half of the same, for the region's circuit socket.
+    fn free_udp_port() -> u16 {
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback port");
+        let port = probe.local_addr().expect("the probe's address").port();
+        drop(probe);
+        port
+    }
+
+    /// The production startup path run end to end (Q694d's FIX 4 and FIX 2).
     ///
     /// `tests/update_user.rs` drives `RemoteAdmin::handle` over an
     /// `AdminServices` it builds by hand and its own test socket, and
-    /// `startup.rs`'s wiring checks read source text; neither runs the builders
-    /// the process runs. This one does. A region parsed out of an ini file, the
-    /// admin built by the three functions `serve`'s stage calls, mounted by the
-    /// same `dedicated_admin_mount` and served on a real socket, and the
-    /// recording's own request posted to that socket. The four service URIs are
-    /// the four the ini names, each standing over a loopback service that
-    /// records what it was asked for, so a builder that dropped a URI, built a
-    /// client from a literal or left a field unattached reddens here and not
-    /// only in a replay: the mutation the review ran — the grid-user client
-    /// built from `""` — passes every one of those and fails here.
+    /// `startup.rs`'s wiring checks read source text; neither runs what the
+    /// process runs. This one does, and it enters the region's listeners through
+    /// `stage_listeners` — the stage `serve` calls — and not through an admin
+    /// assembled beside it. That is the review's second FIX and not a
+    /// strengthening of the same check: an earlier version of this test built its
+    /// own `RemoteAdmin`, attached the services itself and bound its own
+    /// listener, so removing the production `.with_services(admin_services())`
+    /// hand-over left it passing, both recorded replies and both home writes
+    /// included. The admin is the stage's now and so is the socket, which makes
+    /// that hand-over a mutation reddens.
+    ///
+    /// A region parsed out of an ini file, the stage run over it, and the
+    /// recording's own request posted to the listener the stage bound. The four
+    /// service URIs are the four the ini names, each standing over a loopback
+    /// service that records what it was asked for, so a builder that dropped a
+    /// URI, built a client from a literal or left a field unattached reddens here
+    /// and not only in a replay: the mutation the review ran — the grid-user
+    /// client built from `""` — passes every one of those and fails here.
     ///
     /// Two recorded cases are posted. Case 8 asks for the position the configured
     /// region itself holds, FIX 1's local destination, so the grid service must
@@ -12482,9 +12512,18 @@ mod tests {
     /// logs the refusal — and the refusal itself is the replay's, not this
     /// mount's.
     ///
-    /// A full `serve` is not run: it binds the region's UDP socket, starts the
-    /// frame thread and registers the region with the grid, none of which the
-    /// update body reads. `docs/found/Q694d.md` records that boundary.
+    /// The stage is the whole of `serve`'s listener half and no more. The caps,
+    /// the workers, the estate stage, the HTTP server, the registration and the
+    /// shutdown stay outside it and the frame thread never starts, so no module
+    /// the update body could reach is live. What the stage does do is bind the
+    /// region's HTTP listener and its UDP socket, spawn the shutdown watch and
+    /// post the two startup notifications; the run aborts the watch and releases
+    /// the rest, the presence notification going to a port nothing listens on,
+    /// whose refusal is the nonfatal branch `notify_region_presence` already
+    /// answers. The stage installs the process-global diag identity,
+    /// configuration and snapshot on the way; no other test in this binary reads
+    /// any of the three, and the limit counter beside them is keyed on the limit
+    /// and the action alone. `docs/found/Q694d.md` records the boundary.
     #[tokio::test]
     async fn the_configured_region_mount_runs_the_recorded_update() {
         let recorded = update_user_fixture();
@@ -12581,20 +12620,20 @@ mod tests {
         let (auth_base, auth_posts, auth_serving) =
             service_stub("<ServerResponse/>".to_owned()).await;
 
-        // A port for the dedicated listener, found by binding one. The policy
-        // reads it from the configuration, so it has to be in the ini before the
-        // ini is parsed; the window between the probe and the mount's own bind is
-        // the only race and a lost one fails the bind loudly.
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback port");
-        let admin_port = probe.local_addr().expect("the probe's address").port();
-        drop(probe);
+        // The four ports the stage binds for real: the dedicated listener
+        // `[RemoteAdmin]` names, the region's own HTTP listener, its UDP socket
+        // and a port nothing listens on, for the presence notification the stage
+        // posts. Each is in the ini before the ini is parsed, because the stage
+        // reads them from the configuration and not from a probe.
+        let admin_port = free_port().await;
+        let http_port = free_port().await;
+        let udp_port = free_udp_port();
+        let presence_port = free_port().await;
 
         let server = ferroan_config::Config::parse(&format!(
-            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.1\n\
+            "[Network]\nhttp_listener_port={http_port}\nbind_ip_address=127.0.0.1\n\
              [GridService]\nGridServerURI={grid_base}\n\
-             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{presence_port}\n\
              [GridUserService]\nGridUserServerURI={grid_user_base}\n\
              [Map]\nGenerateMaptiles=false\n\
              [UserAccountService]\nUserAccountServerURI={accounts_base}\n\
@@ -12605,8 +12644,8 @@ mod tests {
         .unwrap();
         let regions = ferroan_config::Config::parse(&format!(
             "[UpdateUserFixture]\nRegionUUID={scene_region}\n\
-             Location={location_x},{location_y}\nInternalAddress=127.0.0.9\n\
-             InternalPort=9200\nExternalHostName=update.example.test\n\
+             Location={location_x},{location_y}\nInternalAddress=127.0.0.1\n\
+             InternalPort={udp_port}\nExternalHostName=update.example.test\n\
              ScopeID={scope}\n"
         ))
         .unwrap();
@@ -12626,33 +12665,28 @@ mod tests {
         assert_eq!(config.scope_id.to_string(), scope, "the configured scope");
         assert_eq!(config.handle(), handle, "the configured location's handle");
 
-        // The admin `serve` builds, with the create context its `Listen` branch
-        // attaches too. No `[EstateDataStore]` is configured, so the context
-        // carries no pool and there is nothing to close.
+        // The startup path itself. `serve` enters the region's listeners through
+        // this stage and this is the call it makes, so the admin the listener
+        // serves is the one the stage's three builders and its `.with_services`
+        // hand-over produce and not one assembled beside them, and the socket is
+        // the one the stage's own bind policy chose and bound. No
+        // `[EstateDataStore]` is configured, so the create context the stage
+        // builds carries no pool and there is nothing to close.
         let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
-        let admin = Arc::new(
-            RemoteAdmin::new(&config.remote_admin)
-                .expect("a listener")
-                .with_create_context(Some(Arc::new(build_create_context(&config).await)))
-                .with_region(build_admin_region(&config, &None, &stop_slot))
-                .with_services(build_admin_services(&config))
-                .with_startup(build_admin_startup(&config)),
+        let (shutdown, _meters, _circuit, _http_listener, metrics_listener, shared, dedicated) =
+            stage_listeners(&config, &None, &None, &stop_slot)
+                .await
+                .expect("the configured region's listener stage");
+        assert!(
+            shared.is_none(),
+            "the configured [RemoteAdmin] must take the dedicated listener's policy, \
+             not the region's own HTTP server"
         );
-        let (listener, service) = match RemoteAdmin::bind_policy(
-            &config.remote_admin,
-            config.http_bind.port(),
-        ) {
-            ferroan_region::remote_admin::BindPolicy::Listen { address, port } => {
-                dedicated_admin_mount(admin, address, port, config.http_bind.ip())
-                    .await
-                    .expect("the dedicated listener binds")
-            }
-            other => {
-                panic!(
-                    "the configured [RemoteAdmin] must take the dedicated listener's policy, not {other:?}"
-                )
-            }
-        };
+        assert!(
+            metrics_listener.is_none(),
+            "[Monitoring] Metrics is off in this ini, so the stage binds no metrics listener"
+        );
+        let (listener, service) = dedicated.expect("the dedicated listener the policy chose");
         let bound = listener.local_addr().expect("the bound address");
         let serving = tokio::spawn(async move {
             axum::serve(listener, service)
@@ -12687,12 +12721,30 @@ mod tests {
             );
         }
         serving.abort();
+        // The stage's shutdown watch, released: it selects on SIGINT and SIGTERM
+        // and would otherwise hold a signal handler for the rest of the process.
+        shutdown.abort();
+
+        // The stage ran its two startup notifications, and the grid-user one is
+        // the witness that it did: `notify_startup` posts `loggedoutregion`
+        // before the listener serves anything, so a run that had bypassed the
+        // stage and mounted an admin of its own would post none. The presence
+        // half goes to the port nothing listens on and is refused, which is the
+        // branch `notify_region_presence` answers with a log line and no error.
+        let logged_out = posted_method(&grid_user_posts, "/griduser", "loggedoutregion");
+        assert_eq!(
+            logged_out.len(),
+            1,
+            "the stage's startup notification reached the grid-user service once"
+        );
 
         // The home write the review asks for: both cases' `sethome`, in the order
         // they were posted, each carrying the recorded principal, home and the two
         // vectors. Case 8's home is the region the ini names and case 22's is the
         // one the grid holds, so a mount that homed every account on its own
-        // region — or on one a builder had left unattached — fails here.
+        // region — or on one a builder had left unattached — fails here. The
+        // `loggedoutregion` above is filtered out by the method name and is not
+        // one of the two.
         let homes = posted_method(&grid_user_posts, "/griduser", "sethome");
         assert_eq!(homes.len(), 2, "the grid-user service received both homes");
         assert_sethome(&homes[0], &recorded_call(local, "SetHome "), local_label);

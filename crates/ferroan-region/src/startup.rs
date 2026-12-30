@@ -1032,8 +1032,14 @@ pub(crate) fn build_admin_startup(
 /// The shutdown watch, the meters, the circuit and the HTTP
 /// listeners, the remote-admin binds and the two startup
 /// notifications.
+///
+/// `pub(crate)` and not private for the review Q694d's second FIX asks for: the
+/// test that runs the production mount now enters the region's listeners through
+/// this stage and posts to the listener the stage opens, so a hand-over made
+/// inside it — the services, the frame, the stop slot — is one a mutation
+/// reddens. The call in `serve` is the only other caller and is unchanged.
 #[allow(clippy::needless_borrow)]
-async fn stage_listeners(
+pub(crate) async fn stage_listeners(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     start_chat: &Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
@@ -1120,9 +1126,9 @@ async fn stage_listeners(
         BindPolicy::Off | BindPolicy::Refused(_) => None,
     };
     // The three builders each live above this stage as a `pub(crate) fn`, and
-    // the closure only calls it: the stage binds the region's listeners, so a
-    // local could never be run from a test, and the review Q694d's FIX 4 asks
-    // for is an executing one. See `build_admin_region`,
+    // the closure only calls it: the review Q694d's FIX 4 asks for an executing
+    // one, and FIX 2's asks for the stage itself to be the thing a test runs,
+    // which is why the stage is `pub(crate)` too. See `build_admin_region`,
     // `build_admin_services` and `build_admin_startup` for what each carries
     // and why it is a function.
     let admin_region = || build_admin_region(config, terrain, stop_slot);
