@@ -676,9 +676,9 @@ pub(crate) fn arrival_seated(
 /// a frame, and the pin's own `CreateAvatar` is one of those posts taken on the
 /// login thread.
 ///
-/// Every refusal leaves no seat, so [`work_for`] asks again on the next
-/// heartbeat and the arrival is answered exactly as it is answered without this
-/// function. The bounds behind a refusal are the worker's own and already
+/// Every refusal leaves no seat and [`work_for`] asks again, and a paused region
+/// creates nothing at all, the create being the heartbeat's moved earlier. The
+/// bounds behind a refusal are the worker's own and already
 /// reported inside it: a character past 256 live ones is refused before any
 /// allocation as `physics.scene-characters`, and a full request queue as
 /// `physics.request-queue`. Nothing here adds a bound.
@@ -691,10 +691,10 @@ pub(crate) fn create_at_arrival(
     let Some(physics) = physics else {
         return;
     };
-    // The same gate [`heartbeat_work`] answers default work on, so a stand-in
-    // region creates nothing here either and `Scene::characters` stays empty in
-    // it. `arrival_seated` reads the same one a few lines above the call.
-    if !scene.pose_owner.uses_characters() {
+    // Two gates: `uses_characters`, the one [`heartbeat_work`] answers default
+    // work on and `arrival_seated` reads above the call, and `physics_enabled`,
+    // the one `frame/run.rs` 626 puts that heartbeat under. The create moved out.
+    if !scene.pose_owner.uses_characters() || !scene.physics_enabled {
         return;
     }
     let tuning = physics.avatar_tuning();

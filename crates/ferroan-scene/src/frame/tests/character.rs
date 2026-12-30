@@ -4492,3 +4492,97 @@ async fn the_jolt_line_is_what_the_harness_reads() {
         "an ini with no physics key logged the witness: {absent}"
     );
 }
+
+/// Q910's self-review: **a paused region creates nothing on arrival.**
+///
+/// `create_at_arrival` is the heartbeat's create moved earlier, and the
+/// heartbeat it moved out of sits behind a gate the move did not carry:
+/// `frame/run.rs` 626 reaches `take_physics_heartbeat` only under
+/// `if scene.physics_enabled`. The two paths that free a seat are the
+/// reconcile's own -- `forget_unplaced` (`frame/character.rs` 799) and
+/// `acknowledge` (818), called only at `frame.rs` 17572 and 17588 inside
+/// `heartbeat_work` -- so in a characters region with physics off every login
+/// would have held a seat and a worker character with nothing to release either,
+/// up to the worker's own 256 cap, which refuses from there on and takes the
+/// warn at `frame/character.rs` 766. It is bounded and it self-heals if physics
+/// comes back, and it is still a regression this row introduced, so the gate
+/// rides with the create.
+///
+/// The pin has no such asymmetry because it does not free on a reconcile:
+/// `AddToPhysicalScene` adds ungated (`ScenePresence.cs` 5547-5552) and
+/// `RemoveFromPhysicalScene` removes ungated (1821-1836), and `PhysicsEnabled`
+/// is read on neither -- the whole tree reads it at `Scene.cs` 962 and 1262 to
+/// set it, at `SceneCommandsModule.cs` 199 to toggle it and at
+/// `EstateManagementModule.cs` 747 for the water level, which is the one read
+/// Ferroan ports (`frame/region_info.rs` 1143). Ferroan's own departure path is
+/// where the pin frees and this row does not: `Request::Remove` (`frame.rs`
+/// 15494-15569) takes the viewer, the appearance, the group powers, the pending
+/// attachments, the sit claims and the permission questions and leaves
+/// `scene.characters` alone. Giving it a free path means a blocking post to the
+/// worker on a door that does no physics work today, which is a change of a
+/// different size and belongs to the row that owns the departure path; the gate
+/// is the smaller of the two the review offered and is taken here.
+///
+/// What the gate must not change is what the viewer is told. The landing cast at
+/// `frame.rs` 13744 is not gated, so a paused region still casts, still answers
+/// the captured centre and still writes it to the record -- `Scene.cs` 962's
+/// `DisablePhysics` is a pin state a viewer cannot see, and a region that
+/// answered a different centre with physics off would be one wire format with
+/// two answers. Both halves are asserted, and the mirror at the end is the
+/// witness that the gate and not the rig is what stopped the create.
+#[test]
+fn a_physics_off_characters_region_creates_no_character_on_arrival() {
+    let (physics, mut scene, agent, map) = q910_rig(0x910_00f6);
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let viewer = super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
+    let _ = viewer.take_avatar_packets(usize::MAX);
+
+    scene.physics_enabled = false;
+    let told = q910_arrive(&physics, &mut scene, agent, &map, seat);
+    assert_eq!(
+        told, centre,
+        "a paused region is still told the centre: the landing cast at 13744 is \
+         not gated and the gate is on the create alone"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.position, centre,
+        "and the record carries it, so the packet, the stored row and the spawn \
+         stay one number with physics off as with it on"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "but no seat and no worker character, because nothing in a paused region \
+         frees either: the reconcile is the only release path and 626 stops it"
+    );
+
+    // The second login, which is the accumulation the review named: one more
+    // seat, one more character, one more local id, and no way back down.
+    let second = Uuid::from_u128(0x910_00f7);
+    let second_viewer = super::open_stored_viewer_with_flags(&mut scene, second, Q910_LOGIN_FLAGS);
+    let _ = second_viewer.take_avatar_packets(usize::MAX);
+    let _ = q910_arrive(&physics, &mut scene, second, &map, seat);
+    assert!(
+        scene.characters.is_empty(),
+        "two logins in a paused region, no seats: the 256 cap is never reached \
+         and no arrival takes the refuse-and-warn arm"
+    );
+
+    // The mirror. Same scene, same worker, same seat, and the only change is the
+    // word the console command at `frame.rs` 16070 writes: the next arrival
+    // creates, so what stopped the first two was the gate and not the rig.
+    scene.physics_enabled = true;
+    let third = Uuid::from_u128(0x910_00f8);
+    let third_viewer = super::open_stored_viewer_with_flags(&mut scene, third, Q910_LOGIN_FLAGS);
+    let _ = third_viewer.take_avatar_packets(usize::MAX);
+    let _ = q910_arrive(&physics, &mut scene, third, &map, seat);
+    assert_eq!(
+        scene.characters.len(),
+        1,
+        "and the live region's arrival creates the seat the paused ones did not"
+    );
+    assert!(
+        scene.characters.contains_key(&third),
+        "the one seat is the third arrival's, not a leftover of the first two"
+    );
+}

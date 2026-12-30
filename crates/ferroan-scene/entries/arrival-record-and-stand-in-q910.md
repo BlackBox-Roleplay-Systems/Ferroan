@@ -314,7 +314,7 @@ unconditionally. The arm now computes `already_root` at 13526 --
 `child || !actor`, so a presence that has not been promoted and has no actor reads
 as a child and arrives normally.
 
-**The two witnesses.** `two_arrivals_with_no_heartbeat_between_them_stack_the_second`
+**The three witnesses.** `two_arrivals_with_no_heartbeat_between_them_stack_the_second`
 (`tests/character.rs` 1331) is FIX 1's: two same-position arrivals at one seat,
 the second request raised immediately after the first reply and no frame between
 them. The **first** reply must read the captured centre from
@@ -334,6 +334,15 @@ the settled record exactly and the record must not move. The review measured tha
 rise at 2.09 m, `[128, 128, 28.142712]` over a resident at `[128, 128,
 26.050009]`, and both numbers are what the unfixed tree answers to the digit; the
 reproductions are in [docs/found/Q910.md](../../../docs/found/Q910.md).
+`a_physics_off_characters_region_creates_no_character_on_arrival` (4534) is the
+round's second self-review's, and is appended after the last line the FIXes
+left so that no citation into this file moves: a characters region with
+`physics_enabled` off, where the arrival must still be told the captured centre
+and still write it to the record, must leave `scene.characters` empty after one
+arrival and after a second, and then -- physics back on -- a third arrival must
+leave exactly one seat. The mirror is the half that keeps the witness honest.
+Without it, a rig that created nothing for any reason would pass the first three
+assertions, and the gate would be untested rather than tested.
 
 **This round's own self-review found two defects, one in this entry and one in
 `TerrainFrame::arrive`'s doc, and both are applied.** The first is the sentence
@@ -353,8 +362,8 @@ would stale every citation below the doc to say one true sentence more -- a cost
 no merge on this branch has paid and none this round should pay on purpose. The
 rewrite drops a clause the two lines above it already say ("Either way the actor
 exists after this one call") and gains the already-root case, so nothing is lost:
-`git diff --numstat` on the file reads eight insertions and eight deletions in one
-hunk, and `pub fn arrive`, `promoted` at 13501, `already_root` at 13526, the cast
+`git diff --numstat` on the file reads nine insertions and nine deletions, the ninth pair
+being one citation below, and the hunks read +8/-8 and +1/-1; `pub fn arrive`, `promoted` at 13501, `already_root` at 13526, the cast
 gate at 13744, the create at 13814 and every number the paragraphs above give are
 the numbers they were at `3ba6baa6ff`.
 
@@ -365,12 +374,36 @@ revision `docs/found/Q910.md`'s first bullet names and had been wrong since
 corrected here because it is this row's own comment and because the round that
 wrote it is the round that is reading it.
 
+**The round's second self-review found a leak FIX 1 introduced, and gates it.**
+`create_at_arrival` read `uses_characters` and not `physics_enabled`, and the
+heartbeat it moved out of sits under `if scene.physics_enabled` at
+[`frame/run.rs`](../../../crates/ferroan-scene/src/frame/run.rs) 626. Its only
+release paths are `forget_unplaced` (`frame/character.rs` 798) and `acknowledge`
+(818), both reached from `heartbeat_work`, so a characters region with physics off
+accumulated a seat and a worker character per login with nothing to drop either,
+until `physics.scene-characters` refused at 256 and later arrivals warned. The pin
+does not have the hole because it does not need one: it adds ungated
+(`ScenePresence.cs` 5547-5552) and removes ungated (1821-1836), and reads
+`PhysicsEnabled` on neither. The gate is now `if !scene.pose_owner.uses_characters()
+|| !scene.physics_enabled` at `frame/character.rs` 697. The review's other option
+-- freeing on `Request::Remove`, which today takes the viewer, the appearance, the
+group powers, the attachments, the sit claims and the permission questions and
+leaves `scene.characters` alone (15494-15569) -- is not applied and is offered to
+the manager as overridable, because it would put a blocking post to the worker on
+a departure path that does no physics work today. What the gate must not touch is
+the reply: the cast at 13744 is ungated, so a paused region still casts and still
+answers the centre, and `Scene.cs` 962's `DisablePhysics` is a state a viewer
+cannot see. The finding, the pin's `PhysicsEnabled` reads and the reasoning are in
+[docs/found/Q910.md](../../../docs/found/Q910.md)'s last bullet; the decision it
+reverses is recorded there too, struck through in prose rather than deleted.
+
 **What revision the line numbers in this entry are read at.** Every `frame.rs`,
 `frame/character.rs`, `walk.rs`, `frame/run.rs` and `circuit_dispatch.rs` number
 here is read at the tip of `fix/q910-arrival-with-physics` this entry lands on, and
 is re-read off the tree rather than carried. Five commits moved them and each move
-is recorded, because no number here survives the next commit. The sixth, this
-round's, moved none of them, and the paragraph above says why that was the point.
+is recorded, because no number here survives the next commit. The sixth and the
+seventh, this round's, moved none of them, and the paragraphs above say why that
+was the point.
 
 The cast, `3b65a1c4087fd22935e30c6ca06342b73374eb54`, is what put the lift in the
 arm and is the reason `frame/character.rs` reads as it does: its sixty-odd lines of
