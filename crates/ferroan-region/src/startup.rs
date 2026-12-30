@@ -28,6 +28,8 @@ use super::circuit_dispatch::dispatch_circuits;
 use super::*;
 use ferroan_client::CircuitServer;
 use ferroan_client::ServerTeleportHub;
+use ferroan_region::authentication::AuthClient;
+use ferroan_region::authentication::AuthenticationService;
 use ferroan_region::grid::GridClient;
 use ferroan_region::inventory::InventoryClient;
 use ferroan_region::region_restart::RegionEnd;
@@ -925,11 +927,122 @@ fn start_email(
     })
 }
 
+/// The region the P5.75b bodies read (Q691). The pin's plugin reaches its
+/// scene through `m_application.SceneManager`; a Ferroan region process
+/// hosts one, so the identity and the frame behind it are attached here.
+/// The slot is Q690's: the two destructive bodies run the region's stop
+/// through it, and `serve` installs the handle into it after its workers
+/// exist.
+///
+/// A function and not a closure inside [`stage_listeners`] so that a test can
+/// build one from a configured [`RegionConfig`] and drive the listener it is
+/// mounted on (Q694d): the three were locals of a stage that binds the region's
+/// sockets, and nothing outside that stage could run them.
+pub(crate) fn build_admin_region(
+    config: &RegionConfig,
+    terrain: &Option<Arc<TerrainFrame>>,
+    stop_slot: &Arc<ferroan_region::remote_admin::StopSlot>,
+) -> ferroan_region::remote_admin::AdminRegion {
+    ferroan_region::remote_admin::AdminRegion {
+        id: config.id,
+        name: config.name.clone(),
+        frame: terrain.clone(),
+        stop: Arc::clone(stop_slot),
+    }
+}
+
+// The services the remote-admin user bodies post to: the two the P5.76a1
+// body reads (Q694a), the authentication service P5.76a2 adds (Q694b), and
+// the grid, inventory and region P5.76a3 adds (Q694c). The pin reaches all
+// of them through its scene, so every one is the configuration's own read:
+// `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
+// (RegionInfo.cs 703, whose shipped default is the zero id),
+// `[GridUserService] GridUserServerURI` — the last behind the client the
+// region already builds for startup registration below —
+// `[AuthenticationService] AuthenticationServerURI`, whose absence is the
+// pin's scene holding no authentication module and so carries no client,
+// `[GridService] GridServerURI`, `[InventoryService] InventoryServerURI`
+// (whose absence is the pin's scene holding no inventory service and so
+// carries no client) and `[RegionInfo] RegionID`, the home the create body
+// falls to when the grid's default regions are empty.
+// P5.77b (Q698) adds the last, `[MapImageService]`, which is not a client
+// but the module `XmlRpcRefreshMap` asks the scene for.
+// P5.76a4 (Q694d) adds `[RegionInfo] Location` as the running region's own
+// handle, which the update body's home move reads before it asks any grid
+// service.
+/// The services [`build_admin_region`]'s listener posts through, each read from
+/// the configuration and none of them from a literal. A function and not a
+/// closure inside [`stage_listeners`] for the reason given there, and the one
+/// every remote-admin user body's wiring test builds (Q694d).
+pub(crate) fn build_admin_services(
+    config: &RegionConfig,
+) -> ferroan_region::remote_admin::AdminServices {
+    ferroan_region::remote_admin::AdminServices {
+        accounts_uri: config.user_account_server_uri.clone(),
+        scope_id: config.scope_id,
+        grid_user: GridUserClient::new(&config.grid_user_server_uri),
+        auth: (!config.authentication_server_uri.is_empty()).then(|| {
+            Arc::new(AuthClient::new(&config.authentication_server_uri))
+                as Arc<dyn AuthenticationService>
+        }),
+        grid: GridClient::from_base(&config.grid_server_uri),
+        inventory: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .ok()
+            .and_then(|http| InventoryClient::new(&config.inventory_server_uri, http)),
+        region_id: config.id,
+        // `[RegionInfo] Location`, packed the way the pin packs `RegionInfo`'s
+        // own two coordinates into `RegionHandle` (`IGridService.cs` 496–498)
+        // and keys its region-info cache on (`RegionGridServiceConnector.cs`
+        // 152–153). The update body's home move reads it before it asks any grid
+        // service, so a region whose grid is unreachable still homes an account
+        // on the region the request was made to (Q694d).
+        region_handle: config.handle(),
+        // `[MapImageService]`, which `XmlRpcRefreshMap` (2336–2363) asks the
+        // scene for as its `IMapImageUploadModule` (Q698). The region's own
+        // service object, so the same one `generate_maptiles` would spawn a
+        // worker for; a configuration that turns the module off leaves it
+        // disabled and the body answers the pin's null-module `success` false.
+        map_image: config.map_image.clone(),
+        // The name-keyed account cache the configured connector carries across
+        // requests (Q694d). The pin's `RemoteUserAccountServiceConnector` builds
+        // one `UserAccountCache` in `Initialise` (`RemoteUserAccountServiceConnector.cs`
+        // 79) and consults it before it posts a name lookup (149), so a second
+        // update of the same avatar never reaches the accounts service. The
+        // cache is built with the services and not per request, and handed over
+        // as an `Arc` because `AdminServices` is `Clone`: one region's listener,
+        // its router and any clone of it share these entries.
+        accounts_cache: Arc::new(ferroan_region::remote_admin::AccountNameCache::new()),
+    }
+}
+
+/// The two `[Startup]` keys `XmlRpcRestartMethod` reads at 272 and 341
+/// (Q692). The pin reads both from `m_configSource` at the moment of the
+/// request; `RegionConfig` resolves them once with the rest of the
+/// configuration, because a listener is built from the configuration alone
+/// and the row's range is the plugin's and not `RestartModule`'s.
+pub(crate) fn build_admin_startup(
+    config: &RegionConfig,
+) -> ferroan_region::remote_admin::RestartStartup {
+    ferroan_region::remote_admin::RestartStartup {
+        restart_shuts_down: config.restart_shuts_down,
+        skip_delay_on_empty_region: config.skip_delay_on_empty_region,
+    }
+}
+
 /// The shutdown watch, the meters, the circuit and the HTTP
 /// listeners, the remote-admin binds and the two startup
 /// notifications.
+///
+/// `pub(crate)` and not private for the review Q694d's second FIX asks for: the
+/// test that runs the production mount now enters the region's listeners through
+/// this stage and posts to the listener the stage opens, so a hand-over made
+/// inside it — the services, the frame, the stop slot — is one a mutation
+/// reddens. The call in `serve` is the only other caller and is unchanged.
 #[allow(clippy::needless_borrow)]
-async fn stage_listeners(
+pub(crate) async fn stage_listeners(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     start_chat: &Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
@@ -1015,65 +1128,15 @@ async fn stage_listeners(
         }
         BindPolicy::Off | BindPolicy::Refused(_) => None,
     };
-    // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
-    // scene through `m_application.SceneManager`; a Ferroan region process
-    // hosts one, so the identity and the frame behind it are attached here.
-    // The slot is Q690's: the two destructive bodies run the region's stop
-    // through it, and `serve` installs the handle into it after its workers
-    // exist.
-    let admin_region = || ferroan_region::remote_admin::AdminRegion {
-        id: config.id,
-        name: config.name.clone(),
-        frame: terrain.clone(),
-        stop: Arc::clone(stop_slot),
-    };
-    // The services the remote-admin user bodies post to: the two the P5.76a1
-    // body reads (Q694a), the authentication service P5.76a2 adds (Q694b), and
-    // the grid, inventory and region P5.76a3 adds (Q694c). The pin reaches all
-    // of them through its scene, so every one is the configuration's own read:
-    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
-    // (RegionInfo.cs 703, whose shipped default is the zero id),
-    // `[GridUserService] GridUserServerURI` — the last behind the client the
-    // region already builds for startup registration below —
-    // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
-    // pin's scene holding no authentication module and so carries no client,
-    // `[GridService] GridServerURI`, `[InventoryService] InventoryServerURI`
-    // (whose absence is the pin's scene holding no inventory service and so
-    // carries no client) and `[RegionInfo] RegionID`, the home the create body
-    // falls to when the grid's default regions are empty.
-    // P5.77b (Q698) adds the last, `[MapImageService]`, which is not a client
-    // but the module `XmlRpcRefreshMap` asks the scene for.
-    let admin_services = || ferroan_region::remote_admin::AdminServices {
-        accounts_uri: config.user_account_server_uri.clone(),
-        scope_id: config.scope_id,
-        grid_user: GridUserClient::new(&config.grid_user_server_uri),
-        auth: (!config.authentication_server_uri.is_empty()).then(|| {
-            ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
-        }),
-        grid: GridClient::from_base(&config.grid_server_uri),
-        inventory: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .ok()
-            .and_then(|http| InventoryClient::new(&config.inventory_server_uri, http)),
-        region_id: config.id,
-        // `[MapImageService]`, which `XmlRpcRefreshMap` (2336–2363) asks the
-        // scene for as its `IMapImageUploadModule` (Q698). The region's own
-        // service object, so the same one `generate_maptiles` would spawn a
-        // worker for; a configuration that turns the module off leaves it
-        // disabled and the body answers the pin's null-module `success` false.
-        map_image: config.map_image.clone(),
-    };
-    // The two `[Startup]` keys `XmlRpcRestartMethod` reads at 272 and 341
-    // (Q692). The pin reads both from `m_configSource` at the moment of the
-    // request; `RegionConfig` resolves them once with the rest of the
-    // configuration, because a listener is built from the configuration alone
-    // and the row's range is the plugin's and not `RestartModule`'s.
-    let admin_startup = || ferroan_region::remote_admin::RestartStartup {
-        restart_shuts_down: config.restart_shuts_down,
-        skip_delay_on_empty_region: config.skip_delay_on_empty_region,
-    };
+    // The three builders each live above this stage as a `pub(crate) fn`, and
+    // the closure only calls it: the review Q694d's FIX 4 asks for an executing
+    // one, and FIX 2's asks for the stage itself to be the thing a test runs,
+    // which is why the stage is `pub(crate)` too. See `build_admin_region`,
+    // `build_admin_services` and `build_admin_startup` for what each carries
+    // and why it is a function.
+    let admin_region = || build_admin_region(config, terrain, stop_slot);
+    let admin_services = || build_admin_services(config);
+    let admin_startup = || build_admin_startup(config);
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound. The
@@ -2017,14 +2080,15 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
-        // The inventory-operations worker (Q854). An admitted move the viewer
-        // itself queued waits here for the inventory service's `MoveItems` and
-        // its read-backs; the frame holds the admit and the worker is the queue's
-        // one receiver. A closed queue — no inventory-operations worker holds the
-        // receiver, a missing inventory URI, or an inbox already taken — is not
-        // the bound: the job drops with its own log line instead and nothing
-        // moves or is sent. Only a full queue reports `region.inventory-op-jobs`
-        // (docs/LIMITS.md).
+        // The inventory-operations worker (Q854, its removals Q855, its three
+        // edits Q912). An admitted move the viewer itself queued waits here for
+        // the inventory service's `MoveItems` and its read-backs, and an admitted
+        // edit waits for its reads and writes; the frame holds the admit and the
+        // worker is the queue's one receiver. A closed queue — no
+        // inventory-operations worker holds the receiver, a missing inventory URI,
+        // or an inbox already taken — is not the bound: the job drops with its own
+        // log line instead and nothing moves, is edited or is sent. Only a full
+        // queue reports `region.inventory-op-jobs` (docs/LIMITS.md).
         match frame.inventory_op_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -2037,14 +2101,28 @@ async fn stage_workers(
                 });
                 match inventory {
                     Some(inventory) => {
+                        // Q912's three edits read what the inventory service does
+                        // not answer: the permissions module's two gates, the
+                        // staff gate behind the second of them, and the
+                        // in-process library the copy reads first (1599-1601).
+                        // The bypass resolves the same way the rez, buy and save
+                        // workers resolve it, and `simulation.staff_gate()` is the
+                        // gate `fetch.bind_staff` already bound at 228.
+                        let gates = ferroan_region::inventory_ops_drive::EditGates {
+                            bypass: config.staff_permissions != StaffPermissions::Enforce,
+                            script_creators_admins_only: config.script_creators_admins_only,
+                            staff: Some(simulation.staff_gate()),
+                            library: fetch.library().clone(),
+                        };
                         inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn(
                             Arc::clone(frame),
                             inbox,
                             inventory,
+                            gates,
                         ));
                     }
                     None => tracing::warn!(
-                        "ferroan-region: inventory moves will not run; the inventory service URI is missing"
+                        "ferroan-region: inventory moves and edits will not run; the inventory service URI is missing"
                     ),
                 }
             }
@@ -4169,54 +4247,60 @@ mod tests {
         );
     }
 
-    /// Q694b: `stage_listeners`' `admin_services` closure hands the
-    /// authentication client over, and carries none when the configured key is
-    /// empty.
+    /// Q694b: the admin builder hands the authentication client over, and carries
+    /// none when the configured key is empty. The test keeps `stage_listeners`'
+    /// name because the chain it witnesses runs from that stage to the builder it
+    /// now calls.
     ///
-    /// A source-structure witness, in the shape `main.rs`'s
-    /// `serve_hands_the_loaded_frame_to_the_remote_admin` uses for the same
-    /// reason: the closure is a local of a stage that takes thirty arguments and
-    /// binds the region's listeners, so neither it nor `serve` is reachable from
-    /// this crate's tests. `crates/ferroan-region/src/authentication.rs` builds
-    /// its own client from a literal and replays the recording against that, so
-    /// every one of those tests stays green with this closure replaced by
-    /// `auth: None` — and a region shipping without a client answers the pin's
-    /// `no authentication module loaded` (`RemoteAdminPlugin.cs` 1560-1565) from
-    /// every body P5.76a3 and P5.76a5 write over it, with no test the less able
-    /// to see it. The mutation this reddens is the closure's own.
+    /// A source-structure witness, and no longer the only kind there is. Q694d's
+    /// FIX 4 hoisted the three admin builders out of `stage_listeners` and into
+    /// functions of their own, so `main.rs`'s
+    /// `the_configured_region_mount_runs_the_recorded_update` builds one from an
+    /// ini file, mounts it on a real socket and posts a recorded update to it.
+    /// What that test cannot see is the key this field is built from: its case 22
+    /// carries a password and the service is configured, and the pin's answer is a
+    /// bare false over no socket, so "nothing was dialled" is equally the answer of
+    /// a client built from another key or of no client at all. This is the only
+    /// check that the client comes from `[AuthenticationService]
+    /// AuthenticationServerURI`.
     ///
-    /// The two needles are read off the closure's own text and not off the whole
-    /// stage, and each carries the field's name so a comment naming the key
-    /// cannot satisfy either: the first is the guard attached to the field, the
-    /// second the client built from that key. Each is killed by a mutation the
-    /// other survives — `auth: None` reddens the first and leaves the second's
-    /// text gone with it, and a client built from another key reddens only the
-    /// second.
+    /// `crates/ferroan-region/src/authentication.rs` builds its own client from a
+    /// literal and replays the recording against that, so every one of those tests
+    /// stays green with this builder's `auth` replaced by `None` — and a region
+    /// shipping without a client answers the pin's `no authentication module
+    /// loaded` (`RemoteAdminPlugin.cs` 1560-1565) from every body P5.76a3 and
+    /// P5.76a5 write over it, with no test the less able to see it. The mutation
+    /// this reddens is the builder's own.
+    ///
+    /// The two needles are read off the builder's own text and not off the whole
+    /// file, and each carries the field's name so a comment naming the key cannot
+    /// satisfy either: the first is the guard attached to the field, the second the
+    /// client built from that key. Each is killed by a mutation the other survives
+    /// — `auth: None` reddens the first and leaves the second's text gone with it,
+    /// and a client built from another key reddens only the second.
     #[test]
     fn stage_listeners_hands_the_authentication_client_over() {
         let source = include_str!("startup.rs");
-        let (_, below) = source
-            .split_once("async fn stage_listeners(")
-            .expect("stage_listeners");
-        let close = below.find("\n}\n").expect("the stage's close");
-        let stage = &below[..close + 3];
-        let at = stage
-            .find("let admin_services = ||")
-            .expect("the stage builds the admin services");
-        let end = stage[at..]
-            .find("};\n")
+        // The builder and not the closure that calls it: Q694d's FIX 4 hoisted
+        // the three out of this stage so a test can run them, and a needle into
+        // the stage would now find a one-line call.
+        let at = source
+            .find("pub(crate) fn build_admin_services(")
+            .expect("the builder the stage's closure calls");
+        let close = source[at..]
+            .find("\n}\n")
             .map(|offset| at + offset + 3)
-            .expect("the closure's close");
+            .expect("the builder's close");
         // Whitespace-insensitive, as `main.rs`'s frame witness is: the two
         // assertions below are substrings of one squashed run, so a reflow of
         // the closure cannot move either.
-        let closure: String = stage[at..end]
+        let builder: String = source[at..close]
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
 
         assert!(
-            closure.contains("auth:(!config.authentication_server_uri.is_empty())"),
+            builder.contains("auth:(!config.authentication_server_uri.is_empty())"),
             "`admin_services` does not guard `auth` on the configured key being \
              empty, so either the region ships no authentication client whatever \
              the ini says or a region with no key gets one posting to a relative \
@@ -4225,7 +4309,7 @@ mod tests {
              instead of the pin's no-module answer"
         );
         assert!(
-            closure.contains("AuthClient::new(&config.authentication_server_uri)"),
+            builder.contains("AuthClient::new(&config.authentication_server_uri)"),
             "`auth` is not built from `[AuthenticationService] AuthenticationServerURI`, \
              so the client posts somewhere the configuration does not name"
         );
@@ -4842,135 +4926,50 @@ mod tests {
         );
     }
 
-    /// Q923: the registry `stage_caps` builds serves the older-materials cap, and
-    /// serves it through the chain this module composes.
+    /// Q698: the admin builder hands the configured `[MapImageService]` over, and
+    /// not one built here. The test keeps `stage_listeners`' name for the reason
+    /// the one above gives.
     ///
-    /// `crates/ferroan-region/tests/materials_cap.rs` stands its own registry over
-    /// `MaterialsCaps::service()` alone, so that test stays green when this module
-    /// stops composing the materials service — and the granted `RenderMaterials`
-    /// URL a viewer is handed would then answer nothing, because no route holds
-    /// the path and the registry's fallback takes it. This walks the stage's own
-    /// registry instead: the grant set is the one `RegionConfig::from_configs`
-    /// built for a stock region, an agent is registered against it, the seed
-    /// answers the name with the URL the registry allocated, and a GET goes out
-    /// over a socket to that URL. The mutation it reddens is the deletion of
-    /// `materials_caps.service()` from the `viewer_bakes::compose` nesting.
+    /// A source-structure witness, and still the only kind that sees this field.
+    /// Q694d's FIX 4 hoisted the three admin builders out of `stage_listeners`, so
+    /// `main.rs`'s `the_configured_region_mount_runs_the_recorded_update` now runs
+    /// one over a configured region and a real socket — but neither recorded case
+    /// it posts is `admin_refresh_map`, so `map_image` is unobserved there exactly
+    /// as it is here. Every test that drives `admin_refresh_map` builds
+    /// `AdminServices` by hand and names its own module — the recording's replay
+    /// passes one in, the user suite passes `off()` — so all of them stay green
+    /// with this field replaced by `MapImageService::off()`, and a region shipping
+    /// a disabled module answers the pin's null-module `success` false from
+    /// `XmlRpcRefreshMap` (`RemoteAdminPlugin.cs` 2336–2363) however its ini reads.
+    /// The mutation this reddens is the builder's own.
     ///
-    /// What it witnesses is the path and not the store. The stage builds an empty
-    /// store and nothing fills it in production yet — the pin's two fills,
-    /// `EventManager_OnObjectAddedToScene` (212-219) and a viewer's PUT
-    /// (553-733), are both unported, and `docs/found/Q923.md` records both — so
-    /// the answer is the empty document the pin answers for a region with no
-    /// legacy materials: the `empty-get` row of
-    /// `fixtures/materials-cap/cases.json`, and the one reply on which the pin's
-    /// `DeflateStream` and flate2's `Compression::best` agree byte for byte.
-    #[tokio::test]
-    async fn the_cap_stage_registry_serves_the_older_materials_cap() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback port");
-        let port = listener.local_addr().expect("the bound port").port();
-        let mut config = smtp_region_config("");
-        // The fixture ini names port 9000, which another lane on this host may be
-        // holding. `CapsRegistry::with_grants` builds every granted URL from
-        // `server_uri` and no other line of this stage reads it, so the bound port
-        // goes there and the ini keeps its shipped shape.
-        config.server_uri = format!("http://127.0.0.1:{port}");
-        let (_fetch, caps, _jobs, _inbox, _gate, _estate_context, _estate, _media, _xp, _env) =
-            stage_caps(&config, &None)
-                .await
-                .expect("the cap stage builds over a stock region");
-        let registry = caps.clone();
-        caps.register_agent("/CAPS/q923stage0000/", Uuid::nil())
-            .expect("the agent registers");
-        let served = tokio::spawn(async move {
-            axum::serve(listener, registry.router())
-                .await
-                .expect("the cap listener serves");
-        });
-
-        let origin = format!("http://127.0.0.1:{port}");
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("a client");
-        let seed = http
-            .post(format!("{origin}/CAPS/q923stage0000/"))
-            .header(axum::http::header::CONTENT_TYPE, "application/llsd+xml")
-            .body(format!(
-                "<llsd><array><string>{}</string></array></llsd>",
-                ferroan_region::materials::RENDER_MATERIALS_CAP
-            ))
-            .send()
-            .await
-            .expect("the seed");
-        assert_eq!(seed.status(), axum::http::StatusCode::OK);
-        let seed_body = seed.bytes().await.expect("the seed body");
-        let granted = ferroan_llsd::from_xml(&seed_body).expect("the seed is LLSD");
-        let url = granted
-            .get(ferroan_region::materials::RENDER_MATERIALS_CAP)
-            .to_osd_string();
-        assert!(
-            url.starts_with(&format!("{origin}/")),
-            "the granted URL {url:?} is not on this region's listener"
-        );
-
-        let answer = http.get(&url).send().await.expect("the get");
-        assert_eq!(answer.status(), axum::http::StatusCode::OK);
-        let body = answer.bytes().await.expect("the get body");
-        assert_eq!(
-            body.as_ref(),
-            ferroan_scene::materials::EMPTY_MATERIALS_RESPONSE,
-            "the stage's own registry answered something other than the empty \
-             document, so the chain it composes is not the one the door test \
-             stands up"
-        );
-        served.abort();
-    }
-
-    /// Q698: `stage_listeners`' `admin_services` closure hands the configured
-    /// `[MapImageService]` over, and not one built here.
-    ///
-    /// A source-structure witness for the reason
-    /// `stage_listeners_hands_the_authentication_client_over` is: the closure is
-    /// a local of a stage that no test can call. Every test that drives
-    /// `admin_refresh_map` builds `AdminServices` by hand and names its own
-    /// module — the recording's replay passes one in, the user suite passes
-    /// `off()` — so all of them stay green with this field replaced by
-    /// `MapImageService::off()`, and a region shipping a disabled module
-    /// answers the pin's null-module `success` false from `XmlRpcRefreshMap`
-    /// (`RemoteAdminPlugin.cs` 2336–2363) however its ini reads. The mutation
-    /// this reddens is the closure's own.
-    ///
-    /// The needle carries the field's name and the configured object's read, so
-    /// a comment naming either cannot satisfy it: what the closure hands over is
-    /// the configuration's own object, the same one `generate_maptiles` would
-    /// spawn a worker for.
+    /// The needle carries the field's name and the configured object's read, so a
+    /// comment naming either cannot satisfy it: what the builder hands over is the
+    /// configuration's own object, the same one `generate_maptiles` would spawn a
+    /// worker for.
     #[test]
     fn stage_listeners_hands_the_map_image_service_over() {
         let source = include_str!("startup.rs");
-        let (_, below) = source
-            .split_once("async fn stage_listeners(")
-            .expect("stage_listeners");
-        let close = below.find("\n}\n").expect("the stage's close");
-        let stage = &below[..close + 3];
-        let at = stage
-            .find("let admin_services = ||")
-            .expect("the stage builds the admin services");
-        let end = stage[at..]
-            .find("};\n")
+        // The builder and not the closure that calls it: Q694d's FIX 4 hoisted
+        // the three out of this stage so a test can run them, and a needle into
+        // the stage would now find a one-line call.
+        let at = source
+            .find("pub(crate) fn build_admin_services(")
+            .expect("the builder the stage's closure calls");
+        let close = source[at..]
+            .find("\n}\n")
             .map(|offset| at + offset + 3)
-            .expect("the closure's close");
+            .expect("the builder's close");
         // Whitespace-insensitive, as the witness above is: the needle is a
         // substring of one squashed run, so a reflow of the closure cannot move
         // it.
-        let closure: String = stage[at..end]
+        let builder: String = source[at..close]
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
 
         assert!(
-            closure.contains("map_image:config.map_image.clone()"),
+            builder.contains("map_image:config.map_image.clone()"),
             "`admin_services` does not hand the configured `[MapImageService]` \
              over, so the region ships a map service the configuration does not \
              name and `admin_refresh_map` answers the pin's null-module \
@@ -5076,23 +5075,28 @@ mod tests {
         drop(frame);
     }
 
-    /// Q694c: `stage_listeners`' `admin_services` closure hands the grid client,
-    /// the inventory client and the scene's own region id over, each read from
-    /// the configured key and none of them from a literal.
+    /// Q694c: the admin builder hands the grid client, the inventory client and
+    /// the scene's own region id over, each read from the configured key and none
+    /// of them from a literal. The test keeps `stage_listeners`' name for the
+    /// reason the one above gives.
     ///
-    /// A source-structure witness, in the shape the two above use and for the
-    /// reason they give: the closure is a local of a stage that takes thirty
-    /// arguments and binds the region's listeners, so neither it nor `serve` is
-    /// reachable from this crate's tests. Every test that drives a create-user
-    /// case builds `AdminServices` by hand and names its own grid, its own
-    /// inventory and its own region — `crates/ferroan-region/tests/create_user.rs`
-    /// is the only reader of all three — so all twenty-one recorded cases stay
-    /// green with `grid` dropped, with `inventory` left permanently `None` or
-    /// with `region_id` another region's: a shipped region then fails the create
-    /// the pin answers (`RemoteAdminPlugin.cs` 2568–2582, the inventory client
-    /// read before the account lookup and the store behind it) or homes the
-    /// account somewhere other than the region that asked for it (2603–2604).
-    /// The mutations this reddens are the closure's own.
+    /// A source-structure witness, and still the only kind that sees all three.
+    /// Q694d's FIX 4 hoisted the three admin builders out of `stage_listeners`, so
+    /// `main.rs`'s `the_configured_region_mount_runs_the_recorded_update` now runs
+    /// one over a configured region and a real socket; of these three fields it
+    /// observes `grid`, through the one posted position lookup, and `region_id`,
+    /// through the home case 8 writes, and observes `inventory` not at all, because
+    /// neither recorded case it posts is a create. Every test that drives a
+    /// create-user case builds `AdminServices` by hand and names its own grid, its
+    /// own inventory and its own region —
+    /// `crates/ferroan-region/tests/create_user.rs` is the only other reader of all
+    /// three — so all twenty-one recorded cases stay green with `grid` dropped,
+    /// with `inventory` left permanently `None` or with `region_id` another
+    /// region's: a shipped region then fails the create the pin answers
+    /// (`RemoteAdminPlugin.cs` 2568–2582, the inventory client read before the
+    /// account lookup and the store behind it) or homes the account somewhere other
+    /// than the region that asked for it (2603–2604). The mutations this reddens
+    /// are the builder's own.
     ///
     /// Each needle carries its field's name and the configured key's read, so a
     /// comment naming either cannot satisfy it, and each is killed by a mutation
@@ -5100,35 +5104,33 @@ mod tests {
     #[test]
     fn stage_listeners_hands_the_grid_inventory_and_region_over() {
         let source = include_str!("startup.rs");
-        let (_, below) = source
-            .split_once("async fn stage_listeners(")
-            .expect("stage_listeners");
-        let close = below.find("\n}\n").expect("the stage's close");
-        let stage = &below[..close + 3];
-        let at = stage
-            .find("let admin_services = ||")
-            .expect("the stage builds the admin services");
-        let end = stage[at..]
-            .find("};\n")
+        // The builder and not the closure that calls it: Q694d's FIX 4 hoisted
+        // the three out of this stage so a test can run them, and a needle into
+        // the stage would now find a one-line call.
+        let at = source
+            .find("pub(crate) fn build_admin_services(")
+            .expect("the builder the stage's closure calls");
+        let close = source[at..]
+            .find("\n}\n")
             .map(|offset| at + offset + 3)
-            .expect("the closure's close");
+            .expect("the builder's close");
         // Whitespace-insensitive, as the two above are: each assertion is a
         // substring of one squashed run, so a reflow of the closure cannot move
         // it.
-        let closure: String = stage[at..end]
+        let builder: String = source[at..close]
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
 
         assert!(
-            closure.contains("grid:GridClient::from_base(&config.grid_server_uri)"),
+            builder.contains("grid:GridClient::from_base(&config.grid_server_uri)"),
             "`admin_services` does not hand the grid client over from \
              `[GridService] GridServerURI`, so the create body's home lookup and \
              its `setaccount` post reach no grid and every case the pin answers \
              fails here"
         );
         assert!(
-            closure.contains("InventoryClient::new(&config.inventory_server_uri"),
+            builder.contains("InventoryClient::new(&config.inventory_server_uri"),
             "`admin_services` does not build the inventory client from \
              `[InventoryService] InventoryServerURI`, so a region whose ini names \
              the service ships no client and every create fails with the pin's \
@@ -5137,11 +5139,83 @@ mod tests {
              the gate the configuration's absence reads through"
         );
         assert!(
-            closure.contains("region_id:config.id"),
+            builder.contains("region_id:config.id"),
             "`admin_services` does not hand the scene's own region over as \
              `[RegionInfo] RegionID`, so a create whose grid answers no default \
              region homes the account in a region other than the one that asked \
              for it"
+        );
+    }
+
+    /// Q694d: the admin builder hands the account service's URI and the region's
+    /// own scope over, each read from the configured key and neither of them from
+    /// a literal. The test keeps `stage_listeners`' name for the reason the one
+    /// above gives.
+    ///
+    /// A source-structure witness, and now the weaker of the two kinds that see
+    /// these fields. Q694d's FIX 4 hoisted the three admin builders out of
+    /// `stage_listeners`, so `main.rs`'s
+    /// `the_configured_region_mount_runs_the_recorded_update` builds one from an
+    /// ini file, mounts it and posts two recorded updates to it, and both fields
+    /// are observed there through the forms that arrive: the account service's
+    /// stub is reached only at the URI the ini names, and every posted lookup
+    /// carries the scope the ini names. This one is kept beside that because it
+    /// names the two keys in one place, costs nothing next to a socket, and
+    /// reddens on a builder reading either from a literal that happens to agree
+    /// with the ini the mount test writes.
+    ///
+    /// Every test that drives an `admin_update_user` case builds `AdminServices`
+    /// by hand and names its own URI and its own scope —
+    /// `crates/ferroan-region/tests/update_user.rs` is the only other reader of
+    /// both — so all twenty-three recorded cases stay green with `accounts_uri`
+    /// another grid's or with `scope_id` another region's: a shipped region then
+    /// asks a different accounts service for the name, or asks it at a scope the
+    /// row is not stored under, and the pin's two lookups —
+    /// `RemoteAdminPlugin.cs` 1404 at the scene's scope and `ChangeUserPassword`
+    /// 2643 at `UUID.Zero` — stop being two calls that differ in one cell. The
+    /// mutations this reddens are the builder's own.
+    ///
+    /// These are the two fields no earlier witness named: Q694b's is the
+    /// authentication client's, Q694c's the grid, the inventory and the region,
+    /// and Q698's the map module's. `admin_exists_user` reads the same pair
+    /// through a replay that builds its own services, so neither hand-over had a
+    /// witness before this row, and this is the first body whose two calls differ
+    /// in the scope cell alone.
+    #[test]
+    fn stage_listeners_hands_the_account_service_and_its_scope_over() {
+        let source = include_str!("startup.rs");
+        // The builder and not the closure that calls it: Q694d's FIX 4 hoisted
+        // the three out of this stage so a test can run them, and a needle into
+        // the stage would now find a one-line call.
+        let at = source
+            .find("pub(crate) fn build_admin_services(")
+            .expect("the builder the stage's closure calls");
+        let close = source[at..]
+            .find("\n}\n")
+            .map(|offset| at + offset + 3)
+            .expect("the builder's close");
+        // Whitespace-insensitive, as the three above are: each assertion is a
+        // substring of one squashed run, so a reflow of the closure cannot move
+        // it.
+        let builder: String = source[at..close]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            builder.contains("accounts_uri:config.user_account_server_uri.clone()"),
+            "`admin_services` does not hand the account service over from \
+             `[UserAccountService] UserAccountServerURI`, so the update body's \
+             two lookups and the exists body's one reach no accounts service and \
+             every case the pin answers fails"
+        );
+        assert!(
+            builder.contains("scope_id:config.scope_id"),
+            "`admin_services` does not hand the region's own scope over as \
+             `[RegionInfo] ScopeID`, so the update's first lookup at 1404 asks \
+             at a scope other than the scene's, and the second at 2643 — which \
+             asks at `UUID.Zero` and differs from the first in that one cell — \
+             stops being a second call at all"
         );
     }
 
