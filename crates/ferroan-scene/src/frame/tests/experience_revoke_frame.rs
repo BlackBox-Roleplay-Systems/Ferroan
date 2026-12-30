@@ -55,16 +55,20 @@
 //! while the parcel is unchanged — `note_parcel_crossings` writes `last_move` and
 //! computes a step only where the parcel id changed.
 //!
-//! **What these cases cannot witness.** The stored `PermsMask` after the walk:
-//! no frame door reads it back, and `llGetPermissions` answers the session's own
-//! request record and not the stored word (`ferroan-scripting`'s `permissions.rs`
-//! 900-985). The mask is witnessed instead by the two things that turn on it —
-//! the post arrives only where 675's equality against 408628 holds, and
-//! `an_ordinary_mask_is_refused_by_the_parcel_path_and_taken_by_the_block_path`
-//! shows the same walk leaving a grant the engine recorded at 22 standing and a
-//! block taking it at 22 — and the granter is witnessed by the key the delivered
-//! handler is handed, which is 710-716's `agent.ToString()` and 675's own
-//! `perms_granter`, one value under two names.
+//! **What these cases witness, and what they do not.** The item's two stored
+//! permission words after the drive are read back out of the running frame's own
+//! store by `stored_words` and compared with the recording's `cleared` row, which
+//! is Q721's review FIX 4 and which the delivered post could not stand in for: 705
+//! reads the mask **before** 707-708's clear, so the mask the post carries is the
+//! word the item came in with and stays right whatever the clear left behind. The
+//! granter is witnessed twice over — by the key the delivered handler is handed,
+//! which is 710-716's `agent.ToString()` and 675's own `perms_granter`, one value
+//! under two names, and by the store's word beside it. Two things are still not
+//! witnessed here: the stored `ExperienceID` after the clear, which
+//! `StoredScene::part_item_grant` does not return, and `llGetPermissions`'s
+//! answer, which is the session's own request record and not the stored word
+//! (`ferroan-scripting`'s `permissions.rs` 900-985) and belongs to that crate's
+//! case.
 //!
 //! [docs/found/Q721.md](../../../../../docs/found/Q721.md) records the split
 //! between this file, its sibling and the engine's own case.
@@ -838,6 +842,76 @@ impl Rig {
 
 // ---- The comparisons ----
 
+/// The item's two stored permission words, read back out of the running frame's
+/// own store after the drive (Q721's review FIX 4).
+///
+/// The two doors are the sibling rig's: [`StoredScene::root_of_uuid`] resolves the
+/// recorded part and [`StoredScene::part_item_grant`] reads the row it holds under
+/// the recorded item, through the runtime copy `707-708`'s clear wrote and the
+/// stored snapshot behind it.
+fn stored_words(frame: &TerrainFrame, part: Uuid, item: Uuid) -> (Uuid, i32) {
+    let local = frame
+        .objects
+        .root_of_uuid(part)
+        .expect("the rig's stored part resolved");
+    frame
+        .objects
+        .part_item_grant(local, item)
+        .expect("the rig's stored item carries a grant row")
+}
+
+/// The recording's `cleared` row against the words the frame's store now holds.
+///
+/// Every mask this file compares until now is 705's read **before** 707-708's
+/// clear, so it is the word the item carried *into* the walk and stays right
+/// whatever the clear left behind: a clear that zeroed `PermsMask` and left
+/// `PermsGranter` standing — or that wrote neither — still delivered the same post
+/// and still passed [`assert_delivered`]. `cleared` is what the oracle read back
+/// off the pinned `TaskInventoryItem` after the same clear, so both words are the
+/// pin's and not this port's, and this is the first place they are compared.
+///
+/// The third word is held against the rig's own input and not read back: the pin
+/// stores no reader of it and [`StoredScene::part_item_grant`] returns the two
+/// grant words alone, so what is witnessed of `ExperienceID` is that the recording
+/// says 707-708 left it at the value the walk found.
+fn assert_cleared(case: &Case, frame: &TerrainFrame, when: &str) {
+    let cleared = case.row.cleared.first().expect(
+        "the rig holds one item and every recorded row it drives carries the words its drive left",
+    );
+    assert_eq!(
+        (cleared.group, cleared.item, cleared.experience),
+        (case.part, case.item, case.experience),
+        "{when}: the recorded clear is of this rig's item, and 707-708 leaves \
+         `ExperienceID` alone"
+    );
+    assert_words(
+        frame,
+        case.part,
+        case.item,
+        cleared.granter,
+        cleared.mask,
+        when,
+    );
+}
+
+/// The store's two words against a recorded pair, for the drives a row's `quiet`
+/// block witnesses: a grant that stands is a pair of words the store still holds,
+/// and silence over a cause is not evidence they are the words it walked in with.
+fn assert_words(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: Uuid,
+    granter: Uuid,
+    mask: i32,
+    when: &str,
+) {
+    assert_eq!(
+        stored_words(frame, part, item),
+        (granter, mask),
+        "{when}: the item's two stored permission words are not the recording's"
+    );
+}
+
 /// The recorded row's `events[0]` against what the running frame delivered: the
 /// handler's two words, the completion, and the grant's own record.
 ///
@@ -977,6 +1051,7 @@ fn the_block_cause_through_the_running_frame_hears_the_recorded_granter_and_reas
         "the block cause's denial",
     );
     assert_delivered(&rig.case, &heard);
+    assert_cleared(&rig.case, &rig.frame, "the block");
 
     let again = rig.block(rig.case.experience);
     assert_eq!(
@@ -988,6 +1063,10 @@ fn the_block_cause_through_the_running_frame_hears_the_recorded_granter_and_reas
     wait_frames(&rig.frame, QUIET_FRAMES);
     let silent = quiet(&rig.notes, QUIET_WINDOW, "the block over the cleared grant");
     assert_silent(&silent, "the block over the cleared grant");
+    // The repeat is silent and the words are still the cleared pair: a quiet
+    // drive says nothing about what the store holds, and a first drive that had
+    // cleared one word and not the other would be quiet here too.
+    assert_cleared(&rig.case, &rig.frame, "the block over the cleared grant");
 }
 
 /// The parcel-entry cause, raised by the frame's own tick and not by a test call,
@@ -1042,6 +1121,7 @@ fn the_parcel_cause_through_the_running_frame_hears_the_recorded_granter_and_rea
         "the parcel-entry cause's denial",
     );
     assert_delivered(&rig.case, &heard);
+    assert_cleared(&rig.case, &rig.frame, "the parcel entry");
 
     // The repeat, as two more crossings. The recording's second row drives the
     // parcel twice and posts once; the rig's second and third entries stand in
@@ -1066,6 +1146,10 @@ fn the_parcel_cause_through_the_running_frame_hears_the_recorded_granter_and_rea
     wait_frames(&rig.frame, QUIET_FRAMES);
     let silent = quiet(&rig.notes, QUIET_WINDOW, "the block over the cleared grant");
     assert_silent(&silent, "the block over the cleared grant");
+    // Three quiet drives after the entry and the words are still the cleared
+    // pair: 675's granter equality and 682's `via_agent` are both false over them,
+    // and the store says so rather than the sink's silence saying it.
+    assert_cleared(&rig.case, &rig.frame, "the parcel entry over the cleared grant");
 }
 
 /// The deferred-list cause, against the recording's row "a change to the estate's
@@ -1083,8 +1167,10 @@ fn the_parcel_cause_through_the_running_frame_hears_the_recorded_granter_and_rea
 ///
 /// The row's `quiet` block is read against the first silence and its `cleared`
 /// row is the item's **uncleared** words, which is the recording's own record of
-/// what the change left behind; no frame door reads those words back, so what
-/// witnesses them here is the post the crossing does deliver.
+/// what the change left behind. Those two words are read back out of the store
+/// after the change as well, because silence over a list write says nothing about
+/// them; what witnesses that the change was deferred and not lost is the post the
+/// crossing does deliver.
 #[test]
 fn a_change_to_the_estates_lists_through_the_running_frame_is_deferred_to_the_next_entry() {
     let case = Case::capture(LABEL_LISTS);
@@ -1153,6 +1239,18 @@ fn a_change_to_the_estates_lists_through_the_running_frame_is_deferred_to_the_ne
         "the estate's lists after the change",
     );
     assert_silent(&silent, "the estate's lists after the change");
+    // The row's `quiet` block records the two words the change left standing, and
+    // the store is where they are read back. Silence over a list write says
+    // nothing about them: a write that had ended the grant would be just as quiet
+    // here, and the crossing below would then have found nothing at 675.
+    assert_words(
+        &rig.frame,
+        rig.case.part,
+        rig.case.item,
+        rig.case.granter,
+        rig.case.mask,
+        "the estate's lists after the change",
+    );
 
     rig.cross(EAST_HALF);
     let heard = hear(
@@ -1162,6 +1260,7 @@ fn a_change_to_the_estates_lists_through_the_running_frame_is_deferred_to_the_ne
         "the entry after the list change",
     );
     assert_delivered(&rig.case, &heard);
+    assert_cleared(&rig.case, &rig.frame, "the entry after the list change");
 }
 
 /// The mask, witnessed the only way a running frame can witness it.
@@ -1231,6 +1330,14 @@ fn an_ordinary_mask_is_refused_by_the_parcel_path_and_taken_by_the_block_path() 
         "the parcel entry over an ordinary grant",
     );
     assert_silent(&silent, "the parcel entry over an ordinary grant");
+    // The row's own `cleared` says the ordinary grant survived the entry, and the
+    // store says it: 675's equality refused the item, so nothing wrote these two
+    // words and a parcel path that had taken them would read 0 and a nil granter.
+    assert_cleared(
+        &rig.case,
+        &rig.frame,
+        "the parcel entry over an ordinary grant",
+    );
 
     let walked = rig.block(rig.case.experience);
     assert_eq!(
@@ -1256,5 +1363,22 @@ fn an_ordinary_mask_is_refused_by_the_parcel_path_and_taken_by_the_block_path() 
             .contains(&(RanEvent::ExperiencePermissionsDenied, true)),
         "the denial did not run as the completion the other row's event names: {:?}",
         heard.ran
+    );
+    // 682's branch ends the grant through the same 707-708 clear, and the other
+    // row records the two words it left. Only the grant words are compared: that
+    // row's item carries another Experience id than this rig's, so its `cleared`
+    // third word is not this item's.
+    let other = blocked
+        .row
+        .cleared
+        .first()
+        .expect("the other row records the words its block left");
+    assert_words(
+        &rig.frame,
+        rig.case.part,
+        rig.case.item,
+        other.granter,
+        other.mask,
+        "the block over an ordinary grant",
     );
 }
