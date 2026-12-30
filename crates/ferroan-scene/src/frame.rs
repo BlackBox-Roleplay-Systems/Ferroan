@@ -13702,7 +13702,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 990, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1071, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.

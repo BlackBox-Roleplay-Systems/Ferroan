@@ -14,14 +14,14 @@ window the second writer had.
 
 **The record carries the centre before the announcement.** `Request::Arrive`'s
 arm lifts the asked pose through `character::arrival_seated` and writes it onto
-the record (`frame.rs` 13629-13635) before it takes the pose it will reply with
-(13636), before `scene.announce(agent)` (13653) and before `reply.send(pose)`
-(13657). The order is the finding and not a detail: the
+the record (`frame.rs` 13709-13715) before it takes the pose it will reply with
+(13754), before `scene.announce(agent)` (13771) and before `reply.send(pose)`
+(13775). The order is the finding and not a detail: the
 neighbours' block is built out of the record and the reply out of the local the
 record was just written to, so neither can carry the seat while the other carries
-the centre. `full_of` (`frame.rs` 20919) is the bystander's read, and where the
+the centre. `full_of` (`frame.rs` 21041) is the bystander's read, and where the
 presence holds no seat it answers the record's own position and no velocity
-(20940-20942) -- the number an observer's full block is compared against. This is also
+(21062-21064) -- the number an observer's full block is compared against. This is also
 what reverses the Q829 clause [arrival-centre-q829.md](arrival-centre-q829.md) 7
 still carries, "The record keeps its own pose for that frame and, on the path
 that owns a character, the next drain writes the actor onto it": the drain still
@@ -33,14 +33,14 @@ the distance between the seat and the centre.
 it.** A seat is a record of what the worker was told and not of who owns the
 avatar: `character::work_for` creates one for each stepping presence that holds
 none on the next heartbeat, and a refused post drops the unplaced ones again so
-the reconcile asks (`frame.rs` 17405), so gating on the seat alone left the
+the reconcile asks (`frame.rs` 17527), so gating on the seat alone left the
 window between an arrival and its first heartbeat to the stand-in. On the
 standing branch `walk::integrate` then sets `position[2]` to the cell plus
 `AVATAR_SIZE_Z` (`walk.rs` 82 and 94) -- 27.1 over a 25.0 m cell against the
 26.06 the arrival had answered -- with nothing lowering it back, and the create
 loop re-derives its descriptor from the moved record
 (`frame/character.rs` 795-798), so the character was spawned a metre above the
-centre the region had announced. `step_avatars` (`frame.rs` 43007) now takes the
+centre the region had announced. `step_avatars` (`frame.rs` 43129) now takes the
 pose owner as well as the seats and skips every presence it owns, seat or no
 seat; the seat check still does the work in a region the stand-in owns, where
 `heartbeat_work` answers default work without reconciling and `scene.characters`
@@ -81,7 +81,7 @@ owner 2 cm west.
 
 `frame::character::arrival_seated` (`frame/character.rs` 570-623) is that block
 followed by `arrival_centre_lifted`, in the pin's order, and
-`Request::Arrive` calls it (`frame.rs` 13629-13635). The policy had been ported
+`Request::Arrive` calls it (`frame.rs` 13709-13715). The policy had been ported
 for some time -- `crates/ferroan-physics/src/landing_ray.rs` and
 `Physics::arrival_ray` (`crates/ferroan-physics/src/thread.rs` 1172), compared hit
 for hit against the Pin9 recording at
@@ -99,7 +99,7 @@ wearer's 1.9 m, because nothing else sizes a Ferroan character and 0.95 m of
 half-height would leave the newcomer 10 cm inside the one below it. The teleport
 word is read off the arriving agent's own viewer link, which the circuit attaches
 before it raises the arrival
-(`crates/ferroan-region/src/circuit_dispatch.rs` 990), so the gate reads a real
+(`crates/ferroan-region/src/circuit_dispatch.rs` 1071), so the gate reads a real
 login and an agent with no viewer -- a created NPC -- reads 0 and casts nothing.
 An arrival the cast does not move is answered bit for bit as the terrain lift
 answered it: the landing height replaces the position only when a hit was
@@ -225,19 +225,44 @@ arithmetic itself is [arrival-centre-q829.md](arrival-centre-q829.md) and
 [arrival-terrain-blend-q833.md](arrival-terrain-blend-q833.md).
 
 **What revision the line numbers in this entry are read at.** Every `frame.rs`,
-`frame/character.rs`, `walk.rs` and `frame/run.rs` number here is read at the tip
-of `fix/q910-arrival-with-physics` after the two commits the review of
-2026-12-30-0306 landed -- `3b65a1c4087fd22935e30c6ca06342b73374eb54`, which put
-the cast on the arrival, and `850f8f891c491c1ed730c9235d5bd44e38066e88`, which
-corrected the cache trace -- and they are re-read off the tree rather than
-carried. The two commits before them moved every one: the cast added sixty-odd
-lines of doc above `arrival_centre_lifted` in `frame/character.rs`, which shifts
-`work_for`'s descriptor from 666 to 795-798 and everything below it, and the
-arrival arm's own comment from `frame.rs` 13595 to 13629, which shifts `full_of`
-to 20919, the reconcile ask to 17405 and `step_avatars` to 43007. `frame/run.rs`
-did not move, and its `Some(&physics)` reads 712 at `41b7bdc399` as it does here
--- the 704 [docs/found/Q910.md](../../../docs/found/Q910.md) used to give was
-wrong at the revision that document's own note names. Every `ScenePresence.cs`, `LandChannel.cs`,
+`frame/character.rs`, `walk.rs`, `frame/run.rs` and `circuit_dispatch.rs` number
+here is read at the tip of `fix/q910-arrival-with-physics` this entry lands on, and
+is re-read off the tree rather than carried. Three commits moved them and each move
+is recorded, because no number here survives the next commit.
+
+The cast, `3b65a1c4087fd22935e30c6ca06342b73374eb54`, is what put the lift in the
+arm and is the reason `frame/character.rs` reads as it does: its sixty-odd lines of
+doc above `arrival_centre_lifted` shift `work_for`'s descriptor from 666 to 795-798
+and everything below it in that file. `frame/character.rs`, `frame/walk.rs`,
+`frame/run.rs`, `frame/tests/character.rs`, `crates/ferroan-physics`,
+`crates/ferroan-capture` and `tools/` were not touched by the merge below, so the
+numbers this entry gives for them are the ones the cast left.
+
+The merge of `origin/main` `0fbd56ed1c8b1ca4f085988e83b1595f0f8b6f39`, landed as
+`54f38f36871ea122c965faeb93ff78cfc5ad928b`, moved `frame.rs` and not by one amount,
+Q865 having added lines above some of these sites and not above others: `pub fn
+arrive` from 11428 to 11455, the `arrival_seated` call from 13629 to 13704, the pose
+the arm answers with from 13636 to 13749, `scene.announce` from 13653 to 13766 and
+`reply.send` from 13657 to 13770, the reconcile ask from 17405 to 17522, `full_of`
+and its seat match from 20919 and 20940 to 21036 and 21057, `step_avatars` from 43007
+to 43124 and `open_stored_viewer_with_flags` from 43650 to 43770. The merge also made
+`ViewerLink::teleport_flags` an `Arc<AtomicU32>` -- one shared cell per admitted
+session rather than a word on the link, which is why the arm's own comment names
+`circuit_dispatch.rs` 1071 and not 990 -- and moved Q865's camera reset, the pin's
+`ScenePresence.cs` 1636, from above the lift to below it, because the pin writes `pos`
+over `m_pos` at 1615 and only then reaches 1636.
+
+Then `21bc66e224d07bdc3dede93dab9aba0bf8f3583a`, the self-review's first finding,
+added five lines to `TerrainFrame::arrive`'s doc and so moved every number below it
+by five: the `arrival_seated` call to 13709-13715, the pose to 13754, `scene.announce`
+to 13771 and `reply.send` to 13775, the reconcile ask to 17527, `full_of` to 21041 and
+its seat match to 21062-21064, `step_avatars` to 43129 and `open_stored_viewer_with_flags`
+to 43775. Those are the numbers this entry now gives.
+
+`frame/run.rs` has not moved at any point, and its `Some(&physics)` reads 712 at
+`41b7bdc399` as it does here -- the 704 [docs/found/Q910.md](../../../docs/found/Q910.md)
+used to give was wrong at the revision that document's own note names.
+Every `ScenePresence.cs`, `LandChannel.cs`,
 `LandManagementModule.cs` and `LLClientView.cs` number here is read at Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` in the clean read-only checkout
 [`docs/REFERENCES.md`](../../../docs/REFERENCES.md) names, under its `Source/` -- the
