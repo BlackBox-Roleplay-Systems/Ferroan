@@ -1631,6 +1631,13 @@ mod tests {
         add_answer: Arc<Mutex<bool>>,
         type_folder: Arc<Mutex<Option<Uuid>>>,
         root_folder: Arc<Mutex<Option<Uuid>>>,
+        /// Q912 FIX 2's second half: the body the two folder lookups answer
+        /// instead of [`folder_reply_or_refusal`]'s, and
+        /// [`SUCCESS_WITHOUT_FOLDER_REPLY`] is the body the review posted. The
+        /// two knobs are separate because the two lookups are two reads of the
+        /// pin's (187 and 198) and each throws on its own.
+        type_folder_body: Arc<Mutex<Option<String>>>,
+        root_folder_body: Arc<Mutex<Option<String>>>,
         /// Everything that happened, in order: `METHOD=MOVEITEMS` and
         /// `METHOD=GETITEM:<id>` as the mock serves them, `METHOD=DELETEFOLDERS`
         /// and `METHOD=DELETEITEMS` for Q855's two deletes, Q912's
@@ -1664,6 +1671,8 @@ mod tests {
                 add_answer: Arc::new(Mutex::new(true)),
                 type_folder: Arc::new(Mutex::new(None)),
                 root_folder: Arc::new(Mutex::new(None)),
+                type_folder_body: Arc::new(Mutex::new(None)),
+                root_folder_body: Arc::new(Mutex::new(None)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
@@ -1783,21 +1792,30 @@ mod tests {
                         // 628-637's first fallback, the folder of the item's asset
                         // type. `None` answers the empty document 813's
                         // `folder is null` reads and the walk goes on to the root.
+                        // The body knob is Q912 FIX 2's second half and answers
+                        // what the pin's 198 cannot read.
                         lock(&mock.timeline).push("METHOD=GETFOLDERFORTYPE".to_owned());
+                        let injected = lock(&mock.type_folder_body).clone();
                         (
                             axum::http::StatusCode::OK,
-                            folder_reply_or_refusal(*lock(&mock.type_folder)),
+                            injected.unwrap_or_else(|| {
+                                folder_reply_or_refusal(*lock(&mock.type_folder))
+                            }),
                             false,
                         )
                     } else if body.contains("METHOD=GETROOTFOLDER") {
                         // 638-650's second fallback, which
                         // `link-into-a-nil-folder` records and the link replay
                         // walks, and which the copy test below reaches by zeroing a
-                        // recorded packet's folder.
+                        // recorded packet's folder. The body knob is the same one
+                        // at the pin's 187.
                         lock(&mock.timeline).push("METHOD=GETROOTFOLDER".to_owned());
+                        let injected = lock(&mock.root_folder_body).clone();
                         (
                             axum::http::StatusCode::OK,
-                            folder_reply_or_refusal(*lock(&mock.root_folder)),
+                            injected.unwrap_or_else(|| {
+                                folder_reply_or_refusal(*lock(&mock.root_folder))
+                            }),
                             false,
                         )
                     } else {
@@ -1955,6 +1973,23 @@ mod tests {
     /// (537-545) has no `catch`, so the throw leaves the connector, which
     /// rethrows at `Inventory/XInventoryServicesConnector.cs` 847.
     const MALFORMED_MOVE_REPLY: &str = "<ServerResponse><RESULT>";
+
+    /// Q912 FIX 2's second half: the two folder lookups' answer when the service
+    /// says success and names no folder — the review's own bytes, an HTTP 200
+    /// under a declared length. `CheckReturn` (`XInventoryServicesConnector.cs`
+    /// 132-146) reads it as true, and 187 and 198 then index the reply for a
+    /// `folder` that is not there and throw `KeyNotFoundException`.
+    ///
+    /// It is **not** the document the pin's service answers when it has no folder
+    /// of that type. `HandleGetFolderForType` (`XInventoryInConnector.cs`
+    /// 296-310) and `HandleGetRootFolder` (280-294) insert `folder` only when the
+    /// service answered one and build the reply from the dictionary they have, so
+    /// an absent folder is a `<ServerResponse />` with no `RESULT` at all,
+    /// `CheckReturn` reads it as false at 134 and the connector returns null. That
+    /// is the empty answer [`folder_reply_or_refusal`]'s `None` gives and the one
+    /// the walk on to the root reads.
+    const SUCCESS_WITHOUT_FOLDER_REPLY: &str =
+        "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>";
 
     /// The other body Q854's independent review posted at a healthy
     /// `MOVEITEMS`: not a document the reader cannot parse but plain text where
@@ -5758,6 +5793,132 @@ mod tests {
         );
         // One delivery and it is the create-update, which is also "and no alert,
         // because the add answered": 1777's road and not 1781's.
+    }
+
+    /// Q912 FIX 2's second half: a type-folder lookup the service answers with a
+    /// success and no folder. The pin's connector indexes the reply for it —
+    /// `BuildFolder((Dictionary<string, object>)ret["folder"])` at
+    /// `XInventoryServicesConnector.cs` 198 — and nothing catches:
+    /// `MakePostDicRequest` logs and rethrows at 847, `Scene.AddInventoryItem`
+    /// (614-672) has no `try`, `Scene.CopyInventoryItem` (1592-1645) has none and
+    /// `LLClientView.HandleCopyInventoryItem` (10511-10523) has none either, so
+    /// the `KeyNotFoundException` ends the method and the packet behind it.
+    ///
+    /// The fold this test reddens is the one the code made. `folder_for_type`
+    /// answered `Ok(None)` for a successful reply carrying no folder, which is
+    /// the state the service's own empty document reads as, so 628's lookup fell
+    /// through to 639's root, 652's add wrote an item the pin never wrote, and
+    /// 1777 told the viewer about it. The packet is the recording's own
+    /// `copy-own-item` with its folder zeroed and its one block carried twice, so
+    /// the timeline below also says the block behind the throw was never read.
+    ///
+    /// The empty document stays `Ok(None)`, and
+    /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` above is the
+    /// test that holds it: `XInventoryInConnector.cs` 296-310 answers a `<Server
+    /// Response />` with no `RESULT` when the service has no folder of that type,
+    /// `CheckReturn` reads that as false at 134 and the connector returns null.
+    #[tokio::test]
+    async fn a_copy_whose_type_folder_answer_names_no_folder_stops_before_the_root_and_the_write() {
+        let what = "a copy whose type folder answer names no folder";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        let mut blocks = fixture_array(&case["input"], "items", what);
+        blocks[0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        // The packet's own block a second time, so a job that ran on would read
+        // it and the timeline would carry a second `GETITEM`.
+        blocks.push(blocks[0].clone());
+        case["input"]["items"] = serde_json::Value::Array(blocks.clone());
+
+        let mock = MockMove::new();
+        // The success with no folder, and the root named behind it so that a job
+        // which ran on had somewhere to write the item it should not have written.
+        *lock(&mock.type_folder_body) = Some(SUCCESS_WITHOUT_FOLDER_REPLY.to_owned());
+        *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+            ],
+            "{what}: the type lookup ended the method at 198, so neither the root at \
+             639 nor the add at 652 nor the block behind it ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing, neither the create-update at \
+             1777 nor the alert at 1781: {delivered:?}"
+        );
+    }
+
+    /// Q912 FIX 2's second half at the root, which is the pin's other index: the
+    /// type lookup answers the empty document — the state the walk on to 639
+    /// reads — and the root's own answer names no folder, so `GetRootFolder`
+    /// (180-188) throws at 187 and 652's add never runs.
+    ///
+    /// **The delivery is this test's witness and the timeline is not.** The old
+    /// fold answered `Ok(None)` here too, and 652's add then read that as the
+    /// refusal at 1779-1785 and posted the alert — so the timeline was already
+    /// these three entries, the root lookup having run either way, and the
+    /// assertion that reddened on the unfixed code is
+    /// `delivered.is_empty()`: the pin throws at 187, which ends the method
+    /// without 1781's alert and without 1777's create-update, and a viewer is
+    /// told nothing at all.
+    ///
+    /// The two knobs are two because the pin's two lines are two, and a fix that
+    /// answered only one of them would leave this road writing the item.
+    #[tokio::test]
+    async fn a_copy_whose_root_folder_answer_names_no_folder_stops_before_the_write() {
+        let what = "a copy whose root folder answer names no folder";
+        let mut case = recorded_edit_case("copies", "copy-own-item");
+        case["input"]["items"][0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
+        let blocks = fixture_array(&case["input"], "items", what);
+
+        let mock = MockMove::new();
+        // The type folder's own empty answer, left at the knob's default, and the
+        // root's body the success with no folder.
+        *lock(&mock.root_folder_body) = Some(SUCCESS_WITHOUT_FOLDER_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", what) {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", what)
+                ),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+                "METHOD=GETROOTFOLDER".to_owned(),
+            ],
+            "{what}: the root lookup ended the method at 187, so the add at 652 never ran"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{what}: and the viewer was told nothing: {delivered:?}"
+        );
     }
 
     /// Q912 FIX 2's first half, at the write and with another block waiting

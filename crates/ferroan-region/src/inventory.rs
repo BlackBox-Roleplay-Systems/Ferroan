@@ -249,6 +249,18 @@ impl InventoryClient {
     /// empty map a refusal reads: `Scene.AddInventoryItem` (614–672) has no
     /// `try` either, and 628–629's lookup therefore ends that method and the
     /// packet behind it (Q912 FIX 2).
+    ///
+    /// `Ok(None)` is the *empty document* and one thing only. The service builds
+    /// its reply from a dictionary it fills only when the service answered a
+    /// folder (`XInventoryInConnector.cs` 296–310), so a principal with no folder
+    /// of that type is answered `<ServerResponse />` with no `RESULT`, [`check_return`]
+    /// reads that as false at 134 and the connector returns null. A reply that
+    /// passes `CheckReturn` and names no folder is a different state and not this
+    /// one: 198 indexes `ret["folder"]` rather than looking it up, so it throws
+    /// `KeyNotFoundException`, and a value that is not a dictionary throws
+    /// `InvalidCastException` on the same line. Neither is caught between there
+    /// and the caller, so both are the [`InventoryError::Reply`] below and not a
+    /// folder to fall through to (Q912 FIX 2).
     pub async fn folder_for_type(
         &self,
         principal: Uuid,
@@ -259,26 +271,33 @@ impl InventoryClient {
         if !check_return(&reply) {
             return Ok(None);
         }
-        Ok(match reply.get("folder") {
-            Some(Field::Map(map)) => Some(build_folder(map)),
-            _ => None,
-        })
+        match reply.get("folder") {
+            Some(Field::Map(map)) => Ok(Some(build_folder(map))),
+            _ => Err(InventoryError::Reply),
+        }
     }
 
     /// `GetRootFolder` (180–188): the principal's root folder. The connector
     /// catches nothing in 180–188, so this is [`Decode::Throwing`] for the same
     /// reason [`Self::folder_for_type`] is, and 639's root lookup lets the throw
     /// end the add as the type lookup at 628–629 ends it.
+    ///
+    /// The same two answers as [`Self::folder_for_type`] and for the same reason:
+    /// the empty document is `Ok(None)`, and a success whose `folder` 187 indexes
+    /// is missing or is not a dictionary the [`InventoryError::Reply`] the pin's
+    /// `KeyNotFoundException` and `InvalidCastException` raise there (Q912
+    /// FIX 2). `HandleGetRootFolder` (`XInventoryInConnector.cs` 280–294) fills
+    /// its dictionary the same way 296–310 does.
     pub async fn root_folder(&self, principal: Uuid) -> Result<Option<InvFolder>, InventoryError> {
         let body = format!("METHOD=GETROOTFOLDER&PRINCIPAL={principal}");
         let reply = self.post_raw_stream(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
         }
-        Ok(match reply.get("folder") {
-            Some(Field::Map(map)) => Some(build_folder(map)),
-            _ => None,
-        })
+        match reply.get("folder") {
+            Some(Field::Map(map)) => Ok(Some(build_folder(map))),
+            _ => Err(InventoryError::Reply),
+        }
     }
 
     /// `GetFolderContent` (`XInventoryServicesConnector.cs` 201–236): the
