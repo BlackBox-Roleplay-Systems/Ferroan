@@ -19548,9 +19548,22 @@ mod tests {
         // The worker `startup.rs` spawns, on the frame's own receiver and with a
         // client of the test's own, so the chain below is the production one and
         // only the service's address differs. No asset service: a notecard names
-        // the grid's empty document and stores nothing (254).
-        let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, None);
+        // the grid's empty document and stores nothing (254). The gates are the
+        // region's own defaults, as the harnesses below take them: bypass on, no
+        // staff gate bound and no library.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            None,
+            gates,
+        );
 
         let mut harness = Harness::with_scene(
             false,
@@ -19790,8 +19803,19 @@ mod tests {
             .unwrap();
         let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
             .expect("the stub names an endpoint");
-        let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, None);
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            None,
+            gates,
+        );
 
         let mut harness = Harness::with_scene(
             false,
@@ -20155,8 +20179,13 @@ mod tests {
             staff: None,
             library: ferroan_services::library::Library::absent(),
         };
-        let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            None,
+            gates,
+        );
 
         let mut harness = Harness::with_scene(
             false,

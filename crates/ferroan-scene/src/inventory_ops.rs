@@ -324,6 +324,18 @@ pub struct CreateJob {
     pub actor: Uuid,
     /// The packet's fields, as the handler read them.
     pub item: CreateItem,
+    /// The circuit the packet arrived on, captured by the frame when it admitted
+    /// the job and stamped into every [`OpAnswer`] the worker posts, as
+    /// [`UpdateJob::circuit`] is (Q912 FIX 6). `None` when no viewer was
+    /// attached to [`Self::actor`] at admission, which is the pin's `OutPacket`
+    /// with no circuit: the frame drops the payload instead of sending it.
+    ///
+    /// 1777's `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` both
+    /// take `remoteClient` — the client the packet came in on — and neither
+    /// re-resolves it, so a creator that reconnected while the add was
+    /// outstanding is told nothing on its new circuit and the old one is not
+    /// answered (Q911).
+    pub circuit: Option<Arc<ViewerFeed>>,
     /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
     /// admission. A create answers the creator with the 267 when the item
     /// was stored, so the place is freed when the frame applies that
@@ -705,25 +717,27 @@ pub struct LinkJob {
     pub slot: MoveSlot,
 }
 
-/// One of the three viewer inventory edits the circuit posted, waiting for the
-/// frame thread to admit it (Q912 FIX 6).
+/// One of the viewer inventory jobs the circuit posted, waiting for the frame
+/// thread to admit it (Q912 FIX 6, and Q911's create).
 ///
 /// The admission needs the frame thread and not the circuit task, and the
 /// reservation does not: the circuit the reply rides is the one attached to
 /// `agent` **now**, and the frame's `viewers` map is that thread's own state
 /// (D39), while `region.inventory-op-jobs`'s counter is an `Arc<AtomicUsize>`
 /// any thread may take. Ferroan keeps one source of truth for that map and no
-/// thread-safe mirror of it, so the three doors
+/// thread-safe mirror of it, so the doors
 /// ([`TerrainFrame::inventory_update_items`](crate::TerrainFrame::inventory_update_items)
-/// and its two siblings) take the place, post one of these carrying it, and the
-/// frame's `Scene` resolves the feed, stamps it into the job and queues it. The
-/// place is taken on the posting thread because the frame's request channel is
-/// an unbounded send: a place reserved only on the far side would leave the
-/// packets queued there unbilled against the bound.
+/// and its three siblings, Q911's
+/// [`TerrainFrame::inventory_create_item`](crate::TerrainFrame::inventory_create_item)
+/// among them) take the place, post one of these carrying it, and the frame's
+/// `Scene` resolves the feed, stamps it into the job and queues it. The place is
+/// taken on the posting thread because the frame's request channel is an
+/// unbounded send: a place reserved only on the far side would leave the packets
+/// queued there unbilled against the bound.
 ///
-/// The three variants are the three jobs' own packets, carried whole: the frame
-/// decides nothing about a block, a mask or a field, as the doors' docs say. The
-/// job's place is not a variant of the packet and rides beside it on the
+/// The variants are the jobs' own packets, carried whole: the frame decides
+/// nothing about a block, a mask or a field, as the doors' docs say. The job's
+/// place is not a variant of the packet and rides beside it on the
 /// `Request::InventoryEdit` the doors post.
 pub enum EditAdmission {
     /// An `UpdateInventoryItem` (266) packet's blocks.
@@ -732,6 +746,14 @@ pub enum EditAdmission {
     Copy(CopyItems),
     /// A `LinkInventoryItem` (426) packet's one block.
     Link(LinkItem),
+    /// A `CreateInventoryItem` (305) packet's one item (Q911), admitted here for
+    /// the reason the three edits are: 1777's create-update and 1781's alert are
+    /// both calls on the `remoteClient` the packet arrived on, and that circuit
+    /// is known at no other moment. The folder packet (273, 274, 275, 285) is
+    /// not one of these, because the pin's four folder handlers send the creator
+    /// nothing (`Scene.PacketHandlers.cs` 639-735) and so have no circuit to
+    /// bind.
+    Create(CreateItem),
 }
 
 /// `m_dialogModule.SendAlertToUser(remoteClient, "Failed to create item")`

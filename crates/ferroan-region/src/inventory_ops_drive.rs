@@ -356,7 +356,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::ViewerAlert;
 use ferroan_scene::inventory_edits::generate_landmark_text;
 use ferroan_scene::inventory_ops::{
     CopyJob, CreateJob, FolderJob, FolderOp, InventoryCreateFacts, LinkJob, MoveJob, OpAnswer,
@@ -374,10 +373,8 @@ use uuid::Uuid;
 
 use crate::inventory::{InvFolder, InvItem, InventoryClient, InventoryError};
 use crate::remote_asset::AssetClient;
-use crate::response_drive::create_update_item;
 use crate::staff::StaffGate;
 use crate::take_drive::add_inventory_item;
-
 
 /// `InventoryItemFlags.ObjectOverwriteNextOwner`, the bit 1104 sets when the
 /// stored item's next-owner mask is about to change. The enum is not in
@@ -847,10 +844,12 @@ const DEFAULT_MATERIAL_ID: Uuid = uuid::uuid!("968cbad0-4dad-d64e-71b5-72bf13ad0
 /// module and private body have and nothing else. [`CreateEnd::Made`] is
 /// 1775-1778, the item the 267 goes out over; [`CreateEnd::Refused`] is
 /// 1779-1785, the alert and the warning; [`CreateEnd::Nothing`] is every road
-/// that built no item and sent nothing — the Settings branch's null environment
-/// module (230-231) and its zero default asset (233-238), and the module's own
+/// that sent nothing — the Settings branch's null environment module
+/// (230-231) and its zero default asset (233-238), the module's own
 /// presence-false else (296-301), which [`create_job`] answers before the
-/// service half is reached.
+/// service half is reached, and an add whose connector threw (Q911 finding 3:
+/// 1775 has no `catch`, so the throw leaves the method and the creator is told
+/// nothing).
 enum CreateEnd {
     Made(InvItem),
     Refused(InvItem),
@@ -872,6 +871,13 @@ async fn create_job(
     assets: Option<&AssetClient>,
 ) {
     let actor = job.actor;
+    // The circuit the frame stamped at admission, cloned once per post the job
+    // makes, as [`update_job`]'s and [`copy_job`]'s do (Q912 FIX 6). 1777's
+    // create-update and 1781's alert are both calls on the client the packet
+    // arrived on, so a creator that reconnected while the add was outstanding is
+    // not answered on its new circuit and the old one is not answered either
+    // (Q911).
+    let circuit = job.circuit.clone();
     // 167-168: the request line, over the item's name, the folder the packet
     // asked for and the transaction id.
     tracing::debug!(
@@ -918,18 +924,26 @@ async fn create_job(
             // in, which is not always the one the packet asked for: the add's
             // fallback (628-650) may have moved it.
             let callback_id = job.item.callback_id;
-            let update = create_update_item(&item, item.folder, callback_id);
-            let id = update.item_id;
-            if let Err(error) = frame.inventory_create_update(actor, update) {
+            let id = item.id;
+            // One post per thing the pin sends, each holding the job's place
+            // cloned in from the job, as [`update_job`]'s posts do (Q912 FIX
+            // 5), and each seated by the frame on the circuit the packet
+            // arrived on rather than on whichever session holds `actor` when
+            // the add lands (Q912 FIX 6, Q911).
+            if let Err(error) = frame.op_answer(OpAnswer::sent(
+                actor,
+                circuit.as_ref(),
+                OpDelivery::CreateUpdate {
+                    callback_id,
+                    item: create_update_item(&item),
+                },
+                job.slot.clone(),
+            )) {
                 tracing::error!(
                     "ferroan-region: the 267 for the created item {id} was not posted to {actor}: {error}; the creator is not told the create landed"
                 );
             }
-            // The place in the bound, freed through the delivery the frame has
-            // now been asked to apply, as a move's is: the two ride one channel
-            // and so cannot be applied out of order.
-            let slot = job.slot;
-            if let Err(error) = frame.move_job_done(slot) {
+            if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
                 tracing::error!(
                     "ferroan-region: the end of the create of {actor} was not posted to the frame: {error}"
                 );
@@ -938,13 +952,17 @@ async fn create_job(
         CreateEnd::Refused(item) => {
             // 1781: `m_dialogModule.SendAlertToUser(remoteClient, "Failed to
             // create item")`, which is `SendAgentAlertMessage(message, false)`
-            // (`DialogModule.cs` 84-87) and so a [`ViewerAlert::Dialog`]. A
-            // creator with no circuit open receives nothing, as
-            // `Scene.send` reaches nobody.
-            if let Err(error) = frame.viewer_alert(
+            // (`DialogModule.cs` 84-87) and so the frame's
+            // [`OpDelivery::FailedToCreate`], built from the constant the frame
+            // holds and not from text this worker names. A creator with no
+            // circuit open at admission receives nothing, as the pin's
+            // `OutPacket` with no circuit reaches nobody.
+            if let Err(error) = frame.op_answer(OpAnswer::sent(
                 actor,
-                ViewerAlert::Dialog("Failed to create item".to_owned(), false),
-            ) {
+                circuit.as_ref(),
+                OpDelivery::FailedToCreate,
+                job.slot.clone(),
+            )) {
                 tracing::error!(
                     "ferroan-region: the create refusal alert was not posted to {actor}: {error}"
                 );
@@ -956,7 +974,11 @@ async fn create_job(
                 "ferroan-region: Failed to add item for {actor} in CreateNewInventoryItem! (item {}; the pin names the creator's name here)",
                 item.id
             );
-            drop(job.slot);
+            if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
+                tracing::error!(
+                    "ferroan-region: the end of the create of {actor} was not posted to the frame: {error}"
+                );
+            }
         }
         // No item was made and the pin sent nothing, so nothing is posted and
         // the worker frees the place itself, as a removal's does.
@@ -1280,10 +1302,29 @@ async fn finish_create(inventory: &InventoryClient, mut item: InvItem) -> Create
     // (628-650) places the item under the type folder or the root when the
     // service refused the packet's — and 1777's packet carries the folder the
     // item ended in.
-    if add_inventory_item(inventory, &mut item).await {
-        CreateEnd::Made(item)
-    } else {
-        CreateEnd::Refused(item)
+    //
+    // Q911 finding 3, and Q912 FIX 2 before it: the three roads stay three.
+    // `Ok(true)` is the item made, `Ok(false)` the service's own refusal at
+    // 1779 and the only road to the alert, and `Err` a throw out of the
+    // connector's `MakePostDicRequest` (847), which 1775 has no `catch` for and
+    // `LLClientView.HandleCreateInventoryItem` (10411-10427) does not either —
+    // so it escapes the packet handler and the creator is told nothing at all.
+    // Folding the `Err` into the `false` sent an alert for an outage and, while
+    // [`add_inventory_item`] still treated it as a refusal, placed the item
+    // under the type folder or the root: a 503 on the first add became a
+    // second add and a create that landed somewhere the packet never asked
+    // for.
+    match add_inventory_item(inventory, &mut item).await {
+        Ok(true) => CreateEnd::Made(item),
+        Ok(false) => CreateEnd::Refused(item),
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the add of item {} for {} failed: {error}; the pin rethrows at 847 and neither 1775 nor the packet handler at 10417 catches, so this create ends with no reply and the fallback folders behind it are not asked for",
+                item.id,
+                item.owner
+            );
+            CreateEnd::Nothing
+        }
     }
 }
 
@@ -4970,6 +5011,12 @@ mod tests {
                 description: "made-by-Q911".to_owned(),
                 creation_date: 1_700_000_000,
             },
+            // No viewer is attached in this rig, so the job carries no circuit
+            // and every post the worker makes is dropped by the frame, as the
+            // pin's `OutPacket` with no circuit is (Q912 FIX 6). The tests below
+            // read the worker's service calls and the item it built, not the
+            // packet.
+            circuit: None,
             slot: MoveSlot::none(),
         }
     }

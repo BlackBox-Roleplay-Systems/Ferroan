@@ -299,7 +299,7 @@ async fn item_branch(
     ResponseOutcome::Moved {
         // 371/325 send the reply with a literal zero callback id, as 635 and
         // 640 do on the copy road.
-        create_update: Some(create_update_item(&item, destination, 0)),
+        create_update: Some(create_update_item(&item, destination)),
         bulk: Vec::new(),
     }
 }
@@ -361,27 +361,11 @@ async fn folder_branch(
     }
 }
 
-/// `SendInventoryItemCreateUpdate`'s item (371, 325 for the reply a copy ends
-/// with, and `Scene.Inventory.cs` 1777 for the one a create answers with, Q911):
-/// the fields the packet reads off the moved `InventoryItemBase`
-/// (`LLClientView.cs` 2879-2906), with the folder the move put it in.
-/// Everything else is the stored item's, and the CRC the packet computes is
-/// `create_update_packet`'s over these.
-///
-/// `callback_id` is the caller's: the two copy sites pass a literal zero
-/// (`InventoryAccessModule.cs` 635 and 640), while a create passes the
-/// packet's own id through unmasked (`Scene.Inventory.cs` 1777 into
-/// `LLClientView.cs` 2863 into 2867, the id written at 2896) — a viewer that
-/// sent none waits on an
-/// answer it can never match, which is the pin's rule and not a defect this
-/// worker corrects. Both roads reach the two-argument overload, which stamps
-/// `AgentData.TransactionID` with `UUID.Zero` (2863, read at 2878), and
-/// `create_update_packet` writes that as nil.
-pub(crate) fn create_update_item(
-    item: &InvItem,
-    folder: Uuid,
-    callback_id: u32,
-) -> CreateUpdateItem {
+/// `SendInventoryItemCreateUpdate`'s item (371, 325): the fields the packet
+/// reads off the moved `InventoryItemBase` (`LLClientView.cs` 2879-2907), with
+/// the folder the move put it in. Everything else is the stored item's, and the
+/// CRC the packet computes is `create_update_packet`'s over these.
+fn create_update_item(item: &InvItem, folder: Uuid) -> CreateUpdateItem {
     CreateUpdateItem {
         item_id: item.id,
         asset_id: item.asset_id,
@@ -406,7 +390,6 @@ pub(crate) fn create_update_item(
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
-        callback_id,
     }
 }
 
@@ -575,9 +558,6 @@ fn push_item(item: &InvItem) -> PushItem {
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
-        // Only the 267 writer reads the callback id; a bulk-update block has
-        // none to carry (Q911).
-        callback_id: 0,
     }
 }
 

@@ -1409,7 +1409,6 @@ mod tests {
             // The worker stamps the copy time; the recording aliases it as a
             // unix timestamp.
             creation_date: 0,
-            callback_id: 0,
         };
         let packet = create_update_packet(Uuid::nil(), &packet_item);
         let block = &packet.inventory_data[0];
@@ -1647,7 +1646,6 @@ mod tests {
             name: "box".to_owned(),
             description: String::new(),
             creation_date: 1_700_000_000,
-            callback_id: 0,
         };
         let packet = create_update_packet(Uuid::nil(), &item);
         assert_eq!(

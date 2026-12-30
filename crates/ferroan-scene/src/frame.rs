@@ -9253,28 +9253,38 @@ impl TerrainFrame {
     /// and the actor ride the job into the region's inventory worker, which
     /// runs the pin's `InventoryAccessModule.CreateNewInventoryItem`
     /// (162-302) and answers the creator with the 267 carrying the packet's
-    /// callback id when the item was stored. The place in the bound is taken
+    /// callback id when the item was stored, or with the alert the pin sends at
+    /// 1781 when the service refused the add. The place in the bound is taken
     /// here, as the move's and the removal's are, and is freed when the frame
-    /// applies that delivery — or by the worker itself when no delivery comes,
-    /// on a refusal, a failed add or an alert instead.
+    /// applies the job's last post — or by the worker itself when no delivery
+    /// comes, which is every road that answers nothing: a missing folder, an
+    /// add whose connector threw, and the Settings branch's two nulls.
+    ///
+    /// The post is [`Self::inventory_update_items`]'s and not the move's, and the
+    /// reason is the same one Q912 FIX 6 gives: 1777's
+    /// `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` are both
+    /// calls on the `remoteClient` the packet arrived on, so the circuit is
+    /// read off the viewer attached to `agent` at admission — the only moment it
+    /// is known, `Scene::viewers` being this thread's own state (D39) — and
+    /// stamped into the job, instead of being resolved by agent id when the
+    /// answer lands, by which time a reconnected creator would be handed the old
+    /// circuit's callback id.
     pub fn inventory_create_item(
         &self,
         agent: Uuid,
         packet: crate::inventory_ops::CreateItem,
     ) -> Result<(), TerrainError> {
         // The same reservation as the move's: before the job is built, so a
-        // refused packet allocates nothing.
+        // refused packet allocates nothing. A post the stopped frame refuses
+        // drops the request and with it the slot.
         let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
             return Ok(());
         };
-        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Create(
-            crate::inventory_ops::CreateJob {
-                actor: agent,
-                item: packet,
-                slot,
-            },
-        ));
-        Ok(())
+        self.request(Request::InventoryEdit {
+            agent,
+            edit: crate::inventory_ops::EditAdmission::Create(packet),
+            slot,
+        })
     }
 
     /// One admitted folder-family packet — `CreateInventoryFolder` (273),
@@ -84855,7 +84865,6 @@ mod tests {
             name: "box".into(),
             description: String::new(),
             creation_date: 1_700_000_000,
-            callback_id: 0,
         };
         let replies = |feed: &crate::terse::ViewerFeed| {
             feed.take_avatar_packets(64)
@@ -92619,7 +92628,6 @@ mod tests {
                         name: "Copy".into(),
                         description: "a description".into(),
                         creation_date: 1_700_000_000,
-                        callback_id: 0,
                     }),
                     bulk: vec![],
                 },

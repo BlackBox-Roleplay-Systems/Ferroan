@@ -59,8 +59,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ferroan_scene::inventory_transfer::folder_type_defined;
 use ferroan_scene::{
     ASSET_TYPE_OBJECT, BackupBatch, CreateUpdateItem, DerezAction, FolderSpec, QueuedBackup,
-    TakeBundle, TakeInbox, TakeJob, TerrainFrame, inventory_transfer::folder_type_defined,
-    to_coalesced_xml, to_original_xml,
+    TakeBundle, TakeInbox, TakeJob, TerrainFrame, to_coalesced_xml, to_original_xml,
 };
 use ferroan_services::Asset;
 use uuid::Uuid;
@@ -379,7 +378,6 @@ async fn copy_bundle(
         name: item.name.clone(),
         description: item.description.clone(),
         creation_date: item.creation_date,
-        callback_id: 0,
     };
     if let Err(error) = frame.inventory_create_update(agent, reply) {
         tracing::error!(
