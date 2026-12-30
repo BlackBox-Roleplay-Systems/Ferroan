@@ -337,7 +337,15 @@ mod tests {
 
     /// 1245-1246's cut, taken over the helper the upload cap uses: an astral
     /// character is the two UTF-16 code units it is, so 63 units of them cut at
-    /// 31 characters and not at 63.
+    /// 31 characters and not at 63. The pin and Ferroan part company at the
+    /// boundary and nowhere inside it, and the test names both figures rather
+    /// than leaving Ferroan's to stand for the pin's. `Substring(0, 63)` counts
+    /// the 63rd unit whatever it holds, so it splits the 32nd character's pair
+    /// and keeps its high surrogate alone; `Util.UTF8NBGetbytes` (`Util.cs`
+    /// 263-266) then writes that lone surrogate as U+FFFD, the encoder's
+    /// fallback. The two steps modelled below are the pin's own two, and what
+    /// they leave is the divergence `docs/found/Q911.md` records: 32 characters,
+    /// 63 units and 127 bytes against Ferroan's 31, 62 and 124.
     #[test]
     fn the_name_cut_counts_utf16_units_and_not_characters() {
         let ascii = "a".repeat(80);
@@ -351,6 +359,20 @@ mod tests {
         let cut = truncate_utf16(&astral, MAX_FOLDER_NAME_UNITS);
         assert_eq!(cut.chars().count(), 31, "63 units, 31 characters");
         assert_eq!(cut.encode_utf16().count(), 62, "and no partial character");
+        assert_eq!(cut.len(), 124, "31 characters of four bytes each");
+        // The pin's two steps over the same name.
+        let units: Vec<u16> = astral.encode_utf16().take(MAX_FOLDER_NAME_UNITS).collect();
+        let pin = String::from_utf16_lossy(&units);
+        assert_eq!(units.len(), 63, "the pin counts the 63rd unit");
+        assert_eq!(pin.chars().count(), 32, "31 characters and a replacement");
+        assert_eq!(
+            pin.encode_utf16().count(),
+            63,
+            "the replacement is one unit"
+        );
+        assert_eq!(pin.len(), 127, "124 bytes of name and three of U+FFFD");
+        assert!(pin.ends_with('\u{FFFD}'), "{pin:?}");
+        assert_ne!(pin, cut, "the divergence docs/found/Q911.md records");
         let short = "Folder".to_owned();
         assert_eq!(
             truncate_utf16(&short, MAX_FOLDER_NAME_UNITS),
@@ -764,10 +786,7 @@ mod tests {
             (
                 "no folder_id",
                 body_str(PARENT, PARENT, "Q911Category", 3)
-                    .replace(
-                        &format!("<key>folder_id</key><uuid>{PARENT}</uuid>"),
-                        "",
-                    )
+                    .replace(&format!("<key>folder_id</key><uuid>{PARENT}</uuid>"), "")
                     .into_bytes(),
             ),
             (
@@ -804,12 +823,8 @@ mod tests {
             ),
         ];
         for (name, request) in cases {
-            let answer = create_category(
-                &post(VIEWER, "POST", request),
-                Some(&frame),
-                Some(&client),
-            )
-            .await;
+            let answer =
+                create_category(&post(VIEWER, "POST", request), Some(&frame), Some(&client)).await;
             assert_eq!(
                 answer.status,
                 StatusCode::BAD_REQUEST,

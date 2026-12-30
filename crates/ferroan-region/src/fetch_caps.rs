@@ -2111,11 +2111,18 @@ fn mesh_fee_data() -> Llsd {
     data
 }
 
-/// C#'s `Substring(0, units)` over a string's UTF-16 length: the cut keeps the
-/// whole characters that fit and drops the rest, so an astral character — two
-/// units — is never cut in half. Two readers share it: the upload and save
-/// caps' name and description, and `inventory_category_caps`' folder name at
-/// `BunchOfCaps.cs` 1245-1246, which cuts to 63 (Q911).
+/// A cut counted in UTF-16 code units, the measure C#'s `Substring(0, units)`
+/// counts in, so an astral character counts twice. The two differ at the
+/// boundary and not inside it. .NET takes the `units`-th unit whatever it holds
+/// and so splits a surrogate pair, leaving a lone surrogate its UTF-8 encoder
+/// writes as U+FFFD (`Encoding.UTF8.GetBytes`'s fallback); this keeps only the
+/// whole characters that fit, so the same name comes back one unit shorter and
+/// with no replacement character. Two readers share the helper: the upload and
+/// save caps' name and description, and `inventory_category_caps`' folder name
+/// at `BunchOfCaps.cs` 1245-1246, which cuts to 63 (Q911). The boundary stands
+/// as it is for that reason: moving the helper would move those two caps'
+/// behaviour, which is not Q911's to move, so `docs/found/Q911.md` records the
+/// divergence and the test that names it.
 pub(crate) fn truncate_utf16(text: &str, units: usize) -> String {
     let mut count = 0;
     let mut end = 0;
