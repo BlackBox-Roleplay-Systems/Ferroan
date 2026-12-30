@@ -772,7 +772,7 @@ impl Clone for MoveSlot {
     /// frame's channel, or the frame itself once it has consumed the value
     /// carrying it (Q912 FIX 5).
     fn clone(&self) -> Self {
-        Self(self.0.as_ref().map(|place| Arc::clone(place)))
+        Self(self.0.as_ref().map(Arc::clone))
     }
 }
 
