@@ -1158,6 +1158,26 @@ pub(super) struct Scene {
     /// a telehub, so a request the pin turns away spends none;
     /// [`crate::set_home::SetHomeInbox`] frees one as the worker takes the job.
     pub(super) set_home_waiting: Arc<AtomicUsize>,
+    /// Admitted Q912 edit, copy and link jobs bound for the region's inventory
+    /// worker (P5.118). These three are the only admissions that run on this
+    /// thread rather than on the circuit task's, and the reason is the circuit
+    /// they carry: `viewers` is this thread's state, so the viewer attached to
+    /// the agent *at admission* is resolved here and stamped into the job as an
+    /// [`crate::terse::ViewerFeed`]. The pin does the same, passing its
+    /// `remoteClient` to both of `CreateNewInventoryItem`'s sends
+    /// (`Scene.Inventory.cs` 1777 and 1781) rather than an avatar id the
+    /// delivery looks up again. [`crate::frame::TerrainFrame`] holds the same
+    /// sender, so no receiver is held here to keep the channel open.
+    pub(super) inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
+    /// Edit, copy and link jobs admitted and not yet answered — the
+    /// `region.inventory-op-jobs` count, which Q854's moves and Q855's removals
+    /// share these places with and which Q912 adds no second bound to. A
+    /// [`crate::inventory_ops::MoveSlot`] is taken here when the frame thread
+    /// admits the job, and freed when `Scene::deliver_op_answer` has seated the
+    /// job's last answer. A refused create is one of those answers, so a copy or
+    /// a link that failed holds its place until its alert has been sent, and a
+    /// delayed frame cannot accumulate alerts past the bound.
+    pub(super) inventory_op_waiting: Arc<AtomicUsize>,
     /// Cache-missed notecard fetches bound for the region's notecard worker
     /// (Q375).
     pub(super) notecard_tx: tokio::sync::mpsc::Sender<NotecardJob>,

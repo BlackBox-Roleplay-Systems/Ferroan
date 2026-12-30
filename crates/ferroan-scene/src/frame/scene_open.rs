@@ -600,6 +600,12 @@ impl TerrainFrame {
             set_home_tx,
             _set_home_hold: None,
             set_home_waiting: Arc::clone(&set_home_waiting),
+            // Q912's three admissions run on this thread and not on the circuit
+            // task's, so the scene holds the worker's sender and the bound's
+            // counter beside the take's and the buy's. Both are clones of what
+            // `TerrainFrame` holds below.
+            inventory_op_tx: inventory_op_tx.clone(),
+            inventory_op_waiting: Arc::clone(&inventory_op_waiting),
             notecard_tx: notecard_tx.clone(),
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),

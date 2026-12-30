@@ -237,17 +237,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::inventory_ops::{
-    CopyJob, LinkJob, MoveJob, OpDelivery, OpJob, RemoveJob, UpdateJob,
+    CopyJob, LinkJob, MoveJob, OpAnswer, OpDelivery, OpJob, RemoveJob, UpdateJob,
 };
 use ferroan_scene::inventory_transfer::GiveCopy;
-use ferroan_scene::{CreateUpdateItem, ViewerAlert, landmark_asset::ASSET_LANDMARK_TYPE_CODE};
+use ferroan_scene::{CreateUpdateItem, landmark_asset::ASSET_LANDMARK_TYPE_CODE};
 use ferroan_services::library::{Library, LibraryItem};
 use ferroan_types::{
     PERM_ALL, PERM_COPY, PERM_EXPORT, PERM_FOLDED_MASK, PERM_MODIFY, PERM_TRANSFER,
 };
 use uuid::Uuid;
 
-use crate::inventory::{InvItem, InventoryClient};
+use crate::inventory::{InvItem, InventoryClient, InventoryError};
 use crate::staff::StaffGate;
 
 /// `InventoryItemFlags.ObjectOverwriteNextOwner`, the bit 1104 sets when the
@@ -285,9 +285,6 @@ const ANIMATION_NEXT_PERMISSIONS: u32 = PERM_COPY | PERM_MODIFY;
 const LANDMARK_HG_PREFIX: &str = "HG ";
 /// The tail marker 1044 searches a landmark description for.
 const LANDMARK_URL_TAIL: &str = "@ htt";
-/// `DialogModule.SendAlertToUser`'s text (`Source/OpenSim.Region.CoreModules/
-/// Avatar/Dialog/DialogModule.cs` 83-86), which 1781 passes.
-const CREATE_FAILED_ALERT: &str = "Failed to create item";
 
 /// What the three edits read from outside the inventory service (Q912), built
 /// once at the two spawn sites in `startup.rs` and held by the worker for its
@@ -670,10 +667,14 @@ async fn perform_remove(job: &RemoveJob, inventory: &InventoryClient) {
 /// frame.
 async fn update_job(job: UpdateJob, frame: &TerrainFrame, inventory: &InventoryClient) {
     let actor = job.actor;
+    // The circuit the frame stamped at admission, cloned once per post the job
+    // makes. The frame seats every delivery on this feed and not on whichever
+    // session holds `actor` when the answer lands (Q912 FIX 6).
+    let circuit = job.circuit.clone();
     let mut delivered = false;
     perform_update(&job, inventory, &mut |delivery| {
         delivered = true;
-        if let Err(error) = frame.op_delivery(actor, delivery) {
+        if let Err(error) = frame.op_answer(OpAnswer::sent(actor, circuit.as_ref(), delivery)) {
             tracing::error!(
                 "ferroan-region: an inventory edit of {actor} was not posted to the frame: {error}; the editor is not told the item changed"
             );
@@ -681,15 +682,15 @@ async fn update_job(job: UpdateJob, frame: &TerrainFrame, inventory: &InventoryC
     })
     .await;
     // The job's place in `region.inventory-op-jobs`, taken here because the
-    // service half borrows the job, and freed by the frame when it applies the
-    // end-of-job request below — which follows the deliveries on one channel and
-    // so cannot be applied before them. A job that answered nothing frees its
-    // own place, as a move whose read-backs found no row does.
+    // service half borrows the job, and freed by the frame when it seats the
+    // end-of-job answer below — which follows the deliveries on one channel and
+    // so cannot be seated before them. A job that answered nothing frees its own
+    // place, as a move whose read-backs found no row does.
     let slot = job.slot;
     if !delivered {
         return;
     }
-    if let Err(error) = frame.op_job_done(slot) {
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), slot)) {
         tracing::error!(
             "ferroan-region: the end of the update of {actor} was not posted to the frame: {error}"
         );
@@ -929,10 +930,11 @@ async fn copy_job(
     gates: &EditGates,
 ) {
     let actor = job.actor;
+    let circuit = job.circuit.clone();
     let mut delivered = false;
-    perform_copy(&job, frame, inventory, gates, &mut |delivery| {
+    perform_copy(&job, inventory, gates, &mut |delivery| {
         delivered = true;
-        if let Err(error) = frame.op_delivery(actor, delivery) {
+        if let Err(error) = frame.op_answer(OpAnswer::sent(actor, circuit.as_ref(), delivery)) {
             tracing::error!(
                 "ferroan-region: a copy of {actor} was not posted to the frame: {error}; the copier is not told the new item"
             );
@@ -943,7 +945,7 @@ async fn copy_job(
     if !delivered {
         return;
     }
-    if let Err(error) = frame.op_job_done(slot) {
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), slot)) {
         tracing::error!(
             "ferroan-region: the end of the copy of {actor} was not posted to the frame: {error}"
         );
@@ -962,7 +964,6 @@ async fn copy_job(
 /// one did.
 async fn perform_copy(
     job: &CopyJob,
-    frame: &TerrainFrame,
     inventory: &InventoryClient,
     gates: &EditGates,
     send: &mut impl FnMut(OpDelivery),
@@ -1074,7 +1075,15 @@ async fn perform_copy(
             // zero `UUID.TryParse` leaves (`InvItem::from_library`'s doc).
             experience_id: source.experience_id,
         };
-        create_new_inventory_item(frame, inventory, job.actor, item.callback_id, &new, send).await;
+        if create_new_inventory_item(inventory, job.actor, item.callback_id, &new, send)
+            .await
+            .is_err()
+        {
+            // Q912 FIX 2: `CopyInventoryItem` (1592-1645) has no `try`, so the
+            // throw left the method and the blocks behind this one were never
+            // made. The callee logged it.
+            break;
+        }
     }
 }
 
@@ -1087,10 +1096,11 @@ async fn link_job(
     gates: &EditGates,
 ) {
     let actor = job.actor;
+    let circuit = job.circuit.clone();
     let mut delivered = false;
     perform_link(&job, frame, inventory, gates, &mut |delivery| {
         delivered = true;
-        if let Err(error) = frame.op_delivery(actor, delivery) {
+        if let Err(error) = frame.op_answer(OpAnswer::sent(actor, circuit.as_ref(), delivery)) {
             tracing::error!(
                 "ferroan-region: a link of {actor} was not posted to the frame: {error}; the linker is not told the new item"
             );
@@ -1101,7 +1111,7 @@ async fn link_job(
     if !delivered {
         return;
     }
-    if let Err(error) = frame.op_job_done(slot) {
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), slot)) {
         tracing::error!(
             "ferroan-region: the end of the link of {actor} was not posted to the frame: {error}"
         );
@@ -1193,15 +1203,14 @@ async fn perform_link(
         // `UUID.Zero`, and a link reaches it there.
         experience_id: Uuid::nil(),
     };
-    create_new_inventory_item(
-        frame,
-        inventory,
-        job.actor,
-        job.link.callback_id,
-        &new,
-        send,
-    )
-    .await;
+    // One block and nothing behind it, so an `Err` ends only this job and the
+    // callee has logged it (Q912 FIX 2).
+    if create_new_inventory_item(inventory, job.actor, job.link.callback_id, &new, send)
+        .await
+        .is_err()
+    {
+        return;
+    }
 }
 
 /// The arguments `CreateNewInventoryItem`'s private core
@@ -1264,14 +1273,26 @@ struct NewItem {
 /// port of 614-672, fallback folder included, and its own `ChangePlacement`
 /// packets (661, 674-688) have no Ferroan path yet, as that function's doc
 /// records.
+///
+/// Neither reply needs the frame, and that is Q912 FIX 5: the alert is a
+/// delivery of the job's own (`OpDelivery::FailedToCreate`) and rides the same
+/// `send` the create-update rides, so the place the job holds in
+/// `region.inventory-op-jobs` is still held while the alert is in flight instead
+/// of being released with it. The frame builds the packet from the constant, as
+/// it builds every other alert's, and this function names no text.
+///
+/// `Err` is a service exception and not a refusal, and the caller stops on it
+/// (Q912 FIX 2). `CreateNewInventoryItem`'s core (1745–1786) has no `try`, so
+/// the throw `AddInventoryItem` lets out of 1775 leaves the method and the copy's
+/// or the link's remaining blocks are never made; the refusal at 1779 is the only
+/// road to the alert, and a malformed reply is not one.
 async fn create_new_inventory_item(
-    frame: &TerrainFrame,
     inventory: &InventoryClient,
     owner: Uuid,
     callback_id: u32,
     new: &NewItem,
     send: &mut impl FnMut(OpDelivery),
-) {
+) -> Result<(), InventoryError> {
     let mut item = InvItem {
         id: Uuid::new_v4(),
         asset_id: new.asset_id,
@@ -1303,21 +1324,32 @@ async fn create_new_inventory_item(
     if item.inv_type == INV_TYPE_ANIMATION_SET {
         enforce_animation_set_permissions(&mut item);
     }
-    if !crate::take_drive::add_inventory_item(inventory, &mut item).await {
-        // 1779-1785: the alert first and the warning after, in the pin's order.
-        // `DialogModule.SendAlertToUser` (83-86) is `SendAgentAlertMessage(text,
-        // false)`, which is [`ViewerAlert::Dialog`] and the door every other
-        // module's alert already takes.
-        if let Err(error) = frame.viewer_alert(
-            owner,
-            ViewerAlert::Dialog(CREATE_FAILED_ALERT.to_owned(), false),
-        ) {
-            tracing::error!(
-                "ferroan-region: the create-failure alert for {owner} was not posted to the frame: {error}"
+    match crate::take_drive::add_inventory_item(inventory, &mut item).await {
+        Ok(true) => {}
+        Ok(false) => {
+            // 1779-1785: the alert first and the warning after, in the pin's
+            // order. `DialogModule.SendAlertToUser` (83-86) is
+            // `SendAgentAlertMessage(text, false)`, the packet the frame's
+            // `AgentAlertModal(text, false)` arm writes; whether the post reaches
+            // the frame is the caller's `send` to report, as it reports every
+            // other delivery's.
+            send(OpDelivery::FailedToCreate);
+            tracing::warn!(
+                "ferroan-region: failed to add item for {owner} in CreateNewInventoryItem!"
             );
+            return Ok(());
         }
-        tracing::warn!("ferroan-region: failed to add item for {owner} in CreateNewInventoryItem!");
-        return;
+        Err(error) => {
+            // Q912 FIX 2: a throw at 1775 is not the refusal at 1779. `AddItem`
+            // (413-445) catches nothing, `MakePostDicRequest` logs and rethrows
+            // at 847, and 1775 has no `catch`, so the method ends here — no
+            // create-update, no alert, and no block behind this one.
+            tracing::error!(
+                "ferroan-region: the add of item {} for {owner} failed: {error}; the pin rethrows at 847 and 1775 catches nothing, so this job ends and the blocks behind it are not made",
+                item.id
+            );
+            return Err(error);
+        }
     }
     // 1777: `remoteClient.SendInventoryItemCreateUpdate(item, callbackID)`, over
     // the item as the add left it — the folder a fallback moved it to included,
@@ -1326,6 +1358,7 @@ async fn create_new_inventory_item(
         callback_id,
         item: create_update_item(&item),
     });
+    Ok(())
 }
 
 /// `AnimationSet.enforceItemPermitions(it, true)`'s `IsCreator` arm
@@ -1402,8 +1435,7 @@ mod tests {
     };
     use ferroan_scene::inventory_transfer::GiveCopy;
     use ferroan_scene::{
-        AvatarLook, AvatarPacket, DeleteRights, Presence, TerrainFrame, ViewerLink,
-        terse::ViewerFeed,
+        AvatarLook, DeleteRights, Presence, TerrainFrame, ViewerLink, terse::ViewerFeed,
     };
     use ferroan_services::library::Library;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1525,19 +1557,27 @@ mod tests {
         /// at the pin, because the connector's `UpdateItem` (448-485) catches
         /// nothing where `MoveItems` (487-514) and `GetItem` (536-561) do, and a
         /// failure there leaves `Scene.UpdateInventoryItem` at 1141 with the
-        /// blocks behind it unwritten.
+        /// blocks behind it unwritten. `update_body` is the second road to the
+        /// same end and the one Q912 FIX 2 added: a status 200 carrying a
+        /// document the reader cannot parse, which the connector's stream
+        /// overload throws at 841 and 847 rethrows, and which the string
+        /// overload used to answer as the empty map a refusal reads as.
         update_status: Arc<Mutex<u16>>,
+        update_body: Arc<Mutex<Option<String>>>,
         /// Q912's add, and the two folder lookups `Scene.AddInventoryItem`
-        /// (614-670) falls back to. `add_answer` is the pin's fake refusing the
-        /// add, which is the road to 1779-1785's alert; `add_status` is the
-        /// transport road the same method's `unwrap_or(false)` folds into a
-        /// refusal. The two folder knobs answer the fallback's lookups, and a
-        /// `None` is the empty answer 813's `folder is null` reads. No recorded
-        /// case reaches either folder knob — every copy case's
+        /// (614-672) falls back to. `add_answer` is the pin's fake refusing the
+        /// add, which is the road to 1779-1785's alert. `add_status` and
+        /// `add_body` are the two roads to an exception, which Q912 FIX 2 keeps
+        /// apart from that refusal: neither falls through to 625's fallback
+        /// folder any more, because the pin's 616 has no `try` and a throw there
+        /// ends the method. The two folder knobs answer the fallback's lookups,
+        /// and a `None` is the empty answer 813's `folder is null` reads. No
+        /// recorded case reaches either folder knob — every copy case's
         /// `GetFolderForType` answers a folder — so
         /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` is the
         /// test that sets one.
         add_status: Arc<Mutex<u16>>,
+        add_body: Arc<Mutex<Option<String>>>,
         add_answer: Arc<Mutex<bool>>,
         type_folder: Arc<Mutex<Option<Uuid>>>,
         root_folder: Arc<Mutex<Option<Uuid>>>,
@@ -1568,7 +1608,9 @@ mod tests {
                 folder_body: Arc::new(Mutex::new(None)),
                 folder_chunked: Arc::new(Mutex::new(false)),
                 update_status: Arc::new(Mutex::new(200)),
+                update_body: Arc::new(Mutex::new(None)),
                 add_status: Arc::new(Mutex::new(200)),
+                add_body: Arc::new(Mutex::new(None)),
                 add_answer: Arc::new(Mutex::new(true)),
                 type_folder: Arc::new(Mutex::new(None)),
                 root_folder: Arc::new(Mutex::new(None)),
@@ -1656,24 +1698,37 @@ mod tests {
                     } else if body.contains("METHOD=UPDATEITEM") {
                         // Q912's write, `Scene.UpdateInventoryItem` 1141. The pin
                         // discards the answer and the connector's `UpdateItem`
-                        // (448-485) catches nothing, so the status is the whole of
-                        // the failure road: a refusal stores nothing and the next
-                        // block runs, a failure leaves the method.
+                        // (448-485) catches nothing, so a refusal stores nothing
+                        // and the next block runs, while either failure road
+                        // leaves the method: the status one, and — since Q912
+                        // FIX 2 — the body one, a 200 carrying a document the
+                        // reader cannot parse.
                         lock(&mock.timeline).push("METHOD=UPDATEITEM".to_owned());
                         let status = axum::http::StatusCode::from_u16(*lock(&mock.update_status))
                             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-                        (status, result_reply(true), false)
+                        let injected = lock(&mock.update_body).clone();
+                        (
+                            status,
+                            injected.unwrap_or_else(|| result_reply(true)),
+                            false,
+                        )
                     } else if body.contains("METHOD=ADDITEM") {
-                        // Q912's add, `Scene.AddInventoryItem` 614-670 behind
+                        // Q912's add, `Scene.AddInventoryItem` 614-672 behind
                         // `CreateNewInventoryItem` 1775. The answer decides the
-                        // create-update or the alert at 1779-1785, and
-                        // `add_inventory_item`'s `unwrap_or(false)` folds a
-                        // transport failure into the same refusal.
+                        // create-update or the alert at 1779-1785; the status and
+                        // body knobs are the two roads to an exception, which
+                        // Q912 FIX 2 keeps apart from that refusal instead of
+                        // folding into it.
                         lock(&mock.timeline).push("METHOD=ADDITEM".to_owned());
                         let status = axum::http::StatusCode::from_u16(*lock(&mock.add_status))
                             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                        let injected = lock(&mock.add_body).clone();
                         let answer = *lock(&mock.add_answer);
-                        (status, result_reply(answer), false)
+                        (
+                            status,
+                            injected.unwrap_or_else(|| result_reply(answer)),
+                            false,
+                        )
                     } else if body.contains("METHOD=GETFOLDERFORTYPE") {
                         // 628-637's first fallback, the folder of the item's asset
                         // type. `None` answers the empty document 813's
@@ -4113,6 +4168,10 @@ mod tests {
                 .iter()
                 .map(|block| update_block(block, &what))
                 .collect(),
+            // A replay drives the service half and collects what the worker
+            // sends; no viewer is attached, so there is no circuit to stamp and
+            // the frame's admission is not in this path.
+            circuit: None,
             slot: MoveSlot::none(),
         }
     }
@@ -4126,6 +4185,7 @@ mod tests {
                 .iter()
                 .map(|block| copy_block(block, &what))
                 .collect(),
+            circuit: None,
             slot: MoveSlot::none(),
         }
     }
@@ -4136,6 +4196,7 @@ mod tests {
         LinkJob {
             actor: editor(),
             link: link_block(&case["input"], &what),
+            circuit: None,
             slot: MoveSlot::none(),
         }
     }
@@ -4237,22 +4298,27 @@ mod tests {
             .collect()
     }
 
-    /// The alerts the recording says the pin raised through the dialog module,
-    /// each of them non-modal: `DialogModule.SendAlertToUser` (`DialogModule.cs`
-    /// 83-86) is `SendAgentAlertMessage(message, false)`, and 1781 is its only
-    /// caller on these three packets.
-    fn recorded_alerts(case: &serde_json::Value) -> Vec<(String, bool)> {
+    /// The alerts the recording says the pin raised through the dialog module:
+    /// `DialogModule.SendAlertToUser` (`DialogModule.cs` 83-86) is
+    /// `SendAgentAlertMessage(message, false)`, and 1781 is its only caller on
+    /// these three packets.
+    ///
+    /// Only the **count** is compared against a replay, and the reason is Q912:
+    /// the worker's alert is `OpDelivery::FailedToCreate`, which carries no text
+    /// because the frame builds the packet from
+    /// `ferroan_scene::inventory_ops::CREATE_FAILED_ALERT` and the worker has no
+    /// other text to send. The wording is witnessed where the packet is built, in
+    /// `crates/ferroan-scene/src/frame.rs`'s
+    /// `a_failed_create_holds_its_place_until_the_frame_has_sent_the_alert`.
+    fn recorded_alerts(case: &serde_json::Value) -> Vec<String> {
         let what = name(case);
         fixture_array(&case["expected"], "agentAlerts", &what)
             .into_iter()
             .map(|alert| {
-                (
-                    alert
-                        .as_str()
-                        .unwrap_or_else(|| panic!("{what}: a recorded alert is text"))
-                        .to_owned(),
-                    false,
-                )
+                alert
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{what}: a recorded alert is text"))
+                    .to_owned()
             })
             .collect()
     }
@@ -4658,18 +4724,21 @@ mod tests {
         assert_date(item.creation_date as i64, RecordedDate::Now, what);
     }
 
-    /// A frame with no map and no viewers. Q912's copy and link workers post to
-    /// one — the create-failure alert at 1779-1785 and the presence read at 1815
-    /// — so both replays carry one, and the cases that seat a viewer seat it into
-    /// this.
+    /// A frame with no map and no viewers. Q912's link worker posts to one —
+    /// 1815's presence read — so the link replays carry one, and the cases that
+    /// seat a viewer seat it into this. The copy worker posts to none at all
+    /// since Q912 made the create-failure alert a delivery of the job's own.
     fn edit_frame() -> Arc<TerrainFrame> {
         Arc::new(TerrainFrame::start_without_map().expect("a frame starts without a map"))
     }
 
     /// Seat one viewer the way the login flow leaves it, so 1815's
-    /// `TryGetScenePresence` answers and so the alerts a worker posts land on a
-    /// feed to be read. This is `light_share_push`'s seat, and for the reason its
-    /// own doc gives the seat is `Arrive` and not `Pose`.
+    /// `TryGetScenePresence` answers. The feed it hands back is the one a job
+    /// admitted over this viewer would carry as its circuit, and no replay reads
+    /// it: since Q912 the worker's answers ride `OpAnswer` and the frame seats
+    /// them, so a replay that collects `OpDelivery` values never reaches a feed.
+    /// This is `light_share_push`'s seat, and for the reason its own doc gives the
+    /// seat is `Arrive` and not `Pose`.
     async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
         let feed = frame.new_feed();
         let link = ViewerLink {
@@ -4707,9 +4776,16 @@ mod tests {
     }
 
     /// Wait for everything a worker posted to the frame to have been applied.
-    /// `Request::ViewerAlert` and `Request::Read` travel on one channel in order,
-    /// so a presence read posted after them answers only once they have run, and
-    /// the feed then holds the alerts.
+    /// A presence read answers only once everything posted before it has run, so
+    /// this is a barrier over the frame's one request channel.
+    ///
+    /// Q912 left it with one caller, `link_run`, and the reason the other three
+    /// lost it is that the service halves no longer post anything: the
+    /// create-failure alert is a delivery of the job's own now
+    /// (`OpDelivery::FailedToCreate`) and rides the same `send` the
+    /// create-update rides, so `perform_copy` reaches no frame at all and
+    /// `perform_link` reaches one only for 1815's presence read, which it awaits
+    /// inside the call.
     async fn settled(frame: &TerrainFrame, agent: Uuid) {
         frame
             .presence(agent)
@@ -4717,18 +4793,6 @@ mod tests {
             .wait()
             .await
             .expect("the frame answers the read");
-    }
-
-    /// The alerts a feed holds, in order. `ViewerAlert::Dialog(text, modal)` is
-    /// `AvatarPacket::AgentAlertModal(text, modal)` (`frame.rs` 15972-15976).
-    fn alerts(feed: &ViewerFeed) -> Vec<(String, bool)> {
-        feed.take_avatar_packets(usize::MAX)
-            .into_iter()
-            .filter_map(|packet| match packet {
-                AvatarPacket::AgentAlertModal(text, modal) => Some((text, modal)),
-                _ => None,
-            })
-            .collect()
     }
 
     /// [`EditGates`] for one recorded copy case: bypass on, no staff gate, and —
@@ -5066,8 +5130,10 @@ mod tests {
         for case in &cases {
             let what = name(case);
             let blocks = fixture_array(&case["input"], "items", &what);
-            let frame = edit_frame();
-            let feed = seated(&frame, editor()).await;
+            // No frame: since Q912 `perform_copy` posts nothing to one. The
+            // create-failure alert is a delivery of the job's own and rides the
+            // same `send` the create-update rides, so the refusals below are read
+            // off `delivered` and not off a feed.
             let mock = MockMove::new();
             *lock(&mock.add_answer) = !fixture_flag(&case["input"], "refuseAdd", &what);
             // The type folder the pin's fake answers `GetFolderForType` with, which
@@ -5081,17 +5147,10 @@ mod tests {
             let client = mock_service(mock.clone()).await;
 
             let mut delivered: Vec<OpDelivery> = Vec::new();
-            perform_copy(
-                &copy_job_from(case),
-                &frame,
-                &client,
-                &gates,
-                &mut |delivery| {
-                    delivered.push(delivery);
-                },
-            )
+            perform_copy(&copy_job_from(case), &client, &gates, &mut |delivery| {
+                delivered.push(delivery);
+            })
             .await;
-            settled(&frame, editor()).await;
 
             assert_eq!(
                 mock.timeline(),
@@ -5155,11 +5214,19 @@ mod tests {
                 );
                 assert_create_update(item, row, &what);
             }
-            assert!(
-                delivered
-                    .iter()
-                    .all(|delivery| matches!(delivery, OpDelivery::CreateUpdate { .. })),
-                "{what}: a copy answers a create-update and not a bulk element"
+            // The two things a copy can answer with and nothing else: a
+            // create-update per new item (1777) and the create-failure alert per
+            // add the service refused (1781). No bulk element — 1157's is the
+            // update's alone — and no third delivery.
+            let refusals = delivered
+                .iter()
+                .filter(|delivery| matches!(delivery, OpDelivery::FailedToCreate))
+                .count();
+            assert_eq!(
+                refusals + answers.len(),
+                delivered.len(),
+                "{what}: a copy answers create-updates and refused-add alerts, and \
+                 nothing else: {delivered:?}"
             );
 
             if adds.len() == creates.len() {
@@ -5208,9 +5275,10 @@ mod tests {
             }
 
             assert_eq!(
-                alerts(&feed),
-                recorded_alerts(case),
-                "{what}: the dialog module's alerts, and their order against the calls"
+                refusals,
+                recorded_alerts(case).len(),
+                "{what}: one alert per add the service refused, which is 1781's road \
+                 and the only case that walks it is `copy-the-service-refuses-the-add`"
             );
         }
     }
@@ -5258,11 +5326,14 @@ mod tests {
             let present = fixture_flag(&case["input"], "present", &what);
             let admitted = fixture_flag(&case["input"], "allowCreate", &what);
             let frame = edit_frame();
-            let feed = if present {
-                Some(seated(&frame, editor()).await)
-            } else {
-                None
-            };
+            // 1815's presence read is the one thing this worker posts to the
+            // frame, and it awaits its own answer inside the call, so the seat is
+            // taken before it and no barrier follows. The feed is not kept: since
+            // Q912 the create-failure alert is a delivery of the job's own and
+            // `perform_link` sends it through `send`, so no replay reads a feed.
+            if present {
+                seated(&frame, editor()).await;
+            }
             let mock = MockMove::new();
             *lock(&mock.type_folder) = Some(fixture_uuid(EDIT_OBJECT_FOLDER));
             let client = mock_service(mock.clone()).await;
@@ -5276,9 +5347,6 @@ mod tests {
                 &mut |delivery| delivered.push(delivery),
             )
             .await;
-            if feed.is_some() {
-                settled(&frame, editor()).await;
-            }
 
             if !admitted {
                 // The divergence, asserted. Ferroan's create gate on a stock region
@@ -5295,6 +5363,10 @@ mod tests {
                     ["METHOD=ADDITEM".to_owned()],
                     "{what}: and Ferroan adds the item where the pin refused"
                 );
+                // One delivery and it is the create-update, which is the whole of
+                // "and raises no alert, because the add answered": 1777's road and
+                // not 1781's, and `OpDelivery::FailedToCreate` is the only shape a
+                // refused add takes.
                 assert_eq!(delivered.len(), 1, "{what}: and tells the viewer about it");
                 let (callback_id, _) = match &delivered[0] {
                     OpDelivery::CreateUpdate { callback_id, item } => (*callback_id, item.item_id),
@@ -5305,12 +5377,6 @@ mod tests {
                     fixture_number(&case["input"], "callbackId", &what) as u32,
                     "{what}: under the block's own callback id"
                 );
-                if let Some(feed) = &feed {
-                    assert!(
-                        alerts(feed).is_empty(),
-                        "{what}: and raises no alert, because the add answered"
-                    );
-                }
                 continue;
             }
 
@@ -5378,13 +5444,12 @@ mod tests {
                 vec![answers[0].1.item_id.to_string()],
                 "{what}: the add and the create-update carry one item"
             );
-            if let Some(feed) = &feed {
-                assert_eq!(
-                    alerts(feed),
-                    recorded_alerts(case),
-                    "{what}: and no alert, because the add answered"
-                );
-            }
+            assert!(
+                !delivered
+                    .iter()
+                    .any(|delivery| matches!(delivery, OpDelivery::FailedToCreate)),
+                "{what}: and no refused-add alert, because the add answered"
+            );
         }
     }
 
@@ -5405,12 +5470,10 @@ mod tests {
         case["input"]["items"][0]["newFolderId"] = serde_json::json!(Uuid::nil().to_string());
         let blocks = fixture_array(&case["input"], "items", what);
 
-        let frame = edit_frame();
-        let feed = seated(&frame, editor()).await;
         let mock = MockMove::new();
         // Both folder knobs are left at their defaults, which are the empty answer
         // 813's `folder is null` reads for the type lookup, and the root is the one
-        // this test names.
+        // this test names. No frame: `perform_copy` posts to none since Q912.
         *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
         for row in fixture_array(&case["input"], "stored", what) {
             serve_edit_row(&mock, &row);
@@ -5419,17 +5482,10 @@ mod tests {
         let client = mock_service(mock.clone()).await;
 
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(
-            &copy_job_from(&case),
-            &frame,
-            &client,
-            &gates,
-            &mut |delivery| {
-                delivered.push(delivery);
-            },
-        )
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
         .await;
-        settled(&frame, editor()).await;
 
         assert_eq!(
             mock.timeline(),
@@ -5470,9 +5526,152 @@ mod tests {
             fixture_uuid(EDIT_ROOT_FOLDER),
             "{what}: and the create-update carries the folder the fallback moved it to, not the packet's nil"
         );
+        // One delivery and it is the create-update, which is also "and no alert,
+        // because the add answered": 1777's road and not 1781's.
+    }
+
+    /// Q912 FIX 2's first half, at the write and with another block waiting
+    /// behind it. `update-a-write-that-throws` is the recording's own two-block
+    /// packet whose first `UpdateItem` throws at the pin, so both blocks are
+    /// served rows the editor owns and the second one is a block the pin never
+    /// reached: its calls stop at the first write and `threw` is true.
+    ///
+    /// The recorded case reaches that end through the transport road, the mock's
+    /// `update_status` at 500. This is the second road and the one FIX 2 added:
+    /// a healthy status carrying a document the reader cannot parse.
+    /// `XInventoryServicesConnector.UpdateItem` (448-485) catches nothing, its
+    /// `MakePostDicRequest` (791) tests the length at 838, hands the stream to
+    /// the throwing overload at 841, catches at 844, logs at 846 and rethrows at
+    /// 847 — and `Scene.UpdateInventoryItem` (1016-1166) has no `try`, so the
+    /// throw leaves the method at 1141 and out of the handler's loop at 10485.
+    /// The block behind is therefore neither read nor written nor answered.
+    ///
+    /// What the test says did **not** happen is the fold this code used to make.
+    /// `update_item` read its reply through the swallowing decoder, so these same
+    /// bytes answered the empty map at 862, `CheckReturn` (131-146) read it as
+    /// false, the pin's 1141 discarded that false and logged nothing, and the
+    /// loop went on to the second block: a second `GETITEM` and a second
+    /// `UPDATEITEM` for a packet the pin had already abandoned.
+    ///
+    /// The bytes are [`MALFORMED_MOVE_REPLY`]'s, recorded against the pin's own
+    /// connector at `MoveItems` and not at `UpdateItem`; what this test pins is
+    /// Ferroan's strict decode and its consequence for the job, as
+    /// `a_folder_reply_the_reader_cannot_parse_ends_the_job_before_the_items`
+    /// does for the folders leg, and not a recorded answer at this call site,
+    /// which nothing records.
+    #[tokio::test]
+    async fn a_malformed_update_reply_ends_the_packet_before_the_next_block() {
+        let what = "a malformed update reply with another block behind it";
+        let case = recorded_edit_case("updates", "update-a-write-that-throws");
+        let blocks = fixture_array(&case["input"], "items", "update-a-write-that-throws");
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{what}: the recorded packet carries two blocks, so the second one is \
+             a block the pin never reached"
+        );
+
+        let mock = MockMove::new();
+        // The status stays healthy and the body is the undecodable one, so the
+        // only thing that can stop the job is the write's own reply.
+        *lock(&mock.update_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        for row in fixture_array(&case["input"], "stored", "update-a-write-that-throws") {
+            serve_edit_row(&mock, &row);
+        }
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_update(&update_job_from(&case), &client, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "itemId", "update-a-write-that-throws")
+                ),
+                "METHOD=UPDATEITEM".to_owned(),
+            ],
+            "{what}: the job ends where the pin's rethrow escapes 1141, and the \
+             second block is never read"
+        );
         assert!(
-            alerts(&feed).is_empty(),
-            "{what}: and no alert, because the add answered"
+            delivered.is_empty(),
+            "{delivered:?}: {what}: and nothing is answered, because 1157 sits \
+             behind 1141 in the same method that threw"
+        );
+    }
+
+    /// Q912 FIX 2's second half, at the add and with another block waiting
+    /// behind it. `copy-two-blocks` is the recording's own two-block copy that
+    /// writes both, so the block behind the failing add is a block the pin would
+    /// have made.
+    ///
+    /// The add fails here on the transport road, `add_status` at 503, and the
+    /// body knob reaches the same end the other way; both are exceptions and
+    /// neither is the refusal. `XInventoryServicesConnector.AddItem` (413-445)
+    /// catches nothing, `MakePostDicRequest` rethrows at 847, and
+    /// `Scene.AddInventoryItem` (614-672) has no `try` — so the throw from 616's
+    /// add ends the method before 625's fallback folder, ends
+    /// `CopyInventoryItem` (1592-1645), whose own loop at 10485's counterpart
+    /// carries no `try` either, and leaves the block behind unmade.
+    ///
+    /// The fold this code used to make is the whole of what the test says did not
+    /// happen. `add_item`'s transport failure answered `false`, which is
+    /// indistinguishable from the refusal 616 also answers, so the method fell
+    /// through to 628's type folder and 639's root, wrote the item a **second**
+    /// time into a folder the pin never chose, and then answered 1781's alert.
+    /// Three wrong things from one folded `Err`: a second write, a fallback the
+    /// pin did not take, and an alert for a copy that threw.
+    #[tokio::test]
+    async fn a_failed_add_ends_the_copy_before_the_next_block() {
+        let what = "a failed add with another block behind it";
+        let case = recorded_edit_case("copies", "copy-two-blocks");
+        let blocks = fixture_array(&case["input"], "items", "copy-two-blocks");
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{what}: the recorded packet copies two items, so the second one is a \
+             block the pin would have made"
+        );
+
+        let mock = MockMove::new();
+        // The add leg fails and the folder knobs stay at their defaults, so a
+        // worker that folded the failure into a refusal would walk the fallback
+        // and the test would see those two calls on the timeline.
+        *lock(&mock.add_status) = 503;
+        for row in fixture_array(&case["input"], "stored", "copy-two-blocks") {
+            serve_edit_row(&mock, &row);
+        }
+        let (_tree, gates) = recorded_gates(&case, what);
+        let client = mock_service(mock.clone()).await;
+
+        let mut delivered: Vec<OpDelivery> = Vec::new();
+        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
+            delivered.push(delivery);
+        })
+        .await;
+
+        assert_eq!(
+            mock.timeline(),
+            [
+                format!(
+                    "METHOD=GETITEM:{}",
+                    fixture_text(&blocks[0], "oldItemId", "copy-two-blocks")
+                ),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "{what}: the throw left 625's fallback, the second block and every \
+             call either of them would have made"
+        );
+        assert!(
+            delivered.is_empty(),
+            "{delivered:?}: {what}: and the viewer is told nothing, because 1777's \
+             create-update needs an add that answered and 1781's alert needs one \
+             that refused"
         );
     }
 

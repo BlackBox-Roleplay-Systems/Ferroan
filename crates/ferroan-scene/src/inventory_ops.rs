@@ -69,6 +69,7 @@ use uuid::Uuid;
 use crate::create_update::CreateUpdateItem;
 use crate::frame::INVENTORY_OP_JOBS;
 use crate::inventory_transfer::GiveCopy;
+use crate::terse::ViewerFeed;
 
 /// One `MoveInventoryItem` block, as `LLClientView.HandleMoveInventoryItem`
 /// (10525-10545 at Pin10 `7dbaf74dd6`) built it:
@@ -332,6 +333,12 @@ pub struct UpdateJob {
     pub actor: Uuid,
     /// The blocks to update, in packet order.
     pub items: Vec<UpdateItem>,
+    /// The circuit the packet arrived on, captured by the frame when it admitted
+    /// the job and stamped into every [`OpAnswer`] the worker posts (Q912 FIX
+    /// 6). `None` when no viewer was attached to [`Self::actor`] at admission,
+    /// which is the pin's `OutPacket` with no circuit: the frame drops the
+    /// payload instead of sending it.
+    pub circuit: Option<Arc<ViewerFeed>>,
     /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
     /// admission and freed when the frame applies the job's last delivery
     /// ([`MoveSlot`]).
@@ -390,6 +397,11 @@ pub struct CopyJob {
     /// The blocks to copy, in packet order, each one a `Scene.CopyInventoryItem`
     /// call the pin's handler thread makes in that order (10518-10522).
     pub items: Vec<CopyItem>,
+    /// The circuit the packet arrived on, as [`UpdateJob::circuit`] is (Q912 FIX
+    /// 6). 1777 and 1781 both take `remoteClient` — the client the packet came
+    /// in on — and neither re-resolves it, so the copier's reply and its
+    /// create-failure alert ride this and nothing else.
+    pub circuit: Option<Arc<ViewerFeed>>,
     /// The job's place in `region.inventory-op-jobs` ([`MoveSlot`]).
     pub slot: MoveSlot,
 }
@@ -446,9 +458,45 @@ pub struct LinkJob {
     pub actor: Uuid,
     /// The one block to link.
     pub link: LinkItem,
+    /// The circuit the packet arrived on, as [`UpdateJob::circuit`] is (Q912 FIX
+    /// 6): 1837-1842 reaches the same core as the copy's 1625-1642 and so takes
+    /// the same `remoteClient` for its reply and its alert.
+    pub circuit: Option<Arc<ViewerFeed>>,
     /// The job's place in `region.inventory-op-jobs` ([`MoveSlot`]).
     pub slot: MoveSlot,
 }
+
+/// One of the three viewer inventory edits the circuit posted, waiting for the
+/// frame thread to admit it (Q912 FIX 6).
+///
+/// The admission needs the frame thread and not the circuit task: the place in
+/// `region.inventory-op-jobs` is taken there, but the circuit the reply rides is
+/// the one attached to `agent` **now**, and the frame's `viewers` map is that
+/// thread's own state (D39). Ferroan keeps one source of truth for that map and
+/// no thread-safe mirror of it, so the three doors
+/// ([`TerrainFrame::inventory_update_items`](crate::TerrainFrame::inventory_update_items)
+/// and its two siblings) post one of these and the frame's `Scene` takes the
+/// place, resolves the feed, stamps it into the job and queues it.
+///
+/// The three variants are the three jobs' own packets, carried whole: the frame
+/// decides nothing about a block, a mask or a field, as the doors' docs say.
+pub enum EditAdmission {
+    /// An `UpdateInventoryItem` (266) packet's blocks.
+    Update(UpdateItems),
+    /// A `CopyInventoryItem` (269) packet's blocks.
+    Copy(CopyItems),
+    /// A `LinkInventoryItem` (426) packet's one block.
+    Link(LinkItem),
+}
+
+/// `m_dialogModule.SendAlertToUser(remoteClient, "Failed to create item")`
+/// (`Scene.Inventory.cs` 1781), the text the pin's own literal carries.
+/// `DialogModule.SendAlertToUser` (`DialogModule.cs` 83-86) forwards to
+/// `client.SendAgentAlertMessage(message, false)`, which the frame writes as an
+/// `AgentAlertModal` with `modal` false — the packet
+/// [`TerrainFrame::viewer_alert`](crate::TerrainFrame::viewer_alert)'s
+/// `ViewerAlert::Dialog` arm raises for every other module's alert too.
+pub const CREATE_FAILED_ALERT: &str = "Failed to create item";
 
 /// What one admitted operation hands back to the frame to seat on the viewer's
 /// own client (Q912). The move's rows travel the same shape one job at a time
@@ -458,14 +506,20 @@ pub struct LinkJob {
 /// before they answer, so each answer is one payload and the frame's one
 /// [`Request`](crate::frame) arm seats it.
 ///
-/// The two variants are the two replies `Scene.Inventory.cs` makes from these
+/// The three variants are the three things `Scene.Inventory.cs` sends from these
 /// packets and nothing else: `SendBulkUpdateInventory` (1157, the update's
-/// `sendUpdate`) and `SendInventoryItemCreateUpdate` (1777, a copy's or a
-/// link's new item). The third thing the pin can do — the dialog module's
-/// "Failed to create item" alert (1781) — is not a packet of the item's and
-/// travels through the frame's own alert door
-/// ([`TerrainFrame::viewer_alert`](crate::TerrainFrame::viewer_alert)) instead,
-/// which is the one every other module's alert already takes.
+/// `sendUpdate`), `SendInventoryItemCreateUpdate` (1777, a copy's or a link's
+/// new item) and the dialog module's "Failed to create item" alert (1781, the
+/// arm of `CreateNewInventoryItem` where `AddInventoryItem` answered false).
+///
+/// The alert is a delivery of its own and not a second door (Q912 FIX 5). It
+/// used to travel through [`TerrainFrame::viewer_alert`](crate::TerrainFrame::viewer_alert)
+/// while the job's `delivered` flag stayed false, so an alert-only copy or link
+/// freed its place in `region.inventory-op-jobs` at once and the alert sat on
+/// the frame's unbounded request channel: a delayed frame accumulated failed
+/// copies past the sixteen jobs the bound allows. It is one of the payloads
+/// here, so it holds the place until the frame consumes it, exactly as a
+/// create-update does.
 #[derive(Clone, Debug)]
 pub enum OpDelivery {
     /// `SendBulkUpdateInventory(item)` (`LLClientView.cs` 2843-2853): one
@@ -489,6 +543,94 @@ pub enum OpDelivery {
         /// folder `Scene.AddInventoryItem` left it in when a fallback moved it.
         item: CreateUpdateItem,
     },
+    /// `m_dialogModule.SendAlertToUser(remoteClient, "Failed to create item")`
+    /// (`Scene.Inventory.cs` 1781), on the arm of `CreateNewInventoryItem`'s
+    /// core where `AddInventoryItem` (1775) answered false. The text is
+    /// [`CREATE_FAILED_ALERT`] and the frame builds the packet, so this carries
+    /// nothing: the pin's alert has no field but its own constant.
+    ///
+    /// It rides the originating circuit for the same reason the other two do —
+    /// 1781 takes `remoteClient`, the client the packet arrived on, and does not
+    /// re-resolve it (Q912 FIX 6) — and it counts as a delivery for the bound,
+    /// which is why it is here and not behind the frame's alert door (Q912 FIX
+    /// 5).
+    FailedToCreate,
+}
+
+/// One answer a viewer inventory edit's worker made, and the circuit it came
+/// from (Q912 FIX 5 and FIX 6, P5.118).
+///
+/// The reply and the alert go out as **one** owned value carrying the circuit
+/// they came from and the job's place, because the two findings are one defect
+/// seen twice: a completion that is seated by agent id at delivery time reaches
+/// whichever session holds that agent when it lands, and a completion that frees
+/// its place before the frame has consumed it lets the bound count jobs the
+/// viewer is still being told about. One value fixes both — the circuit is
+/// captured at admission and the place rides the last value the job posts, so
+/// the place is free when the frame has consumed or dropped it.
+///
+/// The pin does the same twice over. `CreateNewInventoryItem`'s core
+/// (`Scene.Inventory.cs` 1745-1786) takes `remoteClient` — the client the
+/// packet arrived on, captured when the method was invoked — and both of its
+/// replies, `SendInventoryItemCreateUpdate` at 1777 and
+/// `SendAlertToUser` at 1781, are calls on that one object; neither re-resolves
+/// it. And the packet that object sends rides that client's own connection:
+/// `LLClientView.OutPacket` ends in `m_udpServer.SendPacket(m_udpClient,
+/// packet, ...)` (`LLClientView.cs` 12928 and 12970 at Pin10 `7dbaf74dd6`),
+/// where `m_udpClient` is the connection this client arrived on. A circuit that
+/// has gone leaves the packet with it and does not find a replacement, which is
+/// what [`Self::circuit`]'s `None` says here.
+#[derive(Debug)]
+pub struct OpAnswer {
+    /// The editor, copier or linker the answer is for: the circuit's
+    /// authenticated agent, as on the job. The frame needs it even where the
+    /// circuit carries the packet, because the bulk element is queued on the
+    /// agent's event queue through the region-installed sink and not on a feed.
+    pub actor: Uuid,
+    /// The circuit the packet arrived on, captured by the frame at admission
+    /// (Q912 FIX 6). `None` when no viewer was attached to [`Self::actor`] then:
+    /// the frame drops the payload instead of sending it, which is what the
+    /// pin's `OutPacket` does with no circuit and what `Scene::send` already
+    /// does for an agent it holds no viewer.
+    pub circuit: Option<Arc<ViewerFeed>>,
+    /// What the worker sends, or `None` for the job's last post, which carries
+    /// nothing to seat and gives [`Self::slot`] back.
+    pub payload: Option<OpDelivery>,
+    /// The job's place in `region.inventory-op-jobs`, on the **last** value the
+    /// job posts and `None` on every one before it (Q912 FIX 5). The frame
+    /// drops the value after seating its payload, and that drop is the free, so
+    /// a frame that falls behind holds capacity instead of accumulating
+    /// completions and alerts past the bound. A job that sends nothing posts
+    /// nothing and its worker drops the place itself, exactly as a removal's
+    /// does.
+    pub slot: Option<MoveSlot>,
+}
+
+impl OpAnswer {
+    /// One thing the pin sends: a payload, the circuit it rides and no place.
+    /// The circuit is an `Arc` reference so each post the job makes clones the
+    /// one feed the frame captured at admission and none of them takes it.
+    pub fn sent(actor: Uuid, circuit: Option<&Arc<ViewerFeed>>, payload: OpDelivery) -> Self {
+        Self {
+            actor,
+            circuit: circuit.cloned(),
+            payload: Some(payload),
+            slot: None,
+        }
+    }
+
+    /// The job's last post: the place given back, and no payload. The worker
+    /// posts this only when the job sent something, because a job that sent
+    /// nothing has nothing on the frame's channel to wait for and frees its own
+    /// place, as [`OpJob`]'s removal does.
+    pub fn ended(actor: Uuid, circuit: Option<&Arc<ViewerFeed>>, slot: MoveSlot) -> Self {
+        Self {
+            actor,
+            circuit: circuit.cloned(),
+            payload: None,
+            slot: Some(slot),
+        }
+    }
 }
 
 /// One admitted viewer inventory operation, whichever of the region's packets
@@ -527,12 +669,26 @@ pub enum OpJob {
 /// was free to take the next packet while the frame had not yet seated the
 /// rows it owed, and a frame that fell behind accumulated an unbounded number
 /// of viewer-originated completions. This slot is the bound's own counter and
-/// is freed when the frame *applies* the job's last delivery
-/// ([`TerrainFrame::move_job_done`](crate::TerrainFrame::move_job_done)), so
-/// capacity comes back through delivery and a slow frame holds it. A job that
-/// delivered no row posts nothing to wait for and its worker frees the slot
-/// itself, which is the same bound and costs no request; a removal always
-/// delivers nothing, so its worker always frees the place.
+/// is freed when the frame *applies* the job's last delivery, so capacity comes
+/// back through delivery and a slow frame holds it. Which door does the freeing
+/// differs by job, and the reason is always the same — there has to be something
+/// on the frame's channel for the free to follow:
+///
+/// - a **move** (Q854) posts its rows through
+///   [`TerrainFrame::move_item_done`](crate::TerrainFrame::move_item_done) and
+///   then [`TerrainFrame::move_job_done`](crate::TerrainFrame::move_job_done),
+///   whose arm drops the slot;
+/// - a **removal** (Q855) always delivers nothing, so its worker always frees
+///   the place itself when the job drops;
+/// - an **edit, a copy or a link** (Q912) posts one [`OpAnswer`] per thing it
+///   sends and the last of those carries the slot
+///   ([`TerrainFrame::op_answer`](crate::TerrainFrame::op_answer)), so the
+///   frame's arm frees it after seating that answer. The create-failure alert
+///   counts as one of those things (Q912 FIX 5): an alert-only job holds its
+///   place until the frame has consumed the alert, which is what stops a
+///   delayed frame from accumulating failed copies past the bound. A job that
+///   sends nothing at all posts nothing to wait for and its worker frees the
+///   slot itself, which is the same bound and costs no request.
 ///
 /// The shape the buy, take and set-home slots follow: reserved before the work
 /// is built, so a refused packet allocates nothing, and dropped — by the frame,

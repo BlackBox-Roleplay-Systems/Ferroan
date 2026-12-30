@@ -31,28 +31,46 @@ the packet named, for the reason Q854's move gives — the template's
 compared by the worker and not to be trusted as an agent. Each packet is one
 `SceneCall` and one job however many blocks it holds.
 
-The frame's half is a door and a bound, and both are Q854's.
+The frame's half is a door, an admission and a bound, and the bound is Q854's.
 `TerrainFrame::inventory_update_items`, `inventory_copy_items` and
-`inventory_link_items` admit onto the region's inventory worker through
-`enqueue_inventory_op`, bounded by `INVENTORY_OP_JOBS` (16) and reporting as
-[`region.inventory-op-jobs`](../../../docs/limits/region.inventory-op-jobs.md):
-a `MoveSlot` reserved before the job is built, counting jobs admitted *and not
-yet answered*, freed when the frame applies the job's last delivery. A move, a
-removal, an edit, a copy and a link compete for the same places, so neither
-starves the other's queue. A full bound refuses the job with the readout and a
-closed one drops it with a log line naming the actor and the count, and neither
-tells the viewer. The bound counts the packet and not its blocks, as it counts a
-move's packet and not its rows.
+`inventory_link_items` each post `Request::InventoryEdit`, and the frame thread's
+`Scene::admit_inventory_edit` — not the circuit task that posted the door — takes
+the job's place, reads the circuit attached to `agent` **at that moment** and
+stamps it into the job, then queues it through `send_inventory_op`. The admission
+runs there for one reason: `Scene::viewers` is that thread's own state (D39) and
+the frame keeps one source of truth for it and no thread-safe mirror, so the only
+moment the arriving circuit can be read is the moment of admission. The bound is
+`INVENTORY_OP_JOBS` (16), reported as
+[`region.inventory-op-jobs`](../../../docs/limits/region.inventory-op-jobs.md): a
+`MoveSlot` reserved before the job is built, counting jobs admitted *and not yet
+answered*, freed when the frame applies the job's last delivery — and an alert
+counts as an answer (Q912 FIX 5). A move, a removal, an edit, a copy and a link
+compete for the same places, so neither starves the other's queue. A full bound
+refuses the job with the readout and a closed one drops it with a log line naming
+the actor and the count, and neither tells the viewer. The bound counts the
+packet and not its blocks, as it counts a move's packet and not its rows. No
+second bound is introduced by either review finding: holding the place until the
+frame has consumed the answer is what the place was always for.
 
-The answers come back as `Request::OpDelivery` and
-`Request::OpJobDone`, and `Scene::deliver_op_delivery` seats the first with two
-arms and nothing else. `Bulk` is `remoteClient.SendBulkUpdateInventory(item)` at
+The answers come back as **one owned value**, `Request::OpAnswer` carrying
+`crate::inventory_ops::OpAnswer` — the circuit the packet arrived on, the payload
+and the job's place — and `Scene::deliver_op_answer` seats it with three arms and
+nothing else. The worker posts one value per thing it sends, in the order the pin
+sends them, and the value carrying the place is the last one; a job that sends
+nothing posts nothing and frees its place itself. `Bulk` is `remoteClient.SendBulkUpdateInventory(item)` at
 `Scene.Inventory.cs` 1157, reached only from the `sendUpdate` branches and only
 when the block's `TransactionID` is zero, and it is the same writer and the same
 queueing a move's row uses: one `BulkUpdateInventory` element on the editor's own
 viewer with a transaction the frame draws (`EventQueueGetHandlers.cs` 474,
 `transationID ?? UUID.Random()`), one element per post and not the job's in a
-loop, because the pin sends each where it decides to send it. `CreateUpdate` is
+loop, because the pin sends each where it decides to send it. This is the one arm
+that does not ride the captured circuit, and the reason is that Q912 FIX 6 does
+not reach it: the element is queued through `Scene::emit_event` and the
+region-installed sink it calls (`crates/ferroan-region/src/startup.rs` 2257,
+`caps.enqueue_raw_for`), a resolution path of its own and not `Scene::viewers`,
+so there is no viewer lookup for a reconnect to slip between — and the pin's
+`SendBulkUpdateInventoryItem` is the same, handing the element to the event queue
+module and not to a packet of the client's. `CreateUpdate` is
 `remoteClient.SendInventoryItemCreateUpdate(item, callbackID)` at 1777, on the
 arm of `CreateNewInventoryItem` where `AddInventoryItem` answered true at 1775,
 and unlike a move's element it is a packet of its own: 2867-2918 builds an
@@ -63,9 +81,18 @@ zero; `create_update_packet_with` carries it and `create_update_packet` keeps th
 two-argument form's zero for the three callers that predate Q912. The item is the
 one the service holds **after** the add, so its folder is the folder
 `Scene.AddInventoryItem` (614-672) left it in when a fallback moved it, and the
-`ChangePlacement` packets that move would buy have no Ferroan path yet. A job
-that delivered nothing posts no completion and frees its place in the worker
-instead, as a removal's does.
+`ChangePlacement` packets that move would buy have no Ferroan path yet.
+`FailedToCreate` is the third arm, `m_dialogModule.SendAlertToUser(remoteClient,
+"Failed to create item")` at 1781 on the arm where the add answered false, and it
+is a delivery of the job's own and not a second door (Q912 FIX 5): it used to
+leave through `TerrainFrame::viewer_alert` while the job's `delivered` flag stayed
+false, so an alert-only copy or link freed its place at once and the alert sat on
+the frame's unbounded request channel. The two packet arms seat on the captured
+circuit and not through `Scene::send`, which resolves by agent id when the packet
+leaves (Q912 FIX 6); a job whose circuit is `None` — no viewer attached at
+admission — sends nothing, as `LLClientView.OutPacket` does with no circuit. A job
+that sends nothing posts no answer and frees its place in the worker itself, as a
+removal's does.
 
 The packet's own sizes need no bound and get no limit id. `InventoryData` is a
 variable block list and `Reader::block_count` (`crates/ferroan-protocol/src/lib.rs`
@@ -78,11 +105,24 @@ The recording is `fixtures/give/cases.json`'s `updates`, `copies` and `links`
 arrays, driven by `inventory_ops_drive.rs`'s three replays over a mock inventory
 service: the call order, the principal on every read and write, the merged row
 each write posts term by term, the bulk elements and the create-updates the pin
-told its viewer about. The circuit's decodes are held by
+told its viewer about, and — since Q912 FIX 5 made the alert a delivery — the
+count of the adds the service refused, each of which must answer with one
+`FailedToCreate` and no more. The replays name the recording's cases exactly, so
+the `links` array's three newest cases (`link-into-a-nil-folder`,
+`link-the-first-add-is-refused` and `link-lsl-creation-restricted-to-administrators`)
+are recorded and not yet replayed: the pin answers a refused first add inside a
+link with `Scene.AddInventoryItem`'s own folder resolution (658–662), a
+`getFolder` for the parent (680), `removeInventoryItems` (681) and a two-array
+bulk update (682) whose alert names both folders (686), and none of those has a
+Ferroan path. The circuit's decodes are held by
 `crates/ferroan-client/src/circuit_tests.rs`, the frame's admissions, bound and
 delivery by this crate's
-`an_inventory_edit_is_admitted_and_its_bulk_answer_seated`, and the whole chain
-over a real circuit and a real viewer's socket by the region's
+`an_inventory_edit_is_admitted_and_its_bulk_answer_seated`, the two review
+findings by this crate's
+`a_failed_create_holds_its_place_until_the_frame_has_sent_the_alert` (FIX 5) and
+`a_reconnect_during_a_slow_write_leaves_the_old_callback_with_the_old_circuit`
+(FIX 6), and the whole chain over a real circuit and a real viewer's socket by the
+region's
 `the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker`.
 [docs/found/Q912.md](../../../docs/found/Q912.md) carries the divergences and
 what is open, and the region's
