@@ -1059,6 +1059,7 @@ pub(super) fn grab_surface_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_client::ReturnPose;
     use ferroan_client::{
         ArrivalConfig, CircuitExpect, CircuitServer, HomeFailedRead, HomeInfo, HomeOutcome,
         HomeSource, LandmarkAssetOutcome, LandmarkAssetSource, LandmarkRegionOutcome,
@@ -1071,6 +1072,7 @@ mod tests {
         TeleportLandmarkRequest, TeleportLocal, TeleportLureRequest, TeleportStart, UseCircuitCode,
     };
     use ferroan_protocol::{Msg, build_packet, parse_packet};
+    use ferroan_region::source_hop::HopLogin;
     use ferroan_scene::ServerTeleport;
     use std::future::Future;
     use std::pin::Pin;
@@ -2373,66 +2375,520 @@ mod tests {
         })
     }
 
-    /// The four fields of a hop request the review's finding 6 names: the
-    /// destination region, the position the avatar would have moved to, the
-    /// look-at and the flags. `HopRequest` carries a throttle share and the worn
-    /// attachments beside them and neither is this test's subject, so the capture
-    /// keeps the four rather than holding a request the assertions would have to
-    /// pull fields out of.
-    #[derive(Clone, Debug, PartialEq)]
-    struct HopSeen {
-        region_handle: u64,
-        position: [f32; 3],
-        look_at: [f32; 3],
-        flags: u32,
+    /// The departing region's own uuid and legacy `[Fixture Region] Location`.
+    /// `OWN_WORLD_X` and `OWN_WORLD_Y` above are that pair scaled by 256, and the
+    /// uuid is the one this rig's `CircuitExpect` already names, so the hop's
+    /// source end and the circuit's expectation are one region and not two.
+    const OWN_REGION: Uuid = Uuid::from_u128(9);
+    const OWN_LOCATION: &str = "1000,1001";
+
+    /// The second region's legacy location: (1001, 1001) scaled, which is the
+    /// world pair `FAR_HANDLE`'s two words carry and one cell east of the first.
+    const SECOND_LOCATION: &str = "1001,1001";
+    /// Its size in metres, written into its grid row and read back out of the
+    /// teleport finish the viewer is sent.
+    const SECOND_SIZE: u32 = 256;
+
+    /// The caps path the hop names for the arrival and the one the viewer's event
+    /// queue is read from. `CapsRegistry::register_agent` takes a path that starts
+    /// `/CAPS/` and ends `0000/`, and `AgentFields::parse` refuses any path that
+    /// is not alphanumeric and dashes, so one uuid serves both.
+    const SEED: Uuid = Uuid::from_u128(0x916_0001);
+
+    /// The stored home look-at the home form carries. The pin flattens a look to
+    /// its horizontal at axis (`look_axes`, `source_hop.rs` 958) and normalises it
+    /// (`arrival_look`, `simulation.rs` 2666), and that pair is exact on a unit
+    /// horizontal, so the destination stores `[0, 1, 0]` — the ask, and not a
+    /// division this test would have to reproduce to state.
+    const HOME_LOOK: [f32; 3] = [0.0, 1.0, 0.5];
+
+    /// A region's own configuration: the base its presence and account services
+    /// are read from, the grid it belongs to, its uuid and its legacy location
+    /// pair. The shape is `child_drive.rs`'s, which is the one rig in this crate
+    /// that already serves a real `SimulationState` over HTTP.
+    ///
+    /// `server_uri` is whatever `[Network]` and the region section make of it, and
+    /// nothing a completed transfer contacts: the destination is reached through
+    /// the grid row's own `serverURI`, and the release URI the hop stores on the
+    /// arriving seat is never called back while the test holds that seat.
+    fn region_at(base: &str, grid: &str, region: Uuid, location: &str) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={grid}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n"
+        ))
+        .expect("the rig's own server section parses");
+        let regions = Config::parse(&format!(
+            "[Fixture Region]\nRegionUUID={region}\nLocation={location}\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n"
+        ))
+        .expect("the rig's own region section parses");
+        RegionConfig::from_configs(&server, &regions).expect("the rig's own region loads")
     }
 
-    /// A source hop that records the request and settles at once, the shape
-    /// `circuit_tests.rs`'s own hop doubles take. The recording is the witness and
-    /// not a convenience: a hop leaves no packet on the departing region's socket,
-    /// which is this rig's only other witness, so a door that dropped the request
-    /// whole would look exactly like a door that never started one.
-    fn recording_hop(seen: Arc<Mutex<Option<HopSeen>>>) -> SourceHop {
-        SourceHop::new(move |request, _out| {
-            *seen.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(HopSeen {
-                region_handle: request.region_handle,
-                position: request.position,
-                look_at: request.look_at,
-                flags: request.flags,
-            });
-            Box::pin(async {})
-        })
+    /// The grid both regions of the rig belong to. It answers
+    /// `get_region_by_position` with the second region's row and records every
+    /// form it was asked with.
+    ///
+    /// The record is the witness that the handle was resolved **through the grid**
+    /// and not handed to the hop ready-made: `source_hop.rs` 810's
+    /// `grid_destination` packs the handle's own world cell into `X` and `Y` and
+    /// reads the row back, so the cell asserted below is arithmetic on
+    /// `FAR_HANDLE` and nothing in the test supplies it to the hop.
+    struct MockGrid {
+        base: String,
+        asked: Arc<Mutex<Vec<String>>>,
+        serving: tokio::task::JoinHandle<()>,
     }
 
-    /// Wait for the hop's task to record: `begin_hop_for` spawns, so the
-    /// recording lands after this call returns and a poll is the only way to see
-    /// it. The bound is elapsed time and not a yield count, the shape `await_id`
-    /// above uses. A count bound measures one profile's interleaving and not the
-    /// behaviour: a released test task spends two hundred yields in less wall
-    /// clock than the spawned hop needs to be polled at all, which is how this
-    /// case came to fail under `--release` while debug and overflow-checked debug
-    /// both passed it. The shape `circuit_tests.rs` 4179-4184 uses is the same
-    /// count bound and is left as it is, because its own hop records inside the
-    /// budget in every profile; this one does not.
-    async fn await_hop(seen: &Arc<Mutex<Option<HopSeen>>>) -> HopSeen {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(hop) = seen.lock().unwrap().as_ref() {
-                return hop.clone();
-            }
-            if Instant::now() >= deadline {
-                panic!(
-                    "no hop request was recorded in 10 s, \
-                     so the destination never left the circuit"
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    impl Drop for MockGrid {
+        fn drop(&mut self) {
+            self.serving.abort();
         }
     }
 
-    /// A (65) naming a landmark in a **second region on the same grid** leaves the
-    /// source hop with that region's handle, the reduced position and the module's
-    /// own flags, and moves nobody here (Q916, the review's finding 6).
+    impl MockGrid {
+        async fn start(region: Uuid, served: &str, port: u16) -> Self {
+            let mut row = ferroan_http::FieldMap::new();
+            for (key, value) in [
+                ("uuid", region.to_string()),
+                ("locX", FAR_WORLD_X.to_string()),
+                ("locY", FAR_WORLD_Y.to_string()),
+                ("sizeX", SECOND_SIZE.to_string()),
+                ("sizeY", SECOND_SIZE.to_string()),
+                ("regionName", "Second region".to_string()),
+                ("serverIP", "127.0.0.1".to_string()),
+                ("serverPort", port.to_string()),
+                ("serverURI", served.to_string()),
+            ] {
+                row.insert(key.to_owned(), ferroan_http::Field::Str(value));
+            }
+            let mut reply = ferroan_http::FieldMap::new();
+            reply.insert("result".to_owned(), ferroan_http::Field::Map(row));
+            let body = ferroan_http::build_xml_response(&reply).expect("the row writes");
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&asked);
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a loopback port");
+            let base = format!(
+                "http://{}",
+                listener.local_addr().expect("the bound address")
+            );
+            let app = axum::Router::new().route(
+                "/grid",
+                axum::routing::post(move |form: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let body = body.clone();
+                    async move {
+                        recorded.lock().expect("the grid's record").push(form);
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                            body,
+                        )
+                    }
+                }),
+            );
+            let serving = tokio::spawn(async move {
+                axum::serve(listener, app).await.expect("the grid serves");
+            });
+            Self {
+                base,
+                asked,
+                serving,
+            }
+        }
+
+        /// The one form the grid's destination lookup made, waited for.
+        ///
+        /// The hop runs on its own task, so the post is still in flight when the
+        /// case that sent the packet comes to read it. The wait is bounded, and
+        /// its failure names every form the grid did see, so a case that never
+        /// reached the grid is told apart from one that reached it under another
+        /// method.
+        async fn lookup(&self) -> String {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let found = self
+                    .asked
+                    .lock()
+                    .expect("the grid's record")
+                    .iter()
+                    .find(|form| form.contains("METHOD=get_region_by_position"))
+                    .cloned();
+                if let Some(form) = found {
+                    return form;
+                }
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    let asked = self.asked.lock().expect("the grid's record");
+                    panic!(
+                        "the grid was never asked for a region by position within the \
+                         bound, so the handle was not resolved through it; the forms it \
+                         saw: {asked:?}"
+                    );
+                }
+                tokio::time::sleep(left.min(std::time::Duration::from_millis(20))).await;
+            }
+        }
+    }
+
+    /// The second region of the same grid, as a real region: a `SimulationState`
+    /// served on its own loopback listener, with the mock presence service its
+    /// `CreateAgent` verifies against and the dispatch queue its accept posts to.
+    ///
+    /// The review's finding 6 is that a recording hop copies the transfer's
+    /// arguments, ignores its output channel and returns, so both same-grid cases
+    /// read a record the **source** wrote and passed even if the receiving region
+    /// never created the avatar or placed it anywhere. This is the receiving
+    /// region. Everything the two cases below assert about the arrival is read out
+    /// of its own accept queue and out of the seat it stored, and nothing on the
+    /// way in is recorded.
+    struct SecondRegion {
+        /// The address the grid row names for it, which is also the endpoint the
+        /// teleport finish carries as `SimIP` and `SimPort`.
+        endpoint: SocketAddr,
+        /// The base its own routes are served on, which the grid row names as
+        /// the region's `serverURI`.
+        base: String,
+        /// What the region's own dispatcher reads: one accepted avatar per
+        /// transfer.
+        accepted: mpsc::Receiver<AcceptedAgent>,
+        serving: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for SecondRegion {
+        fn drop(&mut self) {
+            self.serving.abort();
+        }
+    }
+
+    impl SecondRegion {
+        async fn start(region: Uuid, agent: Uuid) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a loopback port");
+            let endpoint = listener.local_addr().expect("the bound address");
+            let base = format!("http://{endpoint}");
+            let (sender, accepted) = ferroan_region::simulation::dispatch_queue();
+            let config = region_at(&base, &base, region, SECOND_LOCATION);
+            let caps = CapsRegistry::new(&base).expect("the region's own caps registry");
+            let state = SimulationState::new(&config, caps.clone(), sender);
+            // `Scene.VerifyUserPresence` reads the session's row back and compares
+            // its `UserID` with the agent's (`simulation.rs` 2117, over
+            // `PresenceServicesConnector.GetAgent`), so the service answers the
+            // agent this region is asked about, in the framing
+            // `PresenceServerPostHandler.cs` 129-143 gives it.
+            let reply = format!(
+                "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><UserID>{agent}</UserID><RegionID>00000000-0000-0000-0000-000000000000</RegionID></result></ServerResponse>"
+            );
+            let app = state.clone().router().merge(caps.router()).route(
+                "/presence",
+                axum::routing::post(move || {
+                    let reply = reply.clone();
+                    async move { reply }
+                }),
+            );
+            let serving = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+                .expect("the second region serves");
+            });
+            Self {
+                endpoint,
+                base,
+                accepted,
+                serving,
+            }
+        }
+
+        /// The avatar this region accepted.
+        ///
+        /// One bounded wait and not a poll: the arrival crosses three HTTP hops
+        /// and a spawned hop task before it lands on this queue, and the queue
+        /// holds it until it does. The bound is elapsed time and not a yield
+        /// count, the shape `await_id` above uses.
+        async fn arrival(&mut self) -> AcceptedAgent {
+            match tokio::time::timeout(Duration::from_secs(30), self.accepted.recv()).await {
+                Ok(Some(accepted)) => accepted,
+                Ok(None) => panic!("the second region's dispatch queue closed"),
+                Err(_) => panic!(
+                    "no avatar was accepted at the second region within 30 s, so \
+                     the transfer never reached it"
+                ),
+            }
+        }
+
+        /// The pose the second region stored for the arrival.
+        ///
+        /// `store_update` runs before the `wait_for_root` below it and refuses a
+        /// nil `origin` (`simulation.rs` 2233-2262), so a non-nil `origin` is a
+        /// pose the region's own `UpdateAgent` wrote and the nil one is the seat's
+        /// untouched default. The seat is polled and not awaited on a channel
+        /// because a region posts no event when it stores one.
+        async fn stored_pose(&self, accepted: &AcceptedAgent) -> ReturnPose {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let pose = accepted.return_slot.pose();
+                if pose.origin != Uuid::nil() {
+                    return pose;
+                }
+                if Instant::now() >= deadline {
+                    panic!(
+                        "the second region stored no agent data for the arrival \
+                         within 30 s, so its UpdateAgent never landed"
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    /// Both forms of packet 65, driven to the second region of the same grid and
+    /// read back **at that region** (Q916, the review's finding 6).
+    ///
+    /// The review's finding 6 replaced the transfer with a recording: the
+    /// arguments were copied, the output channel ignored and the call returned, so
+    /// the landmark and home cases passed even if no receiving region ever created
+    /// the avatar. This drives the production hop instead — `HopEnv::from_region`
+    /// over the source's own configuration and `HopEnv::install`, the two calls
+    /// `circuit_dispatch.rs` 1178 and `startup.rs` 3525 make — against a second
+    /// `SimulationState` served on its own listener, with the destination resolved
+    /// through a grid that answers with that region's row. No argument of the
+    /// transfer is written here: the handle comes from the packet's own leg, the
+    /// position from the module's reduction and the endpoint from the grid row.
+    ///
+    /// The source's presence is [`HopPresence::Idle`], which is what this rig's
+    /// viewer is: it opens one circuit on a bare `CircuitServer` and never goes
+    /// through a source `SimulationState`, so there is no session to demote. A
+    /// far hop with no session still completes, and the two presence calls a far
+    /// hop makes on success are no-ops on `Idle`.
+    ///
+    /// What is asserted is read at the destination and on the viewer's two
+    /// channels. The order of the last two is the order the pin delivers them:
+    /// `source_hop.rs` 651 awaits the teleport start and 710 queues the finish, so
+    /// a transfer that reached the queue had sent the start first, and
+    /// `source_hop.rs`'s own `a_successful_hop_sends_start_then_the_finish_event`
+    /// pins the whole interleaving against a real `CapsServer`. What these cases
+    /// add is that both arrive **for an avatar the second region really holds**.
+    ///
+    /// `reads` is the source's grid leg for this form, `packet` the identifier the
+    /// viewer sent (nil is the home form), `flags` the pair the pin's module sends
+    /// read off its compiled enum, and `stored` the look-at the destination ends
+    /// up holding.
+    async fn the_transfer_completes_at_the_second_region(
+        reads: GridReads,
+        agent: Uuid,
+        packet: Uuid,
+        flags: u32,
+        stored: [f32; 3],
+    ) {
+        let mut second = SecondRegion::start(FAR_REGION, agent).await;
+        let grid = MockGrid::start(FAR_REGION, &second.base, second.endpoint.port()).await;
+        let caps_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let source_base = format!(
+            "http://{}",
+            caps_listener.local_addr().expect("the bound address")
+        );
+        let source = region_at(&source_base, &grid.base, OWN_REGION, OWN_LOCATION);
+        let hop_caps = CapsRegistry::new(&source_base).expect("the source's own caps registry");
+        let seed = format!("/CAPS/{SEED}0000/");
+        hop_caps
+            .register_agent(&seed, agent)
+            .expect("the viewer's seed registers");
+        // Served before the first read below. The listener is bound and nothing
+        // answers on it until something accepts, and a post into an unaccepted
+        // backlog is a post that never comes back.
+        let serving_caps = hop_caps.clone();
+        let _caps_serving = tokio::spawn(async move {
+            axum::serve(caps_listener, serving_caps.router())
+                .await
+                .expect("the source's caps serve");
+        });
+        // The viewer's own event queue, read the way a viewer reads it: the seed
+        // names the queue and one post to that URL answers with what stands on it.
+        // This is `child_drive.rs`'s read and `source_hop.rs`'s `poll_finish`.
+        let events = {
+            let reply = reqwest::Client::new()
+                .post(format!("{source_base}{seed}"))
+                .header("content-type", "application/llsd+xml")
+                .body("<llsd><array><string>EventQueueGet</string></array></llsd>")
+                .send()
+                .await
+                .expect("the seed answers");
+            assert!(reply.status().is_success(), "the seed capability answers");
+            ferroan_llsd::from_xml(reply.text().await.expect("the seed's body").as_bytes())
+                .expect("the seed reply is LLSD")
+                .get("EventQueueGet")
+                .as_str()
+                .to_owned()
+        };
+        let hop =
+            HopEnv::from_region(&source, hop_caps.clone(), HopPresence::Idle).install(HopLogin {
+                agent_id: agent,
+                session_id: Uuid::from_u128(0x863_0002),
+                secure_session_id: Uuid::from_u128(0x863_0003),
+                circuit_code: 71,
+                caps_path: SEED.to_string(),
+                first_name: "Ferroan".to_owned(),
+                last_name: "Hop".to_owned(),
+                viewer: "Ferroan Bot 0.1.0".to_owned(),
+                channel: "Ferroan Bot".to_owned(),
+                mac: "aabb".to_owned(),
+                id0: "ccdd".to_owned(),
+                service_urls: vec![("HomeURI".to_owned(), "/".to_owned())],
+                appearance: None,
+            });
+        let viewer = Viewer::open_with_hop(posted_frame(agent).await, agent, reads, hop).await;
+
+        let mut request = TeleportLandmarkRequest::default();
+        request.info.agent_id = viewer.expect.agent_id;
+        request.info.session_id = viewer.expect.session_id;
+        request.info.landmark_id = packet;
+        viewer.send(&request, 2).await;
+
+        // The lookup the handle earned, read before anything else so a case that
+        // never reached the grid fails on the grid and not on a timeout.
+        let lookup = grid.lookup().await;
+        assert!(
+            lookup.contains(&format!("X={FAR_WORLD_X}"))
+                && lookup.contains(&format!("Y={FAR_WORLD_Y}")),
+            "the grid was asked for the cell the destination handle names, so the \
+             handle was resolved and not copied; the form: {lookup}"
+        );
+
+        let accepted = second.arrival().await;
+        assert_eq!(
+            accepted.expect.agent_id, agent,
+            "the avatar the second region accepted is the one the viewer named"
+        );
+        assert_eq!(
+            accepted.expect.region_id, FAR_REGION,
+            "and it landed in the region the grid row named, not in the departing one"
+        );
+        assert_eq!(
+            accepted.start_pos, LEG_TARGET,
+            "the position the module asked for, carried by the transfer itself"
+        );
+        assert_eq!(
+            accepted.teleport_flags, flags,
+            "the module's own flags, from the pin's compiled enum and not from a \
+             Rust constant"
+        );
+        assert!(
+            !accepted.via_login,
+            "a transfer child is not a login, which is what keeps the destination \
+             from refusing it (`AgentFields::parse`)"
+        );
+        assert_eq!(
+            (accepted.first_name.as_str(), accepted.last_name.as_str()),
+            ("Ferroan", "Hop"),
+            "the login the hop carried across"
+        );
+
+        let pose = second.stored_pose(&accepted).await;
+        assert_eq!(
+            pose.position, LEG_TARGET,
+            "the position the second region seated the avatar at"
+        );
+        assert_eq!(
+            pose.look_at, stored,
+            "the look-at the second region stored, reduced the way the pin reduces \
+             it and not zeroed on the way"
+        );
+        assert_eq!(
+            pose.origin, OWN_REGION,
+            "the region it came from, which `store_update` refuses to leave nil"
+        );
+        // The region's own dispatcher reports the circuit back, and that is what
+        // releases the `wait_for_root` the hop's update asks for. It runs after
+        // the pose above and not before, because `note_rooted` clears the child
+        // flag `child_gate` reads (`simulation.rs` 2543) and a seated child that
+        // had stopped being one would refuse the very update it waits for.
+        accepted.mark_root();
+
+        // The viewer's two channels, read in the order the production sequence
+        // puts them in: the start at `source_hop.rs` 651, the destination's create
+        // at 687 — observed above as `second.arrival` and as the seat it stored —
+        // and the finish enqueued at 720. What this witnesses is that all three
+        // ran, that the viewer holds the start and the queue holds the finish, and
+        // that the finish never arrived as a packet. It does not date the enqueue:
+        // reading a queue cannot show when something was put on it, so the order
+        // itself is those two awaits and `source_hop.rs`'s own
+        // `a_successful_hop_sends_start_then_the_finish_event`, which pins the
+        // whole interleaving against a real caps server.
+        let started = viewer.await_id(TeleportStart::ID).await;
+        assert_eq!(started.len(), 1, "one teleport start, not one per leg");
+        let packet = parse_packet(&started[0].1).expect("the gathered datagram parses");
+        assert!(packet.reliable(), "the start is a reliable packet");
+        let start = packet.decode::<TeleportStart>().expect("a teleport start");
+        assert_eq!(
+            start.info.teleport_flags, flags,
+            "the flags the viewer was sent are the module's own"
+        );
+        assert!(
+            viewer
+                .hits(ferroan_protocol::msgs::TeleportFinish::ID)
+                .is_empty(),
+            "TeleportFinish is an event on the caps queue and never a packet"
+        );
+        let reply = reqwest::Client::new()
+            .post(&events)
+            .body(Vec::new())
+            .send()
+            .await
+            .expect("the event queue answers");
+        assert!(reply.status().is_success(), "the event queue answers");
+        let event = ferroan_llsd::from_xml(&reply.bytes().await.expect("its body"))
+            .expect("the finish event is LLSD");
+        let info = event.get("events").at(0);
+        assert_eq!(info.get("message").as_str(), "TeleportFinish");
+        let body = info.get("body").get("Info").at(0);
+        assert_eq!(
+            body.get("RegionHandle").as_u64(),
+            FAR_HANDLE,
+            "the finish names the second region and not the one the viewer left"
+        );
+        // Not the flags above. The pin overwrites them here: `EventQueueGetHandlers.cs`
+        // 118-122, under its own comment "not sure why flags get overwritten here",
+        // reduces whatever the caller passed to `ViaLocation`, or
+        // `ViaLocation | IsFlying` for a flying avatar. The module's own pair is
+        // what the **start** packet carries; the finish carries the reduction, and
+        // the expected value is read out of the same compiled enum as `flags` is.
+        assert_eq!(
+            body.get("TeleportFlags").as_u32(),
+            pin_flag("ViaLocation"),
+            "the finish carries the pin's reduction of the flags, not the \
+             module's pair the start carried"
+        );
+        assert_eq!(
+            body.get("RegionSizeX").as_u32(),
+            SECOND_SIZE,
+            "the second region's own size, from the grid row"
+        );
+        assert_eq!(body.get("SimIP").as_binary(), [127, 0, 0, 1]);
+        assert_eq!(
+            body.get("SimPort").as_i32(),
+            i32::from(second.endpoint.port()),
+            "the endpoint the grid row named for it"
+        );
+        assert!(
+            viewer.hits(TeleportFailed::ID).is_empty(),
+            "the transfer completed, so the viewer was told nothing failed"
+        );
+        assert!(
+            viewer.hits(TeleportLocal::ID).is_empty(),
+            "and it was not told to land locally"
+        );
+    }
+
+    /// A (65) naming a landmark in a **second region on the same grid** completes
+    /// the transfer there: the avatar is accepted at that region, seated at the
+    /// position the module asked for, and the viewer gets the teleport start and
+    /// then the finish (Q916, the review's finding 6).
     ///
     /// The reduction is the witness that the row was read and not only the asset.
     /// `EntityTransferModule.RequestTeleportLandmark` 1660 calls
@@ -2440,31 +2896,22 @@ mod tests {
     /// the **row's** world location and size, and keeps the reduced offset on
     /// success or the landmark's own position on the `else` at 1665. The landmark
     /// below carries `FAR_HANDLE` and a position inside `ROW_FAR`'s rectangle, so
-    /// the two differences are zero, the position reduces to itself and the hop
-    /// carries `[40, 200, 30]`. A door that skipped the compare and passed the
-    /// landmark's position through would carry the same four bytes here and this
-    /// test would not tell — which is why `ROW_HERE`'s own test, whose rectangle
-    /// and handle are this region's, is the one that witnesses the reduction.
-    /// What this test witnesses is the destination.
+    /// the two differences are zero, the position reduces to itself and the
+    /// transfer carries `[40, 200, 30]` — which is what the second region's seat
+    /// holds. A door that skipped the compare and passed the landmark's own
+    /// position through would carry the same bytes here, which is why `ROW_HERE`'s
+    /// own case, whose rectangle and handle are this region's, is the one that
+    /// witnesses the reduction; what this case witnesses is the destination.
     ///
     /// The flags are `SetLastToTarget | ViaLandmark`, both branches of 1660-1667's
     /// own pair, and the look-at is zero because the pin's viewer-side caller hands
     /// the module `Vector3.Zero` at 1640 and the module passes it unchanged to
-    /// both `RequestTeleportLocation` calls.
-    ///
-    /// Nothing arrives on the socket, and that is the second half of the claim.
-    /// `begin_hop_for` sets `in_transit`, records the raise on the frame and
-    /// spawns; it writes no packet and does not move the presence, which is the
-    /// comment at `circuit.rs` 8964-8967's "the source hop does not write the
-    /// local pose". A circuit that accepted only local destinations would answer
-    /// `FAIL_PROCESS` here — a `TeleportFailed` on the socket — and the gather
-    /// below is empty for that reason too, so the assertion that separates the two
-    /// is the recorded hop.
+    /// both `RequestTeleportLocation` calls. `look_axes` answers unit X for a zero
+    /// look, so `[1, 0, 0]` is what the destination stores.
     #[tokio::test]
-    async fn a_landmark_request_to_a_second_region_on_the_same_grid_hops_there() {
+    async fn a_landmark_request_to_a_second_region_on_the_same_grid_completes_there() {
         let agent = Uuid::from_u128(0x916_000c);
         let landmark_id = Uuid::from_u128(0x916_000d);
-        let seen = Arc::new(Mutex::new(None));
         let asked = Arc::new(Mutex::new(Vec::new()));
         let reads = GridReads {
             landmark: Arc::new(FixedLandmarkRegion { answer: ROW_FAR }),
@@ -2474,121 +2921,67 @@ mod tests {
             }),
             ..GridReads::every_leg_silent()
         };
-        let viewer = Viewer::open_with_hop(
-            posted_frame(agent).await,
-            agent,
+        the_transfer_completes_at_the_second_region(
             reads,
-            recording_hop(Arc::clone(&seen)),
+            agent,
+            landmark_id,
+            pin_flag("SetLastToTarget") | pin_flag("ViaLandmark"),
+            [1.0, 0.0, 0.0],
         )
         .await;
-
-        let mut request = TeleportLandmarkRequest::default();
-        request.info.agent_id = viewer.expect.agent_id;
-        request.info.session_id = viewer.expect.session_id;
-        request.info.landmark_id = landmark_id;
-        viewer.send(&request, 2).await;
-
-        let hop = await_hop(&seen).await;
-        assert_eq!(
-            hop.region_handle, FAR_HANDLE,
-            "the hop is for the region the row named, and not for this one"
-        );
-        assert_eq!(hop.position, LEG_TARGET, "the reduced offset");
-        assert_eq!(hop.look_at, [0.0; 3], "1640's `Vector3.Zero`, passed on");
-        assert_eq!(
-            hop.flags,
-            pin_flag("SetLastToTarget") | pin_flag("ViaLandmark"),
-            "the module's own pair, from both branches of 1660-1667, read off \
-             the pin's compiled enum and not off a Rust constant"
-        );
         assert_eq!(
             *asked.lock().unwrap(),
             vec![landmark_id],
             "the asset read is the packet's own identifier"
         );
-        assert!(
-            viewer.hits(TeleportFailed::ID).is_empty()
-                && viewer.hits(TeleportStart::ID).is_empty()
-                && viewer.hits(TeleportLocal::ID).is_empty(),
-            "a hop writes no packet on the departing region and moves nobody here"
-        );
     }
 
     /// A (65) whose identifier is zero and whose **home is a second region on the
-    /// same grid** hops the same way, with the home leg's own flags
-    /// (Q916, the review's finding 6).
+    /// same grid** completes the transfer there the same way, with the home leg's
+    /// own flags and the stored home's look-at (Q916, the review's finding 6).
     ///
-    /// The second form of the packet, and the one the fixture's `source_hop: None`
-    /// hid as well: `TeleportHome` reads `uinfo.HomeRegionID`, resolves it through
-    /// `GetRegionByUUID` and calls `Teleport(sp, regionInfo.RegionHandle,
-    /// uinfo.HomePosition, uinfo.HomeLookAt, SetLastToTarget | ViaHome)`
-    /// (`EntityTransferModule.cs` 1742-1754), which is the same core the landmark
-    /// leg reaches through `RequestTeleportLocation` and takes the same hop when
-    /// the handle is not this region's. The test above names the current region at
-    /// `ROW_HERE` and this one names a neighbour, so together the two forms are
-    /// exercised to a destination a local-only circuit could not serve.
+    /// The second form of the packet: `TeleportHome` reads `uinfo.HomeRegionID`,
+    /// resolves it through `GetRegionByUUID` and calls `Teleport(sp,
+    /// regionInfo.RegionHandle, uinfo.HomePosition, uinfo.HomeLookAt,
+    /// SetLastToTarget | ViaHome)` (`EntityTransferModule.cs` 1742-1754), which is
+    /// the same core the landmark leg reaches through `RequestTeleportLocation`.
+    /// The case above and this one together exercise both forms to a destination a
+    /// local-only circuit could not serve and a receiving region that never seated
+    /// anyone could not pass.
     ///
     /// The look-at is the stored home's and not zero, which is the difference from
-    /// the landmark leg and the reason this test carries one: `TeleportHome` passes
-    /// `uinfo.HomeLookAt` through at 1753 and nothing rewrites it on this path.
+    /// the landmark leg and the reason this case carries one: `TeleportHome` passes
+    /// `uinfo.HomeLookAt` through at 1753 and nothing rewrites it on this path. It
+    /// is `HOME_LOOK` rather than an arbitrary vector because the pin's flattening
+    /// is exact on a unit horizontal, so what the destination stores is the ask
+    /// and not a normalisation this test would have to reproduce to state.
     #[tokio::test]
-    async fn a_home_request_to_a_second_region_on_the_same_grid_hops_there() {
+    async fn a_home_request_to_a_second_region_on_the_same_grid_completes_there() {
         let agent = Uuid::from_u128(0x916_000e);
-        let seen = Arc::new(Mutex::new(None));
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let home_look = [0.4, 0.6, 0.7];
         let reads = GridReads {
             home: Arc::new(FixedHome {
                 asked: Arc::clone(&asked),
                 answer: HomeOutcome::Found(HomeInfo {
                     handle: FAR_HANDLE,
                     position: LEG_TARGET,
-                    look_at: home_look,
+                    look_at: HOME_LOOK,
                 }),
             }),
             ..GridReads::every_leg_silent()
         };
-        let viewer = Viewer::open_with_hop(
-            posted_frame(agent).await,
-            agent,
+        the_transfer_completes_at_the_second_region(
             reads,
-            recording_hop(Arc::clone(&seen)),
+            agent,
+            Uuid::nil(),
+            pin_flag("SetLastToTarget") | pin_flag("ViaHome"),
+            [0.0, 1.0, 0.0],
         )
         .await;
-
-        let mut request = TeleportLandmarkRequest::default();
-        request.info.agent_id = viewer.expect.agent_id;
-        request.info.session_id = viewer.expect.session_id;
-        request.info.landmark_id = Uuid::nil();
-        viewer.send(&request, 2).await;
-
-        let hop = await_hop(&seen).await;
-        assert_eq!(
-            hop.region_handle, FAR_HANDLE,
-            "the hop is for the home region and not for this one"
-        );
-        assert_eq!(hop.position, LEG_TARGET, "the stored home position");
-        assert_eq!(
-            hop.look_at, home_look,
-            "the stored home look-at, which 1753 passes through and nothing here \
-             rewrites"
-        );
-        assert_eq!(
-            hop.flags,
-            pin_flag("SetLastToTarget") | pin_flag("ViaHome"),
-            "the home leg's own pair, 1753-1754, read off the pin's compiled \
-             enum and not off a Rust constant"
-        );
         assert_eq!(
             *asked.lock().unwrap(),
-            vec![viewer.expect.agent_id],
+            vec![agent],
             "one home read, for the circuit's own agent"
-        );
-        assert!(
-            viewer.hits(TeleportFailed::ID).is_empty()
-                && viewer.hits(TeleportStart::ID).is_empty()
-                && viewer.hits(TeleportLocal::ID).is_empty(),
-            "a hop writes no packet on the departing region"
         );
     }
 
