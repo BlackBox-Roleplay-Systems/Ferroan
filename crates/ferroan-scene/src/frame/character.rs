@@ -849,11 +849,19 @@ pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
 /// `pos` is the pose the wire carries — clamped by `KeepInRegion` exactly as
 /// [`apply`] clamps it — and not the worker's raw drained position, because the
 /// raw one is never what a viewer sees and the comparator reads the clamped one.
-/// `want` is the commanded velocity, `rec.StepVelocity`
-/// (`crates/ferroan-physics/src/native/avatar.rs` 2661, written at 3079 and
-/// 3100 from the push this module sent), which is the same quantity the C# side
-/// logs as its own `want` from `JoltCharacter.DesiredVelocity()`. `moved` is
-/// `rec.MovedVelocity`, how far the step really moved it.
+/// `want` is the held command, the counterpart of `rec.DesiredVelocity`
+/// (`JoltPhysicsBackend.cs` 5565 at Pin10, stored by `SetCharacterMovement`
+/// 3935 from `JoltCharacter.DesiredVelocity()`), which is the same quantity the
+/// C# side logs as its own `want`. It is **not** the solved velocity: that is
+/// `SceneCharacterState::asked_velocity` (`rec.StepVelocity`), which gravity,
+/// the ground's velocity, the jump, the pushes and the carry have already been
+/// applied to, and which the two differ on exactly then — a fall leaves the
+/// command's vertical term at zero while the solved one carries the gravity the
+/// step gained, and a push moves the solved one and not the command. A record
+/// that logged the solved one here reported `-0.1090` of vertical `want` on a
+/// forward-only walk (Ferroan leg 2 of the first measurement, `region.log` 181),
+/// which is what made the two servers' `want` columns unreadable against each
+/// other. `moved` is `rec.MovedVelocity`, how far the step really moved it.
 ///
 /// `ground` is the record's own `JPH_GroundState` and the one field the C# line
 /// does not carry: the managed `CharacterState` (`IPhysicsBackend.cs` 375-391)
@@ -869,14 +877,7 @@ pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
 /// lights on three columns and a column diff does not. Neither side is restyled
 /// to the other's, because each is its own language's spelling of a bool and a
 /// diagnostic that changes how a region writes is not one that only writes.
-fn log_step(
-    step: u64,
-    local_id: u32,
-    position: [f32; 3],
-    moved: [f32; 3],
-    asked: [f32; 3],
-    state: &SceneCharacterState,
-) {
+fn log_step(step: u64, local_id: u32, position: [f32; 3], state: &SceneCharacterState) {
     tracing::info!(
         target: "ferroan::physics-step",
         "[PHYSICS STEP] ferroan step={step} id={local_id} \
@@ -885,12 +886,12 @@ fn log_step(
         position[0],
         position[1],
         position[2],
-        moved[0],
-        moved[1],
-        moved[2],
-        asked[0],
-        asked[1],
-        asked[2],
+        state.linear_velocity[0],
+        state.linear_velocity[1],
+        state.linear_velocity[2],
+        state.desired_velocity[0],
+        state.desired_velocity[1],
+        state.desired_velocity[2],
         state.supported,
         state.sliding,
         state.ground_is_terrain,
@@ -1108,14 +1109,7 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         // clamped pose is what the wire carries and what the course comparator
         // reads, and `finish_step` has had its say by now.
         if step_log {
-            log_step(
-                step,
-                state.user_data,
-                avatar.pose.position,
-                state.linear_velocity,
-                state.asked_velocity,
-                state,
-            );
+            log_step(step, state.user_data, avatar.pose.position, state);
         }
     }
     // The collision planes, after the states, which is the order the pin runs the

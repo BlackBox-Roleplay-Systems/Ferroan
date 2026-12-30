@@ -45642,6 +45642,137 @@ mod tests {
         assert!(states[1].position[2] < 30.0);
     }
 
+    /// Q909's third FIX, and the reason the per-step record carries two velocity
+    /// readings and not one: the held command and the solved velocity are
+    /// different quantities, and a record that logged the solved one under `want`
+    /// made the two servers' columns unreadable against each other.
+    ///
+    /// The command is `rec.DesiredVelocity` (`JoltPhysicsBackend.cs` 5565 at
+    /// Pin10), stored by `SetCharacterMovement` (3935) from
+    /// `JoltCharacter.DesiredVelocity()` and read at the top of `StepCharacter`
+    /// (4108); the C# side logs the same product, so both `want` columns are the
+    /// same quantity. The solved one is `rec.StepVelocity` (5579) — "the velocity
+    /// the avatar moved with in its last step" — and `StepCharacter` applies
+    /// gravity, the ground's velocity, the jump, the pushes and the carry to the
+    /// command before it writes that field.
+    ///
+    /// Ferroan leg 2 of the first measurement logged the solved one and reported
+    /// `-0.1090` m/s of vertical `want` on a forward-only walk (`region.log` 181):
+    /// a command with no vertical term in it, read back with gravity in it. This
+    /// test is the witness that the two stay distinguishable exactly where the
+    /// step changes the command, in both shapes the review names — a fall, where
+    /// gravity moves the solved one and not the command, and a push, where
+    /// `ApplyPushes` folds an impulse into the solved one the command never knew
+    /// about.
+    #[test]
+    fn the_command_and_the_solved_velocity_stay_apart_in_a_fall_and_a_push() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let descriptor = |position: [f32; 3], user_data: u32| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data,
+        };
+        // One avatar 5 m over the field with a forward-only command, one settled
+        // on it with no command at all. Each carries its own `user_data`, which
+        // is what tells the two drained states apart below: the handle a create
+        // returns and the id the state carries are different numbers.
+        let (faller_id, pushed_id) = (7, 8);
+        let faller = physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0], faller_id))
+            .expect("faller");
+        let pushed = physics
+            .add_scene_character(descriptor([96.0, 64.0, 26.06], pushed_id))
+            .expect("pushed");
+        let command = [1.0, -2.0, 0.0];
+        physics
+            .set_scene_character_movement(faller, command, false, false)
+            .expect("fall movement");
+        physics
+            .set_scene_character_movement(pushed, [0.0; 3], false, false)
+            .expect("push movement");
+        // Three heartbeats stand the second one on the field, the way
+        // `a_jump_lifts_the_avatar_and_clears_its_latch` settles its own.
+        for _ in 0..3 {
+            physics.heartbeat(f64::from(dt)).expect("settle beat");
+        }
+
+        // The push, between two steps: an impulse as a velocity change, spent
+        // against the allowance and folded into the next step by `ApplyPushes`.
+        physics
+            .add_scene_character_impulse(pushed, [0.0, 0.0, PUSH_AVATAR_SPEED])
+            .expect("the impulse");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 2);
+        let falling = states
+            .iter()
+            .find(|state| state.user_data == faller_id)
+            .expect("the faller drained");
+        let shoved = states
+            .iter()
+            .find(|state| state.user_data == pushed_id)
+            .expect("the pushed drained");
+
+        // The fall: the command keeps the vertical term it was given — zero —
+        // while the step's own velocity has gone under it.
+        assert_eq!(
+            falling.desired_velocity, command,
+            "a fall does not touch the held command: {:?}",
+            falling.desired_velocity
+        );
+        assert!(
+            falling.asked_velocity[2] < 0.0 && !falling.supported,
+            "the step is in the air and gained gravity the command never asked \
+             for: {:?}",
+            falling.asked_velocity
+        );
+        assert_ne!(
+            falling.asked_velocity[2], falling.desired_velocity[2],
+            "the fall left the two readings identical, so a record cannot tell \
+             which one it wrote: {:?}",
+            falling
+        );
+
+        // The push: the command is still nothing at all, and the step is moving
+        // up at the impulse's speed. `ApplyPushes` folds the impulse into the
+        // solved velocity and the command never knew (4225's neighbour), which is
+        // the second shape the two differ in.
+        assert_eq!(
+            shoved.desired_velocity,
+            [0.0, 0.0, 0.0],
+            "a push does not touch the held command either: {:?}",
+            shoved.desired_velocity
+        );
+        assert!(
+            shoved.asked_velocity[2] > 1.0,
+            "the impulse did not reach the step's own velocity: {:?}",
+            shoved.asked_velocity
+        );
+        assert_ne!(
+            shoved.asked_velocity, shoved.desired_velocity,
+            "the push left the two readings identical: {:?}",
+            shoved
+        );
+    }
+
     /// The jump branch (4185-4187): a jump starts only from walkable ground
     /// and takes the descriptor's jump speed, and the pin's `JumpRequested`
     /// is a one-step latch (`SetCharacterMovement` 3962 writes it,

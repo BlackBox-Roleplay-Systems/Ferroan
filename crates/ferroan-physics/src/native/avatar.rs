@@ -1131,8 +1131,26 @@ pub struct SceneCharacterState {
     /// `rec.MovedVelocity`: how far the last step really moved it, plus the
     /// gravity it gained after the move.
     pub linear_velocity: [f32; 3],
-    /// `rec.StepVelocity`: the velocity the last step asked for.
+    /// `rec.StepVelocity`: the velocity the last step asked for. This is the
+    /// solved one — the pin's own comment on the field calls it "the velocity the
+    /// avatar moved with in its last step" (`JoltPhysicsBackend.cs` 5579 at
+    /// Pin10) and the avatar recordings carry it as `ax`/`ay`/`az` — so it is
+    /// what the step ended up wanting to move at after gravity, the ground's
+    /// velocity, the jump, the pushes and the carry were applied to the command.
+    /// [`Self::desired_velocity`] is the command those were applied to.
     pub asked_velocity: [f32; 3],
+    /// `rec.DesiredVelocity` (5565 at Pin10), the command the last push set
+    /// before any of that. The pin stores it in `SetCharacterMovement` (3935)
+    /// and reads it at the top of `StepCharacter` (4108); what arrives is
+    /// `JoltCharacter.DesiredVelocity()` (`JoltCharacter.cs` 254-265), the held
+    /// target scaled by the walk, run or fly factor, which `PushMovement`
+    /// (239-248) sends. Ferroan's frame computes the same product over the same
+    /// intent, flying flag and tuning factors and `set_character_movement`
+    /// stores it on the entry, so this is the held command and not a solved
+    /// velocity. The two differ exactly where the step changed the command: a
+    /// fall adds gravity to [`Self::asked_velocity`] alone, and a push adds the
+    /// push's own velocity to it alone.
+    pub desired_velocity: [f32; 3],
     /// The ground body's scene handle, 0 when there is none.
     pub ground: u32,
     /// The ground body is the region terrain. The scene's only body on the
@@ -2659,6 +2677,7 @@ impl RegionScene {
                     position: arr3(position),
                     linear_velocity: entry.moved_velocity,
                     asked_velocity: entry.step_velocity,
+                    desired_velocity: entry.desired,
                     ground: self.handles.get(&ground).copied().unwrap_or(0),
                     // The pin reports false with no ground record (4091-4092:
                     // `groundRec != null && …`); an airborne character's ground

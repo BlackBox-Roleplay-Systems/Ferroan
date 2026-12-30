@@ -551,10 +551,10 @@ index 7cf9d7b..8e28e74 100644
          // The scene's per-step character drain hands back the CharacterVirtual's post-ExtendedUpdate state.
 diff --git a/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.PhysicsStepLog.cs b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.PhysicsStepLog.cs
 new file mode 100644
-index 0000000..0f49182
+index 0000000..3e67c4d
 --- /dev/null
 +++ b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.PhysicsStepLog.cs
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,164 @@
 +/*
 + * Copyright (c) 2026 Ferroan contributors
 + * SPDX-License-Identifier: MIT
@@ -607,8 +607,16 @@ index 0000000..0f49182
 +/// <item><c>moved=</c> <c>CharacterState.LinearVelocity</c>: the velocity the
 +/// character really moved at, with the gravity it gained after the move.</item>
 +/// <item><c>want=</c> <c>JoltCharacter.DesiredVelocity()</c>: the velocity the
-+/// controller is being driven at, which is what <c>PushMovement</c> sent. The other
-+/// server's record carries the same quantity out of the worker's own step record.</item>
++/// controller is being driven at, which is what <c>PushMovement</c> sent. It is the
++/// held command and not the solved velocity, and the other server writes the same
++/// quantity: the command its frame computed and its worker stored on the character
++/// entry, and not the velocity its step ended up wanting once gravity, the
++/// ground's velocity, the jump, the pushes and the carry had been applied to it.
++/// The two differ exactly where the step changed the command - a fall adds gravity
++/// to the solved one alone, a push adds the push's velocity to it alone. A first
++/// Ferroan measurement logged the solved one in its own <c>want</c> column and
++/// reported -0.1090 m/s of vertical <c>want</c> on a forward-only walk, which is
++/// what made the two servers' <c>want</c> columns unreadable against each other.</item>
 +/// <item><c>sup=</c>, <c>slide=</c>, <c>terr=</c> the support class the two servers
 +/// share: <c>IsSupported</c>, <c>IsSliding</c> and <c>GroundIsTerrain</c>.</item>
 +/// <item><c>normal=</c> <c>CharacterState.GroundNormal</c>, unnormalised as the

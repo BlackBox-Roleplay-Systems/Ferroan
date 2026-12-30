@@ -60,7 +60,12 @@ fn tuning() -> AvatarTuning {
     JoltConfig::default().avatar_tuning()
 }
 
-/// One drained state, as the worker's `BuildCharacterState` fills it.
+/// One drained state, as the worker's `BuildCharacterState` fills it. Both
+/// velocity readings the record does not derive from `linear_velocity` start
+/// out equal to `velocity`, because a state built by hand has no step behind it
+/// to tell them apart; the two fields are distinct in the worker, and the test
+/// that reads the `want` column sets them apart on purpose
+/// (`the_step_and_spawn_lines_carry_the_numbers_that_were_just_written`).
 fn state(
     user_data: u32,
     position: [f32; 3],
@@ -71,6 +76,7 @@ fn state(
         position,
         linear_velocity: velocity,
         asked_velocity: velocity,
+        desired_velocity: velocity,
         ground: 0,
         ground_is_terrain: false,
         supported,
@@ -3604,10 +3610,16 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
     let lines = capture_lines(|| {
         local_id = place(&mut scene, agent, 7);
         // A supported, sliding character on terrain at a steep ground state, and
-        // an asked velocity that is not the moved one: two of the line's four
-        // groups would then be identical under a copy-paste.
+        // the three velocity groups all different from one another, so a
+        // copy-paste between any two of them reddens the tail below. The command
+        // and the solved velocity differ only in the vertical, which is the shape
+        // the two take in a step that gained gravity: the held command's vertical
+        // term stays where the push left it while the solved one carries what the
+        // step added to it. Reading `asked_velocity` in the `want` column instead
+        // would put `-0.7500` there, and the tail is compared whole.
         let mut answered = state(local_id, [128.0, 64.0, 9.0], [1.0, -2.0, 0.5], true);
-        answered.asked_velocity = [3.0, -4.0, 0.25];
+        answered.desired_velocity = [3.0, -4.0, 0.25];
+        answered.asked_velocity = [3.0, -4.0, -0.75];
         answered.sliding = true;
         answered.ground_is_terrain = true;
         answered.ground_state = 1;
@@ -3677,8 +3689,9 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
          normal=0.000000 1.000000 0.000000 ground=steep",
         "every field in the order the doc claims, from `pos=` through `ground=` \
          and ending there: the clamped pose the wire carries and not the state's \
-         raw position, Jolt's moved velocity, the push's own asked velocity, the \
-         three support flags the C# line also carries, the normal at the \
+         raw position, Jolt's moved velocity, the held movement command and not \
+         the solved velocity the step ended up wanting, the three support flags \
+         the C# line also carries, the normal at the \
          precision the pair of logs is read at, and the support class last so \
          the two sides' lines share a prefix through `normal=` and can be diffed \
          column by column. The whole line: {step}"
