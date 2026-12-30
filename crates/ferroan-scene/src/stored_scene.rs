@@ -12251,6 +12251,11 @@ impl StoredScene {
     /// [`Self::set_item_grant`]'s shape. `None` is a hidden or unknown part,
     /// which the pin's `m_scripts.Count == 0` early return (882–886) skips
     /// without writing.
+    ///
+    /// 903-909 writes both words with no guard between them, so a row whose
+    /// mask the clear cannot move still loses its granter when the mask reads
+    /// zero, and the answer counts the rows the write-back has to carry — a word
+    /// that differs, and not a bit that was taken. (Q930)
     fn clear_script_perms(&self, local_id: u32, permissions: i32) -> Option<usize> {
         if local_id == 0 || self.hidden(local_id) {
             return None;
@@ -12264,15 +12269,20 @@ impl StoredScene {
                 continue;
             }
             let old = item.perms_mask;
+            let old_granter = item.perms_granter;
+            // 903-909: no early exit, the unfiltered twin of the statement below.
+            // The mask is written and the granter cleared whenever the result is
+            // zero, *including when both words already read that way*, and
+            // `changed` counts a row the write-back has to carry — a word that
+            // differs, and not a bit that was taken.
             let mask = old & !permissions;
-            if mask == old {
-                continue;
-            }
             item.perms_mask = mask;
             if mask == 0 {
                 item.perms_granter = Uuid::nil();
             }
-            changed += 1;
+            if mask != old || item.perms_granter != old_granter {
+                changed += 1;
+            }
         }
         if changed == 0 {
             return Some(0);
@@ -12344,6 +12354,11 @@ impl StoredScene {
     /// zero-mask granter clear and persist stamp. `None` is a hidden or unknown
     /// part, which the pin's `m_scripts.Count == 0` early return skips without
     /// writing.
+    ///
+    /// 948-953 carries no guard between the mask write and the granter clear, so
+    /// a row the clear cannot move still loses a granter standing behind a zero
+    /// mask, and the answer counts a word that differs and not a bit that was
+    /// taken. (Q930)
     fn clear_script_perms_for(
         &self,
         local_id: u32,
@@ -12370,20 +12385,28 @@ impl StoredScene {
                 continue;
             }
             let old = item.perms_mask;
+            let old_granter = item.perms_granter;
             // 946-947: the bit is read before the clear, so an item whose mask
             // the clear takes to zero still reports itself here.
             if permissions & TAKE_CONTROLS != 0 && old & TAKE_CONTROLS != 0 {
                 taken.push(item.item_id);
             }
+            // 948-953: no early exit. The mask is written and the granter cleared
+            // whenever the result is zero, *including when both words already
+            // read that way*, so a row a denial left at `(the answering agent,
+            // 0)` — `frame/scene_permissions.rs` 448 writing 3317's verbatim
+            // answer — loses its granter here and not only when the clear also
+            // moved a bit. `changed` counts the rows the write-back has to carry,
+            // which is a word that differs and not a bit that was taken; the
+            // early return below still answers a group nothing moved.
             let mask = old & !permissions;
-            if mask == old {
-                continue;
-            }
             item.perms_mask = mask;
             if mask == 0 {
                 item.perms_granter = Uuid::nil();
             }
-            changed += 1;
+            if mask != old || item.perms_granter != old_granter {
+                changed += 1;
+            }
         }
         if changed == 0 {
             return Some(taken);
@@ -20542,6 +20565,81 @@ mod detach_tests {
     /// inventory namespace's bits and not `ferroan_types::PERM_TRANSFER`, which
     /// is an object next-owner mask at `1 << 13`.
     const TAKE_AND_CAMERA_CONTROL: i32 = 4 | 2048;
+
+    /// `SlConst.PERMISSION_TAKE_CONTROLS` (`SlConst.cs` 218 at Pin10): the one
+    /// bit `SceneObjectPartInventory.cs` 935 names in its own comment
+    /// ("takecontrol"), and the one `ScenePresence.cs` 6567's strip carries.
+    const TAKE_CONTROL: i32 = 4;
+
+    /// The second script of [`denied_pair`]'s linkset: the row a denial left
+    /// with the answering agent as its granter and a zero mask.
+    fn denied_item() -> Uuid {
+        Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0006)
+    }
+
+    /// Q930 FIX 4. 949-952 has no early exit: the mask is written and the
+    /// granter cleared whenever the result is zero, *including when both words
+    /// already read that way*. [`Self::clear_script_perms_for`] skipped the row
+    /// instead whenever the clear moved no bit, so a script a denial had left at
+    /// `(the answering agent, 0)` — the state `script_answer` writes at
+    /// `frame/scene_permissions.rs` 448, over `LSLSystemAPI.cs` 3317 and 3214-3215
+    /// — kept its granter through the button's strip and the stand's, and
+    /// `llGetPermissionsKey` went on naming an agent the pin reports as the zero
+    /// UUID. The reviewer's figure is the two-script linkset: one row holding the
+    /// take bit, so the clear has something to move and the write-back runs, and
+    /// the denied row beside it, which the pin still clears.
+    ///
+    /// The unfiltered twin at 879-924 carries the same two statements, and the
+    /// ground detach runs it, so the same fix lands there.
+    #[test]
+    fn remove_scripts_permissions_for_clears_a_granter_whose_mask_was_already_zero() {
+        let (scene, root_id, _child_id) = worn_group(9);
+        // The denied row, placed on the root the way `worn_group`'s own test
+        // places a child's: a posed entry over the admitted snapshot, which the
+        // clear's write-back reads and writes in turn.
+        let mut root = (*part(&scene, root_id)).clone();
+        root.items.push(lsl_item(denied_item(), 0));
+        let update = Arc::clone(&scene.view(root_id).expect("the view").update);
+        scene.runtime().posed.insert(
+            root_id,
+            PosedPart {
+                part: Arc::new(root),
+                update,
+            },
+        );
+
+        let taken = scene.remove_scripts_permissions_for(root_id, granter(), TAKE_CONTROL);
+        assert_eq!(
+            taken,
+            vec![script_item()],
+            "946-947 reads the bit before the clear, and the denied row carries none"
+        );
+
+        let root = part(&scene, root_id);
+        let worn = root
+            .items
+            .iter()
+            .find(|item| item.item_id == script_item())
+            .expect("the script item");
+        assert_eq!(worn.perms_mask, 2048, "only the take bit goes");
+        assert_eq!(
+            worn.perms_granter,
+            granter(),
+            "951-952 keeps the granter while the mask is non-zero"
+        );
+        let denied = root
+            .items
+            .iter()
+            .find(|item| item.item_id == denied_item())
+            .expect("the denied item");
+        assert_eq!(denied.perms_mask, 0);
+        assert_eq!(
+            denied.perms_granter,
+            Uuid::nil(),
+            "949-952 clears the granter whenever the resulting mask is zero, \
+             including when it was already zero"
+        );
+    }
 
     /// One LSL task item carrying `mask`, granted by [`granter`].
     fn lsl_item(item_id: Uuid, mask: i32) -> InventoryItem {
