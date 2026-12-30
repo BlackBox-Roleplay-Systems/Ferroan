@@ -449,6 +449,15 @@ fn pose_of(frame: &TerrainFrame, agent: Uuid) -> [f32; 3] {
 /// The pose is read back before and after the move so the check cannot pass by
 /// the pose following the seat: were it to, both sends would answer the same and
 /// the second would prove nothing about what the walk reads.
+///
+/// The sender completes its arrival before it sits, and that step is main's
+/// Q465a reading rather than this check's subject. `ScenePresence.cs` 1185's
+/// constructor sets `IsChildAgent` true, the login pose holds the actor without
+/// clearing it, and `Request::Arrive` is `CompleteMovement` (2325) making the
+/// presence root through `MakeRootAgent` (1435); `HandleAgentRequestSit` answers
+/// a child at 3571-3572 before it reads the part, so a presence only logged in
+/// is refused the seat and the walk below measures a sender that never sat. The
+/// frame's own wearers are arrived the same way before they sit.
 #[test]
 fn a_seat_that_moved_moves_what_the_distance_test_measures() {
     let frame = seat_frame();
@@ -457,6 +466,11 @@ fn a_seat_that_moved_moves_what_the_distance_test_measures() {
     let sender_feed = viewer(&frame, sender);
     let near_feed = viewer_at(&frame, near, SEAT_AT);
     camera(&frame, near, CAMERA);
+    frame
+        .arrive(sender, pose_at(AT), [1.0, 0.0, 0.0])
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
     frame
         .sit_request(sender, Uuid::from_u128(SEAT), [0.0, 0.0, 0.0])
         .unwrap();
