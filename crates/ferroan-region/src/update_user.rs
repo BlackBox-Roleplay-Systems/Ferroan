@@ -348,8 +348,8 @@ async fn update_user_body(
 /// What 1404's row guarantees is narrower than a hit at 2643 — that the *first*
 /// lookup answered, a null there throwing at 1406–1407 before the step runs — and no
 /// recorded case reaches the second lookup's miss, all 23 of them answering the name
-/// the request asked for. The line is kept because the pin has it and because the
-/// helper's contract is the pin's and not this caller's.
+/// the request asked for; the test module below drives it. The line is kept because
+/// the pin has it and because the helper's contract is the pin's and not the caller's.
 /// The pin's own local service cannot be in the state either: its scoped query is
 /// `ScopeID`, `FirstName`, `LastName` and falls back to the zero scope
 /// (`UserAccountService.cs` 179–190), while its zero-scope query is `FirstName` and
@@ -367,7 +367,7 @@ async fn change_user_password(services: &AdminServices, first: &str, last: &str,
     // pair, so the cache holds nothing under the pair asked and this lookup posts
     // again; or that second post fails. A null at 1404 cannot reach this line,
     // 1406–1407 throwing before the step runs. No recorded case draws either, all 23
-    // of them answering the name asked for. The pin's line is kept as the pin's.
+    // of them answering the name asked for; the test module below drives both ways.
     let found = match services.account_named(Uuid::nil(), first, last).await {
         Ok(Some(principal)) => Some(principal),
         _ => None,
@@ -393,5 +393,227 @@ async fn change_user_password(services: &AdminServices, first: &str, last: &str,
         .is_some_and(|auth| auth.set_password(found, password));
     if !set {
         tracing::warn!(target: LOG, "Unable to set password for account {first} {last}.");
+    }
+}
+
+/// The miss branch of [`change_user_password`] and the two ways the pin draws it.
+///
+/// `crates/ferroan-region/tests/update_user.rs` replays the 23 recorded cases and
+/// every one of them answers the name the request asked for, so 1404's row fills
+/// the connector's cache under a key 2643's zero-scope lookup finds and the
+/// `LogError` at 2660 never runs in the replay. These drive it from a stub that
+/// answers the two reads of one request differently, which an accounts service
+/// reached directly is free to do: `UserAccountServicesConnector.cs` 97 carries the
+/// scope in the post and not in the cache key, and the cache stores under the
+/// reply's own name (`UserAccountCache.cs` 86 and 91).
+///
+/// The stub, the services and the capture writer are this module's own and not
+/// `crate::remote_admin`'s test module's, and the reason is citations rather than
+/// design: that file's line numbers are file-and-range pairs held by a dozen
+/// documents, so anything inserted into it moves them and moves citations this
+/// crate is not allowed to rewrite. This module is appended after the last line
+/// any document cites.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_admin::AccountNameCache;
+    use std::sync::{Arc, Mutex};
+
+    /// The fmt lines a captured run writes, under a lock. The registering thread's
+    /// default decides what the shared callsites register, so the subscriber is set
+    /// before the body runs; `ferroan_testkit::log_capture` registers the
+    /// always-interested dispatchers that keep a line from being lost to another
+    /// test's thread (Q817).
+    #[derive(Clone)]
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// The row the stub answers, carrying the three cells `Program.cs` 5380–5389
+    /// writes and `crate::grid::account_row_by_name` reads.
+    fn recorded_row(first: &str, last: &str, seed: u128) -> String {
+        format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{principal}</PrincipalID>\
+             <FirstName>{first}</FirstName><LastName>{last}</LastName></result></ServerResponse>",
+            principal = Uuid::from_u128(seed)
+        )
+    }
+
+    /// A loopback accounts service answering `getaccount` with one reply per call
+    /// and holding the forms it was given. The replies are answered in the order
+    /// they are given and the last one repeats once they run out, so the index
+    /// comes off the post count and the two reads of one request are answered in
+    /// the order the body makes them. `crate::remote_admin`'s own account tests
+    /// stand up a stub answering every call with one reply; this test needs the two
+    /// answered differently and does not reach for that one, for the citation
+    /// reason this module's doc gives.
+    async fn accounts_stub(
+        replies: Vec<String>,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&posts);
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move |body: String| {
+                let call = {
+                    let mut held = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    held.push(body);
+                    held.len()
+                };
+                let reply = match replies.get(call - 1) {
+                    Some(reply) => reply.clone(),
+                    None => replies.last().cloned().unwrap_or_default(),
+                };
+                async move { (axum::http::StatusCode::OK, reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free loopback port");
+        let base = format!("http://{}", socket.local_addr().expect("the bound address"));
+        let serving =
+            tokio::spawn(async move { axum::serve(socket, app).await.expect("the stub served") });
+        (base, serving, posts)
+    }
+
+    /// The services [`admin_update_user`] reads. Only the account one is reached:
+    /// the request carries no coordinate, so 1428's home move is not asked for and
+    /// neither the grid nor the grid-user client is posted to. There is no
+    /// authentication service, which is what makes the warning at 2652 the witness
+    /// of the return at 2661.
+    fn services(base: &str, scope: Uuid) -> AdminServices {
+        AdminServices {
+            accounts_uri: base.to_owned(),
+            scope_id: scope,
+            grid_user: crate::grid::GridUserClient::new(base),
+            auth: None,
+            grid: crate::grid::GridClient::from_base(base),
+            inventory: None,
+            region_id: Uuid::nil(),
+            region_handle: 0,
+            map_image: crate::map_upload::MapImageService::off(),
+            accounts_cache: Arc::new(AccountNameCache::new()),
+        }
+    }
+
+    /// 1404's read answers `Beta Body` for a request asking `Alpha Avatar`, so the
+    /// entry lands under `beta body` and the zero-scope read 2643 makes posts
+    /// again; that second post answers a null account, the reply
+    /// `crate::grid`'s `the_account_lookup_separates_a_failed_call_from_a_miss`
+    /// already pins as `Ok(None)` at 3399, C#'s `ParseXmlResponse` never throwing
+    /// and `UserAccountServicesConnector.cs` 382–400 handing the caller a null.
+    ///
+    /// What the branch does is witnessed twice, because its two effects are a line
+    /// and a return. The line is captured. The return is witnessed by the *absence*
+    /// of the warning 2646–2655 writes when the scene carries no authentication
+    /// service: this one carries none, so a fall-through would warn and the branch
+    /// would not. A port that keyed the entry on the requested name reddens both
+    /// halves at once, the second read hitting the cache instead of posting.
+    #[tokio::test]
+    async fn the_zero_scope_miss_draws_the_pins_line_and_still_answers_success() {
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let _guard = ferroan_testkit::log_capture::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(CapturedLines(Arc::clone(&lines)))
+                .finish(),
+        );
+        let (base, serving, posts) = accounts_stub(vec![
+            recorded_row("Beta", "Body", 4),
+            "<ServerResponse><result>null</result></ServerResponse>".to_owned(),
+        ])
+        .await;
+        let services = services(&base, Uuid::from_u128(23));
+        // The three members the body needs to reach the password step: the two
+        // names 1358–1360 checks and a password, 1409's guard being the member and
+        // not the request. No coordinate is carried, so 1428 asks for nothing.
+        let members = vec![
+            (
+                "user_firstname".to_owned(),
+                Value::String("Alpha".to_owned()),
+            ),
+            (
+                "user_lastname".to_owned(),
+                Value::String("Avatar".to_owned()),
+            ),
+            (
+                "user_password".to_owned(),
+                Value::String("s3cret-pass".to_owned()),
+            ),
+        ];
+        let mut thrown = Vec::new();
+        let rows = admin_update_user(Some(&services), &members, &mut thrown)
+            .await
+            .expect("1412 discards the helper's answer, so the miss cannot fail the request");
+        serving.abort();
+
+        // Two posts: 1404's read and the one the differently spelled reply cost.
+        assert_eq!(
+            posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            2,
+            "the scoped read and the zero-scope one it cost"
+        );
+        // The parameter checks push into `thrown` before they refuse (2431–2446)
+        // and the catch pushes the zero avatar before it rethrows (1451–1455);
+        // neither happened, so all three members were accepted.
+        assert!(
+            thrown.is_empty(),
+            "no member was refused or thrown, {thrown:?}"
+        );
+        // 1444–1445: the success members, and the avatar 1404's read answered —
+        // not the zero id the catch would have pushed.
+        assert_eq!(
+            rows,
+            vec![
+                ("success".to_owned(), Value::Boolean(true)),
+                (
+                    "avatar_uuid".to_owned(),
+                    Value::String(Uuid::from_u128(4).to_string())
+                ),
+            ],
+            "the request answers success with the account 1404 found"
+        );
+        let text = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
+        )
+        .expect("the captured lines are utf-8");
+        // 2660's line. The subscriber builds at INFO and the line is above it.
+        assert!(
+            text.contains("No such user"),
+            "the pin's LogError at 2660 is absent from the captured lines:\n{text}"
+        );
+        // 2661's return, before 2646–2655. This scene carries no authentication
+        // service, so a fall-through answers false at 2655 and warns.
+        assert!(
+            !text.contains("Unable to set password"),
+            "the miss fell through to 2646–2655, which a scene with no service \
+             warns of:\n{text}"
+        );
     }
 }
