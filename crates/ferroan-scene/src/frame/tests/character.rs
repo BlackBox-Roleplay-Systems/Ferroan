@@ -1023,8 +1023,13 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
         vec![centre; observed.len()],
         "and the observer's block is the centre on all three axes, the number a \
          bystander reads on the pin out of the cached `m_pos` \
-         (`LLClientView.cs` 7529, `ScenePresence.cs` 856-858, refreshed by the \
-         getter read at 2451 and not re-read at the send at 4493)"
+         (`LLClientView.cs` 7529, `ScenePresence.cs` 856-858). What leaves it in \
+         the cache is not the reply's own read at 2451 but the parcel lookup the \
+         land channel makes at 2485, which reads `AbsolutePosition` twice at \
+         `LandManagementModule.cs` 499 and so refreshes it from the actor again at \
+         790 before `SendInitialAvatarDataToAllAgents` sends at 2492. Ferroan steps \
+         nothing in that window, so both numbers are the centre here; the pin's \
+         are the same only while no step lands between the two reads"
     );
 }
 

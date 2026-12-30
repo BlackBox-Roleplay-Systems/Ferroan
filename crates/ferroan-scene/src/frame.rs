@@ -13512,24 +13512,33 @@ fn answer(
             // FIX corrects an account this comment used to give. The encoder writes
             // `data.OffsetPosition` (`LLClientView.cs` 7529, inside
             // `CreateAvatarUpdateBlock` at 7507), the property returns the cached
-            // `m_pos` and nothing else (`ScenePresence.cs` 855-857), and
+            // `m_pos` and nothing else (`ScenePresence.cs` 856-858), and
             // `SendEntityFullUpdateImmediate` (`LLClientView.cs` 4766-4789) reads
             // no position of its own. The cache is written by a read of
             // `AbsolutePosition` alone (784-790), which takes
             // `m_pos = PhysicsActor.Position` once `AddToPhysicalScene` has
-            // published the actor (5548-5560). On this path the last such read is
-            // 2451, inside `CompleteMovement`: nothing between it and the call at
-            // 2492 reads the getter, `SendInitialAvatarDataToAllAgents`
-            // (4475-4493) reads no position at all, and the send at 4493 encodes
-            // what the cache holds. So the number a bystander is sent is the
-            // actor's position as of 2451 — the spawn the actor was created at
-            // (`JoltScene.cs` 1164-1204, published at 1196) unless the step thread
-            // had already moved it, because that thread writes the actor's
-            // `_position` and not the cache (`JoltScene.cs` 3214 into
-            // `JoltCharacter.cs` 186) and the arrival hold preserves the carry
-            // velocity and takes no lock across the sends
-            // (`JoltPhysicsBackend.cs` 3991-3996). `SendInitialData` does read the
-            // getter again (4362, 4397, 4411), but
+            // published the actor (5548-5560).
+            //
+            // The last such read before the broadcast is **not** 2451, and the
+            // account this comment used to give said it was. `CompleteMovement`
+            // calls the land channel at 2485 — `landch?.sendClientInitialLandInfo`
+            // inside `if (!IsNPC)` — which delegates at `LandChannel.cs` 213 and
+            // reaches `LandManagementModule.cs` 499, where the root avatar's parcel
+            // lookup reads `avatar.AbsolutePosition` **twice**, once for the X and
+            // once for the Y of `GetLandObject`. Each read refreshes `m_pos` from
+            // the actor at 790. `SendInitialAvatarDataToAllAgents` follows at 2492
+            // and the send at 4493 encodes what those two reads left, so the number
+            // a bystander is sent is the actor's position as of the parcel lookup
+            // and not as of the reply at 2451: a step landing between the two moves
+            // it. The window is real rather than theoretical, because the step
+            // thread writes the actor's `_position` and not the cache
+            // (`JoltScene.cs` 3214 into `JoltCharacter.cs` 186) and the arrival hold
+            // preserves the carry velocity and takes no lock across the sends
+            // (`JoltPhysicsBackend.cs` 3991-3996). The spawn the actor was created
+            // at (`JoltScene.cs` 1164-1204, published at 1196) is therefore the
+            // bystander's first block only while no step has landed in that window.
+            //
+            // `SendInitialData` does read the getter again (4362, 4397, 4411), but
             // that path sends the *other* presences' blocks to the newcomer and not
             // the newcomer's to a bystander. The recording that shows the cache
             // moving is `fixtures/avatars/avatars.cap`, witnessed by
