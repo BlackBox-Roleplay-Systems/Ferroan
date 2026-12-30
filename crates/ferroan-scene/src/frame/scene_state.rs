@@ -1210,7 +1210,7 @@ pub(super) struct Scene {
     /// may be sent (`docs/limits/transfer.inflight.md`,
     /// `docs/limits/transfer.bytes.md`). The map holds one entry per viewer that
     /// has either, and a departure removes the last
-    /// (`frame.rs` 15577, beside the group-service copy).
+    /// (`frame.rs` 15796, beside the group-service copy).
     pub(super) transfers: HashMap<Uuid, TransferTally>,
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.

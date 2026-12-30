@@ -74,7 +74,7 @@ not released here: `release_transfer`
 frame thread, from `admit_transfer`'s three refusals (644, 664 and 675) and
 from `transfer_fetched` (802), so a worker that dies with a job in flight
 leaves the viewer's figure charged until departure, where
-`crates/ferroan-scene/src/frame.rs` 15577 removes the tally.
+`crates/ferroan-scene/src/frame.rs` 15796 removes the tally.
 
 The door in front is this crate's `scene_call.rs`, whose two arms (904
 and 914) carry the packet's four fields and the abort's two to
