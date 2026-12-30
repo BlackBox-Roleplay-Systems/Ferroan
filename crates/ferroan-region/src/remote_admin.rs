@@ -4506,14 +4506,16 @@ impl Source {
             self.mount.raw_leg().refuse(observed);
             return Err(Reply::TooLarge);
         }
-        if !self.gzip {
-            // The frames are the body, so its length is known on every frame and
-            // the cap is applied there and not at a probe. A raw body past the cap
-            // ends at the frame that crossed it and the rest of it is never read,
-            // which is what the collect loop this replaced could not do: it read
-            // to the admin cap before any bound the name chose was applied.
-            self.apply_cap()?;
-        }
+        // The head is read before the cap it chooses is applied to a frame, and
+        // on both encodings, because the two orders are not the same reading: a
+        // name the frame that crossed carries is a name known, and the cap it
+        // picks then holds for the body and not only for the frames behind it.
+        // Applied first, the open cap would charge a well-formed admin body that
+        // arrived whole in one frame to `im.grid-inbound-body`'s 1 MiB, while the
+        // same body split across frames was named at the first probe and read
+        // under the admin's — and the pin reads either under `HttpRequest.cs` 15's
+        // 250 MiB and dispatches it.
+        //
         // Once the head has read a name the cap is fixed and nothing more can be
         // decided by reading further, so the probes stop and [`Self::finish`]
         // applies the cap once to the whole body. A probe per frame after that
@@ -4521,6 +4523,16 @@ impl Source {
         // doubling of it.
         if observed >= self.next && matches!(self.head, xml::Head::Open) {
             self.probe()?;
+        }
+        if !self.gzip {
+            // The frames are the body, so its length is known on every frame and
+            // the cap is applied there and not only at a probe. A raw body past
+            // the cap ends at the frame that crossed it and the rest of it is
+            // never read, which is what the collect loop this replaced could not
+            // do: it read to the admin cap before any bound the name chose was
+            // applied. The probes above have run by now, so what holds here is
+            // the cap the body's own name chose and not the open one.
+            self.apply_cap()?;
         }
         Ok(())
     }
@@ -6388,6 +6400,56 @@ mod tests {
         let stream = stream_of(&body);
         assert_eq!(
             read(Mount::Inbound, true, &[&stream]).err(),
+            Some(Reply::TooLarge)
+        );
+    }
+
+    /// A raw body's frames *are* the body, so its cap is charged on every frame
+    /// — and the head is read off the frame that crossed before that frame is
+    /// charged, on this encoding as on the compressed one. A well-formed admin
+    /// body arriving whole in one frame is named by that frame and read under the
+    /// admin's bound; charged first, the open cap refused it, and the very same
+    /// body split across frames was named at the first probe and read, so the
+    /// two framings of one body answered differently. The pin reads either under
+    /// `HttpRequest.cs` 15's 250 MiB and dispatches it.
+    #[test]
+    fn a_raw_admin_body_whole_in_one_frame_is_named_before_it_is_charged() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let body = format!(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>\
+             {}</string></value></param></params></methodCall>",
+            "x".repeat(inbound + 4096)
+        );
+        assert!(
+            body.len() > inbound,
+            "the body must be past the message cap for the row to mean anything"
+        );
+        let source = read(Mount::Shared, false, &[body.as_bytes()])
+            .unwrap_or_else(|reply| panic!("the whole body in one frame: {reply:?}"));
+        assert_eq!(source.body().len(), body.len(), "the body is read whole");
+        assert!(
+            !super::names_the_grid_method(source.head()),
+            "the head routed it to the admin's own dispatch"
+        );
+        // The same body in two frames, which the open cap named at the first
+        // probe: the two framings answer alike, and that is the claim.
+        let split = body.len() / 2;
+        let two = read(
+            Mount::Shared,
+            false,
+            &[&body.as_bytes()[..split], &body.as_bytes()[split..]],
+        )
+        .unwrap_or_else(|reply| panic!("the same body in two frames: {reply:?}"));
+        assert_eq!(two.body().len(), body.len());
+        // A body past the cap that names no method is still refused under the
+        // message cap: the name is what chooses the cap, and the absence of one
+        // leaves the open cap holding.
+        let unnamed = format!(
+            "<methodCall><params><param><value><string>{}</string></value></param></params></methodCall>",
+            "x".repeat(inbound + 4096)
+        );
+        assert_eq!(
+            read(Mount::Shared, false, &[unnamed.as_bytes()]).err(),
             Some(Reply::TooLarge)
         );
     }

@@ -380,9 +380,15 @@ impl Subscriber for TextSubscriber {
         // the callback at 168-169 answers immediately and no `BusyAutoResponse`
         // goes back to the sending region. A region with no frame has no client
         // to send to, so the filter still ran and the edits still happened and
-        // there is nothing to post: the message is taken and nothing follows.
+        // no delivery can follow. That is [`Outcome::Undelivered`] and not
+        // [`Outcome::Taken`], because `Taken` is the subscription having got its
+        // delivery into the frame and this is the one case in which it cannot.
+        // The handler never raises on one — its `scenes` answers an empty list,
+        // so 402-411's loop raises on nothing and `report.raises()` is zero — so
+        // no reply turns on this arm and it answers the variant that says what
+        // happened rather than the one its own documentation denies.
         let Some(frame) = self.frame.as_ref() else {
-            return Outcome::Taken;
+            return Outcome::Undelivered;
         };
         deliver(
             frame,
@@ -627,13 +633,13 @@ mod tests {
                     _message: &mut GridInstantMessage,
                     slot: &mut Option<FramePermit>,
                 ) -> Outcome {
-                    if self.outcome == Outcome::Taken {
-                        if let Some(permit) = slot.take() {
-                            self.held
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner())
-                                .push(permit);
-                        }
+                    if self.outcome == Outcome::Taken
+                        && let Some(permit) = slot.take()
+                    {
+                        self.held
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(permit);
                     }
                     self.outcome
                 }
@@ -736,21 +742,26 @@ mod tests {
         assert_eq!(message.offline, 1, "158-159 needs a client and has none");
     }
 
-    /// The same subscription on one of the five: `Taken` with no frame to post
-    /// to, and 162-163's fill on a zero stamp while a carried one stands. The
+    /// The same subscription on one of the five: the filter at 146-156 passed,
+    /// 162-163's fill runs on a zero stamp while a carried one stands, and the
     /// offline byte is the wire's on both, because the inbound call passes a null
     /// client (196-204) and 158-159 is `if (client != null)`.
     ///
-    /// No frame means no delivery, and the handler never raises on one: its
-    /// `scenes` answers an empty list and 402-411's loop raises on nothing, so
-    /// `taken` with nothing behind it is the raise's own bookkeeping and not a
-    /// reply this test decides.
+    /// The outcome is [`Outcome::Undelivered`] and not [`Outcome::Taken`]: there
+    /// is no frame, so no delivery entered one, and `Taken` is the variant that
+    /// says it did. The handler never raises on a frameless region — its
+    /// `scenes` answers an empty list and 402-411's loop raises on nothing — so
+    /// no reply turns on this arm and the test decides the subscription's own
+    /// answer and its two edits and nothing else.
     #[test]
     fn the_text_subscription_takes_one_of_the_five_and_edits_only_the_stamp() {
         let subscriber = TextSubscriber::new(None);
         let mut slot = None;
         let mut filled = message(0, 0, 1);
-        assert_eq!(subscriber.receive(&mut filled, &mut slot), Outcome::Taken);
+        assert_eq!(
+            subscriber.receive(&mut filled, &mut slot),
+            Outcome::Undelivered
+        );
         assert!(
             filled.timestamp > 1_700_000_000,
             "162-163 filled the zero stamp, and it is {}",
@@ -759,7 +770,10 @@ mod tests {
         assert_eq!(filled.offline, 1);
 
         let mut carried = message(19, 1_700_000_000, 0);
-        assert_eq!(subscriber.receive(&mut carried, &mut slot), Outcome::Taken);
+        assert_eq!(
+            subscriber.receive(&mut carried, &mut slot),
+            Outcome::Undelivered
+        );
         assert_eq!(
             carried.timestamp, 1_700_000_000,
             "`if (im.timestamp == 0)` at 162 left the carried stamp"
