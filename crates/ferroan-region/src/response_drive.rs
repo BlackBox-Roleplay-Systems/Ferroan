@@ -364,7 +364,7 @@ async fn folder_branch(
 /// `SendInventoryItemCreateUpdate`'s item (371, 325 for the reply a copy ends
 /// with, and `Scene.Inventory.cs` 1777 for the one a create answers with, Q911):
 /// the fields the packet reads off the moved `InventoryItemBase`
-/// (`LLClientView.cs` 2879-2907), with the folder the move put it in.
+/// (`LLClientView.cs` 2879-2906), with the folder the move put it in.
 /// Everything else is the stored item's, and the CRC the packet computes is
 /// `create_update_packet`'s over these.
 ///
