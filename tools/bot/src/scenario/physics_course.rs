@@ -1336,6 +1336,24 @@ mod tests {
     /// a margin, in either direction.
     #[test]
     fn the_two_steps_stand_either_side_of_the_pin_step_height() {
+        // The names first. Everything below reads two entries of `COURSE` by index,
+        // and so does the `const` block above `rez_order`, so neither of them can see
+        // a piece renamed or the two steps' order in the array changed underneath
+        // them: the rises would still straddle the step height and this test would
+        // still pass while the docs above it said it held the names. Naming them is
+        // what makes that claim true, and what makes the `piece.name` the ground
+        // assertion below prints say something a reader can check.
+        assert_eq!(
+            COURSE[0].name, "step",
+            "the first piece down the walk is not the climbable step, so the low rise \
+             below is the wrong box's"
+        );
+        assert_eq!(
+            COURSE[2].name, "step-high",
+            "the third piece down the walk is not the step to be refused, so the high \
+             rise below is the wrong box's"
+        );
+
         let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
         let origin = Vec3::new(128.0, 128.0, 26.06);
         let ground = origin.z - ARRIVAL_ABOVE_GROUND;

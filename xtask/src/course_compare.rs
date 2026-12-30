@@ -3066,6 +3066,23 @@ mod tests {
     /// The same normal straight up and the height term `25.80000114440918`, which
     /// is [`FLAT_ABOVE`]'s own plus 0.4 in f32 and prints as a 0.4000 m rise.
     const FLAT_ABOVE_RAISED: &str = "00000000000000000000803f6766ce41";
+    /// A flat support 0.15 m higher than [`FLAT_ABOVE`]: the rise that sits between
+    /// the threshold [`STEP_RISE_METRES`] gives now and the one it gave before Q909.
+    ///
+    /// The only fixture here whose height term is derived and not captured, so the
+    /// derivation is stated: [`FLAT_ABOVE`]'s own distance term
+    /// `25.400001525878906`, plus 0.15 in f32, is `25.55000114440918`, whose word
+    /// is `6766cc41` little-endian against the captured [`FLAT_ABOVE_RAISED`]'s
+    /// `6766ce41` - the two differ in one fixture, and the rise between the two
+    /// flat supports prints as 0.1500 m. [`FORCED_LANDING`] above is derived the
+    /// same way, from a captured Z and the pin's own formula.
+    ///
+    /// No recording carries a 0.15 m support change and none can: the course rezzes
+    /// steps of 0.25 m and 0.80 m and nothing between them, so the gap this fixture
+    /// sits in is a gap between two of the comparator's own constants and not a fact
+    /// about any run. That is why the number is chosen and not measured, and what it
+    /// is chosen to witness is `a_rise_between_the_two_thresholds`, further down.
+    const FLAT_ABOVE_MID_RISE: &str = "00000000000000000000803f6766cc41";
 
     /// One recording, with the header the course run writes above `rows`. The
     /// count in the header is derived from `rows` and not stated beside it, so a
@@ -4840,6 +4857,57 @@ table's own row:\n{}",
                 .any(|line| line.contains("stepped down")
                     && line.contains("reaches a step down on neither side")),
             "the way back off was not reported:\n{text}"
+        );
+        dir.assert_removed();
+    }
+
+    /// **A rise between the two thresholds is a step under the new one.**
+    ///
+    /// The fifteenth review draw's finding on this module. [`COURSE_STEP_METRES`]
+    /// moved from 0.4 to 0.25 and [`STEP_RISE_METRES`] with it, from 0.2 m to
+    /// 0.125 m, and every step test here climbs [`FLAT_ABOVE_RAISED`]' 0.40 m, which
+    /// is over both thresholds - so putting the constant back at 0.4 left the whole
+    /// suite green while a 0.15 m rise stopped being read as a step. This is the case
+    /// that reddens, and it reddens on the threshold and not on the fixture: the
+    /// 0.15 m is over [`STEP_RISE_METRES`] by 25 mm and under the 0.2 m the old
+    /// constant gave by 50 mm, so it is a step under one and not the other.
+    ///
+    /// Both witnesses move by the same 0.15 m, the support's elevation and the
+    /// avatar's position Z, because [`Readings::step`] asks for both and a fixture
+    /// that moved only one of them would leave the threshold untested. The elevation
+    /// is the plane's own distance term for a flat support, so the new plane's word
+    /// is the one number the fixture adds and the two positions come from the same
+    /// two columns [`landing`] and the climb beside it carry.
+    ///
+    /// Source of the expectation: this module's two constants and the measured ground
+    /// drift [`STEP_RISE_METRES`]'s own doc carries - the largest upward per-sample
+    /// change in the support elevation over the four recordings is 1.4 mm, a
+    /// ninetieth of the threshold - and not from any recording, because no recording
+    /// carries a rise between the two thresholds. [`FLAT_ABOVE_MID_RISE`] states the
+    /// one derived term.
+    #[test]
+    fn a_rise_between_the_two_thresholds() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-midrise");
+        let climb = format!("5273 130.7000 128.0960 26.1987 {FLAT_ABOVE_MID_RISE}\n");
+        let both = format!("{CSHARP_ROWS}{}{}{}", approach(), landing(), climb);
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("csharp", &both),
+            &recording("csharp", &both),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a recording that agrees with itself failed over a 0.15 m rise:\n{}",
+            transcript(&report)
+        );
+        let text = transcript(&report);
+        assert!(
+            selected(&report, "PRINT", "contact moment")
+                .iter()
+                .any(|line| line.contains("support elevation rising 0.1500 m")),
+            "the 0.15 m rise was not read as a step, so the threshold is at or above \
+             it and the move Q909 made to it is not witnessed:\n{text}"
         );
         dir.assert_removed();
     }
