@@ -64,7 +64,7 @@ impl State {
     /// the extractor below returns nothing for it.
     ///
     /// `from_agent` is `expect.agent_id` and not `AgentData.AgentID`, for the
-    /// reason the group chat arm at the (19) decoder gives: `valid_packet_ids`
+    /// reason the group chat arm at the (254) decoder gives: `valid_packet_ids`
     /// already matched the packet's own agent id against this circuit, and the
     /// region reads the id the pin's `HandlerImprovedInstantMessage` put in
     /// `im.fromAgentID` (9136), which is that same value. `to_agent` is

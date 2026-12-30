@@ -4352,7 +4352,7 @@ mod tests {
         .expect("the reply the method names leaves the region")
     }
 
-    /// The first (19) whose dialog is `dialog`, and nothing else.
+    /// The first (254) whose dialog is `dialog`, and nothing else.
     ///
     /// [`only_packet`] names a packet id and all three of Q914's doors answer
     /// with the same one, so a leg that read forward on the id alone could be
@@ -10164,7 +10164,7 @@ mod tests {
     /// handler, and so does `circuit_tests.rs`'s, and the review's finding was
     /// that nothing observed the friends service or either viewer **after a
     /// handler ran** and that the seam between the two halves was a `SceneCall`
-    /// neither of them watched. This is that walk. A 19 whose dialog is 38, a 297
+    /// neither of them watched. This is that walk. A 254 whose dialog is 38, a 297
     /// and a 298 go out on the owner's circuit as real datagrams,
     /// `dispatch_circuits`' login-scene closure routes each to the `SceneCall`
     /// `circuit.rs` decodes them into, the three doors run against a friends
@@ -10247,7 +10247,7 @@ mod tests {
         movement(&other_socket, other, 2).await;
         wait_arrival(&other_socket).await;
 
-        // 9126-9149: a 19 whose dialog is 38, on the owner's circuit.
+        // 9126-9149: a 254 whose dialog is 38, on the owner's circuit.
         let mut offer = ImprovedInstantMessage::default();
         offer.agent_data.agent_id = owner.agent_id;
         offer.agent_data.session_id = owner.session_id;

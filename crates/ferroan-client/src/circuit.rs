@@ -1382,7 +1382,7 @@ pub enum SceneCall {
     /// goes unanswered. One post answers the whole list and the circuit queues
     /// one (322) and one (323).
     RequestOnlineNotification(Vec<String>),
-    /// `ImprovedInstantMessage` (19) whose `MessageBlock.Dialog` is
+    /// `ImprovedInstantMessage` (254) whose `MessageBlock.Dialog` is
     /// `InstantMessageDialog.FriendshipOffered` (38, Q914): the offer a viewer
     /// raises, which `FriendsModule.OnInstantMessage` (`FriendsModule.cs`
     /// 667-696 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers

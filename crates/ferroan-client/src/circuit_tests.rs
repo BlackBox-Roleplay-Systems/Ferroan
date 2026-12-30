@@ -27762,7 +27762,7 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
 }
 
 /// Q914's three doors on this side of the wire: what the circuit posts for a
-/// real 19 whose dialog is 38, a real 297 and a real 298, and the (322) the
+/// real 254 whose dialog is 38, a real 297 and a real 298, and the (322) the
 /// accept's answer becomes.
 ///
 /// `crates/ferroan-region/tests/friendships.rs` drives the region from the

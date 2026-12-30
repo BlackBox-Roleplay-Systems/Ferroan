@@ -60,7 +60,7 @@ pub const DIALOG_FRIENDSHIP_ACCEPTED: u8 = 39;
 /// `FriendsModule.LocalFriendshipDenied` (1003) writes it.
 pub const DIALOG_FRIENDSHIP_DECLINED: u8 = 40;
 
-/// One `ImprovedInstantMessage` (19) carrying a friendship offer, as
+/// One `ImprovedInstantMessage` (254) carrying a friendship offer, as
 /// `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149 at Pin10) builds
 /// its `GridInstantMessage` from the packet's two blocks and
 /// `FriendsModule.OnInstantMessage` (667-696) reads it.

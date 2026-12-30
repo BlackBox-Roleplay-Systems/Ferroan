@@ -10,7 +10,7 @@
 //! [`ferroan_protocol::parse_packet`] reads it back the way the serve loop does
 //! and [`Msg::decode`](ferroan_protocol::Msg::decode) the way the arm does, so
 //! what reaches the region is the field the arm reads and not a value the test
-//! invented. The three packets are 297, 298 and a 19 whose dialog is 38, and the
+//! invented. The three packets are 297, 298 and a 254 whose dialog is 38, and the
 //! field each one carries is the one `LLClientView.cs` 9151-9173 and 9126-9149
 //! read at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 //!
@@ -707,7 +707,7 @@ fn decline_datagram(friend: Uuid) -> Uuid {
     decoded.transaction_block.transaction_id
 }
 
-/// A 19 datagram whose dialog is 38, read back as
+/// A 254 datagram whose dialog is 38, read back as
 /// `HandlerImprovedInstantMessage` (9126-9149) reads it.
 ///
 /// The four payload cells the handler copies into the `GridInstantMessage` and
@@ -746,7 +746,7 @@ fn offer_datagram(to: Uuid) -> OfferPacket {
     assert_eq!(
         incoming.id,
         ImprovedInstantMessage::ID,
-        "the packet is a 19"
+        "the packet is a 254"
     );
     let decoded = incoming.decode::<ImprovedInstantMessage>().unwrap();
     let block = &decoded.message_block;
@@ -963,7 +963,7 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
     service.stop().await;
 }
 
-/// **The offer, end to end.** A 19 whose dialog is 38 stores the backwards half
+/// **The offer, end to end.** A 254 whose dialog is 38 stores the backwards half
 /// with no rights and messages the friend, and the caller's circuit is answered
 /// with nothing.
 #[tokio::test]

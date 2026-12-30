@@ -44,7 +44,7 @@
 //!
 //! | door | pin | the packet that reaches it |
 //! | --- | --- | --- |
-//! | the offer | `OnInstantMessage` (667-696) | `ImprovedInstantMessage` (19) whose `MessageBlock.Dialog` is 38 |
+//! | the offer | `OnInstantMessage` (667-696) | `ImprovedInstantMessage` (254) whose `MessageBlock.Dialog` is 38 |
 //! | the accept | `OnApproveFriendRequest` (734-738) → `AddFriendship` (740-773) | `AcceptFriendship` (297) |
 //! | the decline | `OnDenyFriendRequest` (775-802) | `DeclineFriendship` (298) |
 //!
