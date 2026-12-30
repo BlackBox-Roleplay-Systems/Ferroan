@@ -46,8 +46,8 @@ enum AssetBackend {
 /// the log: `live.rs`'s `JOLT_MESHING_REFUSAL` greps for the logged line, so an
 /// operator looking for the exception's own words finds nothing. A
 /// lowercase `jolt` is not the module's name and selects nothing, and the
-/// Ferroan side warns on it too (`jolt_config.rs` 363), so neither writer
-/// lowercases what it writes.
+/// Ferroan side warns on it too (`jolt_config.rs` 391,
+/// `startup_physics_warning`), so neither writer lowercases what it writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Physics {
     /// No `--physics` flag. Every key stays out of the ini.
@@ -161,16 +161,21 @@ impl Physics {
 
     /// The `[Startup]` line a Ferroan region's ini carries (Q153a).
     ///
-    /// This is the pass-through Q153c reads: `[Startup] physics`, the key
-    /// `ferroan_physics::jolt_config::load` already reads at
-    /// `crates/ferroan-physics/src/jolt_config.rs` 380, whose warning at 363
-    /// fires on any value that is not exactly `Jolt`. Nothing reads it on the
-    /// Ferroan side until Q153c wires the character, the collision plane and
-    /// the feet, and Ferroan has no mesher choice to set - it always uses its
-    /// own Rust port (D109) - so `meshing` is deliberately not written here:
-    /// a Ferroan refusal of that key would be a new behaviour needing a
-    /// decision of its own, where D110 already makes a non-`Jolt` `physics`
-    /// value a warning that still runs Jolt.
+    /// This is the pass-through Q153c reads and Q924 widened: `[Startup]
+    /// physics`, the key `ferroan_physics::jolt_config::load` reads at
+    /// `crates/ferroan-physics/src/jolt_config.rs` 413, whose warning at 391
+    /// fires on any value that is not exactly `Jolt` and which runs Jolt for
+    /// the prims whatever the value says (D110). The second reader is
+    /// `crates/ferroan-scene/src/frame/physics_selection.rs` 235, which since
+    /// Q924 puts an avatar on the Jolt characters for the three names the pin's
+    /// modules answer to whose `AddAvatar` builds a real character body -
+    /// `Jolt`, `ubODE`, `BulletSim` - and keeps D38's stand-in for every other
+    /// value and for an absent key. This writer changes neither: it writes the
+    /// key and the region reads it. Ferroan has no mesher choice to set - it
+    /// always uses its own Rust port (D109) - so `meshing` is deliberately not
+    /// written here: a Ferroan refusal of that key would be a new behaviour
+    /// needing a decision of its own, where D110 already makes a non-`Jolt`
+    /// `physics` value a warning that still runs Jolt.
     pub(crate) fn ferroan_startup_lines(self) -> &'static str {
         match self {
             Self::Jolt => "\n    physics = Jolt",
