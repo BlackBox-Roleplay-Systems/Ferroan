@@ -4,13 +4,13 @@
 //! `ossl-wind` (Q534, P4.G18.5) replayed against the pin.
 //!
 //! The recording is `fixtures/script-oracle/ossl-wind.txt`, written by
-//! `tools/script-oracle/Sets/OsslWind.cs` at Pin10 over nine sections and
-//! nine `.lsl` inputs, and this file is its replay: every section runs the
+//! `tools/script-oracle/Sets/OsslWind.cs` at Pin10 over eleven sections and
+//! eleven `.lsl` inputs, and this file is its replay: every section runs the
 //! script the pin ran, on the gate the pin ran, against the wind module the
 //! section's own ini builds, and every line the pin recorded is compared —
 //! the says byte for byte, the run state, the three gates' kill texts, and
 //! the module's own name and strength, which the set reads from C# after the
-//! run (`OsslWind.cs` 278-279) and this file reads from the scene. What the
+//! run (`OsslWind.cs` 369-376) and this file reads from the scene. What the
 //! recording cannot carry — the non-finite write, the missing-argument
 //! shapes and the module's own `Err` texts — the unit proof in
 //! [`super::ossl_wind`] carries beside it.
@@ -41,30 +41,53 @@
 //!
 //! # The estate stance, mirrored
 //!
-//! The pin's `OsslWindEstate` (`OsslWind.cs` 330-336) subscribes the two
-//! `Scene.Permissions` handlers the pin's own wind tests subscribe, keyed on
-//! `h.Prim.OwnerID` — a random UUID per harness. The rig installs the frame's
-//! two rules for the same caller, the part's owner constant: the caller in
-//! the estate managers for `estate manager true` (the pin's
-//! `OnIssueEstateCommand` handler answers `manager && user == owner`, and
-//! `ParcelMap::is_estate_staff` reads the managers list), the
-//! `god && agent == owner` closure for `estate god true` (the pin's
-//! `OnIsAdministrator` handler, folded through
-//! [`Scene::permissions_is_god`]), and the estate owner a fixed non-caller
-//! constant, mirroring the harness's `UUID.Random()` estate owner, which
-//! matches no caller. The sections whose script the gate stops before the
-//! door — `estate-line`, `master-off`, `threat-none` and `get-threat` —
-//! install the same rules, because the pin's helper runs for every section
-//! with a `[Wind]` section; the ninth, `no-wind-module`, installs none,
-//! mirroring the pin subscribing none there, where its null module returns
-//! before the door.
+//! The pin carries two estate stances, and the recording prints both as four
+//! lines: `estate manager` and `estate god` for the handlers and `estate-list`
+//! for the seat. A third fact rides beside them and the recording prints
+//! nowhere — the rezzed script item's own owner, which the gate reads at
+//! `OsslGate.cs` 216 and `AddScript` leaves at `UUID.Zero`. [`ow_scene`] gives
+//! the row the part's owner for every section, as the pin's driver does at
+//! `OsslWind.cs` 340, and the recording is the witness that no section's lines
+//! turn on it.
+//!
+//! The **handlers**: `OsslWindEstate` subscribes the two `Scene.Permissions`
+//! handlers the pin's own wind tests subscribe, keyed on `h.Prim.OwnerID` — a
+//! random UUID per harness — and `estate-handlers` records whether it ran at
+//! all. The rig installs the frame's two rules for the same caller, the part's
+//! owner constant: the `god && agent == owner` closure for `estate god true`
+//! (the pin's `OnIsAdministrator` handler, folded through
+//! [`Scene::is_god`]), and the estate owner a fixed non-caller constant,
+//! mirroring the harness's `UUID.Random()` estate owner, which matches no
+//! caller. Where `estate-handlers` is false the pin subscribed nothing, both
+//! facades answer true (`Scene.Permissions.cs` 878 and 894) and the rig sets
+//! [`PermissionMode::NoModule`] — the frame's region with no permissions
+//! module, under which [`Scene::is_god`] answers true for every caller without
+//! reading the rule above. That is the `unsubscribed` section, and it is the
+//! arm [`Scene::may_change_wind`] reads [`Scene::is_god`] for rather than
+//! `permissions_is_god`, which keeps `NoModule` on the folded rule as Q386
+//! records.
+//!
+//! The **seat**: `estate-list` records whether the pin seated the caller in the
+//! region's own estate settings (`EstateSettings.AddEstateManager`), which is
+//! what the gate's two estate tokens read at `OsslGate.cs` 229-232 and what no
+//! handler stands in for. The rig's one seat is `ParcelMap::is_estate_staff`,
+//! which both the gate's `scene_ossl_wind::WindEstateWorld` and the door read,
+//! so the caller is seated for `estate manager true` (the pin's
+//! `OnIssueEstateCommand` handler answers `manager && user == owner`) or for
+//! `estate-list true`, whichever the section carries.
+//!
+//! The sections whose script the gate stops before the door — `estate-line`,
+//! `master-off`, `threat-none` and `get-threat` — install the same rules,
+//! because the pin's helper runs for every section with a `[Wind]` section;
+//! `no-wind-module` installs none, mirroring the pin subscribing none there,
+//! where its null module returns before the door.
 //!
 //! # The asset keys
 //!
 //! The pin's script cache is keyed by asset id and scoped to one process, so
 //! every harness in one generate run shares it, and each section rezzes on
 //! its own key — the 534 block, one per section in `Record`'s order
-//! (`OsslWind.cs` 115-123). The recording prints no `asset` line, and the
+//! (`OsslWind.cs` 147-157). The recording prints no `asset` line, and the
 //! key is one field of the kill shout that differs between the sections, so
 //! the rig reads the key back out of the pin's own shout
 //! ([`ow_recorded_asset`]), compares it with the section's constant and hands
@@ -85,7 +108,7 @@ const OW_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
 /// The longest the replay waits for a session to settle or a call to be
 /// answered. The pin's own settle is a bound pump plus a fixed 500 ms window
-/// (`OsslWind.cs` 249-271); this is the ceiling on the whole of one section.
+/// (`OsslWind.cs` 345-367); this is the ceiling on the whole of one section.
 const OW_WAIT: Duration = Duration::from_secs(60);
 
 /// The region clock the drive starts at, as Q532's drive does.
@@ -112,8 +135,8 @@ const OW_OWNER: u128 = 0x534_0000_0000_0000_0020;
 /// rig's `is_estate_staff` owner branch both answer false for it.
 const OW_ESTATE: u128 = 0x534_0000_0000_0000_0021;
 
-/// The nine asset keys the set rezzes on, one per section in `Record`'s
-/// order (`OsslWind.cs` 115-123), in the 534 block this item's bindings and
+/// The eleven asset keys the set rezzes on, one per section in `Record`'s
+/// order (`OsslWind.cs` 147-157), in the 534 block this item's bindings and
 /// this file's ids share. The kill shouts name four of them; every section
 /// rezzes on its own key, because the pin's bytecode cache is keyed by asset
 /// id and every harness in one generate run shares it.
@@ -126,18 +149,22 @@ const OW_ASSET_MASTER_OFF: &str = "00000000-0000-0000-0000-000000005346";
 const OW_ASSET_THREAT_NONE: &str = "00000000-0000-0000-0000-000000005347";
 const OW_ASSET_GET_THREAT: &str = "00000000-0000-0000-0000-000000005348";
 const OW_ASSET_NO_WIND_MODULE: &str = "00000000-0000-0000-0000-000000005349";
+const OW_ASSET_ESTATE_MANAGER: &str = "00000000-0000-0000-0000-00000000534a";
+const OW_ASSET_UNSUBSCRIBED: &str = "00000000-0000-0000-0000-00000000534b";
 
-/// The nine LSL sources the set writes, in `Inputs`' order. The section's
+/// The eleven LSL sources the set writes, in `Inputs`' order. The section's
 /// name and its source's stem are one word, which is what lets [`ow_lsl`]
 /// and [`ow_asset`] take the section name alone; the file per source is what
 /// ties a recorded `script` line to the bytes a section ran, so an empty file
 /// would hash to something and still prove nothing.
-const OW_ROLES: [&str; 9] = [
+const OW_ROLES: [&str; 11] = [
     "params",
     "weather-off",
     "refused",
     "god",
+    "unsubscribed",
     "estate-line",
+    "estate-manager",
     "master-off",
     "threat-none",
     "get-threat",
@@ -158,6 +185,15 @@ struct OwSection {
     weather: Option<bool>,
     manager: Option<bool>,
     god: Option<bool>,
+    /// `estate-list`: whether the pin seated the harness prim's owner in the
+    /// region's own estate settings (`EstateSettings.AddEstateManager`), which
+    /// is what the gate's two estate tokens read and no handler stands in for.
+    estate_list: Option<bool>,
+    /// `estate-handlers`: whether the pin subscribed the two `Scene.Permissions`
+    /// handlers at all. False is the handler-less arm both facades answer true
+    /// for (`Scene.Permissions.cs` 878 and 894), and the rig mirrors it with
+    /// [`PermissionMode::NoModule`].
+    handlers: Option<bool>,
     /// The section's `[OSSL]` keys as `Name Value`, in the order they were set.
     ossl: Vec<String>,
     scripts: Vec<String>,
@@ -174,7 +210,7 @@ struct OwSection {
     absent: bool,
 }
 
-/// The parsed recording: the pin, the engine and the nine sections in
+/// The parsed recording: the pin, the engine and the eleven sections in
 /// `Record`'s order.
 struct OwRecording {
     pin: String,
@@ -201,8 +237,14 @@ fn ow_lsl(role: &str) -> &'static str {
         }
         "refused" => include_str!("../../../../../fixtures/script-oracle/ossl-wind-refused.lsl"),
         "god" => include_str!("../../../../../fixtures/script-oracle/ossl-wind-god.lsl"),
+        "unsubscribed" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-wind-unsubscribed.lsl")
+        }
         "estate-line" => {
             include_str!("../../../../../fixtures/script-oracle/ossl-wind-estate-line.lsl")
+        }
+        "estate-manager" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-wind-estate-manager.lsl")
         }
         "master-off" => {
             include_str!("../../../../../fixtures/script-oracle/ossl-wind-master-off.lsl")
@@ -227,7 +269,9 @@ fn ow_asset(section: &str) -> Uuid {
         "weather-off" => OW_ASSET_WEATHER_OFF,
         "refused" => OW_ASSET_REFUSED,
         "god" => OW_ASSET_GOD,
+        "unsubscribed" => OW_ASSET_UNSUBSCRIBED,
         "estate-line" => OW_ASSET_ESTATE_LINE,
+        "estate-manager" => OW_ASSET_ESTATE_MANAGER,
         "master-off" => OW_ASSET_MASTER_OFF,
         "threat-none" => OW_ASSET_THREAT_NONE,
         "get-threat" => OW_ASSET_GET_THREAT,
@@ -308,6 +352,8 @@ fn ow_recording() -> OwRecording {
                     weather: None,
                     manager: None,
                     god: None,
+                    estate_list: None,
+                    handlers: None,
                     ossl: Vec::new(),
                     scripts: Vec::new(),
                     says: Vec::new(),
@@ -345,9 +391,21 @@ fn ow_recording() -> OwRecording {
                     other => panic!("an estate line names {other:?}, not manager or god: {line}"),
                 }
             }
+            // The two estate stances the handlers do not stand in for: the seat
+            // in the region's own estate settings, and whether the pin
+            // subscribed the two permission handlers at all. Both are written
+            // in every section, as the two config stances above are.
+            "estate-list" => {
+                let value = ow_bool(rest, "estate-list", line);
+                ow_current(&mut sections, line).estate_list = Some(value);
+            }
+            "estate-handlers" => {
+                let value = ow_bool(rest, "estate-handlers", line);
+                ow_current(&mut sections, line).handlers = Some(value);
+            }
             // `ossl Name Value`, the section's own `[OSSL]` keys as the pin set
             // them, written beside the config the harness runs with
-            // (`OsslWind.cs` 236-242). A name with a space in it would not
+            // (`OsslWind.cs` 310-316 and 405-412). A name with a space in it would not
             // survive `split_whitespace`, and no OSSL key has one.
             "ossl" => {
                 assert_eq!(rest.len(), 2, "an ossl line has extra words: {line}");
@@ -392,7 +450,7 @@ fn ow_recording() -> OwRecording {
                     .push(record.to_owned());
             }
             // The module's own answers, read from C# after the run
-            // (`OsslWind.cs` 273-284): the name the discovery answered, and the
+            // (`OsslWind.cs` 369-376): the name the discovery answered, and the
             // stored strength. Both are present exactly where the module is.
             "name" => {
                 assert_eq!(rest.len(), 1, "a name line has extra words: {line}");
@@ -431,7 +489,7 @@ fn ow_recording() -> OwRecording {
             .map(|section| section.name.as_str())
             .collect::<Vec<_>>(),
         OW_ROLES,
-        "ossl-wind.txt's sections are not the set's eight in Record's order"
+        "ossl-wind.txt's sections are not the set's eleven in Record's order"
     );
     for section in &sections {
         assert_eq!(
@@ -448,6 +506,44 @@ fn ow_recording() -> OwRecording {
         assert!(
             section.manager.is_some() && section.god.is_some(),
             "the {} section records no estate stance",
+            section.name
+        );
+        assert!(
+            section.estate_list.is_some() && section.handlers.is_some(),
+            "the {} section records no seat or handler stance",
+            section.name
+        );
+        // The handler stance and the `[Wind]` stance meet in two sections and
+        // only two: `unsubscribed`, which has the module and subscribes neither
+        // handler — the handler-less door — and `no-wind-module`, which has no
+        // module and so never ran the pin's helper. Every other section with a
+        // `[Wind]` section subscribes the pin's two.
+        assert!(
+            section.handlers.unwrap_or(false)
+                || section.name == "unsubscribed"
+                || section.wind.is_none(),
+            "the {} section subscribes no handler and is neither of the two",
+            section.name
+        );
+        assert!(
+            !section.handlers.unwrap_or(false) || section.wind.is_some(),
+            "the {} section subscribes a handler in a region with no wind module",
+            section.name
+        );
+        assert!(
+            section.wind.is_some() || !section.estate_list.unwrap_or(false),
+            "the {} section seats the caller in a region with no wind module",
+            section.name
+        );
+        // A section that seats the caller in the estate settings answers the
+        // estate command handler for that caller as well. The rig's one seat is
+        // driven by the pair — [`Scene::may_change_wind`] reads
+        // `is_estate_staff`, which is the seat, where the pin's handler answers
+        // the same question from the subscription — so a section carrying the
+        // seat alone would record a stance the rig cannot mirror.
+        assert!(
+            !section.estate_list.unwrap_or(false) || section.manager.unwrap_or(false),
+            "the {} section seats the caller its handler refuses",
             section.name
         );
         // The one script, against the source the section's name picks.
@@ -671,7 +767,7 @@ impl SceneBridge for OwBridge {
 type OwSays = Arc<Mutex<Vec<(i32, Vec<u8>)>>>;
 
 /// The kill a drive ended on, if it ended on one. A gate refusal stops the
-/// script (D181), so the three kill sections expect one and the other five must
+/// script (D181), so the four kill sections expect one and the other seven must
 /// not produce one.
 type OwKilled = Arc<Mutex<Option<String>>>;
 
@@ -689,6 +785,17 @@ fn ow_scene(section: &OwSection) -> Scene {
     row.inv_type = INV_TYPE_LSL;
     row.asset_type = ASSET_TYPE_LSL_TEXT;
     row.running = true;
+    // The rezzed script item's own owner, which the pin's driver now gives the
+    // harness prim's owner after the rez and before the pump
+    // (`OsslWind.cs` 340, mirroring `DroppedChecksTests.RezAsCreator`): the
+    // gate reads `item?.OwnerID ?? host.OwnerID` (`OsslGate.cs` 216), and a row
+    // the pin's own `AddScript` helper leaves at `UUID.Zero`
+    // (`TaskInventoryHelpers.cs` 146-150) is a zero owner `AddEstateManager`
+    // refuses to seat (`EstateSettings.cs` 363-365). Every section carries it,
+    // because the pin's assignment is unconditional; the recording is the
+    // witness that no section's lines turn on it, and `estate-manager` is the
+    // section that needs it — its grant reads the seat through the item owner.
+    row.owner_id = Uuid::from_u128(OW_OWNER);
     part.items.push(row);
     let group = ObjectGroup {
         from_item_id: Uuid::nil(),
@@ -708,7 +815,7 @@ fn ow_scene(section: &OwSection) -> Scene {
     // converges on the pin's null module's three answers.
     scene.wind = crate::wind::WindModule::new(&config, "Test Region", None);
     // The two rules the pin's estate handler subscribes (`OsslWind.cs`
-    // 330-336), keyed on the part's owner — the caller the pin's `m_host`
+    // 429-434), keyed on the part's owner — the caller the pin's `m_host`
     // carries and this frame's door and gate resolve. The sections without a
     // `[Wind]` section install none, mirroring the pin subscribing none
     // there, and the rules they install answer false for the caller wherever
@@ -717,18 +824,33 @@ fn ow_scene(section: &OwSection) -> Scene {
         let parcels =
             Arc::new(crate::parcels::ParcelMap::empty([256, 256]).expect("the region map"));
         let caller = Uuid::from_u128(OW_OWNER);
+        // The seat. The pin carries two stances that answer one question —
+        // `estate-list`, the manager list the gate's tokens read
+        // (`OsslGate.cs` 231-232), and `estate manager`, the handler's
+        // estate-command answer the door reads — and this frame carries one,
+        // `is_estate_staff`, which both the gate's world and the door read. The
+        // caller is seated for either, which is what both sections that install
+        // one of the two need and no section contradicts.
+        let seated = section.estate_list.unwrap_or(false) || section.manager.unwrap_or(false);
         parcels.set_estate(
             Some(Uuid::from_u128(OW_ESTATE)),
-            if section.manager.unwrap_or(false) {
-                vec![caller]
-            } else {
-                Vec::new()
-            },
+            if seated { vec![caller] } else { Vec::new() },
             false,
         );
         let god = section.god.unwrap_or(false);
         parcels.set_administrator(Arc::new(move |agent| god && agent == caller));
         scene.parcels = Some(parcels);
+        // `estate-handlers false` is the pin subscribing neither handler, and
+        // both facades then answer true for every caller
+        // (`Scene.Permissions.cs` 878 and 894). The frame's state for a region
+        // with no permissions module is [`PermissionMode::NoModule`], under
+        // which [`Scene::is_god`] — the facade the weather's door reads —
+        // answers true without consulting the administrator rule above. That is
+        // the `unsubscribed` section, and FIX 2's refusal was reading
+        // `permissions_is_god` there instead.
+        if !section.handlers.unwrap_or(false) {
+            scene.permission_mode = PermissionMode::NoModule;
+        }
     }
     scene
 }
@@ -770,7 +892,7 @@ fn ow_ini(section: &OwSection) -> String {
 /// the calling thread answers the scene calls the script makes. That is the
 /// pin's shape: `OsslWindSection` pumps until the session reads `Killed` or
 /// every said line has been spoken with the state `Waiting`, then holds a
-/// fixed window (`OsslWind.cs` 249-271), and the drive here runs to the same
+/// fixed window (`OsslWind.cs` 345-367), and the drive here runs to the same
 /// two states.
 ///
 /// `refused` is what the recording says of this section's own `state` line, and
@@ -1049,7 +1171,7 @@ fn ow_compare(what: &str, got: &[(i32, Vec<u8>)], want: &[(i32, Vec<u8>)]) {
 /// The one script a section runs and everything the section records: its says,
 /// its run state, the kill it ended on, and the two witnesses the module
 /// answers after the run — the name and the stored strength, read from the
-/// scene the way the set reads them from C# (`OsslWind.cs` 273-284). The
+/// scene the way the set reads them from C# (`OsslWind.cs` 369-376). The
 /// section's own lines build the scene, and its `script` line is checked
 /// against the SHA-256 of the source the section ran.
 struct OwRun {
@@ -1105,10 +1227,10 @@ fn ow_texts(run: &OwRun) -> Vec<String> {
         .collect()
 }
 
-// ── The eight sections ──────────────────────────────────────────────────────
+// ── The eleven sections ─────────────────────────────────────────────────────
 
 /// The recording and its ties, on its own: the digest, the pin, the engine, the
-/// eight sections in order, every `script` line against the source it names,
+/// eleven sections in order, every `script` line against the source it names,
 /// the stances' presence, the witnesses' pairing and every `status` record
 /// against its `state` line and its kill shout. [`ow_recording`] asserts all
 /// of it; this test is the one that names it, so a failure reads as the
@@ -1118,7 +1240,7 @@ fn the_recording_is_the_pins_and_every_tie_in_it_holds() {
     let recording = ow_recording();
     assert_eq!(recording.pin, OW_PIN);
     assert_eq!(recording.engine, "InWorldz.Phlox");
-    assert_eq!(recording.sections.len(), 9, "the set's nine sections");
+    assert_eq!(recording.sections.len(), 11, "the set's eleven sections");
     for section in &recording.sections {
         assert_eq!(section.states.len(), 1);
         assert!(
@@ -1320,6 +1442,59 @@ fn the_god_section_admits_through_the_administrator_rule() {
     );
 }
 
+/// The `unsubscribed` section: the weather's door with neither permission
+/// handler subscribed and the caller holding no estate role. Both facades the
+/// pin's `MayChangeWind` reads answer true when their event has no subscriber
+/// (`Scene.Permissions.cs` 878 and 894), so the 9.0 write lands where the
+/// `refused` section's — the same value from handlers that answer false — did
+/// not. The frame's state for a region with no permissions module is
+/// [`PermissionMode::NoModule`], under which [`Scene::is_god`] answers true;
+/// reading `permissions_is_god` there kept the folded rule and refused the
+/// write the pin stored, which is `docs/found/Q534.md`'s FIX 2.
+#[test]
+fn the_unsubscribed_section_admits_through_the_handler_less_door() {
+    let recording = ow_recording();
+    let section = recording.section("unsubscribed");
+    assert_eq!(section.wind, Some(true), "the section's [Wind] stance");
+    assert_eq!(
+        section.weather,
+        Some(true),
+        "the door is read only with the store on"
+    );
+    assert_eq!(
+        section.handlers,
+        Some(false),
+        "the section subscribes neither handler"
+    );
+    assert_eq!(
+        section.estate_list,
+        Some(false),
+        "the caller holds no estate role"
+    );
+    assert_eq!(section.manager, Some(false), "the caller holds no role");
+    assert_eq!(section.god, Some(false), "the caller is not a god");
+    assert!(
+        section.ossl.is_empty(),
+        "the section runs the shipped stance, whose default control admits"
+    );
+    let run = ow_run_section(&recording, "unsubscribed");
+    ow_compare("unsubscribed", &run.says, &section.says);
+    assert_eq!(run.state.as_deref(), Some(section.states[0].as_str()));
+    assert_eq!(run.kill, None, "the handler-less door stopped the script");
+    assert_eq!(run.strength, Ok(section.strength.expect("the witness")));
+    assert_eq!(run.strength, Ok(9.0), "the handler-less write did not land");
+    assert_eq!(
+        ow_texts(&run),
+        vec![
+            "unsubscribed-before".to_owned(),
+            "unsubscribed-set".to_owned(),
+            "get strength 9".to_owned(),
+            "unsubscribed-done".to_owned(),
+        ],
+        "the four lines are not the handler-less write's own"
+    );
+}
+
 /// The `estate-line` section: the role-token grant line the shipped ini
 /// carries for the write, witnessed from both sides. The name call carries no
 /// grant line at all, so the constructor's default control admits it at the
@@ -1412,6 +1587,83 @@ fn the_estate_line_section_is_refused_by_the_role_tokens() {
         "the three lines are not the two admitted reads"
     );
     assert_eq!(texts[3], shout, "the last line is not the kill shout");
+}
+
+/// The `estate-manager` section: the shipped role-token grant with the caller
+/// seated in the region's own estate settings — `docs/found/Q534.md`'s FIX 1,
+/// beside `estate-line`'s outsider. The gate reads `ESTATE_MANAGER` through
+/// `IsEstateManagerOrOwner` (`OsslGate.cs` 231-232, `EstateSettings.cs`
+/// 376-379), the seat is the difference from the section above and not the
+/// grant lines, so the write is admitted where that one was killed; the
+/// estate command handler the section also subscribes answers the weather's
+/// door. The rig seats the caller in the parcel map's managers list, the one
+/// read both `WindEstateWorld` and [`Scene::may_change_wind`] take.
+#[test]
+fn the_estate_manager_section_admits_through_the_seated_manager() {
+    let recording = ow_recording();
+    let section = recording.section("estate-manager");
+    assert_eq!(
+        section.ossl,
+        vec![
+            "Allow_osGetWindParam = true".to_owned(),
+            "Allow_osSetWindParam = ESTATE_MANAGER,ESTATE_OWNER".to_owned(),
+        ],
+        "the section's gate is the shipped role-token stance"
+    );
+    assert_eq!(
+        section.estate_list,
+        Some(true),
+        "the caller is not seated, so the section proves nothing"
+    );
+    assert_eq!(section.manager, Some(true), "the door's estate command");
+    assert_eq!(section.god, Some(false), "the section is not the god's");
+    assert_eq!(section.wind, Some(true), "the section's [Wind] stance");
+    assert_eq!(
+        section.weather,
+        Some(true),
+        "the section's [Weather] stance"
+    );
+    let run = ow_run_section(&recording, "estate-manager");
+    ow_compare("estate-manager", &run.says, &section.says);
+    assert_eq!(run.state.as_deref(), Some(section.states[0].as_str()));
+    assert_eq!(
+        run.kill, None,
+        "the seated manager's write was stopped by the gate"
+    );
+    assert_eq!(run.strength, Ok(section.strength.expect("the witness")));
+    assert_eq!(
+        run.strength,
+        Ok(3.5),
+        "the seated manager's write did not land"
+    );
+    assert_eq!(
+        ow_texts(&run),
+        vec![
+            "estate-manager-before".to_owned(),
+            "name SimpleRandomWind".to_owned(),
+            "get strength 1".to_owned(),
+            "estate-manager-set".to_owned(),
+            "get strength 3".to_owned(),
+            "estate-manager-done".to_owned(),
+        ],
+        "the six lines are not the seated manager's own"
+    );
+    // The outsider is the pair's other half and carries the same two grant
+    // lines, so the seat is the only fact that moved between the two runs.
+    let outsider = recording.section("estate-line");
+    assert_eq!(
+        outsider.ossl, section.ossl,
+        "the pair does not share its gate"
+    );
+    assert_eq!(
+        outsider.estate_list,
+        Some(false),
+        "the outsider is seated, so the pair proves nothing"
+    );
+    assert_eq!(
+        outsider.states[0], "Killed",
+        "the outsider was not stopped by the role tokens"
+    );
 }
 
 /// The `master-off` section: `AllowOSFunctions = false` refuses every `ossl`
@@ -1635,7 +1887,7 @@ fn the_get_threat_section_refuses_the_read_at_the_ceiling() {
 
 /// The `no-wind-module` section: an ini with no `[Wind]` section, where the
 /// pin's `RequestModuleInterface<IWindModule>()` answers null — the set
-/// requires it (`OsslWind.cs` 224) — and all three of the bodies' null
+/// requires it (`OsslWind.cs` 296) — and all three of the bodies' null
 /// arms answer in one script: the empty name, the zero read and the write that
 /// never happens. The frame owns its wind module for the region's whole life,
 /// and the disabled module's empty plugin map converges on the same three

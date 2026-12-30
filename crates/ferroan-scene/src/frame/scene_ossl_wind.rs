@@ -113,11 +113,12 @@
 //! `WindActiveModelPluginName`, `WindParamSet` and `WindParamGet`. The pin's
 //! bodies are the Phlox faces in `LSLSystemAPI.cs` — the recording this row's
 //! oracle makes is the Phlox harness's — with the `OsslCheck` they open with
-//! resolved through `Scene::scene_ossl_check`, the pin's `OsslGate.Check`
-//! against the calling part's owner and script item and
-//! [`ferroan_scripting::ossl_gate::NoWorld`], so a grant that reads a role or
-//! an estate token fails closed as D229 records, and each at the level the pin
-//! names: `TlNone` for the name and `TlVeryLow` for the two parameter calls.
+//! resolved through `Scene::scene_ossl_check_world`, the pin's `OsslGate.Check`
+//! against the calling part's owner and script item and [`WindEstateWorld`],
+//! which answers the two estate tokens from the region's own estate mirror and
+//! leaves the parcel and god tokens failing closed as D229 records, and each at
+//! the level the pin names: `TlNone` for the name and `TlVeryLow` for the two
+//! parameter calls.
 //!
 //! # The write's weather door
 //!
@@ -130,22 +131,33 @@
 //! returns, the write never happens and the script goes on. With the store off
 //! the door is skipped and the call is open to every script that passes the
 //! `[OSSL]` gate, as before. [`Scene::may_change_wind`] folds the rule the way
-//! this frame answers both events elsewhere: [`Scene::permissions_is_god`] for
-//! `IsGod` — the folded `is_administrator` rule under enforcement and the
-//! bypass arm under `serverside_object_permissions = false` — and the
-//! installed estate rule, [`crate::parcels::ParcelMap::is_estate_staff`], for
-//! the estate command. The handler-less `Scene.Permissions` answer — no
-//! subscriber, true for everyone — stays the recorded Q386 deferral
-//! ([docs/found/Q386.md](../../../../docs/found/Q386.md)), and this row's
-//! recording does not witness it: the four sections whose script survives the
-//! gate to the door subscribe the pin's two handlers and install the frame's
-//! two rules for the same callers, so both sides answer from a subscribed
-//! rule. The eighth, `no-wind-module`, reads no handler at all — the pin's
-//! module is null there, the set requiring `RequestModuleInterface` to answer
-//! null for an ini with no `[Wind]` section, and the body returns before the
-//! door, while the frame's disabled module reads the door with no rule
-//! installed and refuses there. Neither side writes, which is what the
-//! recording carries.
+//! this frame answers both events elsewhere: [`Scene::is_god`] for `IsGod` —
+//! true with no permissions module subscribed, the bypass arm under
+//! `serverside_object_permissions = false` and the folded `is_administrator`
+//! rule under enforcement — and the installed estate rule,
+//! [`crate::parcels::ParcelMap::is_estate_staff`], for the estate command.
+//!
+//! The handler-less arm is this door's and not a deferral. Both facades answer
+//! **true** when their event has no subscriber, so a region with no
+//! `DefaultPermissionsModule` admits every caller here; [`Scene::is_god`] is
+//! that facade and [`Scene::permissions_is_god`] — which keeps `NoModule` on
+//! the folded rule as Q386 records
+//! ([docs/found/Q386.md](../../../../docs/found/Q386.md)) — is not, and reading
+//! it refused a write the pin stored (`docs/found/Q534.md` FIX 2: `9.0` at the
+//! pin, `1.0` kept here). The recording witnesses it in its `unsubscribed`
+//! section, which subscribes neither handler and runs the default gate; the
+//! four sections whose script survives the gate and reaches the door —
+//! `params`, `refused`, `god` and `estate-manager` — subscribe the pin's two
+//! handlers and install the frame's two rules for the same callers, so both
+//! sides answer from a subscribed rule there. A fifth, `weather-off`, survives
+//! the gate with its handlers subscribed and skips the door with the store off,
+//! which is the one section where the handler stance and the door never meet.
+//! `no-wind-module` reads no handler at all — the pin's module is null there,
+//! the set requiring
+//! `RequestModuleInterface` to answer null for an ini with no `[Wind]`
+//! section, and the body returns before the door, while the frame's disabled
+//! module reads the door with no rule installed and refuses there. Neither
+//! side writes, which is what the recording carries.
 //!
 //! # The pin's null module and this frame's disabled one
 //!
@@ -178,7 +190,101 @@
 
 use super::*;
 
+/// The estate facts the pin's `Test` reads through
+/// `world.RegionInfo.EstateSettings` (`OsslGate.cs` 229-232) for the three
+/// wind calls' grant, and nothing else.
+///
+/// The three bodies open with the same `OsslCheck`, and the shipped ini
+/// gives the write the estate forms — `Allow_osSetWindParam =
+/// ${OSSL|osslParcelOG}ESTATE_MANAGER,ESTATE_OWNER`
+/// (`osslDefaultEnable.ini` 111, which expands to the two tokens because
+/// `osslParcelOG` is empty at 63) — so the write's grant reads
+/// `EstateSettings.EstateOwner.Equals(ownerId)` and
+/// `IsEstateManagerOrOwner(ownerId)` against the caller's owner, the script
+/// item's owner where there is one (`OsslGate.cs` 216). [`NoWorld`]
+/// answers neither, so the shipped grant refused an estate manager's write
+/// the pin served; this reads the two off the region's own estate mirror,
+/// [`crate::parcels::ParcelMap::estate_owner`] and
+/// [`ParcelMap::is_estate_staff`] (`EstateSettings.cs` 376-379: the owner
+/// or a manager), and a region with no parcel map answers as [`NoWorld`]
+/// did.
+///
+/// The other four reads stay [`NoWorld`]'s, and D229 records why: the land
+/// at the host position needs the `[0.0; 3]` stub replaced, and the three
+/// god tokens need the scene's presence and permissions. A grant line
+/// carrying `PARCEL_OWNER`, `PARCEL_GROUP_MEMBER`, `GOD`, `GRID_GOD` or
+/// `ACTIVE_GOD` still fails closed for every caller. The shipped ini's two
+/// other wind lines do not reach them — `Allow_osGetWindParam = true`
+/// (100) is the `ALL` control the gate answers at 214 before it reads the
+/// world, and `osWindActiveModelPluginName` carries no line at all — but
+/// all three calls read this world, so a region that grants the read or
+/// the name an estate form is served the same facts the write reads.
+struct WindEstateWorld {
+    parcels: Option<Arc<crate::parcels::ParcelMap>>,
+}
+
+impl OsslWorld for WindEstateWorld {
+    /// `world.LandChannel.GetLandObject` — D229's open half, not this row's.
+    fn land(&self, _position: [f32; 3]) -> Option<LandFacts> {
+        None
+    }
+
+    /// `world.RegionInfo.EstateSettings.EstateOwner` (`OsslGate.cs`
+    /// 229-230), the field 230 compares against the caller's owner. The pin's
+    /// estate settings are never null and an unset owner is `UUID.Zero`, which
+    /// is what [`crate::parcels::ParcelMap::empty`]'s mirror holds, so the two
+    /// compare the same zero and a caller whose owner is the zero UUID is
+    /// admitted here as it is there. A scene holding no parcel map at all
+    /// answers [`None`] and the token is refused for every caller; that is not
+    /// a region — a live one installs the map at startup — and [`NoWorld`]
+    /// answered [`None`] for every scene, an estate owner included.
+    fn estate_owner(&self) -> Option<Uuid> {
+        self.parcels
+            .as_deref()
+            .map(crate::parcels::ParcelMap::estate_owner)
+    }
+
+    /// `IsEstateManagerOrOwner(caller)` (`EstateSettings.cs` 376-379).
+    fn is_estate_manager_or_owner(&self, caller: Uuid) -> bool {
+        self.parcels
+            .as_deref()
+            .is_some_and(|parcels| parcels.is_estate_staff(caller))
+    }
+
+    /// `world.Permissions.IsGridGod` — D229's open half.
+    fn is_grid_god(&self, _caller: Uuid) -> bool {
+        false
+    }
+
+    /// `world.Permissions.IsAdministrator` — D229's open half. The weather
+    /// door reads the god rule through [`Scene::is_god`], which is a
+    /// different question from this token: 234 asks the world's permissions
+    /// facade and 13618 asks the scene's.
+    fn is_administrator(&self, _caller: Uuid) -> bool {
+        false
+    }
+
+    /// `world.GetScenePresence(caller)` a god — D229's open half.
+    fn active_god(&self, _caller: Uuid) -> bool {
+        false
+    }
+}
+
 impl Scene {
+    /// The world the three wind calls read their grant through
+    /// ([`WindEstateWorld`]): the region's estate mirror when it has one.
+    ///
+    /// The mirror is carried by `Arc` and cloned here rather than borrowed,
+    /// because the write the gate opens ends at `WindModule::wind_param_set`,
+    /// which takes `&mut self` (`wind.rs` 650-656) and so cannot run beside a
+    /// borrow of the whole scene. One refcount bump per call is the price of
+    /// the gate and the write sharing no borrow.
+    fn wind_estate_world(&self) -> WindEstateWorld {
+        WindEstateWorld {
+            parcels: self.parcels.clone(),
+        }
+    }
+
     /// The weather's own door of `osSetWindParam`
     /// (`LSLSystemAPI.cs` 13618): with the store switched on, the estate
     /// command holder or a god, and no one else.
@@ -191,12 +297,25 @@ impl Scene {
     /// the module installed the estate command folds to `IsAdministrator ||
     /// IsEstateManager` (600-700) and `IsGod` to the `IsAdministrator`
     /// handler, so the rule is the estate staff or an administrator — this
-    /// frame's [`Self::permissions_is_god`] for the first term's god half and
+    /// frame's [`Self::is_god`] for the god half and
     /// [`crate::parcels::ParcelMap::is_estate_staff`] for the estate half.
-    /// The handler-less answer stays Q386's recorded deferral; the module doc
-    /// carries why no section here witnesses it.
+    ///
+    /// The god half reads [`Self::is_god`] and not
+    /// [`Self::permissions_is_god`], and the difference is the handler-less
+    /// arm this door has to carry. Both facades answer **true** when their
+    /// event has no subscriber — `CanIssueEstateCommand` at 867-880 and
+    /// `IsGod` at 883-895 each return `true` after finding no handler — so a
+    /// region with no `DefaultPermissionsModule` subscribed admits every
+    /// caller here, estate role or none. `is_god` is that facade: `NoModule`
+    /// answers true, `Bypass` the non-nil arm and `Enforce` the installed
+    /// administrator rule. `permissions_is_god` keeps `NoModule` on the folded
+    /// rule as Q386's recorded deferral, which for this door refused a write
+    /// the pin stored (`docs/found/Q534.md`'s FIX 2 measurement: 9.0 at the
+    /// pin, `1.0` kept here). The estate half needs no mode arm of its own —
+    /// under `NoModule` the god half already answers true and the `||` never
+    /// reaches it.
     fn may_change_wind(&self, owner: Uuid) -> bool {
-        self.permissions_is_god(owner)
+        self.is_god(owner)
             || self
                 .parcels
                 .as_ref()
@@ -226,9 +345,13 @@ impl Scene {
     /// lowered below it still refuses, with the threat text
     /// (`OsslGate.cs` 211).
     pub(super) fn scene_os_wind_active_model_plugin_name(&self, call: &SceneCall) -> SceneAnswer {
-        if let Err(error) =
-            self.scene_ossl_check(ThreatLevel::None, "osWindActiveModelPluginName", call)
-        {
+        let world = self.wind_estate_world();
+        if let Err(error) = self.scene_ossl_check_world(
+            ThreatLevel::None,
+            "osWindActiveModelPluginName",
+            call,
+            &world,
+        ) {
             return SceneAnswer::Failed(error.to_string().into());
         }
         // 13607: the name, or the empty string. The frame's wind module answers
@@ -258,7 +381,14 @@ impl Scene {
     /// module converges on the pin's null arm through the same swallowed
     /// `Err`; the module doc carries the convergence.
     pub(super) fn scene_os_set_wind_param(&mut self, call: &SceneCall) -> SceneAnswer {
-        if let Err(error) = self.scene_ossl_check(ThreatLevel::VeryLow, "osSetWindParam", call) {
+        // The grant reads the region's estate facts (`OsslGate.cs` 229-232),
+        // which is what the shipped ini's `ESTATE_MANAGER,ESTATE_OWNER` line
+        // asks for; [`NoWorld`] refused an estate manager's write the pin
+        // served. D229 records the limitation for every other caller.
+        let world = self.wind_estate_world();
+        if let Err(error) =
+            self.scene_ossl_check_world(ThreatLevel::VeryLow, "osSetWindParam", call, &world)
+        {
             return SceneAnswer::Failed(error.to_string().into());
         }
         let gone = SceneAnswer::Value(SceneValue::Void);
@@ -306,7 +436,10 @@ impl Scene {
     /// (`WindModule.cs` 621-632) and the unknown parameter's `Unknown {0}
     /// parameter {1}` (`SimpleRandomWind.cs` 157-166). Both fold to the zero.
     pub(super) fn scene_os_get_wind_param(&self, call: &SceneCall) -> SceneAnswer {
-        if let Err(error) = self.scene_ossl_check(ThreatLevel::VeryLow, "osGetWindParam", call) {
+        let world = self.wind_estate_world();
+        if let Err(error) =
+            self.scene_ossl_check_world(ThreatLevel::VeryLow, "osGetWindParam", call, &world)
+        {
             return SceneAnswer::Failed(error.to_string().into());
         }
         let Some(plugin) = call.args.texts.first() else {

@@ -22,7 +22,11 @@
 //! file adds is the shapes a recording cannot carry: a non-finite value, which
 //! no LSL literal spells through the float the bridge carries, the estate
 //! owner's own admission, and the missing-argument shapes the generated arm
-//! cannot produce. Every value here is the pin's, read off `LSLSystemAPI.cs`
+//! cannot produce, and the two admissions the recorded sections reach only
+//! through a seated caller or a handler-less region — the shipped grant's estate
+//! tokens (`estate-manager` against `estate-line`) and the weather's door with
+//! no permissions module subscribed (`unsubscribed`). Every value here is the
+//! pin's, read off `LSLSystemAPI.cs`
 //! 13604-13608, 13611-13620 and 13623-13629 at
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, with the two-argument
 //! `OsslCheck` (11748-11749) routing each body's gate to `OsslGate.cs`
@@ -95,6 +99,14 @@ fn wind_scene(gate: &str, wind: &str, manager: bool, god: bool) -> Scene {
     row.item_id = id(ITEM_ID);
     row.inv_type = INV_TYPE_LSL;
     row.running = true;
+    // The rezzed script item's own owner, the part's, which is what the pin's
+    // driver gives it after the rez and before the pump (`OsslWind.cs` 340):
+    // the gate reads `item?.OwnerID ?? host.OwnerID` (`OsslGate.cs` 216), and a
+    // row left at the zero UUID — which the pin's own `AddScript` helper leaves
+    // (`TaskInventoryHelpers.cs` 146-150) — is a caller no region seats
+    // (`EstateSettings.cs` 363-365). The rig carries the pin's fact so the
+    // role tokens below read a caller the estate rules can answer for.
+    row.owner_id = id(OWNER_ID);
     part.items.push(row);
     let group = ObjectGroup {
         from_item_id: Uuid::nil(),
@@ -476,11 +488,14 @@ fn the_shipped_stance_admits_and_the_role_tokens_refuse_the_write() {
     );
     // The estate-line section's gate: the boolean line opens the read at any
     // level (148's ALL, admitted at 214), and the write's role tokens are
-    // unmet — the gate runs against `NoWorld`, which grants no role token, so
-    // 229-232's estate reads find no matching caller and the grant carries no
-    // `CREATORUUID`, leaving 240-241's bare token denial under `Check`'s 127
-    // prefix. The name carries no grant line at all and the default control
-    // admits it at the ceiling. The 11.0 is the section's own refused write.
+    // unmet — the gate runs against `WindEstateWorld`, which reads the region's
+    // own estate mirror, and the caller is not seated there and is not the
+    // estate owner, so 229-232's estate reads find no matching caller and the
+    // grant carries no `CREATORUUID`, leaving 240-241's bare token denial under
+    // `Check`'s 127 prefix. The name carries no grant line at all and the
+    // default control admits it at the ceiling. The 11.0 is the section's own
+    // refused write, and the pin recorded it (`estate-line`, `param strength
+    // 1` after the run — the write never landed).
     let mut scene = wind_scene(GATE_ROLE_TOKEN, WIND_ON, false, false);
     assert!(
         matches!(os_call(&mut scene, &name_call()), SceneAnswer::Value(_)),
@@ -500,6 +515,128 @@ fn the_shipped_stance_admits_and_the_role_tokens_refuse_the_write() {
         )),
         "OSSL Permission Error: osSetWindParam permission denied",
         "the role-token gate did not answer the bare token denial"
+    );
+}
+
+#[test]
+fn the_seated_caller_answers_the_shipped_grant_and_the_outsider_does_not() {
+    // FIX 1. The shipped ini grants the setter to the estate manager and the
+    // estate owner — `osslDefaultEnable.ini` 111, `ESTATE_MANAGER,ESTATE_OWNER`
+    // under the `${OSSL|osslParcelOG}` macro, with the read open at 100 — and
+    // `OsslGate.Test` reads both tokens through the world the caller supplies
+    // (229-232), against the item owner where there is one (216). The pin's two
+    // sections are the pair this test replays: `estate-manager` seats the caller
+    // and the pin stored `3.5`; `estate-line` seats nobody and the pin refused
+    // the write, keeping `1.0`. `GATE_ROLE_TOKEN` is that grant spelled out,
+    // and the rig's script row carries the part's owner as the pin's driver
+    // gives it after the rez (`OsslWind.cs` 340).
+    //
+    // The gate answered `NoWorld` before this row's fix, which grants no role
+    // token, so the seated manager was refused the write the shipped ini
+    // grants it. The world is `scene_ossl_wind::WindEstateWorld`, which reads
+    // the region's own estate mirror.
+    let mut seated = wind_scene(GATE_ROLE_TOKEN, WIND_ON, true, false);
+    assert_eq!(
+        os_call(&mut seated, &set_call("SimpleRandomWind", "strength", 3.5)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the seated manager's write did not answer the pin's nothing"
+    );
+    assert_eq!(
+        strength_of(&seated),
+        Ok(3.5),
+        "the seated manager's write did not land — the pin stored 3.5"
+    );
+    // The read opens at every level under the same ini's `true` (100), so it
+    // answers for the seated caller and the seat moves only the write.
+    assert_eq!(
+        os_call(&mut seated, &get_call("SimpleRandomWind", "strength")),
+        SceneAnswer::Value(SceneValue::Float(3.5)),
+        "the seated caller's read did not answer the stored value"
+    );
+
+    // The grant's other half. The estate owner is admitted through
+    // `ESTATE_OWNER`, which the world answers from `ParcelMap::estate_owner`
+    // rather than from the manager list, so this caller holds no manager seat
+    // and is the estate owner instead — the same `set_estate` the door's own
+    // estate-owner admission uses above.
+    let mut owner = wind_scene(GATE_ROLE_TOKEN, WIND_ON, false, false);
+    owner
+        .parcels
+        .as_ref()
+        .expect("the rig's parcels")
+        .set_estate(Some(id(OWNER_ID)), Vec::new(), false);
+    assert_eq!(
+        os_call(&mut owner, &set_call("SimpleRandomWind", "strength", 3.5)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the estate owner's write did not answer the pin's nothing"
+    );
+    assert_eq!(
+        strength_of(&owner),
+        Ok(3.5),
+        "the estate owner's write did not land"
+    );
+
+    // The outsider, and the pin's `estate-line`: the same grant, the same
+    // caller, no seat and no ownership — 240-241's bare token denial under
+    // `Check`'s 127 prefix, and the write never happens.
+    let mut outsider = wind_scene(GATE_ROLE_TOKEN, WIND_ON, false, false);
+    assert_eq!(
+        refusal(os_call(
+            &mut outsider,
+            &set_call("SimpleRandomWind", "strength", 3.5)
+        )),
+        "OSSL Permission Error: osSetWindParam permission denied",
+        "the outsider's write was not refused with the bare token denial"
+    );
+    assert_eq!(strength_of(&outsider), Ok(1.0), "the refused write landed");
+}
+
+#[test]
+fn the_handler_less_region_admits_the_write_the_facade_answers_true_for() {
+    // FIX 2. `OSSL_Api.cs` 1701 opens the weather's door on
+    // `WindVolumeAccess.MayChangeWind` (`WindVolumeRules.cs` 144-148), which
+    // reads the scene permissions facade, and both of its events answer **true**
+    // with no subscriber (`Scene.Permissions.cs` 878 and 894). A region with no
+    // `DefaultPermissionsModule` therefore admits every caller that passes the
+    // `[OSSL]` gate. The pin's `unsubscribed` section is that region — neither
+    // handler subscribed, the caller holding no estate role — and the pin stored
+    // `9.0`.
+    //
+    // The frame's state for a region with no permissions module is
+    // `PermissionMode::NoModule`, under which `Scene::is_god` — the facade this
+    // door reads — answers true without consulting the administrator rule. The
+    // defect was reading `permissions_is_god` here instead, which keeps
+    // `NoModule` on the folded rule as Q386 records, and it reported normal
+    // completion while keeping `1.0`.
+    let mut scene = wind_scene(GATE_DEFAULT, WIND_ON, false, false);
+    // The pin subscribed nothing, so the rig installs no rule for the door to
+    // read and puts the region in the state that means "no permissions module".
+    scene.parcels = None;
+    scene.permission_mode = PermissionMode::NoModule;
+    assert_eq!(
+        scene.scene_os_set_wind_param(&set_call("SimpleRandomWind", "strength", 9.0)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the handler-less region's write did not answer the pin's nothing"
+    );
+    assert_eq!(
+        strength_of(&scene),
+        Ok(9.0),
+        "the handler-less region did not store the value the pin stored"
+    );
+
+    // The same caller in a region that does hold the rules: the door reads a
+    // rule that answers false and the write is refused silently, which is the
+    // `refused` section and the shape `NoModule` must not converge on.
+    let mut enforced = wind_scene(GATE_DEFAULT, WIND_ON, false, false);
+    assert_eq!(
+        enforced.scene_os_set_wind_param(&set_call("SimpleRandomWind", "strength", 9.0)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the enforced region's refused write did not answer the pin's nothing"
+    );
+    assert_eq!(
+        strength_of(&enforced),
+        Ok(1.0),
+        "the enforced region's refused write landed"
     );
 }
 

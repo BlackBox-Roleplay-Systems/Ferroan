@@ -106,11 +106,13 @@ use ferroan_scripting::{
     HostSay,
     HttpReleaseHook,
     ItemFacts,
+    LandFacts,
     LinkMessagePost,
     ListValue,
     NoWorld,
     OsslError,
     OsslGate,
+    OsslWorld,
     POST_DATASERVER_BYTES,
     POST_LINK_TEXT_BYTES,
     // Aliased: `crate::stored_scene::PartFacts` is the store's own four-field
@@ -38385,12 +38387,30 @@ impl Scene {
     /// [`SceneCall::item`] shape — read the pin's null item. The position is
     /// `[0.0; 3]` and the world [`NoWorld`], so the parcel and estate tokens
     /// fail closed whatever the position holds — Q418's and Q546's stances,
-    /// as the gate row in `ossl_gate.rs` records.
+    /// as the gate row in `ossl_gate.rs` records. The one exception is Q534's
+    /// wind write, which reads the estate tokens through
+    /// [`Self::scene_ossl_check_world`] and its own world; D229 records the
+    /// limitation for every other caller and closes it one row at a time.
     fn scene_ossl_check(
         &self,
         level: ThreatLevel,
         function: &'static str,
         call: &SceneCall,
+    ) -> Result<(), OsslError> {
+        self.scene_ossl_check_world(level, function, call, &NoWorld)
+    }
+
+    /// [`Self::scene_ossl_check`] with the world the caller supplies, so a row
+    /// whose grant reads a fact this frame can answer answers it instead of
+    /// refusing. The host owner, the item and the `[0.0; 3]` position are the
+    /// same three the [`NoWorld`] path builds: only the world's six reads
+    /// differ, and a world that answers none of them is [`NoWorld`] again.
+    fn scene_ossl_check_world(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        call: &SceneCall,
+        world: &dyn OsslWorld,
     ) -> Result<(), OsslError> {
         let host_owner = self
             .scene_owner_local(&call.owner)
@@ -38402,7 +38422,7 @@ impl Scene {
             host_position: [0.0; 3],
             item: item.as_ref(),
         };
-        self.ossl.check_call(level, function, &caller, &NoWorld)
+        self.ossl.check_call(level, function, &caller, world)
     }
 
     // ---- Q511 (P4.G14.1): the six `os` teleport bodies ----
