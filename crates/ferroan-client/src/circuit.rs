@@ -1347,7 +1347,7 @@ pub enum SceneCall {
     /// writes nothing.
     ///
     /// Two of the packet's fields are not here because the region overwrites
-    /// both before the message goes out (`ForwardFriendshipOffer` 703-704):
+    /// both before the message goes out (`ForwardFriendshipOffer` 702-703):
     /// `MessageBlock.ID` becomes the offerer's own id and `FromAgentName`
     /// becomes the account's name for them.
     FriendshipOffer(crate::friends::Packet),
@@ -1358,7 +1358,7 @@ pub enum SceneCall {
     /// (322) `AddFriendship` writes at 757.
     ///
     /// The list is not here: its only reader is the `ICallingCardModule` a
-    /// Ferroan region does not register, so `ccm?.CreateCallingCard` (745-746)
+    /// Ferroan region does not register, so `ccm?.CreateCallingCard` (745)
     /// is a no-op and the folders have no destination. `docs/found/Q914.md`
     /// records the count the pin collects with no cap.
     FriendshipAccept { friend: Uuid },
@@ -6105,22 +6105,22 @@ impl State {
                     // circuit's one engine.
                     //
                     // `MessageBlock.ID` and `FromAgentName` are not read, and
-                    // the reason is `ForwardFriendshipOffer` (703-704), which
+                    // the reason is `ForwardFriendshipOffer` (702-703), which
                     // overwrites both before anything reads them.
                     self.request_friendship_offer(expect, block)?;
                 }
             }
         } else if packet.id == AcceptFriendship::ID {
             // `HandlerAcceptFriendship` (LLClientView.cs 9151-9167), registered
-            // async at 8547: it reads `TransactionBlock.TransactionID` (9157),
-            // collects `FolderData` into a list with no cap (9160-9163) and
+            // async at 8547: it reads `TransactionBlock.TransactionID` (9159),
+            // collects `FolderData` into a list with no cap (9161-9164) and
             // raises `OnApproveFriendRequest`, which `FriendsModule` answers at
             // 734-738 with `AddFriendship`. `AgentData` carries both ids, so the
             // same-agent check above ran as it does for every message
             // `Packet.ValidIDs` covers.
             //
             // The list has no reader: `AddFriendship` passes only `client.AgentId`
-            // and `friendID` on, and the calling card it makes (745-746) is
+            // and `friendID` on, and the calling card it makes (745) is
             // `ccm?.CreateCallingCard(agentID, friendID, UUID.Zero)` — the
             // folders are not an argument to it — and a Ferroan region registers
             // no `ICallingCardModule`, so the null-conditional call is a no-op.
@@ -6130,7 +6130,7 @@ impl State {
             //
             // The friend is the transaction field. The delegate that carries it
             // is declared `FriendActionDelegate(IClientAPI, UUID transactionID,
-            // List<UUID>)` (`IClientAPI.cs` 304-306) and the module's own
+            // List<UUID>)` (`IClientAPI.cs` 304-305) and the module's own
             // parameter is named `friendID` (`FriendsModule.cs` 734); the value
             // stored is this one, and `docs/found/Q914.md` records the two names.
             if let Ok(request) = packet.decode::<AcceptFriendship>() {

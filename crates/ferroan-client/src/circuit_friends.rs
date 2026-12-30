@@ -96,11 +96,11 @@ impl State {
     /// `HandlerAcceptFriendship` (Q914), `LLClientView.cs` 9151-9167: the
     /// packet's `TransactionBlock.TransactionID` and nothing else.
     ///
-    /// The `FolderData` walk at 9160-9163 collects a `List<UUID>` with no cap and
+    /// The `FolderData` walk at 9161-9164 collects a `List<UUID>` with no cap and
     /// hands it to `OnApproveFriendRequest`, whose parameter is named
     /// `callingCardFolders` (`FriendsModule.cs` 734) and whose body passes it to
     /// nothing: `AddFriendship` (740-773) reads only `client.AgentId` and
-    /// `friendID`, and the calling card it makes at 745-746 is
+    /// `friendID`, and the calling card it makes at 745 is
     /// `ccm?.CreateCallingCard(client.AgentId, friendID, UUID.Zero)` — the folders
     /// are not an argument to it. A Ferroan region registers no
     /// `ICallingCardModule`, so the null-conditional call is a no-op and the list
@@ -111,7 +111,7 @@ impl State {
     /// The field is the transaction id and the parameter it fills is named
     /// `friendID`. The delegate between them is declared
     /// `FriendActionDelegate(IClientAPI remoteClient, UUID transactionID, List<UUID>
-    /// callingCardFolders)` (`IClientAPI.cs` 304-306), so the value the module
+    /// callingCardFolders)` (`IClientAPI.cs` 304-305), so the value the module
     /// stores as the friend is the packet's transaction field; `docs/found/Q914.md`
     /// records the two names disagreeing at the pin.
     pub(super) fn request_friendship_accept(

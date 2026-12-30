@@ -49,7 +49,7 @@
 /// package the pin links (assembly version 1.2.0.0) is a `Byte` enum of 40
 /// members and these are three of them. The enum stops at 42 (`StopTyping`), so
 /// **there is no `FriendshipTerminated`** — which is why
-/// `FriendsModule.LocalFriendshipTerminated` (1010-1024) sends the friend a
+/// `FriendsModule.LocalFriendshipTerminated` (1012-1026) sends the friend a
 /// `TerminateFriendship` packet and not a message, and why Q914's first part
 /// stops short of that door.
 pub const DIALOG_FRIENDSHIP_OFFERED: u8 = 38;
@@ -67,9 +67,9 @@ pub const DIALOG_FRIENDSHIP_DECLINED: u8 = 40;
 ///
 /// `MessageBlock.ID` and `MessageBlock.FromAgentName` are **not** here, and the
 /// reason is `ForwardFriendshipOffer` (698-726), which overwrites both before
-/// anything reads them: 703 puts the offerer's own id in the session — the hack
-/// the pin's comment at 700-702 describes, "so that we don't have to keep state
-/// (transactionID/imSessionID)" — and 704 replaces the name with the account
+/// anything reads them: 702 puts the offerer's own id in the session — the hack
+/// the pin's comment at 700-701 describes, "so that we don't have to keep state
+/// (transactionID/imSessionID)" — and 703 replaces the name with the account
 /// service's answer for the offerer. A packet that carried either would carry a
 /// value one of which is always overwritten.
 ///
