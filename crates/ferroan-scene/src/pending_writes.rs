@@ -8,7 +8,7 @@
 //! (`AvatarFactoryModule.cs` 129-148 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) takes the agent out of
 //! `m_savequeue` with `TryRemove` (132), warns and gives up when the presence is
-//! gone (134-141), skips a child (143-144) and otherwise calls
+//! gone (135-141), skips a child (144-145) and otherwise calls
 //! `SaveAppearance(new List<UUID> { agentId })` (148) on its own thread, where
 //! 921 resolves the worn items' assets and 923 writes the row — both synchronous
 //! connector calls — before the close returns. A relog cannot start before the

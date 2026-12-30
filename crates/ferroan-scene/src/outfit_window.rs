@@ -3,8 +3,8 @@
 
 //! The window the frame thread's live outfit map is read through (Q917 FIX 1).
 //!
-//! The pin keeps a viewer's outfit on its presence — `ScenePresence.Appearance`
-//! (`ScenePresence.cs` 1239 at Pin10
+//! The pin keeps a viewer's outfit on its presence — `ScenePresence.Appearance`,
+//! the backing field and the property (`ScenePresence.cs` 479-489 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) — and every reader of it is on
 //! the presence's own thread: `Client_OnAvatarNowWearing` folds a packet into it
 //! (`AvatarFactoryModule.cs` 1344), `SetAppearanceAssets` updates it in place
