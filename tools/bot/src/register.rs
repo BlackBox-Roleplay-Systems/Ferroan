@@ -228,9 +228,13 @@ pub enum Compare {
     /// and the object uuids are in neither file: a window is a window, not a
     /// timestamp.
     TempObjects,
-    /// Q922. Each side judges its own recording and writes the table into the
-    /// run directory; `live compare first-hour` runs both sides and judges the
-    /// two recordings together against `fixtures/first-hour/gaps.txt`.
+    /// Q922. The run leg reads its own recording back, checks the side it claims
+    /// and reports the verdict counts. It writes no table: a run has no second
+    /// side to put beside the first, and one column of a two-column table is not
+    /// the brief's table. `live compare first-hour` runs both sides, judges the
+    /// two recordings together against `fixtures/first-hour/gaps.txt` and
+    /// `fixtures/first-hour/untried.txt`, and only then writes
+    /// `first-hour-table.txt` into the run directory.
     FirstHour,
 }
 
