@@ -982,9 +982,14 @@ async fn a_gesture_row_the_toggle_writes_is_the_row_the_login_list_selects() {
 /// dropped the asset id, mis-ordered, or selected the wrong rows fails here.
 ///
 /// The expectation is the recording's own rows filtered by the pin's selection
-/// criteria — `assetType = 21` and SQLite's exact `flags = 1` — so the two sides
-/// of the comparison come from different witnesses: the packet path from the
-/// C# run, the selection from the SQL both ports mirror.
+/// criteria, read off the pin's statement and the recording's own constants
+/// rather than off `store.rs`: `SQLiteXInventoryData.cs` 210 selects
+/// `assetType = :type and flags = 1`, the literal 1 sitting in the SQL text,
+/// and `:type` bound to `(int)AssetType.Gesture` at 213 — whose number the
+/// recording's constants block carries, the enum not being in the pin's tree.
+/// Neither side of the comparison then reads the constants the selection under
+/// test uses, so a drift there reddens the test instead of moving both sides
+/// together.
 #[tokio::test]
 async fn the_next_login_returns_the_pairs_the_recorded_toggles_left_active() {
     let root =
@@ -995,6 +1000,14 @@ async fn the_next_login_returns_the_pairs_the_recorded_toggles_left_active() {
     let agent = toggles["agent"]
         .as_str()
         .expect("the recording names its agent");
+    let gesture_asset_type = recording["saved_item_asset"]["constants"]["asset_type_gesture"]
+        .as_i64()
+        .expect("the recording's constants name the gesture asset type");
+    assert_eq!(
+        gesture_asset_type, 21,
+        "the pin's run records AssetType.Gesture as 21, the number \
+         SQLiteXInventoryData.cs 213 binds"
+    );
 
     for step in ["activate", "deactivate"] {
         let rows = toggles[step]["rows_after"]
@@ -1028,8 +1041,8 @@ async fn the_next_login_returns_the_pairs_the_recorded_toggles_left_active() {
         let expected: Vec<GestureHash> = rows
             .iter()
             .filter(|row| {
-                row["asset_type"].as_i64() == Some(i64::from(GESTURE_ASSET_TYPE))
-                    && row["flags"].as_i64() == Some(i64::from(ACTIVE_GESTURE_FLAGS))
+                row["asset_type"].as_i64() == Some(gesture_asset_type)
+                    && row["flags"].as_i64() == Some(1)
             })
             .map(|row| GestureHash {
                 item_id: row["item_id"]
