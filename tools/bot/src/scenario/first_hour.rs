@@ -29,7 +29,7 @@ use ferroan_protocol::msgs::{
     ObjectLink, ObjectUpdate, avatar_properties_request, improved_instant_message,
     object_duplicate, object_link,
 };
-use ferroan_protocol::{IncomingPacket, Msg, MsgId, message_info};
+use ferroan_protocol::{IncomingPacket, Msg, MsgId, field_str, message_info};
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
@@ -54,6 +54,56 @@ const WALKED: f32 = 6.0;
 /// known place; this is wider to survive the region settling it, and still far
 /// under the two metres that separate this walk's two boxes.
 const PLACE_TOLERANCE: f32 = 0.5;
+
+/// How far along the walk's axis the walker's reported position has to move for
+/// the region's report to witness the walk.
+///
+/// The number is measured off this row's own two captures, not reasoned about.
+/// Both runs send the same three-control burst, and `LLClientView`
+/// `CheckAgentMovementUpdateSignificance` (8782-8798 at Pin10 `7dbaf74dd6`) lets
+/// only one of a burst through -- it needs more than 20 ms since the last
+/// movement update -- so what the region did with that one control is the whole
+/// of the available movement. The reference side reported the walker at 128.0 on
+/// arrival (record 17) and at 128.62671 (record 128), 365 ms after the controls;
+/// Ferroan's reported 128.0 (record 10) and 128.89355 (record 916), 311 ms after
+/// them. What the same two runs report for a viewer that did **not** move is the
+/// other bound: the standing observer's x went from 128.0 to 127.99671, three
+/// millimetres of settling.
+///
+/// A quarter of a metre sits 2.5 times under the smaller of the two real walks
+/// and 75 times over the jitter, so it separates "the region moved the walker"
+/// from "the region reported the walker where it already stood" with room on
+/// either side. The harness's own walk scenario asks a whole metre of a reported
+/// position (`tools/bot/src/scenario.rs` 969-1013, `advanced`), and it can: it
+/// repeats the control for eight seconds until the metre arrives. This walk sends
+/// one burst and then waits, so it asks for what one burst is measured to give.
+const MOVED: f32 = 0.25;
+
+/// How long both circuits are driven before the walker's first control, to let
+/// the region report where it stands.
+///
+/// A viewer's own claim is not a position the walk can measure against.
+/// `ScenePresence.HandleAgentUpdate` (2757-2960 at Pin10 `7dbaf74dd6`) moves an
+/// avatar only by the control flags it is given, and
+/// `AgentUpdateArgs.ClientAgentPosition` -- the one field that would carry a
+/// claimed position -- is declared at 75-76 of `AgentUpdateArgs.cs` and assigned
+/// nowhere in the tree, so `UseClientAgentPosition` is never true and the claim
+/// is read for its camera axes only.
+const LEAD: Duration = Duration::from_millis(500);
+
+/// The place the copy step asks for: the box the build step rezzed, offset by
+/// [`COPY_OFFSET`]. Both [`duplicate_of`] and the copy's own [`Seek`] take the
+/// offset from here, so the packet and the verdict cannot drift apart.
+fn copy_place() -> Vec3 {
+    HERE + Vec3::Y * 2.0 + copy_offset()
+}
+
+/// The offset the copy step asks the region for, in the packet and in the place
+/// its answer has to come back at. `Scene.cs` 3879 at Pin10 `7dbaf74dd6` creates
+/// the new group at the requested offset.
+fn copy_offset() -> Vec3 {
+    Vec3::new(2.0, 0.0, 0.0)
+}
 
 /// The text the chat step says. A name and a number, so a reader of the
 /// recording can tell this run's chat from any other without a fixture.
@@ -86,17 +136,142 @@ static OBJECT_ANSWERS: [MsgId; 2] = [ObjectUpdate::ID, ImprovedTerseObjectUpdate
 static PROFILE_ANSWERS: [MsgId; 1] = [AvatarPropertiesReply::ID];
 static MESSAGE_ANSWERS: [MsgId; 1] = [InstantMessagePacket::ID];
 
+/// The circuit an answer may arrive on.
+///
+/// [`Where::Either`] is a message the region broadcasts to every agent in the
+/// region, so either viewer's circuit carries it and both are worth polling. The
+/// other two are a message only one of the two viewers can be the answer to, and
+/// polling both circuits for one is how a sender-only chat echo, a bounced
+/// instant message or another avatar's profile came to satisfy a row: the region
+/// addresses those to one client, and the two circuits are the only thing that
+/// says which client got it. `ChatFromSimulator` carries no recipient field at
+/// all -- `LLClientView.SendChatMessage` (1108-1122 at Pin10 `7dbaf74dd6`) writes
+/// a source, an owner, a type and the text, and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Where {
+    /// Either circuit.
+    Either,
+    /// The walking viewer's own circuit, the one that asked.
+    Owner,
+    /// The standing observer's circuit, the one that did not ask.
+    Chat,
+}
+
+impl Where {
+    /// Whether this step's rule allows a packet that arrived on `circuit`.
+    fn permits(self, circuit: Where) -> bool {
+        self == Where::Either || self == circuit
+    }
+}
+
+/// The circuit each knocked step's answer may arrive on. A step outside
+/// [`answers`] is never asked, and the walk's own [`Where`] for it is unused.
+fn circuit_of(id: &str) -> Where {
+    match id {
+        // The region relays both of these to a viewer other than the one that
+        // sent them, and only that viewer's circuit is the answer.
+        "chat" | "instant-message" => Where::Chat,
+        // `LLClientView.SendAvatarProperties` (3380-3397 at Pin10) writes the
+        // reply on the circuit that asked for it.
+        "look-at-profile" => Where::Owner,
+        _ => Where::Either,
+    }
+}
+
+/// What one step's wait has to find in a packet that carries one of the message
+/// numbers [`answers`] lists for it.
+///
+/// The message number alone was the whole question before, and that let three
+/// kinds of traffic through. Any avatar update qualified for the walk, including
+/// the standing observer's and including one that reports the walker where it
+/// already stood; any prim update qualified for the build, the link and the copy,
+/// including the box the link step rezzes and the box the build rezzed; and a
+/// chat, an instant message or a profile reply qualified with an empty body or
+/// about another avatar. Each variant below is the question the pin's own dispatch
+/// says an answer has to answer, and [`read_of`] is the only thing that asks it.
+#[derive(Clone, Copy)]
+enum Seek {
+    /// An object update carrying an avatar block for `who` whose reported
+    /// position has moved at least [`MOVED`] along the walk's axis from
+    /// `before`, or a terse update for the local id that block carried.
+    Walked { who: Uuid, before: Vec3 },
+    /// A prim block at `at` the walk has not seen before. The build's answer, and
+    /// the copy's answer at the offset [`duplicate_of`] asks for: `Scene.cs` 3879
+    /// at Pin10 `7dbaf74dd6` creates the new group there.
+    NewPrim { at: Vec3 },
+    /// A block for `child` whose `ParentID` is `root`, and not zero.
+    ///
+    /// The reply `Scene.LinkObjects` itself sends is an entity property update
+    /// under `ObjectPropertyUpdateHeader` or `ObjectFamilyUpdateHeader`, which
+    /// this crate does not decode; the object update that carries the new parent
+    /// is the group broadcast that follows it, and `ParentID` is the only field on
+    /// the wire that says a child has been given one. Both of this row's own
+    /// captures carry it: the reference side reports the child with parent
+    /// 439519862 from record 362 and Ferroan's with parent 140849664 from record
+    /// 1292, where the same child's block at records 350 and 1288 carries zero.
+    Linked { root: u32, child: u32 },
+    /// A chat from `who` saying `text`, as a say.
+    Chat { who: Uuid, text: &'static str },
+    /// An instant message from `who` to `to`, dialog [`IM_FROM_AVATAR`], saying
+    /// `text`. `LLClientView.SendInstantMessage` (1167-1200 at Pin10) writes the
+    /// sender into `AgentData.AgentID` and the recipient and dialog into the
+    /// message block, so all three are on the wire to check.
+    Message {
+        who: Uuid,
+        to: Uuid,
+        text: &'static str,
+    },
+    /// A profile reply for `avatar`, asked by `who`. `SendAvatarProperties`
+    /// (3380-3397 at Pin10) writes the requester into `AgentData.AgentID` and the
+    /// asked-about avatar into `AgentData.AvatarID`.
+    Profile { who: Uuid, avatar: Uuid },
+}
+
+/// What an arriving packet is to one step's wait.
+enum Read {
+    /// The packet is the step's answer.
+    Answer,
+    /// The packet carries one of the step's message numbers and is about the
+    /// step, and its fields are not the ones the step asked for. A row this sees
+    /// is a [`Verdict::Fail`] and not a [`Verdict::Missing`]: the region answered,
+    /// and answering wrongly is a defect and not a door nobody opened.
+    Wrong(String),
+    /// The packet is traffic that happened to be in flight. Kept out of the
+    /// verdict, which is the whole point of [`Seek`], and the wait carries on.
+    Other,
+}
+
+/// What one step's wait heard. Every field is `None` until the wait finds its
+/// reason to stop, and [`resolve`] reads them in this order.
+#[derive(Default)]
+struct Heard {
+    /// The name of the message that answered the step.
+    answer: Option<String>,
+    /// The first reply that carried one of the step's message numbers and was not
+    /// its answer. A later answer wins over it, so a region that sends a stray
+    /// packet before the real one still records PASS.
+    wrong: Option<String>,
+    /// The circuit's own failure. A receive failure is not server silence, and
+    /// recording it as silence let a broken circuit earn a MISSING that a gaps
+    /// line could excuse.
+    error: Option<String>,
+}
+
 /// What one step did to the circuits.
 enum Knock {
     /// The viewer's packet went out; [`wait_for_answer`] looks for what answers
-    /// it.
-    Sent,
-    /// The viewer's packet went out and the region answered it already, inside a
-    /// wait the step needed anyway. The object steps learn a prim's local id off
-    /// the update that carries it, and for `build-object` that update *is* the
-    /// step's answer, so a wait after this would be waiting a second time for an
-    /// answer in hand and would record MISSING for a step that passed.
-    Witnessed(String),
+    /// it, and [`Seek`] says what an answer has to look like.
+    Sent(Seek),
+    /// The viewer's packet went out and the step's own wait already ran: the
+    /// `Heard` says what came back, and no second wait runs behind it.
+    ///
+    /// This is what the object steps use. A build's answer *is* the update that
+    /// names the prim, so a wait after it would be waiting a second time for an
+    /// answer in hand; and when the first wait runs out there is no local id to
+    /// look for, so a second, generic wait would be waiting for a packet that is
+    /// not this step's answer at all -- which is how a build could record PASS
+    /// with no local id for the steps behind it.
+    Heard(Heard),
     /// This walk does not do the step: it has no builder for the door, or the
     /// door's answer is not bounded yet. Nothing went out, on either server.
     Untried(&'static str),
@@ -119,33 +294,83 @@ enum Knock {
 }
 
 /// What [`built_local`] found: the local id the region gave the prim this step
-/// rezzed, and the message that carried it when that message is one of the
-/// messages [`answers`] lists for the step being walked.
+/// rezzed, and what the wait that looked for it heard.
 struct Rez {
-    /// The local id the region allocated.
-    local: u32,
-    /// The name of the message that carried the prim, for a step whose answer
-    /// *is* that message.
-    ///
-    /// `None` for a step that rezzes a prim on the way to something else:
-    /// `link-objects` learns the second box's id off its own rez and then still
-    /// waits for the link's answer, because that rez went out before `ObjectLink`
-    /// did and cannot answer it.
-    answer: Option<String>,
+    /// The local id the region allocated, `None` when no prim came back.
+    local: Option<u32>,
+    /// What the wait heard besides the prim.
+    heard: Heard,
 }
 
 /// The state the object steps share: the local id the build step left behind,
-/// and every full id the circuits have carried since the walk began.
+/// every full id the circuits have carried since the walk began, and what the
+/// region has reported about the walker.
 ///
 /// The set is what makes a build's answer identifiable. The region allocates the
 /// local id and the full id alike, and the inbox still holds whatever arrived
 /// after the previous step's wait returned, so an update for an object that was
 /// already in the region is the one thing that must not be read as a new one.
-/// [`built_local`] refuses anything in it.
+/// [`built_in`] refuses anything in it.
 #[derive(Default)]
 struct Built {
     first: Option<u32>,
     known: BTreeSet<Uuid>,
+    /// What the region has reported about the walking viewer.
+    walker: Walker,
+}
+
+/// What the region has reported about the walking viewer, and the message that
+/// carried the latest report.
+///
+/// The walk needs a position of the region's own to measure against, because a
+/// viewer's claim is not one: `AgentUpdateArgs.ClientAgentPosition` is never
+/// assigned in the pin, so an `AgentUpdate`'s camera centre tells the region where
+/// the camera is and not where the avatar is. Every drain since the walk began
+/// notes what it saw, so the report the wait measures against is the latest one
+/// the region actually sent and not one this bot asked for.
+#[derive(Default)]
+struct Walker {
+    /// The walking viewer's full id, the one an avatar block is matched on. The
+    /// observer's block is a different avatar and never matches.
+    who: Option<Uuid>,
+    /// The latest region-reported position for `who`.
+    at: Option<Vec3>,
+    /// The walker's local id, from the block that carried its full id. A terse
+    /// update carries no full id, so this is the only identity one has.
+    local: Option<u32>,
+    /// The name of the message that carried the latest report.
+    name: Option<String>,
+}
+
+impl Walker {
+    /// Note what `packet` reports about `who`, the walking viewer.
+    ///
+    /// Called from every drain, so the latest report is the one a wait measures
+    /// against whether it arrived during the lead, during a step's wait or during
+    /// the object steps' own.
+    fn note(&mut self, packet: &IncomingPacket, who: Option<Uuid>) {
+        let Some(who) = who else { return };
+        for object in world::objects_in(packet) {
+            if object.pcode != world::PCODE_AVATAR || object.full_id != who {
+                continue;
+            }
+            self.at = Some(Vec3::from(object.position));
+            self.local = Some(object.local_id);
+            self.name = Some(name_of(packet));
+        }
+        // A terse block carries a local id and no full id, so it can only be the
+        // walker's once a full block has said which local id that is.
+        if packet.id == ImprovedTerseObjectUpdate::ID
+            && let Some(local) = self.local
+        {
+            for (id, avatar, at) in world::terse_in(packet) {
+                if avatar && id == local {
+                    self.at = Some(at);
+                    self.name = Some(name_of(packet));
+                }
+            }
+        }
+    }
 }
 
 /// Walk every step on one pair of circuits, write the recording, and say how
@@ -187,6 +412,10 @@ async fn walk(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Res
     let gaps = read_gaps();
     let untried = read_untried();
     let mut built = Built::default();
+    // The walk's own witness is matched on this id, and it is the id the region
+    // writes into an avatar block's `FullID`: `ObserverSession` matches the other
+    // viewer's presence the same way (`tools/bot/src/scenario/observer.rs` 318).
+    built.walker.who = Some(harness.owner.principal_id);
     seed_known(owner, &mut built);
     seed_known(chat, &mut built);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
@@ -256,12 +485,12 @@ async fn step_once(
 ) -> Observed {
     let knock = knock(harness, owner, chat, step, built).await;
     // The one arm that has to talk to a region: a step whose packet went out and
-    // whose answer is not already in hand. Every other arm was decided before a
-    // byte left the bot, so no wait is run for it and [`row_of`] below can be
-    // tested without a session.
+    // whose answer the knock did not already have in hand. Every other arm was
+    // decided before a byte left the bot, so no wait is run for it and [`row_of`]
+    // below can be tested without a session.
     let waited = match &knock {
-        Knock::Sent => wait_for_answer(owner, chat, step.id).await,
-        _ => None,
+        Knock::Sent(seek) => wait_for_answer(owner, chat, step.id, seek, built).await,
+        _ => Heard::default(),
     };
     row_of(step, knock, waited, gaps, untried)
 }
@@ -273,24 +502,19 @@ async fn step_once(
 /// bot, and neither had a test, because the decision was inlined behind a live
 /// session.
 ///
-/// `waited` is the answer [`wait_for_answer`] heard, and it is only ever `Some`
-/// for [`Knock::Sent`], the one arm that reaches the region: every other arm
-/// carries its own answer in the `Knock` or none at all, so the `_` in those arms
-/// discards a `None` and not an answer.
+/// `waited` is what [`wait_for_answer`] heard, and it is only ever read for
+/// [`Knock::Sent`], the one arm that reaches the region from here: every other arm
+/// carries its own heard result inside the `Knock` or none at all, so the `_` in
+/// those arms discards a default and not an answer.
 fn row_of(
     step: &'static Step,
     knock: Knock,
-    waited: Option<String>,
+    waited: Heard,
     gaps: &[first_hour::Gap],
     untried: &[first_hour::Untried],
 ) -> Observed {
     let (verdict, note) = match (knock, waited) {
-        (Knock::Witnessed(name), _) => (Verdict::Pass, format!("the region answered {name}")),
-        (Knock::Sent, Some(name)) => (Verdict::Pass, format!("the region answered {name}")),
-        (Knock::Sent, None) => (
-            Verdict::Missing,
-            format!("no answer within {} s", first_hour::STEP_WAIT.as_secs()),
-        ),
+        (Knock::Heard(heard), _) | (Knock::Sent(_), heard) => resolve(&heard),
         (Knock::Untried(how), _) => (
             Verdict::Untried,
             format!("the walk does not do this step yet: {how}"),
@@ -322,6 +546,36 @@ fn row_of(
     }
 }
 
+/// Read what a wait heard as the row's verdict.
+///
+/// An answer wins over everything, so a region that sends a stray packet before
+/// the real one still records PASS. A wrong reply beats a circuit failure and both
+/// beat silence, because each of the three is a different fact about the server:
+/// the first says the region answered and not with what was asked for, the second
+/// says the circuit itself broke, and the third -- the only one that earns
+/// MISSING -- says the wait ran its whole [`first_hour::STEP_WAIT`] with no
+/// failure and no reply. A MISSING is the one verdict a gaps line can excuse, so
+/// folding a broken circuit into it let a failure of this bot stand in for a door
+/// the server never opened.
+fn resolve(heard: &Heard) -> (Verdict, String) {
+    if let Some(name) = &heard.answer {
+        return (Verdict::Pass, format!("the region answered {name}"));
+    }
+    if let Some(wrong) = &heard.wrong {
+        return (
+            Verdict::Fail,
+            format!("the region answered, and it is not this: {wrong}"),
+        );
+    }
+    if let Some(error) = &heard.error {
+        return (Verdict::Fail, format!("the circuit failed: {error}"));
+    }
+    (
+        Verdict::Missing,
+        format!("no answer within {} s", first_hour::STEP_WAIT.as_secs()),
+    )
+}
+
 /// Send one step's viewer packet.
 ///
 /// Every packet here is one the region's own dispatch already carries, read off
@@ -343,6 +597,7 @@ async fn knock(
         return Knock::Untried(no_builder(step));
     }
     let agent = owner.agent();
+    let walker = harness.owner.principal_id;
     match step.id {
         "walk" => {
             // A viewer sends its movement unreliable, and the pin's own walk
@@ -352,6 +607,24 @@ async fn knock(
             if let Err(error) = chat.send(&stand, false).await {
                 return Knock::Refused(error.to_string());
             }
+            // Where the region says the walker stands, before it is told to move.
+            // A walk with no report to measure against cannot witness movement, so
+            // it does not claim to: the step is the walk's own failure and not a
+            // MISSING the gaps list could excuse.
+            let before = match lead(owner, chat, built).await {
+                Ok(Some(at)) => at,
+                Ok(None) => {
+                    return Knock::Unready(
+                        "the region had not reported the walker's position before it moved",
+                    );
+                }
+                Err(error) => {
+                    return Knock::Heard(Heard {
+                        error: Some(error),
+                        ..Default::default()
+                    });
+                }
+            };
             let from = HERE - Vec3::X * APART;
             for reached in [0.0, WALKED * 0.5, WALKED] {
                 let message = world::agent_update(
@@ -364,10 +637,33 @@ async fn knock(
                     return Knock::Refused(error.to_string());
                 }
             }
-            Knock::Sent
+            // Nothing is driven between the burst and the wait, and that is the
+            // shape rather than an omission. The region reports the walker some
+            // three hundred milliseconds after the burst -- record 128 on the
+            // reference side, record 916 on Ferroan's -- so a drive here would read
+            // that report, note it into [`Built::walker`] and hand the wait an empty
+            // inbox, and the walk would record MISSING after it had in fact
+            // happened. The wait drives and reads from its first slice, and
+            // [`walked_read`] is the only thing that decides what the report means.
+            //
+            // Nor is a zero-control stop sent here. The harness's own walk scenario
+            // ends with one (`tools/bot/src/scenario.rs` 1011-1013) and can afford
+            // to, because it has driven until the walker moved before it stops.
+            // This arm has read nothing yet, so a stop would be the next packet out
+            // after the three controls and would land before the region had applied
+            // any of them. The forward flag is not held across runs either: a
+            // region stops an avatar that stops sending updates, and both of this
+            // row's captures report the walker once more and then not again.
+            Knock::Sent(Seek::Walked {
+                who: walker,
+                before,
+            })
         }
         "chat" => match owner.send(&world::say(agent, CHAT_TEXT), true).await {
-            Ok(()) => Knock::Sent,
+            Ok(()) => Knock::Sent(Seek::Chat {
+                who: walker,
+                text: CHAT_TEXT,
+            }),
             Err(error) => Knock::Refused(error.to_string()),
         },
         "build-object" => {
@@ -376,26 +672,18 @@ async fn knock(
                 .send(&world::box_at(agent, placed, Vec3::splat(1.0)), true)
                 .await
             {
-                Ok(()) => match built_local(owner, built, placed, step.id).await {
-                    // The update that named the prim is also the update that
-                    // answers the build, so it is the step's answer and the wait
-                    // behind [`Knock::Sent`] would look for it a second time.
-                    Some(Rez {
-                        local,
-                        answer: Some(name),
-                    }) => {
+                Ok(()) => {
+                    // The update that names the prim is also the update that
+                    // answers the build, so this wait *is* the step's wait and none
+                    // runs behind it. When it runs out there is no local id to look
+                    // for, and a second wait would be waiting for a packet that is
+                    // not this step's answer.
+                    let rez = built_local(owner, built, placed).await;
+                    if let Some(local) = rez.local {
                         built.first = Some(local);
-                        Knock::Witnessed(name)
                     }
-                    Some(Rez {
-                        local,
-                        answer: None,
-                    }) => {
-                        built.first = Some(local);
-                        Knock::Sent
-                    }
-                    None => Knock::Sent,
-                },
+                    Knock::Heard(rez.heard)
+                }
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
@@ -408,15 +696,15 @@ async fn knock(
             if let Err(error) = owner.send(&second, true).await {
                 return Knock::Refused(error.to_string());
             }
-            // The wait behind [`Knock::Sent`] is for the link and not for this
-            // rez: the rez went out before `ObjectLink` did, so the update that
-            // carries it cannot answer the link however well it names the child.
-            let Some(Rez { local: child, .. }) = built_local(owner, built, placed, step.id).await
-            else {
-                return Knock::Unready("the second box came back with no local id");
+            // This wait is for the second box and not for the link: the rez went
+            // out before `ObjectLink` did, so the update that carries it cannot
+            // answer the link however well it names the child.
+            let rez = built_local(owner, built, placed).await;
+            let Some(child) = rez.local else {
+                return Knock::Heard(rez.heard);
             };
             match owner.send(&link_of(agent, root, child), true).await {
-                Ok(()) => Knock::Sent,
+                Ok(()) => Knock::Sent(Seek::Linked { root, child }),
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
@@ -425,7 +713,7 @@ async fn knock(
                 return Knock::Unready("the build step left no object to copy");
             };
             match owner.send(&duplicate_of(agent, local), true).await {
-                Ok(()) => Knock::Sent,
+                Ok(()) => Knock::Sent(Seek::NewPrim { at: copy_place() }),
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
@@ -438,14 +726,25 @@ async fn knock(
                 },
             };
             match owner.send(&request, true).await {
-                Ok(()) => Knock::Sent,
+                Ok(()) => Knock::Sent(Seek::Profile {
+                    who: agent.agent_id,
+                    avatar: harness.chat.principal_id,
+                }),
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
         "instant-message" => {
-            let message = instant_message(agent, harness.chat.principal_id);
+            let message = instant_message(
+                agent,
+                &format!("{} {}", harness.owner.first_name, harness.owner.last_name),
+                harness.chat.principal_id,
+            );
             match owner.send(&message, true).await {
-                Ok(()) => Knock::Sent,
+                Ok(()) => Knock::Sent(Seek::Message {
+                    who: agent.agent_id,
+                    to: harness.chat.principal_id,
+                    text: IM_TEXT,
+                }),
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
@@ -508,70 +807,193 @@ fn answers(id: &str) -> &'static [MsgId] {
     }
 }
 
-/// What makes an arriving packet this step's answer rather than traffic that
-/// happened to be in flight, or `None` when the message alone is enough.
+/// What an arriving packet is to the step it is being read for.
 ///
-/// Every one of the six object-shaped steps needs it, and for two opposite
-/// reasons. The walk answers with an object update carrying an *avatar*, and an
-/// object update is also what the region sends for anything else that moves or
-/// changes, so a walk recorded PASS on a prim update would witness nothing about
-/// walking; the avatar-carrying update is the witness the pin's own `walk`
-/// scenario takes. The three object steps answer with an object update carrying
-/// a *prim*, and the region sends one for every presence in the region moving,
-/// so without the witness the build, the link and the copy would each record
-/// PASS on the other agent's avatar update arriving inside the wait -- which is
-/// not a hypothetical: `is_answer` asked that question directly and an avatar
-/// update is an `ObjectUpdate`, so the message alone accepted it.
+/// The message number is the first question and not the last one. [`answers`]
+/// lists the messages the region sends *to the client* for a step, which rules
+/// out the viewer's own packet coming back, and [`Seek`] then rules out the
+/// traffic that happens to be in flight: the other viewer's avatar, the box the
+/// link step rezzed, a chat about somebody else, a profile for another avatar.
 ///
-/// What the witness does *not* say is which prim answered. It rules out the
-/// avatar and nothing else, and a step whose answer is a different message
-/// altogether -- `Scene.LinkObjects` hands the reply to
-/// `SceneObjectPart.SendPropertiesToClient` (2094-2097), which enqueues an
-/// entity update at `LLClientView.SendObjectPropertiesReply` (6202-6205) and
-/// writes it from `ProcessEntityPropertyRequests` (6221) and not from an object
-/// update -- keeps recording MISSING until its answer list is bounded from that
-/// path. That is the direction this predicate errs in, and it is the direction a
-/// gate has to err in.
-fn witness(id: &str) -> Option<fn(&IncomingPacket) -> bool> {
-    match id {
-        "walk" => Some(|packet| {
-            if packet.id == ObjectUpdate::ID {
-                world::objects_in(packet)
-                    .iter()
-                    .any(|object| object.pcode == world::PCODE_AVATAR)
-            } else if packet.id == ImprovedTerseObjectUpdate::ID {
-                world::terse_in(packet).iter().any(|(_, avatar, _)| *avatar)
-            } else {
-                false
-            }
-        }),
-        "build-object" | "link-objects" | "copy-object" => Some(|packet| {
-            if packet.id == ObjectUpdate::ID {
-                world::objects_in(packet)
-                    .iter()
-                    .any(|object| object.pcode == world::PCODE_PRIM)
-            } else if packet.id == ImprovedTerseObjectUpdate::ID {
-                world::terse_in(packet)
-                    .iter()
-                    .any(|(_, avatar, _)| !*avatar)
-            } else {
-                false
-            }
-        }),
-        _ => None,
+/// A packet that is neither is [`Read::Other`] and the wait carries on, because
+/// keeping unrelated traffic out of the verdict is the point: a region that
+/// answers a build with an object update and a region that sends an unrelated prim
+/// update in the same window are not the same fact, and only one of them is a
+/// PASS.
+fn read_of(packet: &IncomingPacket, id: &str, seek: &Seek, built: &Built) -> Read {
+    if !answers(id).contains(&packet.id) {
+        return Read::Other;
+    }
+    match seek {
+        Seek::Walked { who, before } => walked_read(packet, *who, *before, built),
+        Seek::NewPrim { at } => new_prim_read(packet, *at, built),
+        Seek::Linked { root, child } => linked_read(packet, *root, *child),
+        Seek::Chat { who, text } => chat_read(packet, *who, text),
+        Seek::Message { who, to, text } => message_read(packet, *who, *to, text),
+        Seek::Profile { who, avatar } => profile_read(packet, *who, *avatar),
     }
 }
 
-/// Whether an arriving packet is the answer one step waits for: one of the
-/// messages [`answers`] lists for it, and one its [`witness`] accepts.
+/// Whether a reported position is [`MOVED`] further along the walk's axis than
+/// `before`.
 ///
-/// [`wait_for_answer`] and [`built_local`] both ask this and nothing else does,
-/// so the two cannot come apart: a packet the walk takes as a build's answer is
-/// the same packet the wait for that answer would have taken, and a region that
-/// answers a build with one object update no longer records MISSING for a step
-/// that passed.
-fn is_answer(packet: &IncomingPacket, id: &str) -> bool {
-    answers(id).contains(&packet.id) && witness(id).is_none_or(|holds| holds(packet))
+/// The walk is along +x: [`APART`] puts the walker behind the observer there and
+/// the three controls advance along it, so a position that has not gained x has
+/// not moved along the walk whatever else it did.
+fn advanced(at: Vec3, before: Vec3) -> bool {
+    (at - before).dot(Vec3::X) >= MOVED
+}
+
+/// The walk's answer: an avatar block for the walker, reported further along than
+/// it stood before the controls.
+///
+/// Any avatar update qualified before, from either circuit, and the walk's own
+/// capture shows what that bought. The reference side's only two qualifying full
+/// updates between the forward controls and the chat request report the *standing
+/// observer* at the same position twice, and Ferroan's reports the observer once
+/// before the walker's first control has even arrived; the walker's own next
+/// report is at record 128 on one side and 916 on the other, long after the wait
+/// had run out. A run that left the walker where it stood earned PASS.
+fn walked_read(packet: &IncomingPacket, who: Uuid, before: Vec3, built: &Built) -> Read {
+    for object in world::objects_in(packet) {
+        if object.pcode != world::PCODE_AVATAR || object.full_id != who {
+            continue;
+        }
+        if advanced(Vec3::from(object.position), before) {
+            return Read::Answer;
+        }
+    }
+    // A terse block carries a local id and no full id, so the id the full block
+    // carried is the only identity one has.
+    if packet.id == ImprovedTerseObjectUpdate::ID
+        && built.walker.local.is_some_and(|local| {
+            world::terse_in(packet)
+                .iter()
+                .any(|(id, avatar, at)| *avatar && *id == local && advanced(*at, before))
+        })
+    {
+        return Read::Answer;
+    }
+    if world::objects_in(packet)
+        .iter()
+        .any(|object| object.pcode == world::PCODE_AVATAR && object.full_id == who)
+    {
+        return Read::Wrong("the region reported the walker where it already stood".to_owned());
+    }
+    Read::Other
+}
+
+/// A prim the walk has not seen before, at the place the step asked for.
+///
+/// The build's and the copy's answer alike. The reviewer replayed the reference
+/// capture's record 350 -- the box update the *link* step sent before its link
+/// request -- and the old predicate accepted that same packet for all three
+/// object steps, because it asked only for "a prim" and nothing about which one
+/// or where. A prim already in [`Built::known`] is one the region has reported
+/// before, and a prim anywhere but `at` is one this step did not ask for.
+fn new_prim_read(packet: &IncomingPacket, at: Vec3, built: &Built) -> Read {
+    let mut elsewhere = false;
+    for object in world::objects_in(packet) {
+        if object.pcode != world::PCODE_PRIM || built.known.contains(&object.full_id) {
+            continue;
+        }
+        if near(object.position, at.to_array(), PLACE_TOLERANCE) {
+            return Read::Answer;
+        }
+        elsewhere = true;
+    }
+    if elsewhere {
+        Read::Wrong("a new prim at another place in the region".to_owned())
+    } else {
+        Read::Other
+    }
+}
+
+/// The link's answer: the named child, reported with a parent.
+///
+/// Zero is no parent at all, and a block for the child that carries one is traffic
+/// from before the request -- both of this row's captures carry the child with
+/// parent zero in the rez that preceded the link. Any other parent is a reply
+/// about a different child and a [`Read::Wrong`], not an answer.
+fn linked_read(packet: &IncomingPacket, root: u32, child: u32) -> Read {
+    match world::parent_of(packet, child) {
+        Some(parent) if parent == root => Read::Answer,
+        Some(parent) if parent != 0 => Read::Wrong(format!(
+            "the child was reported with prim {parent} as its parent, not {root}"
+        )),
+        _ => Read::Other,
+    }
+}
+
+/// The chat's answer: the walker's own words, verbatim.
+///
+/// `LLClientView.SendChatMessage` (1108-1122 at Pin10 `7dbaf74dd6`) writes a
+/// source, an owner, a type, a position and the text, and no recipient, so the
+/// circuit is what says the intended viewer got it and the source is what says the
+/// words are the walker's. A packet with each expected message number and zero
+/// body bytes qualified before, and so did a chat from another avatar.
+fn chat_read(packet: &IncomingPacket, who: Uuid, text: &str) -> Read {
+    let Ok(chat) = packet.decode::<ChatFromSimulator>() else {
+        return Read::Wrong("a chat the bot could not decode".to_owned());
+    };
+    if chat.chat_data.source_id != who {
+        return Read::Wrong("a chat from another avatar".to_owned());
+    }
+    if chat.chat_data.chat_type != world::CHAT_SAY {
+        return Read::Wrong("a chat that is not a say".to_owned());
+    }
+    if field_str(&chat.chat_data.message) != text {
+        return Read::Wrong("a chat that does not carry the text the step said".to_owned());
+    }
+    Read::Answer
+}
+
+/// The instant message's answer: the walker's message, addressed to the observer,
+/// in the dialog the step sent it in.
+///
+/// `LLClientView.SendInstantMessage` (1167-1200 at Pin10 `7dbaf74dd6`) writes the
+/// sender into `AgentData.AgentID` and the recipient, the dialog and the text into
+/// the message block, so a bounce -- which swaps the two ids or answers in another
+/// dialog -- and a message about somebody else are both on the wire to refuse.
+fn message_read(packet: &IncomingPacket, who: Uuid, to: Uuid, text: &str) -> Read {
+    let Ok(message) = packet.decode::<InstantMessagePacket>() else {
+        return Read::Wrong("an instant message the bot could not decode".to_owned());
+    };
+    if message.agent_data.agent_id != who {
+        return Read::Wrong("an instant message from another avatar".to_owned());
+    }
+    if message.message_block.to_agent_id != to {
+        return Read::Wrong("an instant message addressed to another avatar".to_owned());
+    }
+    if message.message_block.dialog != IM_FROM_AVATAR {
+        return Read::Wrong("an instant message in another dialog".to_owned());
+    }
+    if field_str(&message.message_block.message) != text {
+        return Read::Wrong(
+            "an instant message that does not carry the text the step sent".to_owned(),
+        );
+    }
+    Read::Answer
+}
+
+/// The profile's answer: the asked-about avatar's profile, to the viewer that
+/// asked for it.
+///
+/// `LLClientView.SendAvatarProperties` (3380-3397 at Pin10 `7dbaf74dd6`) writes
+/// the requester into `AgentData.AgentID` and the asked-about avatar into
+/// `AgentData.AvatarID`, so a reply for another avatar -- and a packet with the
+/// right message number and no body at all -- are both refused.
+fn profile_read(packet: &IncomingPacket, who: Uuid, avatar: Uuid) -> Read {
+    let Ok(reply) = packet.decode::<AvatarPropertiesReply>() else {
+        return Read::Wrong("a profile reply the bot could not decode".to_owned());
+    };
+    if reply.agent_data.agent_id != who {
+        return Read::Wrong("a profile reply for another requester".to_owned());
+    }
+    if reply.agent_data.avatar_id != avatar {
+        return Read::Wrong("a profile reply for another avatar".to_owned());
+    }
+    Read::Answer
 }
 
 /// The name the recording prints for an arriving packet, taken from the message
@@ -582,22 +1004,117 @@ fn name_of(packet: &IncomingPacket) -> String {
         .unwrap_or_else(|| "an unnamed message".to_string())
 }
 
-/// Drive both circuits until an answer arrives, and name the first one.
-async fn wait_for_answer(owner: &mut Session, chat: &mut Session, id: &str) -> Option<String> {
+/// Drive the circuits until an answer arrives, and say what the wait heard.
+///
+/// The circuits are only the ones [`circuit_of`] allows for the step, and a
+/// packet is only the step's answer if [`read_of`] says so. Both were looser
+/// before: either circuit was polled for every step, and the message number was
+/// the whole question, so a sender-only chat echo, a bounced instant message and
+/// another avatar's profile could each satisfy the row.
+async fn wait_for_answer(
+    owner: &mut Session,
+    chat: &mut Session,
+    id: &str,
+    seek: &Seek,
+    built: &mut Built,
+) -> Heard {
+    let circuit = circuit_of(id);
     let deadline = Instant::now() + first_hour::STEP_WAIT;
+    let mut heard = Heard::default();
     while Instant::now() < deadline {
-        for session in [&mut *owner, &mut *chat] {
-            if session.drive(SLICE).await.is_err() {
-                continue;
-            }
-            while let Some(packet) = session.poll_inbox() {
-                if is_answer(&packet, id) {
-                    return Some(name_of(&packet));
-                }
-            }
+        if circuit.permits(Where::Owner) && slice(owner, id, seek, built, &mut heard).await {
+            return heard;
+        }
+        if circuit.permits(Where::Chat) && slice(chat, id, seek, built, &mut heard).await {
+            return heard;
         }
     }
-    None
+    heard
+}
+
+/// Drive one circuit for one slice and read what arrived, folding an answer, a
+/// wrong reply or the circuit's own failure into `heard`.
+///
+/// `true` ends the wait: an answer arrived, or the circuit failed. A wrong reply
+/// does not end it, so a region that sends a stray packet before the real one
+/// still records the real one -- [`Heard::wrong`] keeps the first and
+/// [`resolve`] puts an answer over it.
+///
+/// A receive failure ends the wait and is recorded as one. Both loops here used
+/// to discard it with `continue`, which made a broken circuit indistinguishable
+/// from a region that said nothing, and MISSING is the one verdict a gaps line
+/// can excuse.
+async fn slice(
+    session: &mut Session,
+    id: &str,
+    seek: &Seek,
+    built: &mut Built,
+    heard: &mut Heard,
+) -> bool {
+    if let Err(error) = session.drive(SLICE).await {
+        heard.error.get_or_insert_with(|| error.to_string());
+        return true;
+    }
+    while let Some(packet) = session.poll_inbox() {
+        built.walker.note(&packet, built.walker.who);
+        match read_of(&packet, id, seek, built) {
+            Read::Answer => {
+                heard.answer = Some(name_of(&packet));
+                return true;
+            }
+            Read::Wrong(reason) => {
+                heard.wrong.get_or_insert(reason);
+            }
+            Read::Other => {}
+        }
+    }
+    false
+}
+
+/// Drive both circuits for `budget`, noting every report about the walker on the
+/// way, and refuse with the circuit's own failure rather than carrying on as if
+/// the region had said nothing.
+async fn drive_both(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    budget: Duration,
+) -> Result<(), String> {
+    if let Err(error) = owner.drive(budget).await {
+        return Err(error.to_string());
+    }
+    while let Some(packet) = owner.poll_inbox() {
+        built.walker.note(&packet, built.walker.who);
+    }
+    if let Err(error) = chat.drive(budget).await {
+        return Err(error.to_string());
+    }
+    while let Some(packet) = chat.poll_inbox() {
+        built.walker.note(&packet, built.walker.who);
+    }
+    Ok(())
+}
+
+/// The position the region reported for the walker before it was told to move,
+/// or `None` when it reported none inside [`LEAD`].
+///
+/// The drain before the walk already noted what it carried, so this is a lead and
+/// not a fresh start: a region that reports an avatar on arrival has usually
+/// reported it again by the time the first step runs, and the lead is what catches
+/// the one that has not.
+async fn lead(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+) -> Result<Option<Vec3>, String> {
+    let deadline = Instant::now() + LEAD;
+    while Instant::now() < deadline {
+        drive_both(owner, chat, built, SLICE).await?;
+        if let Some(at) = built.walker.at {
+            return Ok(Some(at));
+        }
+    }
+    Ok(built.walker.at)
 }
 
 /// Every full id a circuit carries before the walk begins, so that a build's
@@ -609,6 +1126,7 @@ fn seed_known(session: &mut Session, built: &mut Built) {
         for object in world::objects_in(&packet) {
             built.known.insert(object.full_id);
         }
+        built.walker.note(&packet, built.walker.who);
     }
 }
 
@@ -638,8 +1156,7 @@ fn built_in(built: &mut Built, packet: &IncomingPacket, at: Vec3) -> Option<u32>
 }
 
 /// Drive one circuit until the region answers with the prim this step rezzed,
-/// and return its local id and the message that carried it, or `None` inside
-/// [`first_hour::STEP_WAIT`].
+/// and say what that wait heard.
 ///
 /// The circuit is driven and not merely drained: the previous step's wait
 /// returns on the first answer it finds and the box this step rezzes has not been
@@ -649,21 +1166,41 @@ fn built_in(built: &mut Built, packet: &IncomingPacket, at: Vec3) -> Option<u32>
 ///
 /// Only this circuit is driven, while [`wait_for_answer`] drives both, so the
 /// packet this returns is not always a packet the wait for the same step would
-/// have found. [`Rez::answer`] says which of the two it is for.
-async fn built_local(session: &mut Session, built: &mut Built, at: Vec3, id: &str) -> Option<Rez> {
+/// have found. [`Knock::Heard`] is what carries it on, and no second wait runs
+/// behind it.
+///
+/// `heard.answer` names the message that carried the prim. For `build-object`
+/// that message *is* the step's answer, so the caller hands the `Heard` straight
+/// to [`Knock::Heard`]; for `link-objects` it is not, because that rez went out
+/// before `ObjectLink` did, and the caller discards it.
+///
+/// A prim is matched by [`built_in`] and not by [`read_of`], and the two cannot
+/// come apart: `built_in` matches an `ObjectUpdate` block that is a prim, at
+/// `at` and not already known, and every step that calls this lists
+/// `ObjectUpdate` in [`answers`].
+async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Rez {
     let deadline = Instant::now() + first_hour::STEP_WAIT;
+    let mut heard = Heard::default();
     while Instant::now() < deadline {
-        if session.drive(SLICE).await.is_err() {
-            continue;
+        if let Err(error) = session.drive(SLICE).await {
+            // A receive failure is the wait's own end and not a reason to drive
+            // on: the row records it as a failure and the walk goes on to the
+            // next step.
+            heard.error.get_or_insert_with(|| error.to_string());
+            return Rez { local: None, heard };
         }
         while let Some(packet) = session.poll_inbox() {
+            built.walker.note(&packet, built.walker.who);
             if let Some(local) = built_in(built, &packet, at) {
-                let answer = is_answer(&packet, id).then(|| name_of(&packet));
-                return Some(Rez { local, answer });
+                heard.answer = Some(name_of(&packet));
+                return Rez {
+                    local: Some(local),
+                    heard,
+                };
             }
         }
     }
-    None
+    Rez { local: None, heard }
 }
 
 /// The `ObjectLink` the link step sends: the root the build step reported, then
@@ -707,7 +1244,8 @@ fn link_of(agent: Agent, root: u32, child: u32) -> ObjectLink {
 }
 
 /// The `ObjectDuplicate` the copy step sends: the local id the build step
-/// reported, offset two metres along x so the copy does not land inside it.
+/// reported, offset two metres along x so the copy does not land inside it. The
+/// offset is [`copy_offset`], the same one [`copy_place`] asks its answer for.
 fn duplicate_of(agent: Agent, local: u32) -> ObjectDuplicate {
     ObjectDuplicate {
         agent_data: object_duplicate::AgentData {
@@ -716,7 +1254,7 @@ fn duplicate_of(agent: Agent, local: u32) -> ObjectDuplicate {
             group_id: Uuid::nil(),
         },
         shared_data: object_duplicate::SharedData {
-            offset: Vec3::new(2.0, 0.0, 0.0),
+            offset: copy_offset(),
             duplicate_flags: 0,
         },
         object_data: vec![object_duplicate::ObjectData {
@@ -726,7 +1264,16 @@ fn duplicate_of(agent: Agent, local: u32) -> ObjectDuplicate {
     }
 }
 
-fn instant_message(agent: Agent, to: Uuid) -> InstantMessagePacket {
+/// The `ImprovedInstantMessage` the instant-message step sends, from `from` to
+/// `to`.
+///
+/// `from_agent_name` is the sender's name and not the text of the message: the
+/// field is the one a viewer prints as who spoke, and the reference region relays
+/// it back unchanged, so putting the chat text there made the relayed message
+/// name its own body as its author. The reference capture of this walk carries
+/// the result -- `from="first hour 92"`, the text cut to the field's width --
+/// beside a walker account whose name is neither.
+fn instant_message(agent: Agent, from: &str, to: Uuid) -> InstantMessagePacket {
     InstantMessagePacket {
         agent_data: improved_instant_message::AgentData {
             agent_id: agent.agent_id,
@@ -742,7 +1289,7 @@ fn instant_message(agent: Agent, to: Uuid) -> InstantMessagePacket {
             dialog: IM_FROM_AVATAR,
             id: Uuid::new_v4(),
             timestamp: 0,
-            from_agent_name: CHAT_TEXT.as_bytes().to_vec(),
+            from_agent_name: from.as_bytes().to_vec(),
             message: IM_TEXT.as_bytes().to_vec(),
             binary_bucket: Vec::new(),
         },
@@ -753,13 +1300,17 @@ fn instant_message(agent: Agent, to: Uuid) -> InstantMessagePacket {
 #[cfg(test)]
 mod tests {
     use super::{
-        Built, HERE, Knock, NO_REASON, Verdict, answers, built_in, duplicate_of, is_answer,
-        link_of, no_builder, read_gaps, read_untried, row_of, witness,
+        APART, Built, CHAT_TEXT, HERE, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_REASON,
+        Read, Seek, Verdict, Where, advanced, answers, built_in, circuit_of, copy_place,
+        duplicate_of, link_of, no_builder, read_gaps, read_of, read_untried, row_of,
     };
     use crate::session::Agent;
     use crate::world;
-    use ferroan_protocol::msgs::{ObjectUpdate, object_update};
-    use ferroan_protocol::{IncomingPacket, Msg, Writer};
+    use ferroan_protocol::msgs::{
+        AvatarPropertiesReply, ChatFromSimulator, ImprovedInstantMessage as InstantMessagePacket,
+        ObjectUpdate, object_update,
+    };
+    use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer};
     use glam::Vec3;
     use uuid::Uuid;
 
@@ -873,24 +1424,14 @@ mod tests {
         }
     }
 
-    /// One `ObjectUpdate` carrying a single block, built the way the region
-    /// sends it. The block's pcode is the only thing the walk's witness reads,
-    /// and the two pcodes are the two the region sends: a prim and an avatar.
-    fn object_update_with(pcode: u8) -> IncomingPacket {
-        let mut update = ObjectUpdate::default();
-        update.object_data.push(object_update::ObjectData {
-            p_code: pcode,
-            // Sixteen bytes, the shortest form `position_in_object_data` reads:
-            // the witness never looks at the position, only at the pcode.
-            object_data: vec![1; 16],
-            ..Default::default()
-        });
+    /// One packet, encoded the way the region encodes one.
+    fn packet_of<M: Msg>(id: MsgId, message: &M) -> IncomingPacket {
         let mut writer = Writer::new();
-        update.encode_body(&mut writer);
+        message.encode_body(&mut writer);
         IncomingPacket {
             flags: 0,
             sequence: 1,
-            id: ObjectUpdate::ID,
+            id,
             body: writer.buf,
             acks: Vec::new(),
             extra: Vec::new(),
@@ -898,54 +1439,236 @@ mod tests {
         }
     }
 
-    /// The walk's answer is an object update carrying an avatar, and a prim
-    /// update in flight is not it. Without the witness a walk recorded PASS on
-    /// any object update at all, which witnesses nothing about walking.
-    #[test]
-    fn the_walk_witness_reads_the_avatar_and_not_the_prim() {
-        let holds = witness("walk").expect("the walk has a witness");
-        assert!(
-            holds(&object_update_with(crate::world::PCODE_AVATAR)),
-            "an avatar update is the walk's answer"
-        );
-        assert!(
-            !holds(&object_update_with(crate::world::PCODE_PRIM)),
-            "a prim update is not the walk's answer"
-        );
-        // A step whose answer is not an object update takes the message alone.
-        assert!(witness("chat").is_none());
-        assert!(witness("look-at-profile").is_none());
-        assert!(witness("nothing-like-this").is_none());
+    /// A packet carrying one of the step's message numbers and no body at all.
+    ///
+    /// This is the packet the review replayed against the old predicate: every
+    /// three of chat, the instant message and the profile qualified on it, because
+    /// the message number was the whole question and a zero-length body decodes to
+    /// zero-valued fields rather than failing.
+    fn empty_body(id: MsgId) -> IncomingPacket {
+        IncomingPacket {
+            flags: 0,
+            sequence: 1,
+            id,
+            body: Vec::new(),
+            acks: Vec::new(),
+            extra: Vec::new(),
+            expanded_len: 0,
+        }
     }
 
-    /// One `ObjectUpdate` carrying a single block the way the region sends it:
-    /// seventy-six bytes and the position three little-endian floats at offset
-    /// sixteen, which is the form `position_in_object_data` reads.
-    fn prim_update(local: u32, full: Uuid, pcode: u8, at: Vec3) -> IncomingPacket {
-        let mut data = vec![0u8; 76];
+    /// One `ObjectUpdate` carrying one block, built the way the region sends it:
+    /// an avatar's `ObjectData` is seventy-six bytes with the position at offset
+    /// sixteen and a prim's is sixty with the position first, which is the split
+    /// `position_in_object_data` reads and both of this row's captures carry.
+    fn block(
+        pcode: u8,
+        local: u32,
+        full: Uuid,
+        parent: u32,
+        at: Vec3,
+    ) -> object_update::ObjectData {
+        let (len, offset) = if pcode == world::PCODE_AVATAR {
+            (76, 16)
+        } else {
+            (60, 0)
+        };
+        let mut data = vec![0u8; len];
         for (index, value) in at.to_array().into_iter().enumerate() {
-            let start = 16 + index * 4;
+            let start = offset + index * 4;
             data[start..start + 4].copy_from_slice(&value.to_le_bytes());
         }
-        let mut update = ObjectUpdate::default();
-        update.object_data.push(object_update::ObjectData {
+        object_update::ObjectData {
             id: local,
             full_id: full,
             p_code: pcode,
+            parent_id: parent,
             object_data: data,
             ..Default::default()
-        });
-        let mut writer = Writer::new();
-        update.encode_body(&mut writer);
-        IncomingPacket {
-            flags: 0,
-            sequence: 1,
-            id: ObjectUpdate::ID,
-            body: writer.buf,
-            acks: Vec::new(),
-            extra: Vec::new(),
-            expanded_len: 0,
         }
+    }
+
+    /// One `ObjectUpdate` carrying one block.
+    fn update_with(one: object_update::ObjectData) -> IncomingPacket {
+        let mut update = ObjectUpdate::default();
+        update.object_data.push(one);
+        packet_of(ObjectUpdate::ID, &update)
+    }
+
+    /// One `ObjectUpdate` carrying two blocks, the shape both captures show after
+    /// a link and after a duplicate: the group's root and then its child.
+    fn update_with_two(
+        root: object_update::ObjectData,
+        child: object_update::ObjectData,
+    ) -> IncomingPacket {
+        let mut update = ObjectUpdate::default();
+        update.object_data.push(root);
+        update.object_data.push(child);
+        packet_of(ObjectUpdate::ID, &update)
+    }
+
+    /// The walk's answer is an object update carrying the *walking* viewer's
+    /// avatar, reported further along than it stood. Any avatar update qualified
+    /// before, from either circuit, and the walk's own capture shows what that
+    /// bought: the reference side's only two qualifying full updates between the
+    /// forward controls and the chat request report the standing observer at the
+    /// same position twice.
+    #[test]
+    fn the_walk_witness_reads_the_walker_and_not_the_observer() {
+        let walker = Uuid::from_u128(0xA1);
+        let observer = Uuid::from_u128(0xB5);
+        let stood = HERE - Vec3::X * 4.0;
+        let seek = Seek::Walked {
+            who: walker,
+            before: stood,
+        };
+        let mut built = Built::default();
+        built.walker.who = Some(walker);
+
+        let read = |packet: &IncomingPacket| read_of(packet, "walk", &seek, &built);
+        assert!(
+            matches!(
+                read(&update_with(block(
+                    world::PCODE_AVATAR,
+                    1,
+                    walker,
+                    0,
+                    stood + Vec3::X * MOVED
+                ))),
+                Read::Answer
+            ),
+            "the walker reported a metre further along is the walk's answer"
+        );
+        assert!(
+            matches!(
+                read(&update_with(block(
+                    world::PCODE_AVATAR,
+                    1,
+                    walker,
+                    0,
+                    stood
+                ))),
+                Read::Wrong(_)
+            ),
+            "the walker reported where it already stood is a wrong reply and not an answer"
+        );
+        assert!(
+            matches!(
+                read(&update_with(block(
+                    world::PCODE_AVATAR,
+                    2,
+                    observer,
+                    0,
+                    stood + Vec3::X * 40.0
+                ))),
+                Read::Other
+            ),
+            "the standing observer moving is traffic, whatever distance it covers"
+        );
+        assert!(
+            matches!(
+                read(&update_with(block(
+                    world::PCODE_PRIM,
+                    3,
+                    Uuid::from_u128(3),
+                    0,
+                    stood + Vec3::X * 40.0
+                ))),
+                Read::Other
+            ),
+            "a prim update is not the walk's answer"
+        );
+        // A step that is not walked at all takes nothing, whatever it carries.
+        assert!(matches!(
+            read_of(
+                &empty_body(ObjectUpdate::ID),
+                "nothing-like-this",
+                &seek,
+                &built
+            ),
+            Read::Other
+        ));
+    }
+
+    /// The walk's answer can also arrive terse, and a captured region packet is
+    /// what witnesses that.
+    ///
+    /// A terse block carries a local id and no full id, so the full block that
+    /// named the walker is the only thing that says which local id is its: without
+    /// it the same packet is traffic, and with it the walker's own report is the
+    /// answer. `fixtures/avatars/avatars.cap` is the captured pair, read the way
+    /// `observer.rs` reads it -- `UdpOut` is the region sending to the bot.
+    #[test]
+    fn the_walk_answer_arrives_terse_too() {
+        const WALKER: Uuid = Uuid::from_u128(0x8c4e1a70_2b59_4d6f_9e13_5a7c0d8b2f44);
+        const WALKER_LOCAL: u32 = 1008931090;
+        let packets: Vec<IncomingPacket> = ferroan_capture::read_capture(include_bytes!(
+            "../../../../fixtures/avatars/avatars.cap"
+        ))
+        .expect("the captured pair reads")
+        .into_iter()
+        .filter(|record| record.kind == ferroan_capture::Kind::UdpOut)
+        .map(|record| {
+            ferroan_protocol::parse_packet(&record.bytes).expect("the record is a packet")
+        })
+        .collect();
+        let terse = packets
+            .iter()
+            .find(|packet| {
+                world::terse_in(packet)
+                    .iter()
+                    .any(|(id, avatar, _)| *avatar && *id == WALKER_LOCAL)
+            })
+            .expect("the capture carries a terse avatar block for the walker");
+        let stood = world::terse_in(terse)
+            .into_iter()
+            .find(|(id, avatar, _)| *avatar && *id == WALKER_LOCAL)
+            .expect("the terse block read")
+            .2;
+
+        let mut built = Built::default();
+        built.walker.who = Some(WALKER);
+        let seek = Seek::Walked {
+            who: WALKER,
+            before: stood - Vec3::X * (MOVED + 0.5),
+        };
+        assert!(
+            matches!(read_of(terse, "walk", &seek, &built), Read::Other),
+            "a terse block is traffic until a full block has said which local id is the walker's"
+        );
+        built.walker.local = Some(WALKER_LOCAL);
+        assert!(
+            matches!(read_of(terse, "walk", &seek, &built), Read::Answer),
+            "the walker's own terse block, a metre further along than the walk measured from, is the answer"
+        );
+
+        // The same block measured from where it actually is has not moved, and a
+        // block for another local id is somebody else.
+        let still = Seek::Walked {
+            who: WALKER,
+            before: stood,
+        };
+        assert!(matches!(
+            read_of(terse, "walk", &still, &built),
+            Read::Other
+        ));
+        let stranger = packets.iter().find(|packet| {
+            world::terse_in(packet)
+                .iter()
+                .any(|(id, avatar, _)| *avatar && *id != WALKER_LOCAL)
+        });
+        if let Some(stranger) = stranger {
+            assert!(
+                matches!(read_of(stranger, "walk", &seek, &built), Read::Other),
+                "another avatar's terse block is traffic whatever it reports"
+            );
+        }
+    }
+
+    /// One `ObjectUpdate` carrying a single block, in the shape the region sends
+    /// for that pcode and with no parent.
+    fn prim_update(local: u32, full: Uuid, pcode: u8, at: Vec3) -> IncomingPacket {
+        update_with(block(pcode, local, full, 0, at))
     }
 
     /// The three object steps share one state and the build's answer is the only
@@ -1040,48 +1763,581 @@ mod tests {
         assert_eq!(link.object_data[1].object_local_id, other);
     }
 
-    /// The packet [`built_in`] matched is asked of the same predicate the step's
-    /// wait uses, so "did the region answer this build" and "is this the build's
-    /// answer" cannot come apart. Before they were one predicate they were two:
-    /// the walk consumed the update that named the prim and then waited a second
-    /// time for another one, which a region answering a build with a single
-    /// object update would never send, so the step recorded MISSING after it had
-    /// passed.
+    /// The three object steps ask their own question, and no one of them accepts
+    /// the packet the review replayed.
+    ///
+    /// The review replayed the reference capture's record 350 -- the `ObjectUpdate`
+    /// the region sent for the *second* box, before the link request -- and the old
+    /// predicate accepted that same packet for the build, the link and the copy,
+    /// because it asked only for "a prim" and nothing about which one or where. The
+    /// two blocks it carries are the build's root, already known to the walk, and
+    /// the second box at the place the link step asked for; neither is a link's
+    /// answer and neither is a copy's.
+    #[test]
+    fn an_old_box_update_answers_none_of_the_three_object_actions() {
+        let first = HERE + Vec3::Y * 2.0;
+        let second = HERE + Vec3::Y * 4.0;
+        let root = Uuid::from_u128(0x21);
+        let child = Uuid::from_u128(0x22);
+        // What the build step left behind: the local id it reported and its root's
+        // full id, known to the walk.
+        let mut built = Built {
+            first: Some(4),
+            ..Default::default()
+        };
+        built.known.insert(root);
+
+        // Record 350's shape: the known root and the second box at the place the
+        // link step rezzes, both with no parent.
+        let before_the_link = update_with_two(
+            block(world::PCODE_PRIM, 4, root, 0, first),
+            block(world::PCODE_PRIM, 5, child, 0, second),
+        );
+        assert_eq!(
+            built_in(&mut built, &before_the_link, first),
+            None,
+            "the build's own root is known to the walk and the new box is not where the build asked"
+        );
+        // By the time the copy step waits, the link step's own rez wait has matched
+        // the second box and added it, so record 350's shape is entirely known and
+        // is traffic for all three of them. This is the state the copy's wait runs
+        // in, and it is what the review's replay was missing.
+        built.known.insert(child);
+        assert!(
+            matches!(
+                read_of(
+                    &before_the_link,
+                    "link-objects",
+                    &Seek::Linked { root: 4, child: 5 },
+                    &built
+                ),
+                Read::Other
+            ),
+            "a child with no parent is traffic from before the link, not the link's answer"
+        );
+        assert!(
+            matches!(
+                read_of(
+                    &before_the_link,
+                    "copy-object",
+                    &Seek::NewPrim { at: copy_place() },
+                    &built
+                ),
+                Read::Other
+            ),
+            "neither block is at the place the duplicate asked for"
+        );
+
+        // What the link actually answers with: the child reported with the root as
+        // its parent. Record 362 on the reference side and record 1292 on
+        // Ferroan's, and the same child's block at records 350 and 1288 carries
+        // zero where the two carry 439519862 and 140849664.
+        let linked = update_with_two(
+            block(world::PCODE_PRIM, 4, root, 0, first),
+            block(world::PCODE_PRIM, 5, child, 4, Vec3::new(0.0, 2.0, 0.0)),
+        );
+        assert!(matches!(
+            read_of(
+                &linked,
+                "link-objects",
+                &Seek::Linked { root: 4, child: 5 },
+                &built
+            ),
+            Read::Answer
+        ));
+        // A child reported with a *different* parent is a reply about another
+        // child, and that is a refusal and not silence.
+        let elsewhere = update_with(block(world::PCODE_PRIM, 5, child, 99, second));
+        assert!(
+            matches!(
+                read_of(
+                    &elsewhere,
+                    "link-objects",
+                    &Seek::Linked { root: 4, child: 5 },
+                    &built
+                ),
+                Read::Wrong(_)
+            ),
+            "the child under another root is a wrong reply and not an answer"
+        );
+        // And a block for some other local id at all is not this child's reply.
+        let stranger = update_with(block(world::PCODE_PRIM, 6, root, 4, first));
+        assert!(
+            matches!(
+                read_of(
+                    &stranger,
+                    "link-objects",
+                    &Seek::Linked { root: 4, child: 5 },
+                    &built
+                ),
+                Read::Other
+            ),
+            "a block for another prim says nothing about the named child"
+        );
+
+        // What the copy answers with: a new group at the requested offset, its
+        // child parented to the new root. Record 367 on the reference side and
+        // record 1298 on Ferroan's, `Scene.cs` 3879 creating the group there.
+        let copied = update_with_two(
+            block(world::PCODE_PRIM, 6, Uuid::from_u128(0x31), 0, copy_place()),
+            block(
+                world::PCODE_PRIM,
+                7,
+                Uuid::from_u128(0x32),
+                6,
+                Vec3::new(0.0, 2.0, 0.0),
+            ),
+        );
+        assert!(matches!(
+            read_of(
+                &copied,
+                "copy-object",
+                &Seek::NewPrim { at: copy_place() },
+                &built
+            ),
+            Read::Answer
+        ));
+        // A new prim the copy did not ask for is a wrong reply and not an answer.
+        let stray = update_with(block(
+            world::PCODE_PRIM,
+            8,
+            Uuid::from_u128(0x41),
+            0,
+            HERE + Vec3::Y * 40.0,
+        ));
+        assert!(
+            matches!(
+                read_of(
+                    &stray,
+                    "copy-object",
+                    &Seek::NewPrim { at: copy_place() },
+                    &built
+                ),
+                Read::Wrong(_)
+            ),
+            "a new prim forty metres from the offset is not the copy"
+        );
+        // A step with no answer list takes no answer, whatever it carries.
+        assert!(matches!(
+            read_of(
+                &before_the_link,
+                "nothing-like-this",
+                &Seek::NewPrim { at: first },
+                &built
+            ),
+            Read::Other
+        ));
+    }
+
+    /// The packet [`built_in`] matched is read by the same rule the copy's wait
+    /// uses, so "did the region answer this build" and "is this the build's
+    /// answer" cannot come apart.
+    ///
+    /// They were two rules before. The walk consumed the update that named the prim
+    /// and then waited a second time for another one, which a region answering a
+    /// build with a single object update would never send, so the step recorded
+    /// MISSING after it had passed; and when the first wait ran out the build fell
+    /// through to a second, generic wait, which is how a build could record PASS
+    /// with no local id for the steps behind it. [`Knock::Heard`] is what closes
+    /// that door now: the build's own wait is its answer wait and nothing runs
+    /// behind it.
     #[test]
     fn the_build_answer_is_the_packet_the_build_matched() {
-        let prim = prim_update(4, Uuid::from_u128(0x11), world::PCODE_PRIM, HERE);
-        let avatar = object_update_with(crate::world::PCODE_AVATAR);
+        let placed = HERE + Vec3::Y * 2.0;
+        let prim = prim_update(4, Uuid::from_u128(0x11), world::PCODE_PRIM, placed);
+        let mut built = Built::default();
+        let seek = Seek::NewPrim { at: placed };
+
+        let read = read_of(&prim, "copy-object", &seek, &built);
         assert!(
-            is_answer(&prim, "build-object"),
-            "the update that named the prim is the build's answer"
+            matches!(read, Read::Answer),
+            "an unseen prim at the place asked for is the step's answer"
+        );
+
+        // The same prim reported again is one the walk has now seen.
+        built.known.insert(Uuid::from_u128(0x11));
+        assert!(matches!(
+            read_of(&prim, "copy-object", &seek, &built),
+            Read::Other
+        ));
+
+        // A prim at another place is one this step did not ask for.
+        let far = prim_update(
+            5,
+            Uuid::from_u128(0x12),
+            world::PCODE_PRIM,
+            HERE + Vec3::Y * 40.0,
+        );
+        assert!(matches!(
+            read_of(&far, "copy-object", &seek, &built),
+            Read::Wrong(_)
+        ));
+
+        // An avatar update carries one of the step's message numbers and is not a
+        // built prim, and a step with no answer list takes no answer at all.
+        let avatar = update_with(block(
+            world::PCODE_AVATAR,
+            6,
+            Uuid::from_u128(0x13),
+            0,
+            placed,
+        ));
+        assert!(matches!(
+            read_of(&avatar, "copy-object", &seek, &built),
+            Read::Other
+        ));
+        assert!(matches!(
+            read_of(&prim, "nothing-like-this", &seek, &built),
+            Read::Other
+        ));
+    }
+
+    /// Progress along the walk's own axis is what counts as moved, and the bound
+    /// is the one [`MOVED`] states: under what both captures report for a walker
+    /// that walked, over what both report for one that did not.
+    #[test]
+    fn the_walk_witness_needs_progress_along_its_own_axis() {
+        let stood = HERE - Vec3::X * APART;
+        assert!(
+            advanced(stood + Vec3::X * MOVED, stood),
+            "the bound itself is reached along +x, the way the walk goes"
+        );
+        assert!(!advanced(stood, stood), "standing still is not moving");
+        assert!(
+            !advanced(stood - Vec3::X * MOVED, stood),
+            "the same distance the other way is not the walk"
         );
         assert!(
-            is_answer(&prim, "link-objects") && is_answer(&prim, "copy-object"),
-            "all three object steps answer with an update carrying a prim"
+            !advanced(stood + Vec3::Y * MOVED, stood),
+            "the same distance up is not the walk"
+        );
+        // The three millimetres of settling the standing observer reported on the
+        // reference side (128.0 to 127.99671) are a hundredth of the bound, and
+        // the two real walks are two and a half times over it.
+        assert!(
+            !advanced(stood + Vec3::X * 0.0033, stood),
+            "a region settling an avatar is not the walk having moved"
         );
         assert!(
-            !is_answer(&prim, "walk"),
-            "a prim update in flight is not the walk's answer, witness or no witness"
+            advanced(stood + Vec3::X * 0.62671, stood),
+            "the reference side's measured walk clears the bound"
         );
         assert!(
-            is_answer(&avatar, "walk"),
-            "an avatar update is the walk's answer"
+            advanced(stood + Vec3::X * 0.89355, stood),
+            "Ferroan's measured walk clears the bound"
+        );
+    }
+
+    /// The circuits the three message steps may answer on, and only those.
+    ///
+    /// `LLClientView.SendChatMessage` writes no recipient field, so the circuit is
+    /// what says the intended viewer got the words; the profile request goes out on
+    /// the owner's circuit and its reply comes back on it. Every other step's answer
+    /// is a scene broadcast, which both circuits carry.
+    #[test]
+    fn the_circuits_are_the_ones_that_can_carry_the_answer() {
+        assert_eq!(circuit_of("chat"), Where::Chat);
+        assert_eq!(circuit_of("instant-message"), Where::Chat);
+        assert_eq!(circuit_of("look-at-profile"), Where::Owner);
+        assert_eq!(circuit_of("walk"), Where::Either);
+        assert_eq!(circuit_of("build-object"), Where::Either);
+        assert!(
+            !Where::Chat.permits(Where::Owner),
+            "the observer's circuit is not where the walker's chat can answer"
+        );
+        assert!(!Where::Owner.permits(Where::Chat));
+        assert!(Where::Chat.permits(Where::Chat));
+        assert!(Where::Either.permits(Where::Owner) && Where::Either.permits(Where::Chat));
+    }
+
+    /// A chat, an instant message and a profile reply are decoded and checked, and
+    /// a packet with the right message number and no body at all is refused.
+    ///
+    /// All three qualified before on the packet the review replayed, because the
+    /// message number was the whole question and a zero-length body decodes to
+    /// zero-valued fields rather than failing. A sender-only chat echo, a bounced
+    /// instant message and a profile for another avatar could each satisfy the row.
+    #[test]
+    fn a_chat_an_instant_message_and_a_profile_are_read_and_not_counted() {
+        let walker = Uuid::from_u128(0xA1);
+        let observer = Uuid::from_u128(0xB5);
+        let built = Built::default();
+
+        // Chat: the walker's own words, as a say. The pin writes no recipient, so
+        // the circuit is what proves the intended viewer got it.
+        let seek = Seek::Chat {
+            who: walker,
+            text: CHAT_TEXT,
+        };
+        let mut said = ChatFromSimulator::default();
+        said.chat_data.source_id = walker;
+        said.chat_data.chat_type = world::CHAT_SAY;
+        said.chat_data.message = CHAT_TEXT.as_bytes().to_vec();
+        assert!(matches!(
+            read_of(
+                &packet_of(ChatFromSimulator::ID, &said),
+                "chat",
+                &seek,
+                &built
+            ),
+            Read::Answer
+        ));
+        // The same words from another avatar.
+        said.chat_data.source_id = observer;
+        assert!(matches!(
+            read_of(
+                &packet_of(ChatFromSimulator::ID, &said),
+                "chat",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        // Somebody else talking, in the walker's own words.
+        said.chat_data.source_id = walker;
+        said.chat_data.message = b"somebody else talking".to_vec();
+        assert!(matches!(
+            read_of(
+                &packet_of(ChatFromSimulator::ID, &said),
+                "chat",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        // A chat that is not a say.
+        said.chat_data.message = CHAT_TEXT.as_bytes().to_vec();
+        said.chat_data.chat_type = 0;
+        assert!(matches!(
+            read_of(
+                &packet_of(ChatFromSimulator::ID, &said),
+                "chat",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        // And the packet the review replayed.
+        assert!(matches!(
+            read_of(&empty_body(ChatFromSimulator::ID), "chat", &seek, &built),
+            Read::Wrong(_)
+        ));
+
+        // The instant message: from the walker, to the observer, in the dialog the
+        // step sent it in, saying the text the step sent.
+        let seek = Seek::Message {
+            who: walker,
+            to: observer,
+            text: IM_TEXT,
+        };
+        let mut sent = InstantMessagePacket::default();
+        sent.agent_data.agent_id = walker;
+        sent.message_block.to_agent_id = observer;
+        sent.message_block.dialog = IM_FROM_AVATAR;
+        sent.message_block.message = IM_TEXT.as_bytes().to_vec();
+        assert!(matches!(
+            read_of(
+                &packet_of(InstantMessagePacket::ID, &sent),
+                "instant-message",
+                &seek,
+                &built
+            ),
+            Read::Answer
+        ));
+        // A bounce: the two ids swapped, which is what a region that cannot deliver
+        // one does.
+        sent.message_block.to_agent_id = walker;
+        assert!(matches!(
+            read_of(
+                &packet_of(InstantMessagePacket::ID, &sent),
+                "instant-message",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        sent.message_block.to_agent_id = observer;
+        sent.agent_data.agent_id = observer;
+        assert!(matches!(
+            read_of(
+                &packet_of(InstantMessagePacket::ID, &sent),
+                "instant-message",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        // Another dialog, which is how a blue box and a system message arrive.
+        sent.agent_data.agent_id = walker;
+        sent.message_block.dialog = 1;
+        assert!(matches!(
+            read_of(
+                &packet_of(InstantMessagePacket::ID, &sent),
+                "instant-message",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        // Somebody else's message, and the packet the review replayed.
+        sent.message_block.dialog = IM_FROM_AVATAR;
+        sent.message_block.message = b"another message".to_vec();
+        assert!(matches!(
+            read_of(
+                &packet_of(InstantMessagePacket::ID, &sent),
+                "instant-message",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        assert!(matches!(
+            read_of(
+                &empty_body(InstantMessagePacket::ID),
+                "instant-message",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+
+        // The profile: the asked-about avatar, to the viewer that asked for it.
+        let seek = Seek::Profile {
+            who: walker,
+            avatar: observer,
+        };
+        let mut asked = AvatarPropertiesReply::default();
+        asked.agent_data.agent_id = walker;
+        asked.agent_data.avatar_id = observer;
+        assert!(matches!(
+            read_of(
+                &packet_of(AvatarPropertiesReply::ID, &asked),
+                "look-at-profile",
+                &seek,
+                &built
+            ),
+            Read::Answer
+        ));
+        // A profile for another avatar.
+        asked.agent_data.avatar_id = walker;
+        assert!(matches!(
+            read_of(
+                &packet_of(AvatarPropertiesReply::ID, &asked),
+                "look-at-profile",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        // A profile for the avatar that asked, which is not a reply to anybody.
+        asked.agent_data.agent_id = observer;
+        assert!(matches!(
+            read_of(
+                &packet_of(AvatarPropertiesReply::ID, &asked),
+                "look-at-profile",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+        assert!(matches!(
+            read_of(
+                &empty_body(AvatarPropertiesReply::ID),
+                "look-at-profile",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+    }
+
+    /// A circuit failure is a refusal of the row and not server silence.
+    ///
+    /// Both receive loops discarded every circuit error before, so a broken circuit
+    /// recorded MISSING after the deadline, and MISSING is the one verdict `judge`
+    /// excuses for a step `gaps.txt` names. The failure is this bot's own and not a
+    /// door the server never opened, and the note says so.
+    #[test]
+    fn a_circuit_failure_is_not_recorded_as_silence() {
+        let step =
+            crate::first_hour::Step::find("instant-message").expect("instant-message is a step");
+        let gaps = vec![];
+        let untried = vec![];
+        let seek = Seek::Message {
+            who: Uuid::nil(),
+            to: Uuid::nil(),
+            text: IM_TEXT,
+        };
+
+        let failed = row_of(
+            step,
+            Knock::Sent(seek),
+            Heard {
+                error: Some("the circuit broke".to_owned()),
+                ..Default::default()
+            },
+            &gaps,
+            &untried,
+        );
+        assert_eq!(failed.verdict, Verdict::Fail, "{}", failed.note);
+        assert!(
+            failed.note.contains("the circuit broke"),
+            "the note does not say what failed: {}",
+            failed.note
         );
         assert!(
-            !is_answer(&avatar, "build-object"),
-            "an avatar update is not a built prim, though the message is on the list"
+            !failed.note.contains("closes it") && !failed.note.contains("no gaps line names it"),
+            "a failed circuit reads as if it were a server door: {}",
+            failed.note
         );
+
+        // MISSING is reserved for a wait that ran its whole budget with no failure
+        // and no reply, and it is the one verdict a gaps line can excuse.
+        let silent = row_of(step, Knock::Sent(seek), Heard::default(), &gaps, &untried);
+        assert_eq!(silent.verdict, Verdict::Missing, "{}", silent.note);
         assert!(
-            !is_answer(&avatar, "link-objects") && !is_answer(&avatar, "copy-object"),
-            "the other agent moving is not the link's answer and not the copy's"
+            silent.note.contains("no gaps line names it"),
+            "a silence still reads the gaps list: {}",
+            silent.note
         );
-        assert!(
-            !is_answer(&prim, "nothing-like-this"),
-            "a step with no answer list takes no answer"
+
+        // An answer beats a wrong reply, and both beat a failure, so a region that
+        // sends a stray packet or a broken circuit before the real one still records
+        // PASS.
+        let answered = row_of(
+            step,
+            Knock::Sent(seek),
+            Heard {
+                answer: Some("ImprovedInstantMessage".to_owned()),
+                wrong: Some("a chat from another avatar".to_owned()),
+                error: Some("the circuit broke".to_owned()),
+            },
+            &gaps,
+            &untried,
         );
+        assert_eq!(answered.verdict, Verdict::Pass, "{}", answered.note);
         assert!(
-            !is_answer(&avatar, "nothing-like-this"),
-            "and none for a step that is not walked at all"
+            answered.note.contains("ImprovedInstantMessage"),
+            "the note does not name what answered: {}",
+            answered.note
+        );
+        // A wrong reply beats a failure.
+        let refused = row_of(
+            step,
+            Knock::Sent(seek),
+            Heard {
+                wrong: Some("an instant message addressed to another avatar".to_owned()),
+                error: Some("the circuit broke".to_owned()),
+                ..Default::default()
+            },
+            &gaps,
+            &untried,
+        );
+        assert_eq!(refused.verdict, Verdict::Fail, "{}", refused.note);
+        assert!(
+            refused.note.contains("another avatar"),
+            "the note does not say what came back: {}",
+            refused.note
         );
     }
 
@@ -1146,7 +2402,7 @@ mod tests {
         let unready = row_of(
             step,
             Knock::Unready("the build step left no object to link"),
-            None,
+            Heard::default(),
             &gaps,
             &taught,
         );
@@ -1175,13 +2431,22 @@ mod tests {
         // note's shape. Sent and answered is a PASS: that is the shape
         // `link-objects` records on both servers, and the one the 027 entry's
         // caveat says witnesses the window and not the link.
-        let sent = row_of(step, Knock::Sent, None, &gaps, &taught);
+        let sent = row_of(
+            step,
+            Knock::Sent(Seek::Linked { root: 4, child: 5 }),
+            Heard::default(),
+            &gaps,
+            &taught,
+        );
         assert_eq!(sent.verdict, Verdict::Missing, "{}", sent.note);
         assert!(sent.note.contains("P6.52 closes it"), "{}", sent.note);
         let answered = row_of(
             step,
-            Knock::Sent,
-            Some("ImprovedTerseObjectUpdate".to_owned()),
+            Knock::Sent(Seek::Linked { root: 4, child: 5 }),
+            Heard {
+                answer: Some("ImprovedTerseObjectUpdate".to_owned()),
+                ..Default::default()
+            },
             &gaps,
             &taught,
         );
@@ -1197,7 +2462,7 @@ mod tests {
         let untried = row_of(
             step,
             Knock::Untried("the walk has no seeded target"),
-            None,
+            Heard::default(),
             &gaps,
             &taught,
         );

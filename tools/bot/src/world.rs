@@ -454,6 +454,27 @@ pub fn prim_flags(packet: &IncomingPacket, local_id: u32) -> Option<u32> {
         .map(|block| block.update_flags)
 }
 
+/// The `ParentID` an `ObjectUpdate` block for `local_id` carries.
+///
+/// This is where a viewer reads a link back. `Scene.LinkObjects` hands its reply
+/// to `SceneObjectPart.SendPropertiesToClient` (2094-2097 at Pin10
+/// `7dbaf74dd6`), which enqueues an entity update and writes it from
+/// `ProcessEntityPropertyRequests` (6221) under a header this crate does not
+/// decode; the object update that follows the link carries the whole group, and
+/// `ParentID` on the child's block is the only field on the wire that says the
+/// child has been given one. Zero is no parent.
+pub fn parent_of(packet: &IncomingPacket, local_id: u32) -> Option<u32> {
+    if packet.id != ObjectUpdate::ID {
+        return None;
+    }
+    let update = packet.decode::<ObjectUpdate>().ok()?;
+    update
+        .object_data
+        .iter()
+        .find(|block| block.id == local_id)
+        .map(|block| block.parent_id)
+}
+
 pub fn teleport_failure(packet: &IncomingPacket) -> Option<String> {
     if packet.id != TeleportFailed::ID {
         return None;
