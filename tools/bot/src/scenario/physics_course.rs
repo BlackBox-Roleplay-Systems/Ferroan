@@ -4,7 +4,7 @@
 //! The course and the proof of who owns the pose (Q830, repaired by Q909).
 //!
 //! Two circuits. The walker rezzes a flat platform and, standing on it, a low
-//! step, an inclined ramp, a high step, a wall and a raised landing by normal
+//! step, an inclined ramp, a high step and a raised landing by normal
 //! viewer messages, walks a fixed input script along the line they stand on and
 //! deletes them again; the watcher samples the walker's pose the whole time and
 //! the run writes those samples to one file. Every message is one a viewer
@@ -16,8 +16,8 @@
 //! else about a shape: those two fields are the whole claim a piece can make, and
 //! four identical cubes at four places would let one wait stand for all four.
 //! What the avatar does when it meets them - whether it climbs the ramp, is held
-//! by the wall, or passes through both - is the two-server comparison Q834 owns,
-//! and this row does not assert it.
+//! by the high step, or passes through both - is the two-server comparison Q834
+//! owns, and this row does not assert it.
 //!
 //! # What Q909 changed here
 //!
@@ -49,6 +49,44 @@
 //! here: it is the server side's, and this file's part of it is that the input is
 //! now identical on both, so a log of either side's commands can be read against
 //! the other's without first asking whether the two were given the same thing.
+//!
+//! # The wall the review's fourth FIX asked for, and why it is gone
+//!
+//! The course the review measured carried a fifth piece, a wall 0.3 m thick and
+//! 2.0 m tall at 10.5 m down the walk line, behind the high step and in front of
+//! the landing. It was rezzed, confirmed deleted on both circuits and never
+//! touched. The straight path puts the required refusal at 7.5 m, the wall at
+//! 10.5 m and the landing at 11.5 m; one metre of travel satisfies [`FORWARD`] at
+//! [`walk_course`]'s gate; and every cross-server comparison over the six saved
+//! legs recorded **zero** wall samples. The review's fourth FIX is that the wall
+//! is unreachable when the high-step case behaves as specified, and that
+//! advancing the camera beyond it cannot exercise the collision.
+//!
+//! It is taken out of [`COURSE`] rather than given an approach of its own,
+//! because neither approach the ruling named exists on both servers with what the
+//! bot has. A teleport of the walker inside the region reaches the Ferroan
+//! region's remote console and nowhere else - `xtask/src/grid.rs` 306 says "The
+//! C# regions never carry it", 1871 and 2099 gate `remote_console` and
+//! `console_url` on `scenario == "script-teleport"`, and the standalone harness
+//! builds `home_console: None` at `xtask/src/live.rs` 1564 - while the C# side's
+//! only trigger is the capture patch's probe module, whose target is the
+//! hard-coded constant `(40, 200, 30)` in a *neighbour* region and which fires
+//! once per agent on its own settle with no channel from the bot to it.
+//! `ferroan-protocol` carries no viewer-to-server teleport request either, so
+//! the bot cannot ask a region to move it. A second seat has no account to
+//! seat: [`super::Harness`] carries exactly two, `owner` and `chat`
+//! (`tools/bot/src/scenario.rs` 132-133), both from fixed constants, and
+//! [`super::enter_observed_pair`] consumes both. The other reading of a second
+//! seat - seed the owner's home and log it in again - is refused by the harness's
+//! own capture verification, which returns "ambiguous C# login setposition
+//! reports" on a second `setposition` record for the owner and the region
+//! (`xtask/src/grid_capture.rs` 265-266).
+//!
+//! The landing stays, and no reader should take it for reachable. It stands at
+//! 11.5 to 14.5 m past the same refusal and no side has ever met it either. It is
+//! kept because the ruling named the wall and not it, and because it is the far
+//! end of the line the script is long enough to carry past: a side that climbs a
+//! rise the pin refuses walks on to it, and that is the one side worth a finding.
 //!
 //! The cleanup follows [`super::finish_observed_walk`], not
 //! [`super::build_scenario`]. That function propagates every step with `?` and
@@ -138,9 +176,9 @@ const SCRIPT_STEPS: usize = 60;
 ///
 /// A quarter of a metre per update at the 200 ms the two drives cost is a walk of
 /// a little over a metre a second, which is a viewer's pace and not a server's, and
-/// sixty of them carry the field 15 m down the line - past the wall and past the
-/// landing's far face at 14.5 m, so the course runs out of course rather than the
-/// script running out of it.
+/// sixty of them carry the field 15 m down the line - past the landing's far face
+/// at 14.5 m, so the course runs out of course rather than the script running out
+/// of it.
 const SCRIPT_STRIDE: f32 = 0.25;
 /// How much forward travel the watcher has to see before the walk counts.
 const FORWARD: f32 = 1.0;
@@ -217,8 +255,8 @@ struct Piece {
     /// other piece stands on.
     above: f32,
     /// The box in metres, in the piece's own frame: X along the walk, Y across
-    /// it, Z up. A step is wide and low, a ramp is thin and long, a wall is narrow
-    /// and tall, and a landing is wide, low and raised.
+    /// it, Z up. A step is wide and low, a ramp is thin and long, and a landing is
+    /// wide, low and raised.
     size: Vec3,
     /// Tilt in degrees about the piece's own across axis; see [`RAMP_PITCH`].
     pitch: f32,
@@ -273,7 +311,7 @@ const PLATFORM: Piece = Piece {
     pitch: 0.0,
 };
 
-/// The five pieces that stand on [`PLATFORM`], in the order the bot rezzes them.
+/// The four pieces that stand on [`PLATFORM`], in the order the bot rezzes them.
 ///
 /// All of them stand on the walk line rather than beside it, so the fixed input
 /// script is routed along the line the pieces occupy. Contact is not part of what
@@ -290,13 +328,19 @@ const PLATFORM: Piece = Piece {
 /// [`STEP_CLEARANCE`], and `the_two_steps_stand_either_side_of_the_pin_step_height`
 /// reads the two rises off these boxes and not off this paragraph.
 ///
-/// The wall stands behind the high step and the landing behind the wall, so a side
-/// that refuses the high step is held short of it at 7.5 m and never meets either.
-/// That is the course working and not the script running out: [`SCRIPT_STEPS`]
-/// carries the input twenty-three metres, past every piece including the landing's
-/// far face at 14.5 m, and a side that climbs a rise the pin refuses walks on to the
-/// wall and is the one side worth a finding.
-const COURSE: [Piece; 5] = [
+/// The landing stands past the high step, so a side that refuses it is held short
+/// of it at 7.5 m and never meets it. That is the course working and not the
+/// script running out: [`SCRIPT_STEPS`] carries the input twenty-three metres,
+/// past every piece including the landing's far face at 14.5 m, and a side that
+/// climbs a rise the pin refuses walks on to the landing and is the one side worth
+/// a finding.
+///
+/// A fifth piece stood between the two, a wall 0.3 m thick and 2.0 m tall at
+/// 10.5 m, and it is gone. It was rezzed, confirmed deleted on both circuits and
+/// never touched, because no side that behaves as the course asks reaches 10.35 m.
+/// The module doc's section on the review's fourth FIX carries the reason and the
+/// witnesses for not giving it an approach of its own.
+const COURSE: [Piece; 4] = [
     Piece {
         name: "step",
         along: 2.5,
@@ -321,13 +365,6 @@ const COURSE: [Piece; 5] = [
         along: 8.0,
         above: 0.4,
         size: Vec3::new(1.0, 3.0, 0.8),
-        pitch: 0.0,
-    },
-    Piece {
-        name: "wall",
-        along: 10.5,
-        above: 1.0,
-        size: Vec3::new(0.3, 3.0, 2.0),
         pitch: 0.0,
     },
     Piece {
@@ -361,23 +398,21 @@ const _: () = {
     assert!(high - STEP_HEIGHT >= STEP_CLEARANCE);
 };
 
-/// Every prim the run rezzes and deletes, in the order it rezzes them: the five
+/// Every prim the run rezzes and deletes, in the order it rezzes them: the four
 /// pieces first and [`PLATFORM`] last.
 ///
 /// Last, and not first, because [`clear_course`] deletes in this order and the
 /// ground is the one prim whose removal moves the avatar: deleted first, it drops
-/// the walker 0.6 m onto the terrain while five more deletes are still running and
+/// the walker 0.6 m onto the terrain while four more deletes are still running and
 /// the region's log fills with avatar blocks the cleanup made and the walk did not.
 /// Deleted last, the avatar is standing on it until the very end, and the pieces
 /// are gone before it goes.
 ///
 /// One array and not an iterator chained over `PLATFORM` and `COURSE`, because both
 /// are `const` items and a borrow of a const's element does not outlive the call
-/// that names it; copying six small boxes out does.
-fn rez_order() -> [Piece; 6] {
-    [
-        COURSE[0], COURSE[1], COURSE[2], COURSE[3], COURSE[4], PLATFORM,
-    ]
+/// that names it; copying five small boxes out does.
+fn rez_order() -> [Piece; 5] {
+    [COURSE[0], COURSE[1], COURSE[2], COURSE[3], PLATFORM]
 }
 
 pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
@@ -743,7 +778,7 @@ fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
 /// The drain order is [`rez_order`]'s and not this function's: the pieces first and
 /// [`PLATFORM`] last, so the ground is the last prim to go and the avatar is standing
 /// on something until then. Deleted first, it would drop the walker 0.6 m onto the
-/// terrain with five more deletes still running, and the region would log avatar
+/// terrain with four more deletes still running, and the region would log avatar
 /// blocks the cleanup made and the walk did not.
 async fn clear_course(
     walker: &mut Session,
@@ -896,7 +931,7 @@ mod tests {
         // Every wait, the platform's included, lands somewhere distinct, so no two
         // of them match each other.
         let order = rez_order();
-        assert_eq!(order.len(), 6, "five pieces and the ground under them");
+        assert_eq!(order.len(), 5, "four pieces and the ground under them");
         let places: Vec<[f32; 3]> = order
             .iter()
             .map(|piece| landed(piece, origin, facing).to_array())
@@ -909,9 +944,13 @@ mod tests {
                 );
             }
         }
-        assert_eq!(COURSE.len(), 5, "two steps, a ramp, a wall and a landing");
+        // The four names and not only the count, because the review's fourth FIX on
+        // Q909 took a fifth piece out of this array - the wall at 10.5 m, which no
+        // side that behaves as the course asks ever reaches - and a count alone would
+        // not notice it coming back.
+        assert_eq!(COURSE.len(), 4, "two steps, a ramp and a landing");
         let names: Vec<&str> = COURSE.iter().map(|piece| piece.name).collect();
-        assert_eq!(names, ["step", "ramp", "step-high", "wall", "landing"]);
+        assert_eq!(names, ["step", "ramp", "step-high", "landing"]);
     }
 
     /// The packet subtracts the rise and the piece lands where the course aims
@@ -1116,7 +1155,7 @@ mod tests {
     /// of half the smallest gap would let one piece's predicate match another.
     #[test]
     fn no_two_pieces_have_boxes_a_wait_could_confuse() {
-        // Over every prim the run rezzes and not over the five pieces: the platform
+        // Over every prim the run rezzes and not over the four pieces: the platform
         // is waited for like any other, and a wait that could be satisfied by a piece
         // would report the platform as rezzed when it was not.
         let order = rez_order();
@@ -1151,7 +1190,7 @@ mod tests {
             tilted,
             ["ramp"],
             "the ramp is the only inclined piece, and it has to be: the others are the \
-             two steps, the wall, the landing and the platform, and an inclined platform \
+             two steps, the landing and the platform, and an inclined platform \
              would not be a platform"
         );
     }
@@ -1185,7 +1224,7 @@ mod tests {
                 assert!(
                     (own_y - left).length() <= 1.0e-4,
                     "{}'s across axis is {own_y:?}, not the walk's left {left:?}: a roll \
-                     would turn the wall's width into its height",
+                     would turn a piece's width into its height",
                     piece.name
                 );
                 let flat = Vec3::new(own_x.x, own_x.y, 0.0);
@@ -1217,18 +1256,20 @@ mod tests {
         }
     }
 
-    /// The ramp is a ramp and the wall is a wall. Five flat slabs at five heights
-    /// would satisfy every wait above and still not be the course `TASKS.md:403`
-    /// asks for, so the geometry is checked from the same numbers the packet is
-    /// built from rather than from the constants - and from the centre the piece
-    /// lands at, not from the endpoint it was sent as.
+    /// The ramp is a ramp and the high step is the tallest box on the line. Four flat
+    /// slabs at four heights would satisfy every wait above and still not be the
+    /// course `TASKS.md:403` asks for, so the geometry is checked from the same
+    /// numbers the packet is built from rather than from the constants - and from the
+    /// centre the piece lands at, not from the endpoint it was sent as.
     ///
-    /// Q909 put a step between the ramp and the wall, so the ramp no longer meets a
-    /// step at its low end: it rests on [`PLATFORM`], which is the ground the whole
+    /// Q909 put a step between the ramp and the landing, so the ramp no longer meets
+    /// a step at its low end: it rests on [`PLATFORM`], which is the ground the whole
     /// course is measured from now, and the claim is the ramp's own slope and not a
-    /// meeting with its neighbour.
+    /// meeting with its neighbour. The review's fourth FIX on Q909 then took a wall
+    /// out, and the wall was what the last two claims below were anchored on; they
+    /// are anchored on the high step now, which keeps both guards and loses neither.
     #[test]
-    fn the_ramp_climbs_and_the_wall_stands_across_the_walk() {
+    fn the_ramp_climbs_and_the_high_step_is_the_tallest_piece() {
         let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
         let origin = Vec3::new(128.0, 128.0, 26.06);
         let forward = Vec3::Y;
@@ -1277,34 +1318,38 @@ mod tests {
             -RAMP_PITCH
         );
 
-        let landing_top = highest(&COURSE[4], place(&COURSE[4]), facing);
+        let landing = &COURSE[3];
+        let landing_top = highest(landing, place(landing), facing);
         assert!(
             far < landing_top,
             "the ramp's high end at {far} is above the landing's top at {landing_top}"
         );
 
-        let wall = &COURSE[3];
-        let wall_corners = corners(wall, place(wall), facing);
-        let thick = spread(&wall_corners, forward);
-        let wide = spread(&wall_corners, left);
-        let tall = spread(&wall_corners, Vec3::Z);
-        assert!(
-            thick <= 0.35,
-            "the wall is {thick} m thick along the walk, which is not a wall across it"
-        );
-        assert!(
-            wide >= 2.9,
-            "the wall is only {wide} m across the walk, so the avatar walks beside it"
-        );
-        assert!(
-            tall >= 1.9,
-            "the wall is only {tall} m tall, so the avatar steps over it"
-        );
+        // Every piece is wide across the walk, so the avatar cannot walk beside one
+        // and meet nothing. This is the claim the wall carried on its own three axes,
+        // now over the whole course and read off the same corners; a pitch is a
+        // rotation about the piece's own across axis, so the ramp's extent along
+        // `left` is its own `size.y` and not a function of its tilt.
+        for piece in &rez_order() {
+            let wide = spread(&corners(piece, place(piece), facing), left);
+            assert!(
+                wide >= 2.9,
+                "{} is only {wide} m across the walk, so the avatar walks beside it",
+                piece.name
+            );
+        }
+
+        // The high step is the tallest box on the line, and it is the one the course
+        // asks a server to refuse. The wall was this claim's anchor and the review's
+        // fourth FIX on Q909 took it out; anchoring on the step keeps the guard
+        // against a future edit putting an unlisted tall box on the line.
+        let high = &COURSE[2];
+        let tall = spread(&corners(high, place(high), facing), Vec3::Z);
         for piece in &rez_order() {
             let extent = spread(&corners(piece, place(piece), facing), Vec3::Z);
             assert!(
                 extent <= tall + 1.0e-4,
-                "{} is taller than the wall: {extent} against {tall}",
+                "{} is taller than the high step: {extent} against {tall}",
                 piece.name
             );
         }
