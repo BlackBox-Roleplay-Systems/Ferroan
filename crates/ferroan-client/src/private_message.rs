@@ -16,14 +16,18 @@
 //! and `GroupsMessagingModule` for the session's four.
 //!
 //! The values are `InstantMessageDialog`, an OpenMetaverse enumeration the pin's
-//! own tree does not carry, so they are measured rather than read:
-//! `tools/private-message-oracle` reflects the deployed enumeration and asserts
-//! all five, 41 and 42 among them for the first time; [`crate::group_chat`]
-//! made the same reflection for its four session dialogs. The pin's own writes
-//! agree where the source names one —
-//! `LSLSystemAPI.cs` 1696 for `MessageFromObject`, `BotManager.cs` 1459 for
-//! `MessageFromAgent` — and `fixtures/npc/bot-actions.txt` names `StartTyping`
-//! and `StopTyping` by the enum member and not by a number.
+//! own tree does not carry as source, so they are taken from the deployed
+//! assembly rather than read off a name: the oracle's `csproj` references
+//! `UtopiaSkye.OpenMetaverse` 1.2.9, the version the pin's
+//! `Directory.Build.props` names, and casts its enum members to write the
+//! recording; [`crate::group_chat`]'s four come from the same assembly. The
+//! region's replay test then holds these five constants to the numbers it
+//! recorded — a dialog Ferroan does not admit takes no place, so a case that
+//! expects a delivery fails on what arrived. The pin's own writes agree where
+//! the source names one — `LSLSystemAPI.cs` 1696 for `MessageFromObject`,
+//! `BotManager.cs` 1459 for `MessageFromAgent` — and
+//! `fixtures/npc/bot-actions.txt` names `StartTyping` and `StopTyping` by the
+//! enum member and not by a number.
 //!
 //! | value | `InstantMessageDialog` | what a viewer sends it for |
 //! | --- | --- | --- |
