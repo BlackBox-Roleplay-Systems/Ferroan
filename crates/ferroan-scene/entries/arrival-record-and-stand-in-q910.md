@@ -162,20 +162,42 @@ fixture is Pin8 `c401bceecd` on ubODE and the file carries no endpoint, so the
 per-circuit grouping is [the fixture README](../../../fixtures/avatars/README.md) 5's
 account of the run and not a decode, and what the fixture witnesses is the field
 rather than a number this row's rig can assert. **A Pin10 bystander block is
-not obtainable from anything committed, and the reason is the capture format
-rather than the grid**: `tools/capture/tranquillity-capture.patch` 21 says of
-`DatagramCapture` that "The socket address is not written", and
-`ferroan-capture`'s `Record` (`crates/ferroan-capture/src/format.rs` 53-57) is
-`kind`, `time_ms` and `bytes` with no endpoint field, so no capture in the tree
-can say which circuit a datagram went to. The repository's own Pin10 two-viewer
-capture says the same of itself -- [fixtures/parcel-hide/README.md](../../../fixtures/parcel-hide/README.md):
+not obtainable from anything committed, and the reason is the run and not the
+capture format.** What the format does not carry is real and is not the obstacle:
+`tools/capture/tranquillity-capture.patch` 21 says of `DatagramCapture` that "The
+socket address is not written", and `ferroan-capture`'s `Record`
+(`crates/ferroan-capture/src/format.rs` 53-57) is `kind`, `time_ms` and `bytes`
+with no endpoint field -- but the repository already names a recipient circuit
+without one, by writing **one capture per viewer**:
+[fixtures/seated-cross/README.md](../../../fixtures/seated-cross/README.md) 32
+("the three viewer files", `rider-home.cap` keeping "the linkset updates on the
+rider's home circuit", Pin9),
+[fixtures/object-cross/README.md](../../../fixtures/object-cross/README.md) 34
+("the two viewer files ... on that viewer's circuit", Pin8) and
+[fixtures/parcel-timing/README.md](../../../fixtures/parcel-timing/README.md) 12
+("the two FERROCAP1 files ... with timestamps relative to their viewer", Pin8). A
+new run's extractor writes the bystander's block into a file of its own and the
+circuit is the file, and
+[fixtures/parcel-hide/README.md](../../../fixtures/parcel-hide/README.md) 14's
 "The capture does not record which circuit a datagram went to. The counts are the
-proof." -- and its `parcel-hide.cap` ran `--physics basicphysics` over a
-two-parcel 256 m region with its avatars at (64,128,30) and (192,128,30), so its
-Z is not assertable on a Jolt 25.0 m cell rig either. Taking the observer
-expectation from a Pin10 C# full block **from the bystander's circuit** therefore
-needs a capture-format change and a new bot scenario, and is raised as a question
-in the lane report rather than guessed at here.
+proof." is the weaker precedent a run takes when it does not split the file. What
+is missing is a capture, and three things stand between here and one. No committed
+file holds a Pin10 avatar full block over a Jolt region: `parcel-hide.cap` is Pin10
+and does hold full `ObjectUpdate`s for two genuinely concurrent viewers, but it ran
+`--physics basicphysics` over a two-parcel 256 m region with its avatars at
+(64,128,30) and (192,128,30), so its Z is not assertable on a Jolt 25.0 m cell rig
+either. A whitelist has to admit the 76-byte block and an extractor be written for
+it, the way
+[fixtures/script-teleport/README.md](../../../fixtures/script-teleport/README.md) 28
+whitelists five teleport messages across that fixture's two circuits. And the
+number a Jolt run gives is run-dependent rather than a constant, because the pin
+stacks the newcomer on the resident
+([fixtures/avatars/README.md](../../../fixtures/avatars/README.md) 5: the owner
+"pushed 2 cm west (127.98) by the newcomer stacked on it") and refreshes the cache
+twice inside the parcel lookup the review names. Taking the observer expectation
+from a Pin10 C# full block **from the bystander's circuit** therefore needs a live
+run under the shared lock, a new fixture set and a new extractor, and is raised as
+a question in the lane report rather than guessed at here.
 
 **The witnesses and where each expectation comes from.** Every test is in
 `crates/ferroan-scene/src/frame/tests/character.rs`. `the_arrival_puts_one_number_on_the_wire`
