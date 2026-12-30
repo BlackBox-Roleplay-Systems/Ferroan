@@ -2175,7 +2175,7 @@ mod tests {
     /// forms and not the read.
     ///
     /// The third row is the one this repository's own service answers:
-    /// `crates/ferroan-services/src/friends/http.rs` 59-61 replies
+    /// `crates/ferroan-services/src/friends/http.rs` 59-60 replies
     /// `<Result>Success</Result>`, and `Boolean.TryParse` reads nothing in that
     /// word, so 183's out parameter stays at the `false` it was initialised to.
     /// Every caller in the module discards the boolean — `StoreFriendships`

@@ -203,7 +203,7 @@ pub(super) async fn dispatch_circuits(
     // offer's name and the offer's alone: the accept and the decline read
     // `LLClientView.Name` (451) off the client `serve_agent` hands the module at
     // `OnNewClient`, and the same reach already serves the frame at
-    // `startup.rs` 2067. All of it is one configured URI and a clone.
+    // `startup.rs` 2143-2147. All of it is one configured URI and a clone.
     let friendships = Arc::new(ferroan_region::friends::Friendships::new(
         config.friends.clone(),
         Arc::new(std::sync::Mutex::new(

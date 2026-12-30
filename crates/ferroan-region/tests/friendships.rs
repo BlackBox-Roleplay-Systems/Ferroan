@@ -213,7 +213,7 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, fi
     // `Request::Pose` writes the pin's constructor flag — `ScenePresence` sets
     // `IsChildAgent = true` at 1185 — and nothing clears it until
     // `MakeRootAgent` (1484), which every real login reaches through
-    // `Circuit::login_position`'s `SceneCall::Arrive` (`circuit.rs` 7651) and
+    // `Circuit::login_position`'s `SceneCall::Arrive` (`circuit.rs` 7862) and
     // which lands here as `arrive_at_rest`. `LocateClientObject` (581) tests
     // exactly that flag, so a seat that stops at the pose is a child to every
     // door below and `a_friend_who_is_only_a_child_is_counted_and_hears_nothing`

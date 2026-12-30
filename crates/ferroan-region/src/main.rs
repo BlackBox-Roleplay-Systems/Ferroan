@@ -4358,7 +4358,7 @@ mod tests {
     /// with the same one, so a leg that read forward on the id alone could be
     /// satisfied by a **resend** of an earlier door's dialog: the circuit keeps
     /// resending a reliable packet this socket never acks
-    /// (`ferroan-client/src/circuit.rs` 207-208, 3320-3369), the friend's
+    /// (`ferroan-client/src/circuit.rs` 208-209, 3371-3424), the friend's
     /// circuit is sent 38, 39 and 40 in one walk, and a leg slow enough to
     /// outlive the first resend would read the 38 again where the 40 belongs.
     /// That is not hypothetical — taking the decline arm out of the
