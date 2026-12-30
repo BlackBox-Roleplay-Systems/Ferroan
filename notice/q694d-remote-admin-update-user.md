@@ -96,12 +96,16 @@ and is read, not ported:
 `SetPassword` 155–159 answers the connector's own false without posting.
 
 `crates/ferroan-region` gains the one new module `update_user.rs` and one dispatch
-arm; it adds no client, no configuration key, no new bound and no new dependency.
-The outgoing service calls carry the pin's own 30 s transport deadline, as
+arm; it adds no client, no configuration key and no new dependency. The one new
+bound is the account name cache the connector `Grid.ini` 19 ships keeps across
+requests, which
+[remote-admin.account-cache-entries](../docs/limits/remote-admin.account-cache-entries.md)
+records at 4096 entries and reports through `drop_bound`. The outgoing service
+calls carry the pin's own 30 s transport deadline, as
 [region.account-lookup-jobs](../docs/limits/region.account-lookup-jobs.md) records,
 and the request's own size stays under
-[remote-admin.request-body](../docs/limits/remote-admin.request-body.md), so no
-limit id is added. The password the update sets is in two kinds of cell in the
+[remote-admin.request-body](../docs/limits/remote-admin.request-body.md). The
+password the update sets is in two kinds of cell in the
 fixture and in no others: the recorded `request`, which it has to be because the
 replay posts that body, and the recorded `SetPassword` service-call line, which
 carries the principal 2643's lookup returned and the password 2648 hands over. No
