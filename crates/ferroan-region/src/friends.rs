@@ -184,8 +184,9 @@ pub const NAME_UNKNOWN: &str = "Unknown";
 ///
 /// `friend` is the reply's text and is not checked here. The pin's own walks
 /// compare it as text (`GetFriend` 948-956 matches `fi.Friend ==
-/// friendID.ToString()`) and only `StatusChange` parses it, so a row whose text
-/// is not a uuid stays a row and is skipped where the pin skips it.
+/// friendID.ToString()`) and only `StatusNotify` (623-665) parses it, at 629,
+/// so a row whose text is not a uuid stays a row and is skipped where the pin
+/// skips it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FriendRow {
     /// `PrincipalID`, the owner of the list this row sits in.
