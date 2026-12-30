@@ -4533,6 +4533,16 @@ mod tests {
     /// way `a_bound_refusal_stops_the_child_instead_of_hanging`'s child does:
     /// the child's life ends with the fixture, on the passing and the failing
     /// path alike.
+    ///
+    /// The gate stands here and on the two impl blocks and the two tests below
+    /// rather than on the tests alone. The fixture names `console_operation`,
+    /// which exists on Linux alone, and spawns a `/bin/sh`, so on every other
+    /// target the type, its impls and its two users are all dead; an ungated
+    /// impl naming a gated type does not compile for the target that has no
+    /// such type, which is the `E0425` on `x86_64-pc-windows-msvc` this answers
+    /// -- `cargo xtask check` ends with that target's `--all-targets` clippy,
+    /// and `--all-targets` compiles `cfg(test)` code.
+    #[cfg(target_os = "linux")]
     struct ScriptedConsole {
         child: std::process::Child,
         stdin: Option<std::process::ChildStdin>,
@@ -4540,6 +4550,7 @@ mod tests {
         dir: PathBuf,
     }
 
+    #[cfg(target_os = "linux")]
     impl ScriptedConsole {
         fn start(tag: &str, script: &str, table: &str) -> ScriptedConsole {
             let dir = std::env::temp_dir()
@@ -4602,6 +4613,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     impl Drop for ScriptedConsole {
         fn drop(&mut self) {
             // Closing the console's stdin ends a script blocked in its `read`
@@ -4640,6 +4652,10 @@ mod tests {
     /// wait polls every 200 ms, and on a loaded host a poll can land late enough
     /// that a 550 ms gap closes inside a single one, which would make this test
     /// pass on the unfixed wait and witness nothing. Two seconds is ten polls.
+    ///
+    /// Gated as the fixture above is: the console is a `/bin/sh` and the
+    /// operation it drives exists on Linux alone.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_delayed_extra_row_fails_the_recorded_table() {
         let mut console = ScriptedConsole::start(
@@ -4687,6 +4703,11 @@ mod tests {
     /// deadline on every phase and the live run fail rather than record — the
     /// honest outcome, but the case that says the boundary is satisfied by the
     /// bytes a correct grid writes and not only by a deliberately late one.
+    ///
+    /// Gated as the fixture above is: it drives the same `/bin/sh` console
+    /// through the same Linux-only operation, the `asked` table being only the
+    /// bytes it is fed.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_complete_table_records_line_for_line() {
         let ports = recording_ports();
