@@ -348,6 +348,14 @@ fn compare_with(
     // two columns differ and the count does not move; `look-at-profile` is MISSING
     // on both and is counted, because a reference-side MISSING is never excused.
     // The success line therefore does not claim the two servers agree.
+    //
+    // The first figure counts refusals and not steps, and the line names it that
+    // way: one step can be refused twice over -- absent from one recording and
+    // named in `untried.txt` fails both the "recorded on one server only" rule and
+    // the "untried in the list while the walk does it" rule -- and a refusal need
+    // not name a step of the walk at all, since a list may name one that is not.
+    // "N of 39 steps" would put the two counts side by side and so claim more than
+    // the figure holds.
     if failures.is_empty() {
         return Ok(format!(
             "first-hour: {} steps, none of them refused, the table is at {}\n\
@@ -357,9 +365,10 @@ fn compare_with(
             path.display()
         ));
     }
+    let count = failures.len();
+    let noun = if count == 1 { "refusal" } else { "refusals" };
     Err(format!(
-        "first-hour: {} of {} steps are refused\n{}\nthe table is at {}",
-        failures.len(),
+        "first-hour: {count} {noun} against the walk of {} steps\n{}\nthe table is at {}",
         first_hour::STEPS.len(),
         failures.join("\n"),
         path.display()
@@ -808,8 +817,13 @@ mod tests {
         let error = compare_with(&dir, &left, &right, &lists).expect_err("a missing step is a gap");
         assert!(error.contains("walk"), "{error}");
         assert!(
-            error.contains("steps are refused"),
-            "the refusal does not say what is counted: {error}"
+            error.contains("refusal against the walk of"),
+            "the refusal does not say what its first figure counts: {error}"
+        );
+        assert!(
+            !error.contains("steps are refused"),
+            "the line puts a refusal count beside a step count, which one step \
+             refused twice over would make false: {error}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
