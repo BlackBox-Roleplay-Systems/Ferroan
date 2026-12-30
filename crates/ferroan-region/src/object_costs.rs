@@ -264,10 +264,18 @@ impl ObjectCosts {
         };
         let requested = ids.len();
         let read = frame.object_costs(ids.iter().map(osd_as_uuid).collect());
+        // The frame answers a read the engine's thread declined with
+        // `TerrainError::Physics` of its own (Q919), and that is the same failure
+        // as a frame that stopped first: the pin's exception path, and the 500
+        // all three of these handlers already take for it. Pricing the part at
+        // the null actor's 0.1 instead would answer a Ferroan failure with a
+        // world number, which is what Q530's mass read was changed to stop doing.
         let costs = match read {
             Ok(pending) => match pending.wait().await {
-                Ok(costs) => costs,
-                Err(error) => return scene_failure(route, "object costs", error),
+                Ok(Ok(costs)) => costs,
+                Ok(Err(error)) | Err(error) => {
+                    return scene_failure(route, "object costs", error);
+                }
             },
             Err(error) => return scene_failure(route, "object costs", error),
         };
@@ -301,10 +309,17 @@ impl ObjectCosts {
             return refuse_bound(RESOURCE_COST_SELECTED_CAP, ids.len());
         }
         let read = frame.selected_costs(list, ids.iter().map(osd_as_uuid).collect());
+        // The engine's thread declining a read arrives here as
+        // `TerrainError::Physics`, for the reason `TerrainFrame::object_costs`'s
+        // note carries, and not as three sums built from the null actor's cost.
+        // This is the handler the review measured it on: a placed box read `1`,
+        // the worker stopped, and the same request answered `0.103999` under a
+        // 200 because `GetSelectedCosts` reads an actor for every part it names
+        // and has no complex-cost branch above its loop.
         let sums = match read {
             Ok(pending) => match pending.wait().await {
-                Ok(sums) => sums,
-                Err(error) => {
+                Ok(Ok(sums)) => sums,
+                Ok(Err(error)) | Err(error) => {
                     return scene_failure(RESOURCE_COST_SELECTED_CAP, "selected costs", error);
                 }
             },

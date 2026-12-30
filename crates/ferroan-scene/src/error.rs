@@ -209,6 +209,23 @@ pub enum TerrainError {
     /// [`TerrainError::Stopped`] and [`TerrainError::Thread`] instead.
     #[error("script thread did not answer the read-back: {0}")]
     ScriptThread(#[from] ferroan_scripting::ScheduleError),
+    /// The physics engine's thread would not answer a read the frame thread made
+    /// on the region's behalf: it has stopped, or its request queue is full
+    /// ([`ferroan_physics::Refusal`], reported through `physics.request-queue`).
+    /// The pin has no such state — `SceneObjectPart` holds `m_part.PhysActor` as
+    /// a field beside the part, so `PhysicsCost` (1881-1904) answers whatever the
+    /// actor holds and the capability replies 200 with numbers — so this is a
+    /// Ferroan failure with no counterpart at the reference, and it is carried
+    /// out to the caller rather than answered with the null actor's cost. The
+    /// three states are kept apart: `None` from an engine read is the pin's null
+    /// actor and still costs the 0.1 at 1897-1898, while a refusal says nothing
+    /// about the part and answers nothing (Q919). The same split is
+    /// [`TerrainError::ScriptThread`]'s for the script thread's reads, and the
+    /// script door's own wording — "the worker did not answer" — is what
+    /// `crate::frame::scene_velocity_mass::worker_silence` gives the same state
+    /// on a script call.
+    #[error("physics engine did not answer the read: {0}")]
+    Physics(#[from] ferroan_physics::NativeError),
     /// The region ini's simulator environment could not be read: a
     /// `[Chat]` distance Nini's `GetInt` cannot convert. The pin's
     /// `PhloxEngine.Initialise` throws there (`PhloxEngine.cs` 279-285),

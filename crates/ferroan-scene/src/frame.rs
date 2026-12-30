@@ -2994,6 +2994,18 @@ impl<T> Pending<T> {
     }
 }
 
+/// One of the build window's three cost doors' answer (Q919).
+///
+/// The inner [`Result`] is the read's own: [`TerrainError::Physics`] when the
+/// engine's thread declined it, which the capability answers with its own
+/// exception path and not with the null actor's cost. The outer one is the
+/// request that never reached the frame thread at all, and
+/// [`Pending::wait`]'s [`TerrainError::Stopped`] a frame that stopped before
+/// answering. Spelled as an alias because the nesting is past what
+/// `clippy::type_complexity` reads, and because all three doors say the same
+/// thing about a read the engine declined.
+type CostDoor<T> = Result<Pending<Result<T, TerrainError>>, TerrainError>;
+
 fn backup_channel() -> (
     tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>,
@@ -4532,9 +4544,14 @@ pub(crate) enum Request {
     /// `GetObjectCost`'s list (Q919): the four cost numbers of every requested
     /// id whose part has a group. The ids arrive already cut to
     /// `region.build-cost-ids` by the capability that reads them.
+    ///
+    /// The answer is a `Result` and not a bare list because the read reaches the
+    /// physics thread and that thread can decline: an `Err` is
+    /// [`TerrainError::Physics`], and the capability answers its own exception
+    /// path rather than a cost invented from the null actor's default (Q919).
     ObjectCosts {
         ids: Vec<Uuid>,
-        reply: oneshot::Sender<Vec<(Uuid, BuildGroupCosts)>>,
+        reply: oneshot::Sender<Result<Vec<(Uuid, BuildGroupCosts)>, TerrainError>>,
     },
     /// The stored media of one part, for the `ObjectMedia` capability get.
     ObjectMedia {
@@ -5242,11 +5259,13 @@ pub(crate) enum Request {
         reply: oneshot::Sender<Option<Seat>>,
     },
     /// `ResourceCostSelected`'s three sums (Q919): the costs of one of the two
-    /// lists the request named, over the ids the capability already cut.
+    /// lists the request named, over the ids the capability already cut. The
+    /// `Err` is [`TerrainError::Physics`], for the reason
+    /// [`Request::ObjectCosts`] carries one.
     SelectedCosts {
         list: SelectedList,
         ids: Vec<Uuid>,
-        reply: oneshot::Sender<BuildSelectedCosts>,
+        reply: oneshot::Sender<Result<BuildSelectedCosts, TerrainError>>,
     },
     /// `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207, Q636) behind
     /// `BotManager`'s gate: the bot's own instant message, built with the bot's
@@ -8432,12 +8451,14 @@ impl TerrainFrame {
     /// list of object ids (Q919): the four cost numbers of every part's group,
     /// the requested part's own two of them beside them. The engine's actor
     /// count is read on the frame thread beside the parts, because
-    /// [`Physics::scene_prim_body_state`] is the only door to it and it is a
+    /// [`Physics::scene_prim_hull_count`] is the door to it and that read is a
     /// hop to the physics thread.
-    pub fn object_costs(
-        &self,
-        ids: Vec<Uuid>,
-    ) -> Result<Pending<Vec<(Uuid, BuildGroupCosts)>>, TerrainError> {
+    ///
+    /// The inner `Result` is that hop's answer: [`TerrainError::Physics`] when
+    /// the engine's thread declined, which the capability turns into its own
+    /// exception path and not into the null actor's cost. A **simple** group
+    /// reads no actor and so cannot decline (`SceneObjectGroup.cs` 2709-2717).
+    pub fn object_costs(&self, ids: Vec<Uuid>) -> CostDoor<Vec<(Uuid, BuildGroupCosts)>> {
         let (reply, answer) = pending();
         self.request(Request::ObjectCosts { ids, reply })?;
         Ok(answer)
@@ -8446,11 +8467,16 @@ impl TerrainFrame {
     /// What `ResourceCostSelected` (`BunchOfCaps.cs` 1864-1930 at Pin10) sums
     /// over one of its two lists (Q919). A list naming two parts of one
     /// linkset names one group twice and sums it twice, as the pin does.
+    ///
+    /// The inner `Result` is [`TerrainError::Physics`] for the reason
+    /// [`Self::object_costs`]'s is, and it is likelier here: `GetSelectedCosts`
+    /// (2757-2774) has no complex-cost test above its loop, so both lists read an
+    /// actor for every part they name whatever the group's shapes.
     pub fn selected_costs(
         &self,
         list: SelectedList,
         ids: Vec<Uuid>,
-    ) -> Result<Pending<BuildSelectedCosts>, TerrainError> {
+    ) -> CostDoor<BuildSelectedCosts> {
         let (reply, answer) = pending();
         self.request(Request::SelectedCosts { list, ids, reply })?;
         Ok(answer)
@@ -14940,9 +14966,9 @@ fn answer(
         Request::ObjectCosts { ids, reply } => {
             // Q919: `GetObjectCost`'s four numbers per requested id, the
             // engine's actor count read beside the parts because the physics
-            // thread is the only holder of it.
-            let costs = scene.build_costs(physics, &ids);
-            let _ = reply.send(costs);
+            // thread is the only holder of it. A read that thread declined goes
+            // out as the `Err` and not as the null actor's cost.
+            let _ = reply.send(scene.build_costs(physics, &ids));
         }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);

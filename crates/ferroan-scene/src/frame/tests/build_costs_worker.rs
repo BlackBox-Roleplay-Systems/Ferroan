@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! Q919's worker-backed half of the build window's costs: what the two
-//! `ResourceCostSelected` lists answer over a linkset the worker has **welded**.
+//! `ResourceCostSelected` lists answer over a linkset the worker has **welded**,
+//! and what all three doors answer once the worker has **left**.
 //!
 //! The caps' recording (`build_costs` in `fixtures/viewer-bakes/README.md`)
 //! drives the three handlers over a scene `SceneHelpers` builds, and no case in
@@ -52,6 +53,12 @@
 //!   root's": a door that read the root's count for the child answers 8, one
 //!   that read the child's for the root answers 2, and the defect it replaces
 //!   answers 4.103999.
+//! - `a_refused_read_fails_the_request_and_a_part_with_no_actor_does_not`: a
+//!   worker that has been stopped, which is the second finding's state. Its four
+//!   arms are written out above the test; the mutation each refuses is a refusal
+//!   flattened back into `None`, which the first two arms catch at `0.103999`,
+//!   and a refusal turned into a failure of every read, which the third catches
+//!   on a simple group and the fourth on a `none`-shaped one.
 
 use super::*;
 
@@ -97,12 +104,12 @@ impl BuildCostsRig {
     }
 
     /// `ResourceCostSelected`'s `selected_roots` sums over `ids`.
-    fn roots(&self, ids: &[Uuid]) -> BuildSelectedCosts {
+    fn roots(&self, ids: &[Uuid]) -> Result<BuildSelectedCosts, TerrainError> {
         self.scene.selected_root_costs(Some(&self.physics), ids)
     }
 
     /// `ResourceCostSelected`'s `selected_prims` sums over `ids`.
-    fn prims(&self, ids: &[Uuid]) -> BuildSelectedCosts {
+    fn prims(&self, ids: &[Uuid]) -> Result<BuildSelectedCosts, TerrainError> {
         self.scene.selected_part_costs(Some(&self.physics), ids)
     }
 
@@ -158,26 +165,53 @@ fn build_costs_rig(groups: Vec<crate::ObjectGroup>) -> BuildCostsRig {
     }
 }
 
+/// What one part of a rig's linkset is: the three shapes the cost model reads
+/// apart.
+#[derive(Clone, Copy)]
+enum RigShape {
+    /// A solid one-metre box. It cooks to one convex hull and `UsesComplexCost`
+    /// (1869-1879) is false for it.
+    Solid,
+    /// The hollow one-metre box `fixtures/jolt-record/resize-cells.txt` 197
+    /// reads at four cells. Same shape type as [`RigShape::Solid`], so the group
+    /// is still simple; only its count differs.
+    Hollow,
+    /// `PhysShapeType.none` (`ExtraPhysicsData.cs` 33), which makes the group
+    /// complex and its `PhysicsCost` the 1886-1887 zero — read **before** the
+    /// actor, so a part of this shape never asks the engine anything.
+    None,
+}
+
 /// A two-part linkset of placed one-metre boxes: the root at `BUILD_COSTS_AT`
 /// and the child two metres along its x. Both carry the `Physics` flag, so the
 /// worker welds the child into the root's compound.
 ///
-/// `hollow_root` puts the recording's hollow box at the root instead of the
-/// solid one, which is what makes the two parts' counts a recording tells apart:
-/// four cells against one hull.
-fn linkset(hollow_root: bool) -> crate::ObjectGroup {
-    let mut group = if hollow_root {
-        hollow_group(BUILD_COSTS_ROOT_UUID, owner(), BUILD_COSTS_AT)
-    } else {
-        box_group(BUILD_COSTS_ROOT_UUID, owner(), BUILD_COSTS_AT)
-    };
-    let mut child = box_group(BUILD_COSTS_CHILD_UUID, owner(), BUILD_COSTS_AT);
+/// The two shapes are what makes a rig able to refuse the wrong source: two
+/// counts a recording tells apart, 4 and 1, and a shape whose actor is never
+/// read.
+fn linkset(root: RigShape, child: RigShape) -> crate::ObjectGroup {
+    let mut group = group_of(root, BUILD_COSTS_ROOT_UUID);
+    let mut kid = group_of(child, BUILD_COSTS_CHILD_UUID);
     group.parts[0].link_num = 1;
     group.parts[0].flags |= crate::prim_flags::PHYSICS;
-    child.parts[0].link_num = 2;
-    child.parts[0].flags |= crate::prim_flags::PHYSICS;
-    child.parts[0].offset = [2.0, 0.0, 0.0];
-    group.parts.push(child.parts.remove(0));
+    kid.parts[0].link_num = 2;
+    kid.parts[0].flags |= crate::prim_flags::PHYSICS;
+    kid.parts[0].offset = [2.0, 0.0, 0.0];
+    group.parts.push(kid.parts.remove(0));
+    group
+}
+
+/// One part of a linkset, standing at `BUILD_COSTS_AT`.
+fn group_of(shape: RigShape, uuid: u128) -> crate::ObjectGroup {
+    let mut group = match shape {
+        RigShape::Hollow => hollow_group(uuid, owner(), BUILD_COSTS_AT),
+        RigShape::Solid | RigShape::None => box_group(uuid, owner(), BUILD_COSTS_AT),
+    };
+    if let RigShape::None = shape {
+        // The figure is written here and not named because `SHAPE_NONE` is
+        // private to `scene_build_costs`, which is the module under test.
+        group.parts[0].physics_shape_type = 1;
+    }
     group
 }
 
@@ -195,7 +229,7 @@ fn owner() -> Uuid {
 /// selected part and `2` for the selected root.
 #[test]
 fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
-    let rig = build_costs_rig(vec![linkset(false)]);
+    let rig = build_costs_rig(vec![linkset(RigShape::Solid, RigShape::Solid)]);
     let child = rig.child();
     assert_ne!(child, rig.root, "the child resolved to the root");
     let child_uuid = Uuid::from_u128(BUILD_COSTS_CHILD_UUID);
@@ -224,7 +258,9 @@ fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
     // `selected_prims` names the part: its own `PhysicsCost`, 1.0f
     // (`resize-cells.txt:200`, `cost 3F800000`), and not the 0.103999 the
     // scale-dependent default answers for a part whose count came back empty.
-    let named = rig.prims(&[child_uuid]);
+    let named = rig
+        .prims(&[child_uuid])
+        .expect("the worker answers for a part it holds a cook for");
     assert_eq!(named.physics, 1.0);
     assert_eq!(named.streaming, 1.0);
     assert_eq!(named.simulation, 1.0);
@@ -232,7 +268,9 @@ fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
     // `selected_roots` names the group: the three getters summed over both parts
     // (`SceneObjectGroup.cs` 2757-2774), so the root's 1 and the child's 1 make
     // the 2 the pin answered.
-    let summed = rig.roots(&[child_uuid]);
+    let summed = rig
+        .roots(&[child_uuid])
+        .expect("the worker answers for a part it holds a cook for");
     assert_eq!(summed.physics, 2.0);
     assert_eq!(summed.streaming, 2.0);
     assert_eq!(summed.simulation, 2.0);
@@ -246,6 +284,7 @@ fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
     let cost = rig
         .scene
         .build_costs(Some(&rig.physics), &[child_uuid])
+        .expect("a simple group reads no actor, so nothing declines")
         .into_iter()
         .find(|(id, _)| *id == child_uuid)
         .map(|(_, costs)| costs)
@@ -268,7 +307,7 @@ fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
 /// default at unit scale. Only "each part's own" answers 5.
 #[test]
 fn a_hollow_root_and_a_solid_child_price_five_between_them() {
-    let rig = build_costs_rig(vec![linkset(true)]);
+    let rig = build_costs_rig(vec![linkset(RigShape::Hollow, RigShape::Solid)]);
     let child = rig.child();
     assert_ne!(child, rig.root, "the child resolved to the root");
     let root_uuid = Uuid::from_u128(BUILD_COSTS_ROOT_UUID);
@@ -286,13 +325,144 @@ fn a_hollow_root_and_a_solid_child_price_five_between_them() {
     );
     assert_eq!(rig.hulls(child), Some(1));
 
-    let named = rig.prims(&[child_uuid]);
+    let named = rig
+        .prims(&[child_uuid])
+        .expect("the worker answers for a part it holds a cook for");
     assert_eq!(named.physics, 1.0);
-    let from_root = rig.prims(&[root_uuid]);
+    let from_root = rig
+        .prims(&[root_uuid])
+        .expect("the worker answers for a part it holds a cook for");
     assert_eq!(from_root.physics, 4.0);
 
-    let summed = rig.roots(&[child_uuid]);
+    let summed = rig
+        .roots(&[child_uuid])
+        .expect("the worker answers for a part it holds a cook for");
     assert_eq!(summed.physics, 5.0);
     assert_eq!(summed.streaming, 2.0);
     assert_eq!(summed.simulation, 2.0);
+}
+
+/// The engine's thread declining a read, and the three states that are not it.
+///
+/// Q919's second finding measured this on `ResourceCostSelected`: a placed box
+/// read `1`, the physics worker stopped, the read came back `Refused(Stopped)`,
+/// and the same request answered `0.103999` under a 200 — the cost model
+/// flattened the refusal into the pin's null `PhysActor` and priced the part at
+/// the scale-dependent default at `SceneObjectPart.cs` 1897-1898. The pin cannot
+/// reach that state, its actor being a field on the part, so what this witnesses
+/// is not a pin figure but the split the finding asked for: a declined read is a
+/// Ferroan failure and answers as one, while a part the scene has not placed and
+/// a region with no physics module are the pin's null actor and still cost the
+/// 0.1.
+///
+/// [`Physics::stop`] is the drive Q530's stopped-worker test uses and the one
+/// `Physics::stop`'s own doc asks for: a region's handle is owned by the frame
+/// thread and dies with it, so the worker reaches this state only by leaving on
+/// its own, and the join is what makes the refusal after it deterministic rather
+/// than a race with the thread's exit.
+///
+/// Four arms, each refusing a different wrong answer:
+///
+/// - the two `ResourceCostSelected` lists decline, because `GetSelectedCosts`
+///   (2757-2774) has no complex-cost test above its loop and reads an actor for
+///   every part it names whatever the group's shapes;
+/// - `GetObjectCost` over the same **simple** group does **not** decline, because
+///   2709-2717's branch reads no actor. A fix that failed every read on a stopped
+///   worker passes the first arm and fails this one;
+/// - `GetObjectCost` over a group that **is** complex declines, through the solid
+///   part whose actor is read like any other's;
+/// - and a group whose every part is `none`-shaped does **not** decline, because
+///   1886-1887's zero comes before the actor is read and there is nothing for the
+///   engine to refuse. Without that last arm the third could be read for "any
+///   complex group", and the laziness `physics_cost`'s thunk exists for would be
+///   unwitnessed.
+#[test]
+fn a_refused_read_fails_the_request_and_a_part_with_no_actor_does_not() {
+    let mut rig = build_costs_rig(vec![linkset(RigShape::Solid, RigShape::Solid)]);
+    let child_uuid = Uuid::from_u128(BUILD_COSTS_CHILD_UUID);
+    let root_uuid = Uuid::from_u128(BUILD_COSTS_ROOT_UUID);
+
+    // The control the stop has to change: the review's own figure for a placed
+    // box, `1`, read off the worker while it still runs.
+    let before = rig
+        .prims(&[child_uuid])
+        .expect("the worker answers while it runs");
+    assert_eq!(before.physics, 1.0);
+
+    rig.physics.stop();
+
+    for (name, read) in [
+        ("selected_prims", rig.prims(&[child_uuid])),
+        ("selected_roots", rig.roots(&[child_uuid])),
+    ] {
+        assert!(
+            matches!(
+                &read,
+                Err(TerrainError::Physics(
+                    ferroan_physics::NativeError::Refused(ferroan_physics::Refusal::Stopped)
+                ))
+            ),
+            "{name} priced a part from a worker that declined to be asked, and \
+             answered {read:?}"
+        );
+    }
+
+    // `GetObjectCost` over the same group, which is simple: both parts are shape
+    // `prim` and neither carries the mesh sculpt type, so 2748-2754's branch
+    // answers the part count and the constant 1 without reading an actor at all.
+    let simple = rig
+        .scene
+        .build_costs(Some(&rig.physics), &[child_uuid])
+        .expect("a simple group reads no actor, so the worker's silence cannot reach it");
+    let priced = *simple
+        .iter()
+        .find(|(id, _)| *id == child_uuid)
+        .map(|(_, costs)| costs)
+        .expect("the requested part resolved");
+    assert_eq!(priced.linked_set_resource, 2.0);
+    assert_eq!(priced.linked_set_physics, 2.0);
+    assert_eq!(priced.resource, 1.0);
+    assert_eq!(priced.physics, 1.0);
+
+    // A complex group: the `none`-shaped child makes `UsesComplexCost` true for
+    // the group, and 2720-2746's branch reads the **solid root's** actor like any
+    // other part's, so the refusal reaches it. Its own worker, stopped: the first
+    // rig's stop belongs to the first rig.
+    let mut complex = build_costs_rig(vec![linkset(RigShape::Solid, RigShape::None)]);
+    complex.physics.stop();
+    assert!(
+        matches!(
+            complex
+                .scene
+                .build_costs(Some(&complex.physics), &[root_uuid]),
+            Err(TerrainError::Physics(
+                ferroan_physics::NativeError::Refused(ferroan_physics::Refusal::Stopped)
+            ))
+        ),
+        "a complex group priced its parts from a worker that was never asked"
+    );
+
+    // The same group with **both** parts `none`. It is still complex, so
+    // 2720-2746's branch runs, but every part's `PhysicsCost` is the 1886-1887
+    // zero and no actor is read: the largest of the three getters is
+    // `StreamingCost`'s 1 and `tmpcost` leaves 2734 holding `PhysicsCost`'s 0,
+    // which 2738 accumulates. The pin answers these numbers with an actor or
+    // without one, and so must a region whose worker has left — which is why this
+    // rig's worker is stopped too: an arm that only holds while the worker runs
+    // witnesses nothing about the refusal.
+    let mut actorless = build_costs_rig(vec![linkset(RigShape::None, RigShape::None)]);
+    actorless.physics.stop();
+    let none_group = actorless
+        .scene
+        .build_costs(Some(&actorless.physics), &[root_uuid])
+        .expect("no part of this group has an actor to read");
+    let priced = *none_group
+        .iter()
+        .find(|(id, _)| *id == root_uuid)
+        .map(|(_, costs)| costs)
+        .expect("the requested part resolved");
+    assert_eq!(priced.linked_set_resource, 2.0);
+    assert_eq!(priced.linked_set_physics, 0.0);
+    assert_eq!(priced.resource, 1.0);
+    assert_eq!(priced.physics, 0.0);
 }

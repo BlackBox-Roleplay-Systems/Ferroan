@@ -64,9 +64,18 @@
 //! both, and for a part its root has **welded**, whose entry the weld has taken
 //! out of the part table while the pin keeps the part's actor
 //! (`JoltPrim.cs` 2395-2405). `None` is the pin's null `PhysActor`: the part is
-//! not placed, the region runs no physics module, or the engine's thread
-//! refused the read, and the cost then falls to the 0.1 the pin's own `else` at
-//! 1897-1898 stores.
+//! not placed, or the region runs no physics module, and the cost then falls to
+//! the 0.1 the pin's own `else` at 1897-1898 stores. A read the engine's thread
+//! **refused** is a third state and not one of those two — the engine holds no
+//! body for the part as far as this read can tell — so it is not flattened into
+//! `None`: every door below answers
+//! [`TerrainError::Physics`](crate::TerrainError::Physics) and the caps turn it
+//! into the 500 their own exception path already answers, where a cost invented
+//! from the 0.1 default would report a Ferroan failure as a world answer. The
+//! pin cannot reach that state, its actor being a field on the part, so the
+//! split is Ferroan's own and [docs/found/Q919.md](../../../../docs/found/Q919.md)
+//! records it.
+//!
 //! This is a different read from [`ObjectPart::physics_cost`], which takes a
 //! stored-prim index and answers `Physics::shape_count` ("shapes a stored prim
 //! adds"), the door Q181's recreate tests drive; nothing in the frame holds a
@@ -82,11 +91,13 @@
 //!
 //! # Divergences
 //!
-//! - A part the engine's thread refuses to answer for costs what the pin's
-//!   null actor costs. The pin has no such state: its actor is a field on the
-//!   part. The refusal is not silent — [`Physics`] reports it — but this read
-//!   does not turn it into a failed reply, because the pin's reply is a 200
-//!   with numbers whatever the actor holds.
+//! - A refused engine read answers a 500 and not a cost. The pin has no such
+//!   state: its actor is a field on the part, so `PhysicsCost` answers whatever
+//!   the actor holds and the capability replies 200 with numbers. Ferroan's
+//!   actor lives on another thread and can decline to answer, and the only
+//!   faithful thing to do with a declined read is to say so — which is the same
+//!   split Q530's mass and inertia reads took, and the same three states the
+//!   module note above keeps apart.
 //! - `UsesComplexCost` and `PhysicsCost` read the shape type as stored, as
 //!   [docs/found/Q895.md](../../../../docs/found/Q895.md) records for the
 //!   column the installer wrote: the pin's setter repairs a root's `none` to
@@ -95,6 +106,8 @@
 //!   and the zero.
 
 use super::*;
+
+use std::collections::hash_map::Entry;
 
 use crate::prim_appearance::SCULPT_MESH;
 use crate::prim_flags::PHYSICS;
@@ -187,18 +200,19 @@ struct RootCosts {
 
 impl RootCosts {
     /// One walk of the group's parts: the index, then the two sums
-    /// [`group_sums`] makes over the same parts.
+    /// [`group_sums`] makes over the same parts. A refused engine read fails the
+    /// whole walk, because the sums are half of what it is for.
     fn walk(
         parts: Vec<ObjectPart>,
         physics: Option<&Physics>,
         cache: &mut HashMap<u32, Option<u32>>,
-    ) -> Self {
+    ) -> Result<Self, TerrainError> {
         let mut index = HashMap::with_capacity(parts.len());
         for (position, part) in parts.iter().enumerate() {
             index.entry(part.uuid).or_insert(position);
         }
-        let sums = group_sums(&parts, physics, cache);
-        Self { parts, sums, index }
+        let sums = group_sums(&parts, physics, cache)?;
+        Ok(Self { parts, sums, index })
     }
 }
 
@@ -259,21 +273,28 @@ fn simulation_cost(part: &ObjectPart) -> f32 {
     if part.flags & PHYSICS != 0 { 1.0 } else { 0.5 }
 }
 
-/// `SceneObjectPart.PhysicsCost` (1881-1904), with `hulls` the count the
-/// engine's actor for this part reports and `None` the pin's null `PhysActor`.
-fn physics_cost(part: &ObjectPart, hulls: Option<u32>) -> f32 {
+/// `SceneObjectPart.PhysicsCost` (1881-1904). `hulls` is the count the engine's
+/// actor for this part reports, `None` the pin's null `PhysActor`, and it is a
+/// thunk because 1886-1887's zero comes **before** the actor is read: a part of
+/// shape `none` costs nothing whatever the engine holds, and asking the engine
+/// for a part that cannot use the answer would let a refused read fail a group
+/// whose price the pin computes without one.
+fn physics_cost(
+    part: &ObjectPart,
+    hulls: impl FnOnce() -> Result<Option<u32>, TerrainError>,
+) -> Result<f32, TerrainError> {
     if part.physics_shape_type == SHAPE_NONE {
         // 1886-1887: the zero comes before the actor is read, and it is the
         // same zero `JoltPrim.ComplexityCount` answers for a `none` shape
         // (273), so the two agree whatever the engine holds.
-        return 0.0;
+        return Ok(0.0);
     }
-    if let Some(hulls) = hulls {
+    if let Some(hulls) = hulls()? {
         // 1891-1896: `cost = pa.PhysicsCost` and `PhysicsCostIsShapeCount` is
         // true for Jolt (277), so the engine's count of collision shapes leaves
         // untouched — the comment at 1895 says "as it is" — and the scale
         // factor below is never reached for a part with an actor.
-        return hulls as f32;
+        return Ok(hulls as f32);
     }
     // 1897-1898: no actor, so the part's own default; 1900-1901 then scales it
     // when the Physics flag is set. `1.0f + 0.01333f * Scale.LengthSquared()`,
@@ -284,12 +305,14 @@ fn physics_cost(part: &ObjectPart, hulls: Option<u32>) -> f32 {
         let squared = part.shape.scale.iter().map(|side| side * side).sum::<f32>();
         cost *= 1.0 + 0.01333 * squared;
     }
-    cost
+    Ok(cost)
 }
 
 /// The engine's actor count for one placed part **or one its root has welded**,
-/// or `None` when the part has no actor: not placed, no physics module, or a
-/// refused read (the module note).
+/// or `None` when the part has no actor: not placed, or no physics module. A
+/// read the engine **refused** is [`TerrainError::Physics`] and not a `None`
+/// here — the two states say different things about the part and only one of
+/// them is an answer (the module note).
 ///
 /// The read is [`Physics::scene_prim_hull_count`] and not
 /// [`Physics::scene_prim_body_state`]: a weld takes the child out of the scene's
@@ -299,23 +322,27 @@ fn physics_cost(part: &ObjectPart, hulls: Option<u32>) -> f32 {
 /// its `ComplexityCount` (`JoltPrim.cs` 273), and the recording of that state is
 /// `fixtures/jolt-record/resize-cells.txt` 199-200. The `none` zero at 273 is
 /// **not** in this read: [`physics_cost`] applies it from the stored part ahead
-/// of the actor, as 1886-1887 does.
+/// of the actor, as 1886-1887 does, and does not call this at all for a part of
+/// that shape.
 ///
 /// `cache` keeps one answer per local id for the request, so a linkset walked
-/// twice for two requested ids costs one hop.
+/// twice for two requested ids costs one hop. A refusal is **not** cached: it is
+/// a state of the engine's thread and not of the part, and the part's own answer
+/// is still unknown.
 fn actor_hulls(
     cache: &mut HashMap<u32, Option<u32>>,
     physics: Option<&Physics>,
     local: u32,
-) -> Option<u32> {
+) -> Result<Option<u32>, TerrainError> {
     if let Some(hulls) = cache.get(&local) {
-        return *hulls;
+        return Ok(*hulls);
     }
-    let hulls = physics
-        .and_then(|engine| engine.scene_prim_hull_count(local).ok())
-        .flatten();
+    let Some(engine) = physics else {
+        return Ok(None);
+    };
+    let hulls = engine.scene_prim_hull_count(local)?;
     cache.insert(local, hulls);
-    hulls
+    Ok(hulls)
 }
 
 /// The three costs of one part, read once and cached by local id.
@@ -324,12 +351,12 @@ fn part_costs(
     local: u32,
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
-) -> PartCosts {
-    PartCosts {
-        physics: physics_cost(part, actor_hulls(cache, physics, local)),
+) -> Result<PartCosts, TerrainError> {
+    Ok(PartCosts {
+        physics: physics_cost(part, || actor_hulls(cache, physics, local))?,
         streaming: streaming_cost(),
         simulation: simulation_cost(part),
-    }
+    })
 }
 
 /// The group's two accumulations (2726-2746), and `None` for the 2708-2718 test
@@ -344,21 +371,21 @@ fn group_sums(
     parts: &[ObjectPart],
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
-) -> Option<(f32, f32)> {
+) -> Result<Option<(f32, f32)>, TerrainError> {
     if !parts.iter().any(uses_complex_cost) {
-        return None;
+        return Ok(None);
     }
 
     let mut linked_set_resource = 0.0;
     let mut linked_set_physics = 0.0;
     for part in parts {
-        let (cost, phys) = largest_of_three(&part_costs(part, part.local_id, physics, cache));
+        let (cost, phys) = largest_of_three(&part_costs(part, part.local_id, physics, cache)?);
         // 2738-2739, in that order and in the group's own order: the sums are
         // `f32` and the pin adds them in the same sequence.
         linked_set_physics += phys;
         linked_set_resource += cost;
     }
-    Some((linked_set_resource, linked_set_physics))
+    Ok(Some((linked_set_resource, linked_set_physics)))
 }
 
 /// `SceneObjectGroup.GetResourcesCosts` (2699-2755) for the part `apart` names,
@@ -379,26 +406,26 @@ fn group_costs(
     apart: Option<&Uuid>,
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
-) -> BuildGroupCosts {
+) -> Result<BuildGroupCosts, TerrainError> {
     let Some((linked_set_resource, linked_set_physics)) = root.sums else {
         // 2748-2754: the part count converted to a float, so three parts read 3,
         // and the part's own two numbers the constant 1.
         let length = root.parts.len() as f32;
-        return BuildGroupCosts {
+        return Ok(BuildGroupCosts {
             linked_set_resource: length,
             resource: 1.0,
             physics: 1.0,
             linked_set_physics: length,
-        };
+        });
     };
 
-    let (resource, physics) = named_part_costs(root, apart, physics, cache);
-    BuildGroupCosts {
+    let (resource, physics) = named_part_costs(root, apart, physics, cache)?;
+    Ok(BuildGroupCosts {
         linked_set_resource,
         resource,
         physics,
         linked_set_physics,
-    }
+    })
 }
 
 /// The named part's two numbers out of the same chain (2741-2745), and the 0
@@ -413,17 +440,22 @@ fn named_part_costs(
     apart: Option<&Uuid>,
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
-) -> (f32, f32) {
+) -> Result<(f32, f32), TerrainError> {
     let Some(want) = apart else {
-        return (0.0, 0.0);
+        return Ok((0.0, 0.0));
     };
     let Some(&position) = root.index.get(want) else {
-        return (0.0, 0.0);
+        return Ok((0.0, 0.0));
     };
     let Some(part) = root.parts.get(position) else {
-        return (0.0, 0.0);
+        return Ok((0.0, 0.0));
     };
-    largest_of_three(&part_costs(part, part.local_id, physics, cache))
+    Ok(largest_of_three(&part_costs(
+        part,
+        part.local_id,
+        physics,
+        cache,
+    )?))
 }
 
 /// 2730-2736: the largest of the part's three getters, and `PhysicsCost` — the
@@ -444,19 +476,26 @@ fn largest_of_three(costs: &PartCosts) -> (f32, f32) {
 
 /// `SceneObjectGroup.GetSelectedCosts` (2757-2774): the three getters summed
 /// over every part of the group, in the group's order.
+///
+/// There is no complex-cost test above the loop, so **every** part's
+/// `PhysicsCost` is read and with it its actor's count, whatever the group's
+/// shapes. That is what makes [`Self::selected_root_costs`] and
+/// [`Self::selected_part_costs`] reach the engine where [`Self::build_costs`]
+/// does not for a simple group, and therefore the two doors a refused read fails
+/// even on a linkset of plain boxes.
 fn selected_costs(
     parts: &[ObjectPart],
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
-) -> BuildSelectedCosts {
+) -> Result<BuildSelectedCosts, TerrainError> {
     let mut out = BuildSelectedCosts::default();
     for part in parts {
-        let costs = part_costs(part, part.local_id, physics, cache);
+        let costs = part_costs(part, part.local_id, physics, cache)?;
         out.streaming += costs.streaming;
         out.simulation += costs.simulation;
         out.physics += costs.physics;
     }
-    out
+    Ok(out)
 }
 
 impl Scene {
@@ -488,11 +527,20 @@ impl Scene {
     /// nothing — the pin's `grp != null` at 1541 — and a list where no id
     /// contributed is what its `haveone` answers with the nil-uuid row at
     /// 1558-1567.
+    ///
+    /// A refused engine read fails the whole list rather than one id's entry:
+    /// [`RootCosts::walk`] answers [`TerrainError::Physics`] and so does this,
+    /// which is the 500 the capability's own exception path already answers for a
+    /// read that did not complete. A **simple** group reaches no engine read at
+    /// all, because 2709-2717's branch reads no actor, so a worker that has
+    /// stopped leaves those numbers alone exactly as the pin's null actor leaves
+    /// them alone; [`Self::selected_part_costs`] is the door that reads one for
+    /// every part whatever the group's shape.
     pub(super) fn build_costs(
         &self,
         physics: Option<&Physics>,
         ids: &[Uuid],
-    ) -> Vec<(Uuid, BuildGroupCosts)> {
+    ) -> Result<Vec<(Uuid, BuildGroupCosts)>, TerrainError> {
         let mut cache = HashMap::new();
         // Each root's parts are walked once however many of them the request
         // names, because the group's two sums depend on the parts alone and the
@@ -513,17 +561,17 @@ impl Scene {
             let Some(root) = self.objects.root_of_uuid(*id) else {
                 continue;
             };
-            groups.entry(root).or_insert_with(|| {
+            if let Entry::Vacant(slot) = groups.entry(root) {
                 let parts = self.live_group_parts(root).unwrap_or_default();
-                RootCosts::walk(parts, physics, &mut cache)
-            });
+                slot.insert(RootCosts::walk(parts, physics, &mut cache)?);
+            }
             let group = &groups[&root];
             out.push((
                 *id,
-                group_costs(group, Some(&part.uuid), physics, &mut cache),
+                group_costs(group, Some(&part.uuid), physics, &mut cache)?,
             ));
         }
-        out
+        Ok(out)
     }
 
     /// `ResourceCostSelected`'s `selected_roots` half (`BunchOfCaps.cs`
@@ -558,43 +606,52 @@ impl Scene {
         &self,
         physics: Option<&Physics>,
         ids: &[Uuid],
-    ) -> BuildSelectedCosts {
+    ) -> Result<BuildSelectedCosts, TerrainError> {
         let mut cache = HashMap::new();
         // Keyed by root and holding `None` for a root whose parts the scene will
         // not read, so a list of nothing but that root's ids does not fetch it
-        // once per id either.
+        // once per id either. A refused read is **not** entered: it fails the
+        // whole request below, because a root's three sums are not a state this
+        // scene holds and a half-built one is worse than none.
         let mut roots: HashMap<u32, Option<BuildSelectedCosts>> = HashMap::new();
         let mut out = BuildSelectedCosts::default();
         for id in ids {
             let Some(root) = self.objects.root_of_uuid(*id) else {
                 continue;
             };
-            let costs = roots
-                .entry(root)
-                .or_insert_with(|| -> Option<BuildSelectedCosts> {
-                    let parts = self.live_group_parts(root)?;
-                    Some(selected_costs(&parts, physics, &mut cache))
-                });
+            if let Entry::Vacant(slot) = roots.entry(root) {
+                let fetched = self
+                    .live_group_parts(root)
+                    .map(|parts| selected_costs(&parts, physics, &mut cache))
+                    .transpose()?;
+                slot.insert(fetched);
+            }
             // The pin's `GetGroupByPrim` answering null, which 1877 skips.
-            let Some(costs) = *costs else {
+            let Some(costs) = roots.get(&root).copied().flatten() else {
                 continue;
             };
             out.physics += costs.physics;
             out.streaming += costs.streaming;
             out.simulation += costs.simulation;
         }
-        out
+        Ok(out)
     }
 
     /// `ResourceCostSelected`'s `selected_prims` half (`BunchOfCaps.cs`
     /// 1894-1913): the part's three getters summed per requested id, a part the
     /// scene does not holding contributing nothing. The pin's own comment at
     /// 1898-1900 says neither viewer uses this list.
+    ///
+    /// A refused engine read fails the request and not one id's share of it.
+    /// This is the door where that is most of the answer, because it reads an
+    /// actor for every id it names and has no simple-group branch above the
+    /// loop: before Q919's second finding a stopped worker priced every part at
+    /// the null actor's 0.1 and the capability replied 200 with those numbers.
     pub(super) fn selected_part_costs(
         &self,
         physics: Option<&Physics>,
         ids: &[Uuid],
-    ) -> BuildSelectedCosts {
+    ) -> Result<BuildSelectedCosts, TerrainError> {
         let mut cache = HashMap::new();
         let mut out = BuildSelectedCosts::default();
         for id in ids {
@@ -604,12 +661,12 @@ impl Scene {
             let Some(part) = self.objects.script_part(local) else {
                 continue;
             };
-            let costs = part_costs(&part, local, physics, &mut cache);
+            let costs = part_costs(&part, local, physics, &mut cache)?;
             out.physics += costs.physics;
             out.streaming += costs.streaming;
             out.simulation += costs.simulation;
         }
-        out
+        Ok(out)
     }
 
     /// `Scene.GetSceneObjectPart(uuid)` (`Scene.cs` 5894, the resolution
@@ -629,14 +686,21 @@ mod tests {
     /// `GetResourcesCosts` in one call, the two halves walked in sequence: what
     /// `Scene::build_costs` does per root and per id taken apart, and what the
     /// tests below price a single group against.
+    /// Every caller below passes `physics: None`, so no engine is asked and no
+    /// read can be refused. The two `expect`s are that invariant stated where it
+    /// is relied on and not an error swallowed: the refused read is witnessed
+    /// against a real worker in
+    /// `crates/ferroan-scene/src/frame/tests/build_costs_worker.rs`, where a
+    /// stopped one is drivable.
     fn resources_costs(
         parts: &[ObjectPart],
         apart: Option<&Uuid>,
         physics: Option<&Physics>,
         cache: &mut HashMap<u32, Option<u32>>,
     ) -> BuildGroupCosts {
-        let root = RootCosts::walk(parts.to_vec(), physics, cache);
-        group_costs(&root, apart, physics, cache)
+        let root = RootCosts::walk(parts.to_vec(), physics, cache)
+            .expect("no engine is passed, so no read can be refused");
+        group_costs(&root, apart, physics, cache).expect("the same")
     }
 
     fn part(shape: u8, flags: u32, scale: [f32; 3]) -> ObjectPart {
@@ -755,7 +819,8 @@ mod tests {
     #[test]
     fn the_selected_costs_sum_the_three_getters_over_the_group() {
         let parts = group(vec![part(0, 0, [1.0; 3]), part(0, PHYSICS, [1.0; 3])]);
-        let costs = selected_costs(&parts, None, &mut HashMap::new());
+        let costs = selected_costs(&parts, None, &mut HashMap::new())
+            .expect("no engine is passed, so no read can be refused");
         assert_eq!(costs.streaming, 2.0);
         // 0.5 for the part that is not physical and 1 for the one that is.
         assert_eq!(costs.simulation, 1.5);
@@ -771,23 +836,55 @@ mod tests {
     #[test]
     fn the_physics_cost_takes_the_four_branches_in_the_pins_order() {
         let unit = [1.0, 1.0, 1.0];
-        assert_eq!(physics_cost(&part(SHAPE_NONE, PHYSICS, unit), Some(4)), 0.0);
-        assert_eq!(physics_cost(&part(SHAPE_NONE, 0, unit), None), 0.0);
+        assert_eq!(cost(SHAPE_NONE, PHYSICS, unit, Some(4)), 0.0);
+        assert_eq!(cost(SHAPE_NONE, 0, unit, None), 0.0);
         // The count leaves untouched, and a physical part's scale factor does
         // not reach it: 4 is 4 and not 4 * 1.04.
-        assert_eq!(physics_cost(&part(0, PHYSICS, unit), Some(4)), 4.0);
-        assert_eq!(physics_cost(&part(2, 0, [2.0, 2.0, 2.0]), Some(1)), 1.0);
-        assert_eq!(physics_cost(&part(0, 0, unit), None), 0.1);
+        assert_eq!(cost(0, PHYSICS, unit, Some(4)), 4.0);
+        assert_eq!(cost(2, 0, [2.0, 2.0, 2.0], Some(1)), 1.0);
+        assert_eq!(cost(0, 0, unit, None), 0.1);
         let expected = 0.1 * (1.0 + 0.01333 * 3.0);
-        assert_eq!(physics_cost(&part(0, PHYSICS, unit), None), expected);
+        assert_eq!(cost(0, PHYSICS, unit, None), expected);
         // A physical part at a scale that is not unit reads the factor, and a
         // non-physical one reads the plain 0.1 whatever its scale.
         let big = [3.0, 4.0, 0.0];
-        assert_eq!(
-            physics_cost(&part(0, PHYSICS, big), None),
-            0.1 * (1.0 + 0.01333 * 25.0)
+        assert_eq!(cost(0, PHYSICS, big, None), 0.1 * (1.0 + 0.01333 * 25.0));
+        assert_eq!(cost(0, 0, big, None), 0.1);
+    }
+
+    /// `PhysicsCost`'s branches over one supplied hull count. No worker is
+    /// started in this module, so the thunk is the only thing that varies and the
+    /// four branches are the four answers it can give.
+    fn cost(shape: u8, flags: u32, scale: [f32; 3], hulls: Option<u32>) -> f32 {
+        physics_cost(&part(shape, flags, scale), || Ok(hulls))
+            .expect("a thunk that answers cannot refuse")
+    }
+
+    /// 1886-1887's zero comes **ahead** of the actor read, so a `none` part never
+    /// asks the engine and a part that is not `none` always does. The thunk here
+    /// is a worker that declined, and the two arms below are the same state
+    /// `a_refused_read_fails_the_request_and_a_part_with_no_actor_does_not` drives
+    /// against a real one: the first answers 0 and the second fails.
+    ///
+    /// Without this the laziness would be unwitnessed at the unit level, and a
+    /// reader could take the refusal in that test for "any complex group" rather
+    /// than for "a part whose actor is read".
+    #[test]
+    fn a_none_shape_costs_zero_without_asking_the_engine() {
+        let declined = || -> Result<Option<u32>, TerrainError> {
+            Err(TerrainError::Physics(
+                ferroan_physics::NativeError::Refused(ferroan_physics::Refusal::Stopped),
+            ))
+        };
+        assert!(
+            physics_cost(&part(SHAPE_NONE, PHYSICS, [1.0; 3]), declined).is_ok(),
+            "a `none` part asked the engine, whose zero 1886-1887 puts ahead of \
+             the actor read"
         );
-        assert_eq!(physics_cost(&part(0, 0, big), None), 0.1);
+        assert!(
+            physics_cost(&part(0, PHYSICS, [1.0; 3]), declined).is_err(),
+            "a part that is not `none` did not ask the engine for its actor"
+        );
     }
 
     /// `SimulationCost` and `StreamingCost`: the constant, and the physics bit
