@@ -8,7 +8,7 @@
 //! [`Scene::update_script_experience_perms`] directly. That rig reads the grant
 //! the walk leaves and nothing else: a hand-built scene holds
 //! `FrameScriptClock::idle()` and so `script_clock.thread == None`
-//! (`scene_state.rs` 1817), and `Scene::post_experience_denied` answers at its
+//! (`scene_state.rs` 1806), and `Scene::post_experience_denied` answers at its
 //! `thread.as_ref()` guard without posting — the gap its own doc records and
 //! `ferroan-scripting`'s
 //! `a_denial_reaches_the_handler_that_asked_with_the_granter_and_the_reason`
@@ -28,7 +28,7 @@
 //!   map and teleporting it to the other. That is what
 //!   `EventManagerOnClientMovement` (`LandManagementModule.cs` 536–554, the
 //!   raise at 550) does for a moving root, what `note_parcel_crossings`
-//!   (`frame.rs` 42956) ports, and what the frame's own tick calls
+//!   (`frame.rs` 43029) ports, and what the frame's own tick calls
 //!   (`run.rs` 891) — no test call raises it;
 //! - the **deferred-list** cause, by replacing the region's estate model through
 //!   [`TerrainFrame::set_region_info_model`], the door the region calls when a
@@ -146,7 +146,7 @@ const QUIET_WINDOW: Duration = Duration::from_millis(1_500);
 const QUIET_FRAMES: u64 = 4;
 
 /// The frames the viewer's initial data needs before `note_parcel_crossings`
-/// stops skipping the presence. `terse.rs` 261-320 runs `need` 2→3→4→5→6 and
+/// stops skipping the presence. `terse.rs` 297-310 runs `need` 2→3→4→5→6 and
 /// answers `Send` at six, so four would do; eight is what the sibling rigs allow
 /// themselves and costs nothing.
 const INITIAL_FRAMES: u64 = 8;
@@ -534,9 +534,10 @@ impl Heard {
 /// engine's own case reads them together over a quiet window
 /// (`ferroan-scripting`'s `collect_says_and_ran`), and `wait_for_state_entry`
 /// breaks on the trace and then settles over whatever follows it
-/// (`frame.rs` 50382-50385), which is the same admission from the other side. A
-/// reader that stopped at the first half would therefore race the other and pass
-/// or fail on which note the thread happened to send first.
+/// (`frame.rs` 50456's break and the 50472-50478 settle window), which is the
+/// same admission from the other side. A reader that stopped at the first half
+/// would therefore race the other and pass or fail on which note the thread
+/// happened to send first.
 fn delivered(heard: &Heard) -> bool {
     !heard.denials().is_empty()
         && heard

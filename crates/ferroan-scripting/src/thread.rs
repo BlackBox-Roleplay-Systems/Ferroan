@@ -8379,11 +8379,20 @@ impl ScriptThread {
     /// over every scene object the acting avatar is in, which posts one event
     /// per item whose grant ended, so a wait for admission would hold the
     /// frame loop for the length of the walk. A full queue is
-    /// [`ScheduleError::Backlog`] the caller reports through the diagnostics
-    /// helper and drops, exactly as the pin drops a post its scheduler's queue
-    /// refused (`PhloxExecutionScheduler.cs` 1981's queue-full log). An item
-    /// the thread does not hold is dropped on the command loop, as the pin's
-    /// `PostScriptEvent` answers false and its caller ignores the answer.
+    /// [`ScheduleError::Backlog`], and the frame's caller does not drop it: Q721
+    /// holds the post in `Scene::experience_denials` and re-offers it on the next
+    /// tick from `Scene::experience_denials_due` (`scene_experience_revoke.rs`
+    /// 491 and 530), under `region.experience-denied-pending`, because the walk
+    /// has already cleared the item and a cleared item no longer qualifies on a
+    /// later walk, so a denial dropped here is lost for good. The pin cannot
+    /// refuse at this door and so has nothing to hold: `PostEvent`
+    /// (`PhloxExecutionScheduler.cs` 754-759 at Pin10 `7dbaf74dd6`) enqueues on
+    /// `m_PendingEvents` under a lock, returns `void` and fails on nothing, the
+    /// only depth it tests being the recipient script's own runtime queue at
+    /// dequeue (1828, `MAX_EVENT_QUEUE_DEPTH` 64, whose drop is counted at 1830
+    /// and logged by `WriteQueueFullLine` at 1984). An item the thread does not
+    /// hold is dropped on the command loop, as the pin's `PostScriptEvent`
+    /// answers false and its caller ignores the answer.
     ///
     /// A script whose state has no `experience_permissions_denied` handler is
     /// not queued at all, which is the pin's own order and not a shortcut

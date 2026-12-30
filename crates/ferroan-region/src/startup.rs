@@ -1509,7 +1509,7 @@ async fn stage_workers(
         // `RegionLoaded` 95-96 returns before it registers the caps, resolves
         // the service or subscribes `OnNewClient`, so a disabled region never
         // fills the cache and a walk that ran would read 664's false branch and
-        // clear every grant the avatar gave. `simulation.rs` 665 already skips
+        // clear every grant the avatar gave. `simulation.rs` 676 already skips
         // the login cache fill on the same setting, and the caps are granted only
         // under it (`experience_caps::grant` 390-392), so the PUT the hop serves
         // is unreachable either way; the gate keeps the three seams in one state
