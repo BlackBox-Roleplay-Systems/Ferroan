@@ -691,7 +691,7 @@ fn bot_cri_seat(frame: &TerrainFrame, agent: Uuid) {
             height: 1.8,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     };
