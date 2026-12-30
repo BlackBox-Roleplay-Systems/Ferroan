@@ -1251,13 +1251,12 @@ async fn perform_link(
         experience_id: Uuid::nil(),
     };
     // One block and nothing behind it, so an `Err` ends only this job and the
-    // callee has logged it (Q912 FIX 2).
-    if create_new_inventory_item(inventory, job.actor, job.link.callback_id, &new, send)
-        .await
-        .is_err()
-    {
-        return;
-    }
+    // callee has logged it (Q912 FIX 2). The result is dropped rather than
+    // tested because this is the last statement of a function returning `()`:
+    // an `Err` has nothing left to end and an `Ok` has nothing left to do, so
+    // both answers leave the job finished and the callee's own log line as the
+    // whole of the difference.
+    let _ = create_new_inventory_item(inventory, job.actor, job.link.callback_id, &new, send).await;
 }
 
 /// The arguments `CreateNewInventoryItem`'s private core
@@ -5759,7 +5758,7 @@ mod tests {
         let mut delivered: Vec<OpDelivery> = Vec::new();
         perform_link(
             &link_job_from(&case),
-            &frame,
+            frame,
             &client,
             gates,
             &mut |delivery| {
@@ -5767,7 +5766,7 @@ mod tests {
             },
         )
         .await;
-        settled(&frame, editor()).await;
+        settled(frame, editor()).await;
         (mock.timeline(), delivered)
     }
 
