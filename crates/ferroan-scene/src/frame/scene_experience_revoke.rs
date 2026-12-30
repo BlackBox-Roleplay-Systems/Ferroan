@@ -250,6 +250,23 @@ impl Scene {
         // sog.AttachedExperienceID != UUID.Zero` has no Ferroan field to read,
         // and [docs/found/Q721.md](../../../../docs/found/Q721.md) records the
         // split and the three reasons for it.
+        //
+        // Neither loop here is bounded by anything in this file, and the bound is
+        // not missing: the three nested loops visit a set fixed when the scene was
+        // loaded and rezzed, under two hard bounds that each report under their own
+        // id. `region.objects` is 100,000 prims per region and bounds the roots and
+        // the parts under them - see `MAX_REGION_OBJECTS` at
+        // `crates/ferroan-scene/src/objects.rs` 139 and
+        // [docs/limits/region.objects.md](../../../../docs/limits/region.objects.md).
+        // `object.task-items` is 10,000 rows in one part and bounds the innermost
+        // loop: [docs/limits/object.task-items.md](../../../../docs/limits/object.task-items.md).
+        // Nothing the walk writes changes either count, so one pass is finite work
+        // and no pass can lengthen the next.
+        //
+        // What a pass may **change** is bounded tighter than that: FIX C asks
+        // `region.experience-denied-pending` - 64 held denials - before 707-708's
+        // clear, so a pass that ends more than 64 leaves the rest standing for the
+        // avatar's next cause instead of clearing them and losing their posts.
         for root in self.objects.live_roots() {
             let Some((_root, parts)) = self.objects.group_parts(root) else {
                 continue;
