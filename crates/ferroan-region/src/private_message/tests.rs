@@ -29,13 +29,15 @@
 //! the region's estate parent — are bounded against the wall clock and against
 //! what the frame answers rather than compared to a constant in the tests above;
 //! the recording's own cases give the frame the estate parent the rig's scene
-//! carried, so that one is matched. The test that holds a place while the packet
-//! is read witnesses the order the frame gives it back in and not merely that it
-//! came back.
+//! carried, so that one is matched. The test that follows a place from the gate
+//! to the feed counts it on the module's own table and not by reading a refusal
+//! off [`PrivateMessage::accept`], so the bound's state is the witness and no
+//! test that is not about a limit moves a limit's counter.
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use ferroan_client::{
@@ -236,6 +238,44 @@ fn limit_hits(id: &str, action: &str) -> u64 {
         .lines()
         .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
         .unwrap_or(0)
+}
+
+/// How many places one recipient's slot holds, read off the module's own table.
+///
+/// The count is the bound's own state and not an inference from a refusal:
+/// `accept` returning `None` at the under-way bound is also a hit on
+/// `im.viewer-under-way`, and that counter is process-global, so a test that
+/// refused in order to make some other point would move the delta the two limit
+/// tests read. Reading the slot moves nothing.
+fn places(module: &PrivateMessage, agent: u128) -> usize {
+    let table = module
+        .viewers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    table
+        .slots
+        .get(&Uuid::from_u128(agent))
+        .map(|slot| slot.held.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// [`places`] polled until it reads `want`, or until a window has run.
+///
+/// The frame's loop is its own thread and the count moves on it: the guard is
+/// dropped in the iteration that put the packet on the feed, one statement after
+/// `scene.send`, so a read straight after [`heard`] can land in between. The
+/// window ends the wait and the count is the assertion, so a place that never
+/// came back fails on the number rather than on a timeout alone.
+async fn places_settle(module: &PrivateMessage, agent: u128, want: usize) -> usize {
+    let began = std::time::Instant::now();
+    let window = Duration::from_secs(20);
+    loop {
+        let held = places(module, agent);
+        if held == want || began.elapsed() >= window {
+            return held;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
 }
 
 /// Each of the five dialogs the module's switch admits reaches the recipient
@@ -653,52 +693,88 @@ async fn the_sixty_fifth_viewer_is_refused_and_reports() {
     drop(held);
 }
 
-/// The place comes back only once the frame has put the packet on the
-/// recipient's feed, which is the order Q754's ruling fixed for the group chat
-/// fan-out and the one a count alone cannot witness: a guard dropped *before*
-/// `scene.send` would give every place back just as readily, and the bound would
-/// then be spending places on packets that had not left.
+/// A place is taken at the gate, held across the delivery, and given back once
+/// the frame has put the packet on the recipient's feed: one back per packet,
+/// none leaked on the way and none given back twice.
 ///
-/// The wait is bounded rather than a fixed sleep because the frame delivers on
-/// its own thread and the post is not the delivery.
+/// The count is read off the module's own table by [`places`] and not by reading
+/// a refusal off [`PrivateMessage::accept`], for the reason that helper gives,
+/// and it is polled because the frame's loop is its own thread.
+///
+/// What this does not witness is where inside that iteration the drop falls —
+/// after `scene.send` and not before it. `send_instant_message` posts and
+/// returns and the frame's loop is the only thing that drops the guard, so no
+/// test can hold the window open; the order is read off `frame.rs`'s
+/// `Request::InstantMessageSend` arm, where the `drop(guard)` sits beside the
+/// send it follows.
 #[tokio::test]
 async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
     let frame = frame();
     let recipient = attached(&frame, RECIPIENT).await;
     let module = module(&frame);
 
-    // Spend the whole budget, then deliver one of them and read the feed while
-    // the other seven are still held: the packet must be there, and the eighth
-    // place must come back with it.
+    // Spend the whole budget on packets that have not been delivered, so every
+    // place that comes back below came back from a delivery and not from a
+    // refusal, and so a place the gate had handed out twice cannot hide here.
     let mut held = Vec::new();
-    for _ in 1..MAX_UNDER_WAY_PER_VIEWER {
-        held.push(module.accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT)));
+    for _ in 0..MAX_UNDER_WAY_PER_VIEWER {
+        held.push(
+            module
+                .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
+                .expect("a free place is taken"),
+        );
     }
-    let one = module
-        .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
-        .expect("the first place is free");
+    assert_eq!(places(&module, RECIPIENT), MAX_UNDER_WAY_PER_VIEWER);
+
+    // One delivered: exactly one place is back and the other seven are still
+    // spent, which is what a bound giving its place back when the task ended
+    // rather than when the packet left would not read.
+    let one = held.pop().expect("the budget holds a place to deliver");
     assert_eq!(one.deliver().await, Outcome::Delivered { child: false });
-    assert!(
-        module
-            .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
-            .is_none(),
-        "the budget was not spent to the cap"
+    assert_eq!(
+        places_settle(&module, RECIPIENT, MAX_UNDER_WAY_PER_VIEWER - 1).await,
+        MAX_UNDER_WAY_PER_VIEWER - 1,
+        "the place did not come back with the packet, or came back twice"
     );
 
-    let heard = heard(&recipient, 1).await;
+    // The other seven land, and then every place is back. The count is read
+    // before the feed and not after because a guard is dropped in the frame's
+    // own iteration that sent its packet: nothing held means all eight sends
+    // ran, so all eight packets are on the feed at once. A feed read taken
+    // while they were still arriving would drain the few that had landed and
+    // then wait for eight to arrive together, which they never do.
+    for accepted in held {
+        assert_eq!(
+            accepted.deliver().await,
+            Outcome::Delivered { child: false }
+        );
+    }
     assert_eq!(
-        heard.len(),
-        1,
-        "the delivered packet never reached the feed"
+        places_settle(&module, RECIPIENT, 0).await,
+        0,
+        "a place leaked, so the viewer stays short for the rest of the region"
     );
-    assert!(
-        module
-            .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
-            .is_some(),
-        "the place did not come back with the packet, so the frame gives it back \
-         before `scene.send` and the bound spends places on packets that have not left"
+    assert_eq!(
+        heard(&recipient, MAX_UNDER_WAY_PER_VIEWER).await.len(),
+        MAX_UNDER_WAY_PER_VIEWER,
+        "a delivered packet never reached the feed"
     );
-    drop(held);
+
+    // Every place is back, so a whole budget of eight can be taken again and
+    // held at once: none leaked on the way and none was given back twice. They
+    // are held in a vector and not dropped as they are taken, because a place
+    // given back at the end of its statement leaves the count at zero however
+    // many were handed out.
+    let mut taken = Vec::new();
+    for _ in 0..MAX_UNDER_WAY_PER_VIEWER {
+        taken.push(
+            module
+                .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
+                .expect("the budget did not come back whole"),
+        );
+    }
+    assert_eq!(places(&module, RECIPIENT), MAX_UNDER_WAY_PER_VIEWER);
+    drop(taken);
 }
 
 /// A message whose dialog the switch does not admit is refused before any
