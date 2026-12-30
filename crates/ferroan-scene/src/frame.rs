@@ -5788,6 +5788,21 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<bool>>,
     },
+    /// `ScenePresence.GodController.UserLevel` of a **present** agent, read
+    /// live off the controller the frame carries on the viewer's link (Q912
+    /// FIX 7). `None` when no viewer carries that agent, which is the pin's
+    /// `sp is not null` failing at `PermissionsModule.cs` 650 and its falling
+    /// through to the account service at 654-656.
+    ///
+    /// It exists because the level the pin compares at 650-652 is the one on
+    /// the presence and cannot expire, while the region's own grid-level lookup
+    /// (`StaffGate::cached_level`) sits behind a one-hour local entry that is
+    /// also refused once the cache is full. See
+    /// [`TerrainFrame::viewer_level`].
+    ViewerLevel {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<i32>>,
+    },
     Wake,
     /// `BotManager.WanderWithin` (`BotManager.cs` 1311–1337, Q635): the gate,
     /// `StopAllMovement`, the wander state and its option read (1324–1333),
@@ -12180,6 +12195,34 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `ScenePresence.GodController.UserLevel` of a **present** agent, read
+    /// live off the [`GodController`] the attach built and the viewer's link
+    /// carries (Q912 FIX 7). `None` when no viewer carries that agent. This
+    /// does not take an inbound slot, and it is the same kind of read as
+    /// [`Self::viewer_god`] beside it: a request to this thread and not an I/O,
+    /// so the region's inventory worker can ask it without blocking the frame.
+    ///
+    /// The level is the account the region fetched at the attach
+    /// (`ScenePresence.cs` 1208-1218) and installed as the constructor's third
+    /// parameter (`GodController.cs` 62-66), reached here through
+    /// [`GodController::user_level`]. It is **not** the rights level the same
+    /// controller also carries, and not the region's cached account lookup:
+    /// `PermissionsModule.IsGridAdministrator` compares this one against 200 at
+    /// `PermissionsModule.cs` 650-652 only while a presence is in front of it,
+    /// and the cache behind `StaffGate::is_administrator` expires after an hour
+    /// and is refused outright once full (`staff.rs` 351-356). Q912's create
+    /// gate read that cache; the pin reads the presence.
+    ///
+    /// An answer of `None` is the pin's `sp is not null` failing, and a caller
+    /// that has one falls through to its own account-service read at 654-656
+    /// rather than answering false — which is what
+    /// `StaffGate::is_administrator_with_level` models by taking `None`.
+    pub fn viewer_level(&self, agent: Uuid) -> Result<Pending<Option<i32>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerLevel { agent, reply })?;
+        Ok(answer)
+    }
+
     /// The owner viewer's own circuit address as the arrival seat stored it on
     /// the presence (Q374a): the UDP peer the viewer's circuit opened from, held
     /// whole and port included, because the pin compares the `.Address` half as a
@@ -16297,6 +16340,14 @@ fn answer(
                     .viewers
                     .get(&agent)
                     .map(|viewer| viewer.link.god.viewer_ui_god()),
+            );
+        }
+        Request::ViewerLevel { agent, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| viewer.link.god.user_level()),
             );
         }
         Request::Wake => {}

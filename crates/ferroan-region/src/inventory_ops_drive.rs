@@ -347,9 +347,22 @@ impl EditGates {
     /// no runtime door in Ferroan (`fetch_caps.rs` 299-300). Under enforcement
     /// 2483-2485 refuses only the LSL type, only under `Administrators`, and
     /// only when the agent is not an administrator — the last of which
-    /// [`crate::staff::StaffGate::is_administrator`] answers, and which is false
-    /// for every agent when the region bound no gate.
-    fn can_create_user_inventory(&self, inv_type: i8, agent: Uuid) -> bool {
+    /// [`crate::staff::StaffGate::is_administrator_with_level`] answers, and
+    /// which is false for every agent when the region bound no gate.
+    ///
+    /// `level` is the **present** agent's account level, read off the
+    /// `GodController` the frame carries on their viewer link
+    /// (`TerrainFrame::viewer_level`), and `None` when no viewer carries that
+    /// agent. It is not a second opinion beside the gate's own: 2484's clause
+    /// reaches `IsAdministrator`, whose last step is `IsGridAdministrator`, and
+    /// that reads the presence first at `PermissionsModule.cs` 650-652 and only
+    /// falls through to the account service at 654-656 when there is none. A
+    /// grid god therefore has to be admitted on the level in front of the gate
+    /// and not on a lookup that expires an hour later and is refused outright
+    /// once the cache is full (`staff.rs` 351-356) — Q912 FIX 7. The two estate
+    /// clauses of 617-631 and the `m_allowGridAdmins` key stay inside
+    /// `is_administrator_with_level`, so nothing here re-derives them.
+    fn can_create_user_inventory(&self, inv_type: i8, agent: Uuid, level: Option<i32>) -> bool {
         if self.bypass {
             return true;
         }
@@ -361,7 +374,7 @@ impl EditGates {
         }
         self.staff
             .as_ref()
-            .is_some_and(|gate| gate.is_administrator(agent))
+            .is_some_and(|gate| gate.is_administrator_with_level(agent, level))
     }
 }
 
@@ -1142,8 +1155,42 @@ async fn perform_link(
     gates: &EditGates,
     send: &mut impl FnMut(OpDelivery),
 ) {
+    // The gate's own presence read, hoisted in front of it. The pin's 2484
+    // clause reaches `IsAdministrator`, whose last step is `IsGridAdministrator`,
+    // and that reads the presence in front of it at `PermissionsModule.cs`
+    // 650-652 — `ScenePresence sp = m_scene.GetScenePresence(user); if (sp is
+    // not null) return (sp.GodController.UserLevel >= 200);` — before it falls
+    // through to the account service at 654-656. 1815 below asks for the same
+    // presence again, so one read of the level answers both and the 1845 log
+    // stays behind the gate's answer, where the pin's is. Q912 FIX 7: without
+    // it the gate asks `StaffGate::cached_level`, whose one-hour entry expires
+    // and which `note_account` refuses to write once the cache is full
+    // (`staff.rs` 351-356), so an administrator the pin admits is refused here.
+    //
+    // A refused or failed read answers `None`, which is the pin's `sp is not
+    // null` failing and sends the gate to its 654-656 fallback rather than to a
+    // false — so this read failing cannot itself refuse a link.
+    let level = match frame.viewer_level(job.actor) {
+        Ok(pending) => match pending.wait().await {
+            Ok(level) => level,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the level read for {} failed: {error}; the gate falls back to the account service as 654-656 does",
+                    job.actor
+                );
+                None
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the level read for {} was refused: {error}; the gate falls back to the account service as 654-656 does",
+                job.actor
+            );
+            None
+        }
+    };
     // 1812-1813: `if (!Permissions.CanCreateUserInventory(invType, remoteClient.AgentId)) return;`
-    if !gates.can_create_user_inventory(job.link.inv_type, job.actor) {
+    if !gates.can_create_user_inventory(job.link.inv_type, job.actor, level) {
         return;
     }
     // 1815: `if (TryGetScenePresence(remoteClient.AgentId, out ScenePresence _))`
@@ -4740,10 +4787,22 @@ mod tests {
     /// This is `light_share_push`'s seat, and for the reason its own doc gives the
     /// seat is `Arrive` and not `Pose`.
     async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+        seat(frame, agent, ferroan_scene::GodController::default()).await
+    }
+
+    /// [`seated`] with the viewer's [`GodController`] the caller's own, so a
+    /// case that needs a viewer carrying something the default controller does
+    /// not — Q912 FIX 7's account level — seats one without a second copy of
+    /// the seat.
+    async fn seat(
+        frame: &TerrainFrame,
+        agent: Uuid,
+        god: ferroan_scene::GodController,
+    ) -> Arc<ViewerFeed> {
         let feed = frame.new_feed();
         let link = ViewerLink {
             rights: DeleteRights::default(),
-            god: ferroan_scene::GodController::default(),
+            god,
             feed: Arc::clone(&feed),
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -5679,10 +5738,22 @@ mod tests {
     /// packet with its inventory type moved: the calls the mock served and the
     /// deliveries the worker posted.
     async fn link_run(inv_type: i32, gates: &EditGates) -> (Vec<String>, Vec<OpDelivery>) {
-        let mut case = recorded_edit_case("links", "link-a-new-item");
-        case["input"]["invType"] = serde_json::json!(inv_type);
         let frame = edit_frame();
         let _feed = seated(&frame, editor()).await;
+        link_run_on(&frame, inv_type, gates).await
+    }
+
+    /// The same run over a frame the caller seated itself, which is what a case
+    /// whose viewer has to carry something specific asks for: Q912 FIX 7's
+    /// administrator is seated with an account level on its controller before
+    /// the gate is asked, and the gate reads it back off that viewer.
+    async fn link_run_on(
+        frame: &TerrainFrame,
+        inv_type: i32,
+        gates: &EditGates,
+    ) -> (Vec<String>, Vec<OpDelivery>) {
+        let mut case = recorded_edit_case("links", "link-a-new-item");
+        case["input"]["invType"] = serde_json::json!(inv_type);
         let mock = MockMove::new();
         let client = mock_service(mock.clone()).await;
         let mut delivered: Vec<OpDelivery> = Vec::new();
@@ -5743,5 +5814,111 @@ mod tests {
             "2482-2483 admits every type but LSL"
         );
         assert_eq!(delivered.len(), 1, "and the viewer is told");
+    }
+
+    /// A `StaffGate` on the shipped `[Permissions]` section with
+    /// `allow_grid_gods` on: enforcement, so the module's handler exists and
+    /// [`crate::staff::StaffGate::is_god`] runs its own rules, and the grid
+    /// clause live. Nothing calls `note_account`, so its level cache is empty
+    /// for as long as the gate lives — which is the state Q912 FIX 7's finding
+    /// names, and the state a region reaches without a fetch or after an hour's
+    /// expiry, and also the state a full cache leaves an agent in
+    /// (`staff.rs` 351-356).
+    fn grid_god_gate() -> crate::staff::StaffGate {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Permissions]\nallow_grid_gods=true\n",
+        )
+        .expect("the grid-god fixture server config parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the grid-god fixture region config parses");
+        let config = crate::config::RegionConfig::from_configs(&server, &regions)
+            .expect("the grid-god fixture region config builds");
+        crate::staff::StaffGate::from_config(&config)
+    }
+
+    /// Q912 FIX 7: the configured create gate with an active administrator in
+    /// front of it and an empty level cache behind it.
+    ///
+    /// `PermissionsModule.IsGridAdministrator` (`PermissionsModule.cs` 640-660)
+    /// reads the level off the **presence** at 650-652 — `ScenePresence sp =
+    /// m_scene.GetScenePresence(user); if (sp is not null) return
+    /// (sp.GodController.UserLevel >= 200);` — and only falls through to the
+    /// account service's `GetUserAccount` at 654-656 when there is none.
+    /// Ferroan's gate read that service's cache instead, whose one-hour entry
+    /// expires and which `note_account` refuses to write once the cache is full
+    /// (`staff.rs` 351-356), so a grid god the pin admits was refused here
+    /// whenever no account had been fetched for them or the entry had gone.
+    ///
+    /// The cache stays empty for the whole of this test and nothing writes to
+    /// it: `cached_level` is asserted `None` before the link runs, and the level
+    /// the gate answers on comes off the seated viewer's controller, which is
+    /// where an attach puts it (`StaffGate::god_controller` building the
+    /// controller `GodController.cs` 62-66 constructs). The control run seats
+    /// the same viewer at the field default 0 (53), below the pin's 200, and is
+    /// refused — so the admission above turned on the level and not on a gate
+    /// that admits everyone.
+    #[tokio::test]
+    async fn the_create_gate_reads_the_present_administrator_and_not_the_cache() {
+        let gate = grid_god_gate();
+        let agent = editor();
+
+        // The two reads, on one agent, with the cache empty between them.
+        assert!(
+            gate.cached_level(agent).is_none(),
+            "the level cache holds no entry for the administrator, so a gate reading it cannot admit them"
+        );
+        assert!(
+            !gate.is_administrator(agent),
+            "and `IsAdministrator` with no level in hand says no, because 654-656's account service has nothing to answer"
+        );
+        assert!(
+            gate.is_administrator_with_level(agent, Some(crate::staff::GOD_USER_LEVEL)),
+            "while the level a present agent's controller carries says yes at 650-652"
+        );
+
+        let gates = EditGates {
+            bypass: false,
+            script_creators_admins_only: true,
+            staff: Some(gate),
+            library: Library::absent(),
+        };
+
+        // 2483's LSL type, which is the only one the restriction reaches, on the
+        // recording's own link packet: admitted on the level in front of the
+        // gate.
+        let frame = edit_frame();
+        let _feed = seat(
+            &frame,
+            agent,
+            ferroan_scene::GodController::default().with_user_level(crate::staff::GOD_USER_LEVEL),
+        )
+        .await;
+        let (timeline, delivered) = link_run_on(&frame, ferroan_scene::INV_TYPE_LSL, &gates).await;
+        assert_eq!(
+            timeline,
+            ["METHOD=ADDITEM".to_owned()],
+            "1812-1813 admitted the link, because 650-652 found the administrator on the presence"
+        );
+        assert_eq!(delivered.len(), 1, "and 1777 told the viewer");
+
+        // The control: the same gate, the same empty cache, a viewer whose
+        // account level is the field default.
+        let plain = edit_frame();
+        let _feed = seated(&plain, agent).await;
+        let (timeline, delivered) = link_run_on(&plain, ferroan_scene::INV_TYPE_LSL, &gates).await;
+        assert!(
+            timeline.is_empty(),
+            "{timeline:?}: and the same gate refuses a level below 200, so the run above turned on the level"
+        );
+        assert!(delivered.is_empty(), "and the viewer was told nothing");
     }
 }

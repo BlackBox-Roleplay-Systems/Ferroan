@@ -394,6 +394,42 @@ impl StaffGate {
         self.is_god(agent, None)
     }
 
+    /// [`Self::is_administrator`] with the grid level handed in rather than
+    /// looked up (Q912 FIX 7).
+    ///
+    /// The difference is the whole of it, and it is a cache. [`Self::is_god`]
+    /// resolves the level as `level.or_else(|| self.cached_level(agent))`
+    /// (1068), so [`Self::is_administrator`] with no level in hand reads the
+    /// one-hour local entry `note_account` writes — and that write is refused
+    /// outright once the cache is full and the agent is not already in it
+    /// (351-356), so a grid god can be absent from it without ever having been
+    /// present. Both are roads to the same wrong answer: an administrator the
+    /// pin admits and this refuses.
+    ///
+    /// The pin does not take either road when the agent is in front of it.
+    /// `PermissionsModule.IsGridAdministrator` (640-660) reads the presence
+    /// first — `ScenePresence sp = m_scene.GetScenePresence(user); if (sp is
+    /// not null) return (sp.GodController.UserLevel >= 200);` at 650-652 — and
+    /// only falls through to the account service's `GetUserAccount` at
+    /// 654-656 when there is no presence. `ScenePresence` builds its
+    /// `GodController` with the fetched account level (`GodController.cs` 62-66),
+    /// so the level the pin compares is the one carried on the presence and it
+    /// cannot expire underneath the comparison.
+    ///
+    /// So a caller that has the presence passes its
+    /// [`ferroan_scene::GodController::user_level`] here as `Some`, and the
+    /// cache is never consulted; a caller that does not have one passes `None`
+    /// and gets [`Self::is_administrator`]. [`Self::is_god`] already does the
+    /// whole of `IsAdministrator` (617-631) around that level, so nothing else
+    /// changes: nil is still never an administrator, the two estate flags still
+    /// answer before the grid clause, and `allow_grid_gods` still gates it.
+    pub fn is_administrator_with_level(&self, agent: Uuid, level: Option<i32>) -> bool {
+        if agent.is_nil() {
+            return false;
+        }
+        self.is_god(agent, level)
+    }
+
     /// `Scene.Permissions.IsAdministrator`, the read the set-home chain asks
     /// first (`LandManagementModule.cs` 2666, Q658b). It is not
     /// [`Self::is_administrator`]: that one is the permissions module's own
@@ -1154,6 +1190,18 @@ impl StaffGate {
             self.implicit_gods,
             self.automatic_gods,
         )
+        // `GodController.cs` 62-66: the constructor's third parameter is the
+        // account level and 66 assigns it to `m_userLevel`, the field
+        // `IsGridAdministrator` reads off a present agent at
+        // `PermissionsModule.cs` 650-652. `level` is that same fetched account
+        // — `ScenePresence.cs` 1208-1218 fetches it for every presence and the
+        // region installs it here — so an agent with no level yet carries the
+        // field default 0 (53), which is below the 200 the pin compares and
+        // therefore never an administrator. Q912 FIX 7: the frame carries this
+        // controller on the viewer's link and `TerrainFrame::viewer_level`
+        // reads the account back off it, so the create gate asks the presence
+        // and not the cache.
+        .with_user_level(level.unwrap_or_default())
     }
 
     /// The initial `ScenePresence.IsViewerUIGod` (`GodController.cs`
