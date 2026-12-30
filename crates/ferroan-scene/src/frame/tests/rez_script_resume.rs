@@ -39,7 +39,16 @@
 //! posts nothing. Both halves are the store's own answer and not a sink's, so
 //! neither depends on the script thread's timing.
 //!
-//! The disabled-region guard at 606 is the third test, and it is the store's
+//! The clear's fourth test moves the owed row into a **child** part and addresses
+//! the rez at the **root**, because 609-611 calls 1999 once per part and the clear
+//! at 2030 is on the holder's own row: a walk that cleared against the part the
+//! rez addressed would find no such item in a linkset root's inventory, keep the
+//! child owed, and post the same event again on the next rez. Its witness is the
+//! child's stored word and the silence of a second rez, and the pairing the
+//! store's walk hands back is asserted before the act so a walk that named the
+//! addressed part instead of the holder fails there and not only in the event.
+//!
+//! The disabled-region guard at 606 is the last test, and it is the store's
 //! answer again: with scripts off the walk returns above the parts, so the owed
 //! word survives the rez untouched. That test starts no sibling and posts
 //! nothing, and its witness is the flag and not an event.
@@ -73,10 +82,10 @@ const SIBLING_SOURCE: &[u8] =
 /// `changed` handler.
 const OWNER_CHANGED: &str = "sibling changed 128";
 
-/// The four uuids this row needs, drawn from a run no fixture carries and none
-/// of them the zero the pin's `UUID.Zero` is: the agent the new script's packet
-/// names, the stranger the sibling's owner moved to, the prim both scripts live
-/// in, and the sibling's own item.
+/// The uuids this row needs, drawn from a run no fixture carries and none of them
+/// the zero the pin's `UUID.Zero` is: the agent the new script's packet names, the
+/// stranger the sibling's owner moved to, the prim both scripts live in, the
+/// sibling's own item, and the child prim of the two-prim linkset below.
 const AGENT: u128 = 0x897b_0000_0000_0000_0000_0000_0000_0001;
 const STRANGER: u128 = 0x897b_0000_0000_0000_0000_0000_0000_0002;
 const PART: u128 = 0x897b_0000_0000_0000_0000_0000_0000_0003;
@@ -86,6 +95,10 @@ const SIBLING: u128 = 0x897b_0000_0000_0000_0000_0000_0000_0004;
 /// the new one over it, and an item already owned by the stranger would leave
 /// that write unwitnessed.
 const ORIGINAL: u128 = 0x897b_0000_0000_0000_0000_0000_0000_0005;
+/// The child of the two-prim linkset [`frame_with_owed_child_sibling`] admits. It
+/// holds the owed row and [`PART`] is the root the new script lands in, so the
+/// two are never the same part and no case in this file reuses either.
+const CHILD: u128 = 0x897b_0000_0000_0000_0000_0000_0000_0006;
 
 /// The new script's name, which no case in this file reuses: `AddInventoryItem`
 /// refuses a name the part already holds
@@ -125,6 +138,55 @@ fn frame_with_owed_sibling() -> TerrainFrame {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
             parts: vec![part],
+        }]),
+        None,
+    )
+    .expect("a region with no heightmap still starts a frame")
+}
+
+/// A two-prim linkset whose owed script sits in the **child** and whose new
+/// script lands in the **root** ([`PART`]).
+///
+/// The split is the point: `SceneObjectGroup.Inventory.cs` 609-611 calls
+/// `parts[i].Inventory.ResumeScripts()` once per part, and that method is
+/// `SceneObjectPartInventory.cs` 1999 over **its own** `m_scripts` (2011), so the
+/// clear at 2030 is on the holder's own row. The addressed root holds no such
+/// item, and a walk that cleared against the root instead of the holder would
+/// find nothing to clear and leave the child owed.
+///
+/// The word is written by the pin's own writer on the part that holds the row, as
+/// [`frame_with_owed_sibling`] does, and only that part: the root carries no
+/// contents, so 240-244's empty-inventory return leaves it alone and the two
+/// parts differ in the word and not only in their place in the link order.
+fn frame_with_owed_child_sibling() -> TerrainFrame {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(PART);
+    root.name = "q897 resume root".to_owned();
+    root.owner_id = Uuid::from_u128(ORIGINAL);
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(CHILD);
+    child.name = String::new();
+    child.owner_id = Uuid::from_u128(ORIGINAL);
+    // The link order 3220 sorts on, root first and the child second.
+    child.link_num = 2;
+    child.offset = [4.0, 0.0, 0.0];
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(SIBLING);
+    row.name = "q897 sibling".to_owned();
+    row.inv_type = INV_TYPE_LSL;
+    row.owner_id = Uuid::from_u128(ORIGINAL);
+    // The stored Running flag on, as the single-prim case's is: a held one owes
+    // its `state_entry` and says nothing until the owner ticks the box.
+    row.running = true;
+    child.items.push(row);
+    // 254, on the part that holds the row and not on the empty root.
+    crate::object_owner::change_inventory_owner(&mut child, Uuid::from_u128(STRANGER));
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
         }]),
         None,
     )
@@ -172,9 +234,11 @@ fn local_of(frame: &TerrainFrame, part_id: Uuid) -> u32 {
 
 /// The group's owed items, read through the store's own walk and not through an
 /// event: `SceneObjectPartInventory.cs` 2011's `m_scripts.Values` filtered to
-/// the rows whose pending owner change is still up. Empty is the state 2030
+/// the rows whose pending owner change is still up, each paired with the local id
+/// of the part that holds it, as the pin's per-part walk at
+/// `SceneObjectGroup.Inventory.cs` 609-611 resolves them. Empty is the state 2030
 /// leaves every item it cleared.
-fn owed(frame: &TerrainFrame, local_id: u32) -> Vec<Uuid> {
+fn owed(frame: &TerrainFrame, local_id: u32) -> Vec<(u32, Uuid)> {
     frame.objects.owner_changed_scripts(local_id)
 }
 
@@ -305,8 +369,8 @@ fn a_new_script_rez_resumes_the_sibling_owed_its_owner_change() {
     );
     assert_eq!(
         owed(&frame, local_id),
-        vec![sibling],
-        "the store's walk names the sibling and nothing else"
+        vec![(local_id, sibling)],
+        "the store's walk names the sibling, held by the part it addressed, and nothing else"
     );
 
     let (tx, rx) = mpsc::channel();
@@ -399,6 +463,127 @@ fn a_new_script_rez_resumes_the_sibling_owed_its_owner_change() {
     );
 }
 
+/// The owed row sits in a **child** part and the new script lands in the **root**:
+/// the pin's walk is per part (`SceneObjectGroup.Inventory.cs` 609-611 over
+/// `SceneObjectPartInventory.cs` 1999-2034), so the clear at 2030 is on the
+/// holder's own row and the addressed root holds no such item. A walk that cleared
+/// against the part the rez addressed would post the child's owner change and then
+/// find nothing in the root's inventory to clear, leaving the child owed — and
+/// the next rez into the same group would hear it a second time.
+#[test]
+fn a_child_part_owed_script_is_cleared_against_the_part_holding_it() {
+    let frame = frame_with_owed_child_sibling();
+    let thread = thread_of(&frame);
+    let root_id = Uuid::from_u128(PART);
+    let child_id = Uuid::from_u128(CHILD);
+    let sibling = Uuid::from_u128(SIBLING);
+    let root_local = local_of(&frame, root_id);
+    let child_local = local_of(&frame, child_id);
+    assert_ne!(
+        root_local, child_local,
+        "the two parts resolved to one part"
+    );
+
+    // The arrangement, before the act: the word is on the child's row, and the
+    // store's own walk pairs the owed item with the child and not with the root it
+    // is addressed through. A frame that never wrote the word would make every
+    // assertion below vacuous, and a walk that handed back the addressed part
+    // would fail this one and not the event below.
+    assert!(
+        owed_word(&frame, child_local, sibling),
+        "the child was admitted without the pin's 254 word"
+    );
+    assert_eq!(
+        owed(&frame, root_local),
+        vec![(child_local, sibling)],
+        "the store's walk did not name the child as the holder of the owed row"
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let outcome = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: sibling,
+                part_id: child_id,
+                asset_id: Uuid::nil(),
+            },
+            SIBLING_SOURCE,
+            true,
+            Box::new(move |note| {
+                let _ = tx.send(note);
+            }),
+            shipped_layout(),
+        )
+        .expect("the frame carries the start")
+        .blocking_wait()
+        .expect("the frame answers the start");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the sibling is running, so its start is not held: {outcome:?}"
+    );
+    let before = settle(
+        &thread,
+        &rx,
+        |said| said.iter().any(|s| s == "sibling entered"),
+        "the child sibling's state_entry",
+    );
+    assert_eq!(
+        before.iter().filter(|s| *s == "sibling entered").count(),
+        1,
+        "the start ran the state_entry twice: {before:?}"
+    );
+    assert!(
+        !before.iter().any(|s| s == OWNER_CHANGED),
+        "the sibling heard the owner change before anything rez'd it: {before:?}"
+    );
+
+    // 2739, with the root addressed and the child's row owed.
+    let answer = rez_new_script(&frame, "q897 resume child sibling");
+    assert!(
+        answer.seed.is_some(),
+        "the act stored nothing, so the walk at 2739 never ran: {answer:?}"
+    );
+
+    // 2027-2029: the child's script hears the owner change the walk posted, and
+    // the mask it is told is `Changed.OWNER`'s 128.
+    let after = settle(
+        &thread,
+        &rx,
+        |said| said.iter().any(|s| s == OWNER_CHANGED),
+        "the child sibling's owner-change event",
+    );
+    assert_eq!(
+        after.iter().filter(|s| *s == OWNER_CHANGED).count(),
+        1,
+        "the walk posted the owner change twice: {after:?}"
+    );
+
+    // 2030, read from the store: the walk cleared the **child's** row, the one the
+    // pin's per-part walk reaches and the one a root-addressed clear would miss.
+    assert!(
+        !owed_word(&frame, child_local, sibling),
+        "the child's stored word survived a walk that cleared the root's inventory"
+    );
+    assert!(
+        owed(&frame, root_local).is_empty(),
+        "the walk left the child owed after posting it: {:?}",
+        owed(&frame, root_local)
+    );
+
+    // A second rez into the same group posts nothing, because the child's word is
+    // gone. This is the observable cost of the miss: the event heard twice.
+    let second = rez_new_script(&frame, "q897 resume child sibling two");
+    assert!(
+        second.seed.is_some(),
+        "the second act stored nothing either: {second:?}"
+    );
+    let extra = quiet(&thread, &rx);
+    assert!(
+        !extra.iter().any(|s| s == OWNER_CHANGED),
+        "the second rez posted an owner change to a child script no longer owed: {extra:?}"
+    );
+}
+
 /// A region with scripts off walks nothing: `SceneObjectGroup.Inventory.cs`
 /// 606-607 returns above the parts, so the owed word survives the rez and the
 /// store's walk still names the item.
@@ -431,7 +616,7 @@ fn a_region_with_scripts_off_leaves_the_owed_word_alone() {
     );
     assert_eq!(
         owed(&frame, local_id),
-        vec![sibling],
+        vec![(local_id, sibling)],
         "the store's walk no longer names the sibling the guard should have left"
     );
 }

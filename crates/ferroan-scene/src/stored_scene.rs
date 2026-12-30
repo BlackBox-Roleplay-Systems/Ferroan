@@ -3984,9 +3984,20 @@ impl StoredScene {
     /// The group-wide resume's read, `SceneObjectPartInventory.cs` 1999-2034 over
     /// `SceneObjectGroup.Inventory.cs` 604-612 (Q897, P5.103a): every LSL item on
     /// every part of the addressed part's group whose pending owner change is
-    /// still up. The order is the group's own — [`Self::group_parts`], root first
-    /// — and inside a part the inventory's enumeration order, which is the order
-    /// the pin's `m_scripts.Values` snapshot is taken in (2011).
+    /// still up, each with the local id of the part that **holds** it. The order
+    /// is the group's own — [`Self::group_parts`], root first — and inside a part
+    /// the inventory's enumeration order, which is the order the pin's
+    /// `m_scripts.Values` snapshot is taken in (2011).
+    ///
+    /// The part travels with the item because the pin's walk is per part and not
+    /// per group: `SceneObjectGroup.Inventory.cs` 609-611 calls
+    /// `parts[i].Inventory.ResumeScripts()` for every part, and that method is
+    /// `SceneObjectPartInventory.cs` 1999 over **its own** `m_scripts` (2011), so
+    /// the clear at 2030 lands on the row of the part that holds the item and
+    /// never on the addressed part's. A walk that handed back bare item ids would
+    /// have its caller clear against the addressed part, find no such row in a
+    /// linkset's root inventory, and leave every child part's script owed — posted
+    /// `changed(CHANGED_OWNER)` again by the next rez into the group.
     ///
     /// The flag is **read** here and **cleared** by
     /// [`Self::clear_item_owner_changed`], and not by this walk, so the read and
@@ -4009,7 +4020,7 @@ impl StoredScene {
     /// `m_scene.RegionInfo.RegionSettings.DisableScripts` at
     /// `SceneObjectGroup.Inventory.cs` 605, above the parts, and the frame's live
     /// counterpart is `Scene::scripts_enabled`.
-    pub(crate) fn owner_changed_scripts(&self, local_id: u32) -> Vec<Uuid> {
+    pub(crate) fn owner_changed_scripts(&self, local_id: u32) -> Vec<(u32, Uuid)> {
         let mut items = Vec::new();
         let Some((_root, parts)) = self.group_parts(local_id) else {
             return items;
@@ -4017,7 +4028,11 @@ impl StoredScene {
         for part in parts {
             for item in &part.items {
                 if item.inv_type == crate::region_start::INV_TYPE_LSL && item.owner_changed {
-                    items.push(item.item_id);
+                    // `part.local_id` is the key [`Self::view`] and
+                    // [`Self::clear_item_owner_changed`] take, as
+                    // `Self::root_local` and the `by_local_id` insert already
+                    // read it: a stored part carries its own store id.
+                    items.push((part.local_id, item.item_id));
                 }
             }
         }
@@ -4028,6 +4043,13 @@ impl StoredScene {
     /// (`SceneObjectPartInventory.cs` 2030), for one item the script thread
     /// accepted and nothing else's.
     ///
+    /// `local_id` names the part that **holds** the item and not necessarily the
+    /// one a rez addressed: the pin's per-part walk clears on the holder's own
+    /// inventory (609-611 over 1999), so [`Self::owner_changed_scripts`] hands
+    /// each owed item back with its holder. The group's root is still resolved
+    /// from it through [`Self::group_local_ids`], root first, so a child's clear
+    /// stamps the same root the addressed part's would.
+    ///
     /// The shape is [`Self::set_item_grant`]'s — the runtime part, the posed entry
     /// for an admitted one, one stamp for the group's root — and the stamp is what
     /// makes the next backup carry the cleared row. The word is runtime-only like
@@ -4037,7 +4059,9 @@ impl StoredScene {
     ///
     /// `None` is a hidden or unknown part or an item the part no longer holds,
     /// which the pin's walk never reaches: its snapshot at 2011 is taken under the
-    /// same read lock the parts are enumerated in.
+    /// same read lock the parts are enumerated in. A caller that passed the
+    /// addressed part for a child's item would land here and silently keep the
+    /// word, which is the shape this pairing exists to prevent.
     pub(crate) fn clear_item_owner_changed(&self, local_id: u32, item_id: Uuid) -> Option<()> {
         if local_id == 0 || self.hidden(local_id) {
             return None;

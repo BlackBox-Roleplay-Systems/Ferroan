@@ -434,7 +434,7 @@ impl Scene {
             return;
         }
         let walked = pending.len();
-        for item_id in pending {
+        for (part_local_id, item_id) in pending {
             // `engine.PostScriptEvent(item.ItemID, "changed", new Object[] {
             // (int)Changed.OWNER })` (2028). The pin ignores the answer and so does
             // this: the only error is the command queue's, and the event is lost
@@ -448,7 +448,15 @@ impl Scene {
             // whose engine answered true, and the divergence above is why this runs
             // for every item the walk reached; `None` is a part the region dropped
             // between the read and the write, which the pin's snapshot cannot be.
-            let _ = self.objects.clear_item_owner_changed(local_id, item_id);
+            //
+            // The clear names the part that **holds** the item and not the one this
+            // rez addressed: the pin's 609-611 calls the per-part 1999 for every
+            // part of the group, so a child's row is cleared in the child. Clearing
+            // against `local_id` here would find no such row in a linkset root's
+            // own inventory and leave the child owed for the next rez.
+            let _ = self
+                .objects
+                .clear_item_owner_changed(part_local_id, item_id);
         }
         log::debug!(
             "ferroan-scene: a new script into part {local_id} resumed {} of its scripts and posted the owner change to each",
