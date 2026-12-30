@@ -342,20 +342,17 @@ mod tests {
         let dir = scratch("cap");
         let log = dir.join("csharp.log");
         let mut text = String::from("# side: csharp\n");
-        while text.len() <= ferroan_bot::first_hour::RECORD_BYTES * 4 {
+        while text.len() <= first_hour::RECORD_BYTES * 4 {
             text.push_str("walk PASS padding padding padding padding padding\n");
         }
         let path = log.with_extension(RECORDING);
         std::fs::write(&path, &text).expect("the recording");
-        assert!(text.len() > ferroan_bot::first_hour::RECORD_BYTES);
+        assert!(text.len() > first_hour::RECORD_BYTES);
 
         let error = record_at(&path).expect_err("it is past the cap");
         assert!(error.contains("past the"), "{error}");
         assert!(
-            error.contains(&format!(
-                "{} bytes",
-                ferroan_bot::first_hour::RECORD_BYTES + 1
-            )),
+            error.contains(&format!("{} bytes", first_hour::RECORD_BYTES + 1)),
             "the read kept one byte past the bound and not the file: {error}"
         );
         assert!(
