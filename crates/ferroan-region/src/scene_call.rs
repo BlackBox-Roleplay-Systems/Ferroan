@@ -1068,17 +1068,20 @@ mod tests {
         VIA_LOGIN,
     };
     use ferroan_protocol::msgs::{
-        RegionHandleRequest, RegionHandshake, RegionIDAndHandleReply, TeleportFailed,
-        TeleportLandmarkRequest, TeleportLocal, TeleportLureRequest, TeleportStart, UseCircuitCode,
+        CompleteAgentMovement, RegionHandleRequest, RegionHandshake, RegionIDAndHandleReply,
+        TeleportFailed, TeleportLandmarkRequest, TeleportLocal, TeleportLureRequest, TeleportStart,
+        UseCircuitCode,
     };
     use ferroan_protocol::{Msg, build_packet, parse_packet};
     use ferroan_region::source_hop::HopLogin;
     use ferroan_scene::ServerTeleport;
     use std::future::Future;
     use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use tokio::net::UdpSocket;
+    use tokio::sync::Notify;
 
     /// The lure id `fixtures/parcel-id/cases.txt` records as
     /// `lure x=4 y=8 z=2`: `Util.BuildFakeParcelID(ulong, uint, uint, uint)`
@@ -2531,6 +2534,82 @@ mod tests {
         }
     }
 
+    /// Whether this request is the destination's `CreateAgent` post — the one
+    /// form `simulation_client.rs` 524 sends as `POST {srv}/agent/{agent}/`, a
+    /// single path segment under `/agent/`. The access query is `POST
+    /// /agent/{agent}/{region}/`, two segments (476), and the agent update is
+    /// the create's own path sent as a PUT (577-585), so neither is held: the
+    /// gate holds the one post the hop makes **after** the teleport start
+    /// (`source_hop.rs` 651 before 688), which is what makes the order of the
+    /// start and the finish observable rather than buffered.
+    fn is_create(req: &axum::extract::Request) -> bool {
+        if *req.method() != axum::http::Method::POST {
+            return false;
+        }
+        let Some(rest) = req.uri().path().strip_prefix("/agent/") else {
+            return false;
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        !rest.is_empty() && !rest.contains('/')
+    }
+
+    /// How long an unreleased create gate holds before it lets the post through.
+    /// Past the case's own 10 s start wait and the create's 30 s timeout
+    /// (`simulation_client.rs` 73), so a case whose start never arrives fails on
+    /// its own witness and not on this bound.
+    const CREATE_GATE_BOUND: Duration = Duration::from_secs(20);
+
+    /// The destination's create response, held until the case releases it
+    /// (Q916, the review's second finding 6).
+    ///
+    /// The review moved the start send at `source_hop.rs` 651 to immediately
+    /// after the finish enqueue at 720 and both packet-65 cases still passed:
+    /// the case read a start the gather had buffered (2830) and a finish it
+    /// polled the queue for (2849), and neither read dates against the other.
+    /// Holding the create — which production sends after the start — makes the
+    /// order observable: the case below observes the start **while** the create
+    /// is held and releases the gate only then, so a hop that reaches the start
+    /// after the finish cannot have sent it by the time the gate is asked, and
+    /// the reversed sequence fails on the start wait instead of passing.
+    #[derive(Default)]
+    struct CreateGate {
+        released: AtomicBool,
+        notify: Notify,
+    }
+
+    impl CreateGate {
+        /// Hold one create response until [`Self::release`], or the bound.
+        async fn wait(&self) {
+            if self.released.load(Ordering::Acquire) {
+                return;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Re-checked after the pin: a release landing between the load above
+            // and the pin would notify no waiter, and the hold would then run to
+            // its bound for nothing.
+            if self.released.load(Ordering::Acquire) {
+                return;
+            }
+            let bound = tokio::time::sleep(CREATE_GATE_BOUND);
+            tokio::pin!(bound);
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = &mut bound => {
+                    tracing::warn!(
+                        "the rig's create gate was never released; the create goes through"
+                    );
+                }
+            }
+        }
+
+        /// Let the held create through. One latch: every later post passes.
+        fn release(&self) {
+            self.released.store(true, Ordering::Release);
+            self.notify.notify_waiters();
+        }
+    }
+
     /// The second region of the same grid, as a real region: a `SimulationState`
     /// served on its own loopback listener, with the mock presence service its
     /// `CreateAgent` verifies against and the dispatch queue its accept posts to.
@@ -2553,11 +2632,29 @@ mod tests {
         /// transfer.
         accepted: mpsc::Receiver<AcceptedAgent>,
         serving: tokio::task::JoinHandle<()>,
+        /// The region's own state, kept so the case can read the root avatar
+        /// back out of it after the dispatcher has promoted the arrival.
+        state: SimulationState,
+        /// The circuit the region's dispatcher serves, and the UDP address the
+        /// destination viewer connects to. Taken by [`Self::spawn_dispatcher`].
+        circuit: Option<CircuitServer>,
+        udp: SocketAddr,
+        /// The region's configuration, taken by the dispatcher with the circuit.
+        config: Option<RegionConfig>,
+        caps: CapsRegistry,
+        hop: HopEnv,
+        /// The destination's create response, held until the case releases it.
+        gate: Arc<CreateGate>,
+        /// The region's dispatcher task, aborted with the rig.
+        dispatcher: Option<tokio::task::JoinHandle<()>>,
     }
 
     impl Drop for SecondRegion {
         fn drop(&mut self) {
             self.serving.abort();
+            if let Some(dispatcher) = self.dispatcher.take() {
+                dispatcher.abort();
+            }
         }
     }
 
@@ -2572,6 +2669,15 @@ mod tests {
             let config = region_at(&base, &base, region, SECOND_LOCATION);
             let caps = CapsRegistry::new(&base).expect("the region's own caps registry");
             let state = SimulationState::new(&config, caps.clone(), sender);
+            // The circuit the region's own dispatcher serves, bound to the state
+            // the way `startup.rs` binds it, so the accepted avatar is served on
+            // a real UDP listener and the destination viewer connects to the
+            // region and not to a circuit the case opens beside it.
+            let circuit = CircuitServer::bind().await.expect("a loopback circuit");
+            let udp = circuit.local_addr().expect("the bound circuit address");
+            state.bind_circuit(circuit.clone());
+            let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(state.clone()));
+            let gate = Arc::new(CreateGate::default());
             // `Scene.VerifyUserPresence` reads the session's row back and compares
             // its `UserID` with the agent's (`simulation.rs` 2116, over
             // `PresenceServicesConnector.GetAgent`), so the service answers the
@@ -2585,13 +2691,29 @@ mod tests {
             let reply = format!(
                 "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><UserID>{agent}</UserID><RegionID>00000000-0000-0000-0000-000000000000</RegionID></result></ServerResponse>"
             );
-            let app = state.clone().router().merge(caps.router()).route(
-                "/presence",
-                axum::routing::post(move || {
-                    let reply = reply.clone();
-                    async move { reply }
-                }),
-            );
+            let hold = Arc::clone(&gate);
+            let app = state
+                .clone()
+                .router()
+                .merge(caps.router())
+                .route(
+                    "/presence",
+                    axum::routing::post(move || {
+                        let reply = reply.clone();
+                        async move { reply }
+                    }),
+                )
+                .layer(axum::middleware::from_fn(
+                    move |req: axum::extract::Request, next: axum::middleware::Next| {
+                        let hold = Arc::clone(&hold);
+                        async move {
+                            if is_create(&req) {
+                                hold.wait().await;
+                            }
+                            next.run(req).await
+                        }
+                    },
+                ));
             let serving = tokio::spawn(async move {
                 axum::serve(
                     listener,
@@ -2605,7 +2727,61 @@ mod tests {
                 base,
                 accepted,
                 serving,
+                state,
+                circuit: Some(circuit),
+                udp,
+                config: Some(config),
+                caps,
+                hop,
+                gate,
+                dispatcher: None,
             }
+        }
+
+        /// Serve the accepted avatar through the region's own dispatcher, the way
+        /// `startup.rs` runs it: [`crate::circuit_dispatch::dispatch_circuits`]
+        /// over the region's circuit, configuration, caps, hop, staff gate and
+        /// state, with the accepted agent handed to its queue.
+        ///
+        /// This is what the review's first finding 6 asks for. The case used to
+        /// call `accepted.mark_root()` itself (the old 2818), so the receiving
+        /// dispatcher's own promotion never ran in the test and disabling it at
+        /// `circuit_dispatch.rs` 1292 changed nothing. With the avatar served by
+        /// the production dispatcher, the root transition is the dispatcher's:
+        /// the viewer's `CompleteAgentMovement` on the destination circuit takes
+        /// the child arm at `circuit.rs` 5360, the serve loop's pose arm runs
+        /// `finish_return` and `promote`, and the `promoted` arm at
+        /// `circuit_dispatch.rs` 1344 calls `mark_root`. (The review mutated
+        /// 1292, the fresh-arrival arm a **login** takes; a hop child arrives
+        /// through 1344, and the case below witnesses that one.)
+        fn spawn_dispatcher(&mut self, accepted: AcceptedAgent) {
+            let circuit = self.circuit.take().expect("the rig serves one dispatcher");
+            let config = self.config.take().expect("the rig builds one dispatcher");
+            let caps = self.caps.clone();
+            let state = self.state.clone();
+            let hop = self.hop.clone();
+            let staff = state.staff_gate();
+            let started = crate::StartGate::new();
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let (writes_tx, writes_rx) =
+                mpsc::channel(ferroan_region::region_info_write::WRITE_QUEUE);
+            let (tx, rx) = mpsc::channel(1);
+            let dispatcher = tokio::spawn(async move {
+                // The stop sender and the write queue's receiver stay alive for
+                // the run: a dropped stop sender reads as a stop at `dispatch`'s
+                // check, and the accepted avatar would be settled instead of
+                // served, and a dropped receiver closes the write queue. Neither
+                // is this rig's.
+                let _keep = (stop_tx, writes_rx);
+                let _ = tx.send(accepted).await;
+                drop(tx);
+                let _ = crate::circuit_dispatch::dispatch_circuits(
+                    circuit, config, None, rx, stop_rx, started, hop, staff, writes_tx, caps, None,
+                    None, None, state,
+                )
+                .await;
+            });
+            self.dispatcher = Some(dispatcher);
         }
 
         /// The avatar this region accepted.
@@ -2651,6 +2827,45 @@ mod tests {
         }
     }
 
+    /// The viewer's socket on the **destination** circuit: one connected UDP
+    /// socket that sends, and nothing else (Q916, the review's first finding 6).
+    ///
+    /// The pin's viewer is one agent on two circuits: it leaves the source and,
+    /// on the teleport finish, contacts the destination and sends
+    /// `CompleteMovementIntoRegion` there, "which triggers a whole shebang of
+    /// things there, including MakeRoot" (`EntityTransferModule.cs` 1250-1251 at
+    /// Pin10 `7dbaf74dd6`). This is that second leg. The destination region is
+    /// served by the region's own dispatcher and not by this struct, so there is
+    /// no serve task and no gather here: the case's assertions read the region —
+    /// the slot the dispatcher promoted, the identity and root count it published
+    /// — and the circuit's own packets are not the witness.
+    struct DestinationViewer {
+        socket: UdpSocket,
+    }
+
+    impl DestinationViewer {
+        async fn connect(address: SocketAddr) -> Self {
+            let socket = UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("a loopback port");
+            socket
+                .connect(address)
+                .await
+                .expect("the destination circuit");
+            Self { socket }
+        }
+
+        /// Send one message the way [`Viewer::send`] does: reliable, unthrottled,
+        /// and the build refusal surfaced rather than dropped, for the same
+        /// reason the sibling callers in `main.rs`, `source_hop.rs` and
+        /// `simulation.rs` surface it.
+        async fn send<M: Msg>(&self, message: &M, sequence: u32) {
+            let mut bytes = Vec::new();
+            build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
+            self.socket.send(&bytes).await.unwrap();
+        }
+    }
+
     /// Both forms of packet 65, driven to the second region of the same grid and
     /// read back **at that region** (Q916, the review's finding 6).
     ///
@@ -2672,12 +2887,21 @@ mod tests {
     /// hop makes on success are no-ops on `Idle`.
     ///
     /// What is asserted is read at the destination and on the viewer's two
-    /// channels. The order of the last two is the order the pin delivers them:
-    /// `source_hop.rs` 651 awaits the teleport start and 710 queues the finish, so
-    /// a transfer that reached the queue had sent the start first, and
-    /// `source_hop.rs`'s own `a_successful_hop_sends_start_then_the_finish_event`
-    /// pins the whole interleaving against a real `CapsServer`. What these cases
-    /// add is that both arrive **for an avatar the second region really holds**.
+    /// channels, and the review's two findings 6 are what those reads witness.
+    /// The root transition is the receiving dispatcher's own now: the avatar is
+    /// handed to `dispatch_circuits` and the viewer completes movement on the
+    /// destination circuit, so the promoted root's identity, position and look-at
+    /// are read back off the region and not written by the case (the old 2818
+    /// called `accepted.mark_root()` itself, before the viewer read the finish or
+    /// connected to the destination). The notification order is observable rather
+    /// than inferred: the destination's create response is held by a gate until
+    /// the viewer has read the teleport start, so a hop that sent the start only
+    /// after the finish enqueue — `source_hop.rs` 651 moved below 720 — leaves the
+    /// create held and no start to gather, and the case fails on its ten-second
+    /// start wait. The two channels' production order is `source_hop.rs` 651 (the
+    /// start) then 720 (the finish enqueue), and `source_hop.rs`'s own
+    /// `a_successful_hop_sends_start_then_the_finish_event` pins the whole
+    /// interleaving against a real `CapsServer`.
     ///
     /// `reads` is the source's grid leg for this form, `packet` the identifier the
     /// viewer sent (nil is the home form), `flags` the pair the pin's module sends
@@ -2766,6 +2990,35 @@ mod tests {
              handle was resolved and not copied; the form: {lookup}"
         );
 
+        // The viewer's two channels, read in the order the production sequence
+        // puts them in, and in an order that witnesses itself (Q916, the review's
+        // second finding 6). The start goes out at `source_hop.rs` 651 and the
+        // destination's create at 688, so with the create held by the gate the
+        // start is already on the wire by the time it is read here: a hop that
+        // reached the start only after the finish enqueue — the review's
+        // mutation — would have its create still held and no start to gather, and
+        // this wait fails instead of passing. The finish is read at the end of the
+        // case, after the gate is released and the queue has it.
+        let started = viewer.await_id(TeleportStart::ID).await;
+        assert_eq!(started.len(), 1, "one teleport start, not one per leg");
+        // Not `packet`, the identifier the case passed in: this is the datagram
+        // the region sent back.
+        let start_datagram = parse_packet(&started[0].1).expect("the gathered datagram parses");
+        assert!(start_datagram.reliable(), "the start is a reliable packet");
+        let start = start_datagram
+            .decode::<TeleportStart>()
+            .expect("a teleport start");
+        assert_eq!(
+            start.info.teleport_flags, flags,
+            "the flags the viewer was sent are the module's own"
+        );
+        // The start is observed while the destination's create is still held, so
+        // the create — and with it the accept, the seat and the finish — runs now,
+        // in production's own order. Releasing the gate here is what lets the rest
+        // of the case proceed; a hop that never sent the start would leave this
+        // wait at its ten-second deadline and the gate still held.
+        second.gate.release();
+
         let accepted = second.arrival().await;
         assert_eq!(
             accepted.expect.agent_id, agent,
@@ -2809,36 +3062,106 @@ mod tests {
             pose.origin, OWN_REGION,
             "the region it came from, which `store_update` refuses to leave nil"
         );
-        // The region's own dispatcher reports the circuit back, and that is what
-        // releases the `wait_for_root` the hop's update asks for. It runs after
-        // the pose above and not before, because `mark_root` reaches
-        // `note_rooted`, which clears the child flag at `return_hop.rs` 261 that
-        // `child_gate` reads at `simulation.rs` 2541, and a seated child that had
-        // stopped being one would refuse the very update it waits for.
-        accepted.mark_root();
 
-        // The viewer's two channels, read in the order the production sequence
-        // puts them in: the start at `source_hop.rs` 651, the destination's create
-        // at 687 — observed above as `second.arrival` and as the seat it stored —
-        // and the finish enqueued at 720. What this witnesses is that all three
-        // ran, that the viewer holds the start and the queue holds the finish, and
-        // that the finish never arrived as a packet. It does not date the enqueue:
-        // reading a queue cannot show when something was put on it, so the order
-        // itself is those two awaits and `source_hop.rs`'s own
-        // `a_successful_hop_sends_start_then_the_finish_event`, which pins the
-        // whole interleaving against a real caps server.
-        let started = viewer.await_id(TeleportStart::ID).await;
-        assert_eq!(started.len(), 1, "one teleport start, not one per leg");
-        // Not `packet`, the identifier the case passed in: this is the datagram
-        // the region sent back.
-        let start_datagram = parse_packet(&started[0].1).expect("the gathered datagram parses");
-        assert!(start_datagram.reliable(), "the start is a reliable packet");
-        let start = start_datagram
-            .decode::<TeleportStart>()
-            .expect("a teleport start");
+        // The root transition is the receiving dispatcher's own now (Q916, the
+        // review's first finding 6), and not a `mark_root` the case calls. The
+        // avatar is handed to the region's `dispatch_circuits`, the viewer
+        // completes movement on the destination circuit, and the dispatcher's
+        // promoted arm at `circuit_dispatch.rs` 1344 promotes it. The seat the
+        // root ends up holding is read back off the same slot the hop's update is
+        // waiting on, which is what releases that update's `wait_for_root`.
+        let slot = accepted.return_slot.clone();
+        let generation = accepted.generation();
+        let (dest_agent, dest_session, dest_code) = (
+            accepted.expect.agent_id,
+            accepted.expect.session_id,
+            accepted.expect.circuit_code,
+        );
+        second.spawn_dispatcher(accepted);
+
+        // The viewer completes movement on the destination circuit, the way the
+        // pin's `EntityTransferModule.cs` 1250-1251 says it does: `TeleportFinish`
+        // makes the client send `CompleteMovementIntoRegion` at the destination,
+        // which is what triggers `MakeRoot` there. The circuit code the viewer
+        // answers with is the one the destination handed back in the accept.
+        let destination = DestinationViewer::connect(second.udp).await;
+        let mut code = UseCircuitCode::default();
+        code.circuit_code.id = dest_agent;
+        code.circuit_code.session_id = dest_session;
+        code.circuit_code.code = dest_code;
+        destination.send(&code, 1).await;
+        let mut movement = CompleteAgentMovement::default();
+        movement.agent_data.agent_id = dest_agent;
+        movement.agent_data.session_id = dest_session;
+        movement.agent_data.circuit_code = dest_code;
+        destination.send(&movement, 2).await;
+
+        // The production promotion, waited for on the seat itself: `note_rooted`
+        // runs inside `mark_root`, which only the dispatcher's promoted arm
+        // calls, so a dispatcher that never promotes — or one whose promotion is
+        // disabled, the review's mutation — never roots this seat and the poll
+        // runs out its budget. The wait is a bounded poll and not one long
+        // `wait_root`: `wait_root` reads the rooted flag and only then registers
+        // its wakeup, so a `notify_one` landing in that window is missed and a
+        // single long wait sits out its whole budget after the seat is already
+        // root. Polling re-reads the flag through `wait_root`'s own rooted test
+        // every 100 ms, so the root is found within a poll of the promotion and
+        // the budget still bounds a dispatcher that never promotes.
+        let rooted_deadline = Instant::now() + Duration::from_secs(25);
+        let mut rooted = false;
+        while Instant::now() < rooted_deadline {
+            if slot.wait_root(Duration::from_millis(100)).await {
+                rooted = true;
+                break;
+            }
+        }
+        assert!(
+            rooted,
+            "the destination's dispatcher never promoted the arrival to root, so \
+             the viewer's CompleteAgentMovement on the destination circuit did not \
+             make it root"
+        );
+        assert!(
+            !slot.is_child(),
+            "the promoted avatar is no longer a child, which `note_rooted` clears"
+        );
+        // The root avatar's identity, read back out of the region: the prepared
+        // identity `mark_root` publishes at `simulation.rs` 505, this generation's,
+        // for this agent.
+        let identity = second
+            .state
+            .child_identity(agent)
+            .expect("the region published the arrival's identity as its root");
+        assert_eq!(identity.agent_id, agent, "the root is the arriving avatar");
         assert_eq!(
-            start.info.teleport_flags, flags,
-            "the flags the viewer was sent are the module's own"
+            identity.generation, generation,
+            "and it is the generation the dispatcher promoted, not a later one"
+        );
+        assert_eq!(
+            (identity.first_name.as_str(), identity.last_name.as_str()),
+            ("Ferroan", "Hop"),
+            "the root avatar carries the login the hop carried across"
+        );
+        // The region's own root count, which `publish_agents` writes from the
+        // session `mark_root` sets: zero before the promotion, one after.
+        let diag = second.state.meters().diag_lines();
+        assert!(
+            diag.contains("root_agents: 1"),
+            "the region counts one root avatar after the promotion; the \
+             diagnostics: {diag}"
+        );
+        // The root avatar's position and look-at: the seat the region stored, read
+        // after the promotion, which is the seat the root now holds and the
+        // position the dispatcher reported to the grid.
+        let root_pose = slot.pose();
+        assert_eq!(
+            root_pose.position, LEG_TARGET,
+            "the root avatar holds the position the second region seated it at"
+        );
+        assert_eq!(
+            root_pose.look_at, stored,
+            "and the look-at the destination stored, reduced the way the pin \
+             reduces it"
         );
         assert!(
             viewer
