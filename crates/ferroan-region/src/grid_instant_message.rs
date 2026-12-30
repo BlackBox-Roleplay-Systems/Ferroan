@@ -1016,6 +1016,23 @@ mod tests {
     /// so the expectation is the pin's own catch at 425-429, the answer a request
     /// the pin could not finish gets, and the sending region is then told to look
     /// the recipient up again rather than to believe the text arrived.
+    ///
+    /// **What the arm under test is witnessed by is the reply and the two lines,
+    /// and not the quiet window below.** The handler has one delivery path,
+    /// `self.dispatch.trigger` at 435, and this test replaces that dispatch at
+    /// 1054, so the only post the message can make is the one `deliver` makes to
+    /// the frame the subscription holds — `closed`, stopped, and with no thread
+    /// draining its queue to a feed of its own. No `InstantMessage` packet can
+    /// therefore reach `feed`, and `!delivered` cannot go red whatever the arm at
+    /// 436-443 does. It is kept as a **control** against a second delivery path
+    /// appearing — the handler posting to the frame it was handed instead of to
+    /// the dispatch, which would deliver the message and answer FALSE for it, the
+    /// double delivery the reply exists to prevent — and not as a witness. What
+    /// drives the arm red is the mutation: `.scratch/mutation4.sh` deletes
+    /// 436-443 and runs the lib binary against it, 1543 passed and 1 failed, the
+    /// one failure this test answering TRUE where it expects FALSE. A control that
+    /// cannot be driven red is worth less than the time it costs unless it says so,
+    /// so it says so here rather than reading as a guarantee.
     #[tokio::test]
     async fn a_message_a_subscription_took_and_never_posted_answers_false() {
         let (frame, feed) = seated().await;
@@ -1055,6 +1072,10 @@ mod tests {
              sender is told the text did not arrive"
         );
 
+        // The control the doc names. It watches the feed of the frame the handler
+        // holds, which is not the frame the delivery is posted to, so it cannot go
+        // red on the wiring above; what it guards is a second delivery path
+        // appearing and delivering for a message the handler answers FALSE for.
         let mut delivered = false;
         let deadline = Instant::now() + QUIET;
         while Instant::now() < deadline {
@@ -1067,7 +1088,8 @@ mod tests {
         }
         assert!(
             !delivered,
-            "a message the frame refused the post for reached the recipient's viewer"
+            "control, not witness: a second delivery path reached the recipient's \
+             viewer for a message the handler answered FALSE for"
         );
 
         // Two lines and both are the arm's: the subscription's own record that the
