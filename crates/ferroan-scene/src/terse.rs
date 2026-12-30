@@ -576,6 +576,20 @@ pub struct ViewerFeed {
     terrain_patches: Mutex<VecDeque<TerrainLayer>>,
 }
 
+/// Names the feed and nothing behind it (Q912).
+///
+/// Every field is a mutex or an `Arc` another thread is draining, so a derived
+/// impl would have to lock a queue this feed's own circuit may be holding to
+/// print it. The value of a `Debug` here is that a job carrying a circuit can be
+/// printed at all — an admitted edit's job names the viewer its answer rides
+/// (`crate::inventory_ops::UpdateJob::circuit` and its two siblings) — and the
+/// queues are not what such a line is for.
+impl std::fmt::Debug for ViewerFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ViewerFeed")
+    }
+}
+
 /// The bound on one viewer's waiting terrain patches: a 256 m region holds
 /// 256 16 m patches, so sixteen whole-map repaints' worth of taints wait
 /// before a viewer that stops acknowledging costs a refused push and a

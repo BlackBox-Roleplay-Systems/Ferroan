@@ -641,12 +641,7 @@ pub(crate) async fn account_user_level(
         _ => None,
     }?;
     // UserAccount defaults LocalToGrid to true; a present value uses Boolean.TryParse.
-    let local_to_grid = match result.get("LocalToGrid") {
-        None => true,
-        Some(Field::Bool(value)) => *value,
-        Some(Field::Str(value)) => value.trim().eq_ignore_ascii_case("true"),
-        _ => false,
-    };
+    let local_to_grid = reply_local_to_grid(&result);
     Some(crate::staff::AccountLevel {
         level,
         local_to_grid,
@@ -766,12 +761,93 @@ pub async fn account_principal_by_name(
     first: &str,
     last: &str,
 ) -> Result<Option<Uuid>, GridError> {
+    Ok(account_row_by_name(uri, scope, first, last)
+        .await?
+        .map(|row| row.principal))
+}
+
+/// What one `getaccount` reply carries that the configured connector's own cache
+/// needs from it, over and above the principal ([`account_row_by_name`], Q694d).
+///
+/// `principal` is the `PrincipalID` cell through `UUID.TryParse`
+/// (`IUserAccountService.cs` 133-134), which `RemoteAdminPlugin.cs` 1435 and the
+/// reply's `avatar_uuid` carry. `local_to_grid` is the cell
+/// `UserAccountCache.Cache` picks the entry's lifetime from — an hour when it is
+/// true and two days when it is not (`UserAccountCache.cs` 37-39, 86-91) — and
+/// the field defaults to true, so a reply that carries no such cell reads as a
+/// local account exactly as the pin's `UserAccount` dictionary constructor (125)
+/// leaves it, the field being initialised true at 93. `first` and `last` are the row's
+/// own two name cells: `UserAccount.Name` spells them
+/// (`IUserAccountService.cs` 102-105) and `Cache` lowercases the spelling into
+/// the name cache's key (86, 91), which is why the key is the **reply's** name
+/// and not the requested one.
+pub struct AccountRow {
+    /// The account's `PrincipalID`, through the pin's own parse acceptance.
+    pub principal: Uuid,
+    /// `UserAccount.LocalToGrid`, which decides the cache entry's lifetime.
+    pub local_to_grid: bool,
+    /// `UserAccount.FirstName`, as the reply carried it.
+    pub first: String,
+    /// `UserAccount.LastName`, as the reply carried it.
+    pub last: String,
+}
+
+impl AccountRow {
+    /// The name `UserAccountCache` keys on: `UserAccount.Name`
+    /// (`IUserAccountService.cs` 102-105), the reply's two cells joined with a
+    /// space and left unmapped: `Cache` maps the spelling into the key (86, 91)
+    /// and `AccountNameCache` maps it with the invariant mapping, not
+    /// `str::to_lowercase`, whose final-sigma rule merges two names the pin keeps
+    /// apart. A row with no name cells spells the one space, a key nothing reads.
+    pub fn name_key(&self) -> String {
+        format!("{} {}", self.first, self.last)
+    }
+}
+
+/// [`account_principal_by_name`] over the whole reply row, for the caller that
+/// keys a cache on the row's own name and picks an entry's lifetime from its
+/// `LocalToGrid` (`RemoteUserAccountServiceConnector.cs` 145-158 into
+/// `UserAccountCache.Cache` 76-95). Same post, same timeout, same failure shape:
+/// a failed call is `Err` and a missing service or a reply without a `result` map
+/// is `Ok(None)`.
+pub async fn account_row_by_name(
+    uri: &str,
+    scope: Uuid,
+    first: &str,
+    last: &str,
+) -> Result<Option<AccountRow>, GridError> {
     let Some(result) =
         get_account_named(uri, scope, first, last, std::time::Duration::from_secs(30)).await?
     else {
         return Ok(None);
     };
-    Ok(Some(principal_id(&result)))
+    Ok(Some(AccountRow {
+        principal: principal_id(&result),
+        local_to_grid: reply_local_to_grid(&result),
+        first: match result.get("FirstName") {
+            Some(Field::Str(value)) => value.clone(),
+            _ => String::new(),
+        },
+        last: match result.get("LastName") {
+            Some(Field::Str(value)) => value.clone(),
+            _ => String::new(),
+        },
+    }))
+}
+
+/// `UserAccount.LocalToGrid` out of a `getaccount` reply: the field is
+/// `true` until the dictionary constructor's `Boolean.TryParse`
+/// (`IUserAccountService.cs` 145-146) writes it, which runs only when the cell is
+/// there, and a text that is not `True` or `False` leaves it the false the parse
+/// writes. The one reading both this and [`account_user_level`] make for the
+/// staff gate.
+fn reply_local_to_grid(result: &FieldMap) -> bool {
+    match result.get("LocalToGrid") {
+        None => true,
+        Some(Field::Bool(value)) => *value,
+        Some(Field::Str(value)) => value.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
 }
 
 /// The reply's `PrincipalID` cell, read by the pin's `UUID.TryParse`
