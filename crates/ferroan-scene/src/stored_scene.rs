@@ -5593,15 +5593,20 @@ impl StoredScene {
     /// the parts that live only there, each part visited once through
     /// [`Self::with_item_rows`] and each row tested as [`Self::part_item_grant`]
     /// tests it — `AssetType.LSLText` and the item id. A hidden part is absent,
-    /// as every live read here is. An id two parts hold comes back twice, once
-    /// per part and in that order; the caller keeps the first, which is how
-    /// [`Self::part_holding_item`] answers it too.
+    /// as every live read here is, and absent from the cap's count as well: the
+    /// parts it counts are the **distinct live** ones, so a group the region
+    /// removed spends nothing of the budget the live parts after it need. An id
+    /// two parts hold comes back twice, once per part and in that order; the
+    /// caller keeps the first, which is how [`Self::part_holding_item`] answers
+    /// it too.
     ///
     /// The walk stops at the cap the caller passes and answers the pairs it found
     /// either way; the second answer is the population when the cap cut it short,
     /// the figure [`Self::local_prims`] answers the same way and the frame
     /// reports on `region.release-host-walks`. `None` is a walk the cap carried
-    /// whole. (Q930)
+    /// whole. Because the cap counts live parts and `region.objects` bounds the
+    /// live count, a region that enforces its own ceiling on every creation path
+    /// carries this walk whole and reports nothing. (Q930)
     pub(crate) fn parts_holding_items(
         &self,
         items: &[Uuid],
@@ -5617,6 +5622,21 @@ impl StoredScene {
         let mut whole = true;
         let mut visit = |local_id: u32| {
             if !whole || !seen.insert(local_id) {
+                return;
+            }
+            // A part the region has removed reads no rows, so it is not one of
+            // the parts the cap counts and takes no slot from it. That is not
+            // tidiness. `region.objects` bounds the **live** count, so a region
+            // that admitted its whole ceiling, deleted some of it and rezzed
+            // replacements into the gaps holds `MAX_REGION_OBJECTS` entries in
+            // `parts` and still has room in the runtime layer — and this walk
+            // visits the admitted entries first. Each deleted one then charged a
+            // slot a live part after it needed, so the runtime layer, where a
+            // rez and a delinked solo both live, was cut off whole and the press
+            // answered no host for the script the deletion and the rez left
+            // behind. The cap still bounds the work: what it counts is the parts
+            // whose rows are read, and the reads are the expense.
+            if self.hidden(local_id) {
                 return;
             }
             // The cap counts the parts whose rows are read, so the walk stops
@@ -21692,6 +21712,75 @@ mod local_prim_cap_tests {
             past,
             Some(3),
             "and the third part, which holds the item too, is past the cap"
+        );
+    }
+
+    /// The cap counts the parts the walk **reads**, and a part the region has
+    /// removed reads none of them: it is not part of the population the figure
+    /// `region.release-host-walks` reports against, so charging it a slot let a
+    /// region at its ceiling spend the walk's whole budget on prims that are gone
+    /// and cut the replacement the press was looking for. This is the review of
+    /// 30 December 2026 at `2d1c284c1b` kept as its regression: two prims
+    /// admitted, the first removed and a scripted replacement rezzed into the
+    /// runtime layer in its place leaves **two** live parts, so a cap of two
+    /// carries the walk whole and answers the replacement's host.
+    ///
+    /// Before the FIX the removed entry took the first slot and the runtime part
+    /// fell past the cap: `found` came back empty and the population came back
+    /// `Some(2)`, so `Scene::controls_released_by_core` reported a hard refusal
+    /// and skipped the cleanup at `frame/scene_force_release.rs` 416, leaving the
+    /// live script holding the take-controls and camera bits the button ends
+    /// (`LSLSystemAPI.cs` 3538-3539 at Pin10 `7dbaf74dd6`, the `EndPermissions`
+    /// call inside `ControlsReleasedByCore`, 3530-3540).
+    ///
+    /// The two figures the assertions rest on are the store's own, read back over
+    /// the same scene and not written into it: `live_prim_count`, the population
+    /// the readout carries, and `part_item_grant`, the row the walk has to answer
+    /// with. What the pin answers for the state is
+    /// `PhloxExecutionScheduler.ProcessPermsEnds`' `m_Apis.TryGetValue(req.ItemId, …)`
+    /// (`PhloxExecutionScheduler.cs` 2661 at Pin10 `7dbaf74dd6`), which resolves
+    /// the released item by id alone out of the engine's own map and so reaches
+    /// the replacement whatever the region holds around it.
+    #[test]
+    fn the_host_walk_charges_no_slot_to_a_removed_part() {
+        const ITEM: u128 = 0x5151_0021;
+        let item = Uuid::from_u128(ITEM);
+        let scene = admitted(2);
+        let gone = scene
+            .local_id_of_uuid(Uuid::from_u128(1))
+            .expect("the first admitted part resolved");
+        let mut replacement = scripted_prim(0x5151_0022, ITEM, 4 | 2048).parts.remove(0);
+        // The allocator handed 1 and 2 to the admitted pair and never reuses an
+        // id, so the rezzed replacement takes the next one the way a rez gives
+        // it one.
+        replacement.local_id = 3;
+        let replacement_id = replacement.local_id;
+        assert!(scene.remove_group(gone), "the admitted group retired");
+
+        let linkset = LinksetUpdateFlags::from_parts(&replacement, &[]);
+        let update = StoredPrimUpdate::from_rez(&replacement, &linkset, replacement_id, false)
+            .expect("the rezzed part's update built");
+        scene.insert_runtime(replacement, Ok(update), FULL_UPDATE, false);
+
+        assert_eq!(
+            scene.live_prim_count(),
+            2,
+            "the fixture is two live parts, the admitted survivor and the replacement"
+        );
+        assert!(
+            scene.part_item_grant(replacement_id, item).is_some(),
+            "the grant the walk has to answer with is on the replacement"
+        );
+
+        let (found, past) = scene.parts_holding_items(&[item], 2);
+        assert_eq!(
+            found,
+            vec![(item, replacement_id)],
+            "a removed part spent the walk's budget and the replacement went unread"
+        );
+        assert_eq!(
+            past, None,
+            "two live parts under a cap of two are not a population past it"
         );
     }
 }
