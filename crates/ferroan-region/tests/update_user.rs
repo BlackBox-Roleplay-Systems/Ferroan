@@ -11,9 +11,16 @@
 //! account service is the connector `Grid.ini` 19 ships and no stub, standing over
 //! a loopback accounts server, and whose grid, grid-user and authentication
 //! services are recording stubs. Every recorded request, the reply the pin's
-//! serializer wrote, the `[RADMIN]:` lines the pin's logger emitted, the calls the
-//! pin's services were asked for and the forms the accounts connector posted are
-//! in the fixture.
+//! serializer wrote, the `[RADMIN]:` lines the pin's logger emitted and the calls
+//! the pin's services were asked for are in the fixture. Of the accounts stream
+//! only a count is: `tools/remote-admin-oracle/Program.cs` 4932 exports
+//! `UpdateUserAccounts.Posts`, an `int` over `AccountStream.Count()` (5329 over
+//! 5424-5428), and not the `(path, content type, body)` tuples the stream's own
+//! list holds (5405, filled at 5420). The fixture carries no `ScopeID` cell and no
+//! form body, so what the replay compares for that stream is how many forms the
+//! connector posted and the name and scope the recorded `GetUserAccount` calls
+//! carry — the second marked `(cached)` — and not captured wire bytes of the
+//! accounts post.
 //!
 //! Nothing here is compared against a Ferroan round trip. Each case serves the
 //! fixture's own service cells from a stub of the three services on one loopback

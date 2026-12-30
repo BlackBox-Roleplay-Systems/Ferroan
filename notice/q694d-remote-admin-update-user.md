@@ -76,11 +76,13 @@ and are region clients it reads rather than copies:
 (the by-name lookup 89–102 posting `ScopeID`, `FirstName` and `LastName`, and its
 catch answering a failed call a null 364–400) becomes
 `crates/ferroan-region/src/grid.rs`'s `account_principal_by_name`, which this row
-reaches **twice as interface calls and once on the wire**: the second, at
-`UUID.Zero` as 2643 does, is answered from the shipped connector's name cache
+reaches **twice as interface calls and once on the wire** where the accounts service
+answers the name the request asked for, as all 23 recorded rows do: the second, at
+`UUID.Zero` as 2643 does, is then answered from the shipped connector's name cache
 (RemoteUserAccountServiceConnector.cs 149–151) and posts nothing, the cache being
-keyed on the account's lowercased name and on neither the scope nor the principal
-id;
+keyed on the account's lowercased **reply** name and on neither the scope nor the
+principal id, so an answer spelling the pair differently keys the entry out of reach
+of that second read and costs it a post rather than a hit;
 `Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs`
 (`GetRegionByPosition` 257–290, answering the connector's null from the catch at
 285–289) becomes grid.rs's `region_id_by_position`; and

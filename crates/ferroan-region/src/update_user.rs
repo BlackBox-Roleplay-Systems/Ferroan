@@ -336,13 +336,20 @@ async fn update_user_body(
 ///
 /// What the cache does *not* remove is the difference in the `ScopeID` cell the
 /// base would post (`UserAccountServicesConnector.cs` 97): an accounts service
-/// reached directly, or one whose reply name is not the requested one and so keys
-/// the cache differently, can answer the two differently. For this caller it cannot
-/// get there. The cache holds the row 1404 found under the name 2643 asks for, and a
-/// body whose first lookup answered null throws at 1406–1407 before the step runs,
-/// so the `LogError` at 2660 has no path from [`admin_update_user`] under the
-/// shipped configuration and no recorded case draws it. The line is kept because the
-/// pin has it and because the helper's contract is the pin's and not this caller's.
+/// reached directly can answer the two differently. Nor does the cache key an entry
+/// on the name the request asked for — it stores under the reply's own name
+/// (`UserAccountCache.cs` 86 and 91) — so a service answering a differently spelled
+/// pair leaves the entry where 2643's zero-scope lookup never looks. That lookup
+/// misses, the base posts again, and a second post that fails is the null at
+/// `UserAccountServicesConnector.cs` 382–400, which draws the `LogError` at 2660. The
+/// line therefore does have a path from [`admin_update_user`], and
+/// `the_entry_is_keyed_on_the_reply_s_name_and_a_different_one_costs_a_post`
+/// (`remote_admin.rs` 10515) witnesses the miss's own cost: one post becomes two.
+/// What 1404's row guarantees is narrower than a hit at 2643 — that the *first*
+/// lookup answered, a null there throwing at 1406–1407 before the step runs — and no
+/// recorded case reaches the second lookup's miss, all 23 of them answering the name
+/// the request asked for. The line is kept because the pin has it and because the
+/// helper's contract is the pin's and not this caller's.
 /// The pin's own local service cannot be in the state either: its scoped query is
 /// `ScopeID`, `FirstName`, `LastName` and falls back to the zero scope
 /// (`UserAccountService.cs` 179–190), while its zero-scope query is `FirstName` and
@@ -352,12 +359,15 @@ async fn update_user_body(
 /// Its answer is discarded at 1412, so nothing here can fail the request: the two
 /// failures it has are a log line and a `false` the caller never reads.
 async fn change_user_password(services: &AdminServices, first: &str, last: &str, password: &str) {
-    // 2643: the lookup at the zero scope, through the connector's cache the body's
-    // own lookup filled. A null is the `LogError` at 2660 — a name no row holds at
-    // this scope, or a call that never reached a server, which the connector answers
-    // the same null from (382–400). This caller cannot draw it: the cache holds
-    // 1404's row under the name asked here, and a null there throws at
-    // 1406–1407 before the step runs. The pin's line is kept as the pin's.
+    // 2643: the lookup at the zero scope, through the connector's name cache, whose
+    // one entry 1404's lookup filled under the name that lookup's *reply* carried. A
+    // null is the `LogError` at 2660 — a name no row holds at this scope, or a call
+    // that never reached a server, which the connector answers the same null from
+    // (382–400). Two ways draw it here: 1404's reply carried a differently spelled
+    // pair, so the cache holds nothing under the pair asked and this lookup posts
+    // again; or that second post fails. A null at 1404 cannot reach this line,
+    // 1406–1407 throwing before the step runs. No recorded case draws either, all 23
+    // of them answering the name asked for. The pin's line is kept as the pin's.
     let found = match services.account_named(Uuid::nil(), first, last).await {
         Ok(Some(principal)) => Some(principal),
         _ => None,
