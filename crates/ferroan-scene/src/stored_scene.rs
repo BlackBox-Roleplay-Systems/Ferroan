@@ -5564,8 +5564,10 @@ impl StoredScene {
     /// holds, the way the animation insert rides one. The pin's direct set
     /// goes through the same setter and so writes the actor too, for a
     /// physical group root (1115-1119); this has no worker to write with and
-    /// neither caller of it carries one, which `docs/found/Q889.md` records as
-    /// a gap the spin row does not close.
+    /// no caller of it carries one — `scene_stop_look_at` and the
+    /// non-physical arm of `apply_rot_look_at` in `frame.rs`, and
+    /// `apply_flag_edit`'s loop here, the third of the three this item added.
+    /// `docs/found/Q889.md` records the gap the spin row does not close.
     pub(crate) fn zero_angular_velocity_silent(&self, local_id: u32) {
         if self.hidden(local_id) {
             return;
