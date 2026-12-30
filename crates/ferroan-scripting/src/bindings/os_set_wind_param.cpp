@@ -21,10 +21,14 @@
 // `string, string, float` (`slua-patch/ossl-builtins.txt` 326). The frame
 // thread answers and applies this call (D39): the handler in
 // crates/ferroan-scene/src/frame/scene_ossl_wind.rs runs the gate, the
-// weather's door — folded to the frame's own `permissions_is_god` or the
-// installed estate rule, the two handlers `PermissionsModule` subscribes
-// (`PermissionsModule.cs` 256-262) — and the write against the region's
-// `crate::wind::WindModule`, Q463's port of the pin's module.
+// weather's door — `Scene::may_change_wind`, folded to the frame's own
+// `is_god` or to the installed estate rule, the two handlers
+// `PermissionsModule` subscribes (`PermissionsModule.cs` 256-262) — and the
+// write against the region's `crate::wind::WindModule`, Q463's port of the
+// pin's module. The god half is `is_god` and not `permissions_is_god`, which
+// keeps `NoModule` on the folded rule: both facades answer true with no
+// subscriber, so the handler-less region is FIX 2's arm
+// (docs/found/Q534.md).
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_scene site
