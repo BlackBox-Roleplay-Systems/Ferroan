@@ -25443,6 +25443,21 @@ async fn the_recorded_move_task_inventory_posts_the_prim_and_the_folder_it_names
     let mut bytes = recorded.clone();
     bytes[10..26].copy_from_slice(expect.agent_id.as_bytes());
     bytes[26..42].copy_from_slice(expect.session_id.as_bytes());
+    // Every UUID cell of an oracle body carries the one fill, so `AgentData`'s
+    // third UUID at 42-58 and `InventoryData.ItemID` at 62-78 hold the same
+    // sixteen bytes and a decoder that read one from the other's cell would
+    // answer the same value and pass. Two distinct ids go into those two cells,
+    // so each id the posted call is held to below can only come from the cell it
+    // was written into. The splice cannot fail the generic check either:
+    // `valid_packet_ids` (`crates/ferroan-client/src/circuit.rs` 9317-9330)
+    // reads the agent and the session cells out of `id_check`'s offsets and
+    // compares nothing else, so neither the folder nor the item is an id the
+    // circuit checks.
+    let folder = Uuid::parse_str("00112233-4455-6677-8899-aabbccddfee0").unwrap();
+    let item = Uuid::parse_str("00112233-4455-6677-8899-aabbccddfee1").unwrap();
+    assert_ne!(folder, item, "the two cells hold ids a swap cannot confuse");
+    bytes[42..58].copy_from_slice(folder.as_bytes());
+    bytes[62..78].copy_from_slice(item.as_bytes());
     let packet = parse_packet(&bytes).unwrap();
     assert!(
         valid_packet_ids(&packet, &expect),
@@ -25467,8 +25482,14 @@ async fn the_recorded_move_task_inventory_posts_the_prim_and_the_folder_it_names
                 *local_id, 0x0102_0304,
                 "the packet's own `InventoryData.LocalID`"
             );
-            assert_eq!(*item_id, sample, "the packet's own `InventoryData.ItemID`");
-            assert_eq!(*folder_id, sample, "the packet's own `AgentData.FolderID`");
+            assert_eq!(
+                *item_id, item,
+                "the packet's own `InventoryData.ItemID`, at 62-78, and not the folder's cell at 42-58"
+            );
+            assert_eq!(
+                *folder_id, folder,
+                "the packet's own `AgentData.FolderID`, at 42-58, and not the item's cell at 62-78"
+            );
         }
         other => panic!("expected a task-inventory move post, got {other:?}"),
     }
