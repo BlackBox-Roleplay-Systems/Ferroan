@@ -958,8 +958,12 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     // The order the loop cannot reach on its own. The pose sent and the record at
     // the arrival are the same as above — that is the assertion this second rig
     // exists for — and then the tick runs before the first heartbeat reaches the
-    // avatar. Q910 FIX 3: the tick must not move the record, and the creation the
-    // next heartbeat asks for must carry the centre.
+    // avatar. Q910 FIX 3: the tick must not move the record, and the character
+    // the arrival posted must be the one at the centre. Q910's review FIX 1 moved
+    // that create off the heartbeat and onto the arrival, so the assertion below
+    // reads the seat the arrival left rather than the work the next heartbeat
+    // would have posted; what it witnesses is the same fact, the spawn being the
+    // centre and not a function of which leg ran last.
     let (physics, mut scene, agent, mut map) = q910_rig(0x910_0006);
     // Load-bearing and never read: `full_of` returns `None` without a viewer
     // (`frame.rs` 20900), so the block the observer reads at the end is built
@@ -995,15 +999,36 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
          now takes the pose owner and skips every presence a characters region \
          owns, seat or no seat."
     );
+    // Q910's review FIX 1 moved the create into the arrival, so there is no next
+    // creation left to read: the character this rig's first heartbeat used to
+    // post is posted, placed, and holding the centre the arrival answered. The
+    // seat's `held` is the frame's record of the position the worker's character
+    // holds and starts at what the descriptor carried, so this is the
+    // descriptor's own centre and not the 27.1 the stand-in used to snap the
+    // record to.
+    assert!(
+        scene.characters.contains_key(&agent),
+        "the arrival created the character itself, so the reconcile has none to \
+         post"
+    );
+    let created = scene.characters[&agent];
+    assert!(
+        created.placed(),
+        "the create was answered on the arrival and not left unplaced for the \
+         heartbeat"
+    );
     assert_eq!(
+        created.held, centre,
+        "the character was born at the captured centre and not at the 27.1 the \
+         stand-in used to snap the record to: `create_at_arrival` re-derives it \
+         from the record through `arrival_centre_for`, as the create loop did"
+    );
+    assert!(
         heartbeat_work(&physics, &mut scene, Some(&map))
             .create
-            .first()
-            .map(|create| create.desc.position),
-        Some(centre),
-        "the next creation carries the captured centre and not the 27.1 the \
-         stand-in used to snap the record to: the descriptor re-derives it from \
-         the record at `frame/character.rs` 666"
+            .is_empty(),
+        "and the next heartbeat posts no create for it, which is the half of the \
+         old assertion that the fix falsifies rather than moves"
     );
     scene.announce(agent);
     let observed: Vec<[f32; 3]> = observer_feed
@@ -1273,6 +1298,96 @@ fn the_second_arrival_does_not_move_the_first_avatar() {
         watcher[2] + Q910_SETTLE >= told[2],
         "same XY: the watcher did not fall through the one below it, {watcher:?} \
          against the {told:?} the arrival raised it to"
+    );
+}
+
+/// Q910's review FIX 1: **two arrivals with no heartbeat between them.** The
+/// case above settles the first avatar for four frames before admitting the
+/// second, so its landing ray is cast at a character the worker already holds
+/// and stacks the newcomer on it. The scene answers successive requests before
+/// its next heartbeat (`frame/run.rs` 609 and 661), and a ray cast at the
+/// first arrival's reply cannot see a character the heartbeat has not posted
+/// yet (`frame/character.rs` 613 against `frame.rs` 17496): both replies read
+/// the same centre, the two capsules start interpenetrating, and the first step
+/// resolves that by shoving them apart.
+///
+/// **The pin has no such window.** `MakeRootAgent` writes the lifted position
+/// over `m_pos` (1615) and calls `AddToPhysicalScene` inside that same arrival
+/// (`ScenePresence.cs` 1628 on the `Default`-flags branch and 1633 on the
+/// other), which builds the avatar and inserts its query marker with it
+/// (`JoltPhysicsBackend.cs` 3052-3064: a kinematic marker on the inert
+/// `AvatarQuery` layer whose whole stated purpose is "so RayCast/Overlap/Shape
+/// Cast can find the avatar"). The second login's `RayCastFiltered` therefore
+/// meets the first avatar's marker and stacks the newcomer on it, before any
+/// step has run and on a login thread that took no frame boundary.
+///
+/// The reproduction the review measured on the unfixed tree: the same-position
+/// arrivals with the second request immediately after the first reply both
+/// answered `[128, 128, 26.06]`, and four frames later the newcomer stood at
+/// `[127.62278, 127.67335, 26.050009]`, about 0.50 m sideways.
+#[test]
+fn two_arrivals_with_no_heartbeat_between_them_stack_the_second() {
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let (physics, mut scene, walker, mut map) = q910_rig(0x910_00f3);
+    let walker_viewer = super::open_stored_viewer_with_flags(&mut scene, walker, Q910_LOGIN_FLAGS);
+    let _ = walker_viewer.take_avatar_packets(usize::MAX);
+
+    let first = q910_arrive(&physics, &mut scene, walker, &map, seat);
+    assert_eq!(first, centre, "the first arrival is told the centre");
+
+    // The second request, immediately after the first reply: no `q910_finish`,
+    // no frame and no heartbeat between the two, which is the window the review
+    // measured and the only difference from `q910_two_presences(0.0)` above.
+    let watcher = Uuid::from_u128(0x910_00f4);
+    let watcher_viewer =
+        super::open_stored_viewer_with_flags(&mut scene, watcher, Q910_LOGIN_FLAGS);
+    let _ = watcher_viewer.take_avatar_packets(usize::MAX);
+    let stacked = q910_arrive(&physics, &mut scene, watcher, &map, seat);
+
+    // The stack itself, and its bound: the same captured "about two metres above
+    // the owner" and the same arithmetic the case above draws it from
+    // (`ScenePresence.cs` 1608-1610, `dest = hit.Z + localAVHalfHeight`, over a
+    // hit on the settled one's 2.1 m capsule). X and y are the watcher's own.
+    assert_eq!(stacked[0], seat[0], "the watcher is told its own x");
+    assert_eq!(stacked[1], seat[1], "the watcher is told its own y");
+    assert!(
+        (2.0..=2.2).contains(&(stacked[2] - first[2])),
+        "the second arrival's landing ray saw the first avatar's character, so \
+         it is stacked about two metres over it, {stacked:?} against the {first:?} \
+         the first arrival was told. Both answers reading one centre is the \
+         unfixed tree's: the ray is cast at a worker the heartbeat has not yet \
+         told about the first character"
+    );
+    assert_eq!(
+        scene.presences[&watcher].pose.position, stacked,
+        "and the record carries the height the ray gave it, so the packet, the \
+         `GridUser` row and the spawn are one number"
+    );
+
+    // The shove the interpenetration used to buy. The bound is the captured
+    // reference's own residual and the one `Q910_STACK_PUSH` states: the pin's
+    // avatar below a stacked landing does move, 2 cm west in
+    // [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md) 5,
+    // and what is excluded is the depenetration, 24 times it.
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let walker_after = scene.presences[&walker].pose.position;
+    assert!(
+        (walker_after[0] - centre[0]).abs() <= Q910_STACK_PUSH,
+        "four frames on: the first avatar was not shoved sideways, {walker_after:?}"
+    );
+    assert!(
+        (walker_after[1] - centre[1]).abs() <= Q910_STACK_PUSH,
+        "four frames on: the first avatar was not shoved sideways, {walker_after:?}"
+    );
+    let watcher_after = scene.presences[&watcher].pose.position;
+    assert!(
+        watcher_after[2] + Q910_SETTLE >= stacked[2],
+        "and the newcomer did not fall through the one below it, {watcher_after:?} \
+         against the {stacked:?} the arrival raised it to"
     );
 }
 

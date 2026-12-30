@@ -71,6 +71,14 @@
 //! the frame makes today: the answer is sent before the pose reply, so the
 //! second read is already satisfied.
 //!
+//! The one exception is an arrival, and Q910's review added it.
+//! [`create_at_arrival`] posts the create and its intent straight away, because
+//! the pin does: `AddToPhysicalScene` runs inside `MakeRootAgent` on the login
+//! thread (`ScenePresence.cs` 1628 and 1633) and inserts the query marker the
+//! next arrival's landing ray has to meet (`JoltPhysicsBackend.cs` 3052-3064).
+//! Two posts on one login and not per avatar per frame, so what the paragraph
+//! above constrains -- the frame thread's own wait -- is unchanged by it.
+//!
 //! That order is the pin's own. `CreateAvatar` and `RemoveAvatar` run outside
 //! `Simulate` on the login and leave threads (`JoltScene.cs` 1157-1231),
 //! `PushMovement` runs from `ScenePresence.Update` before it
@@ -620,6 +628,142 @@ pub(crate) fn arrival_seated(
         position
     };
     arrival_centre_lifted(pose_owner, Some(terrain), seated)
+}
+
+/// Create the arriving presence's character inside the arrival itself, which is
+/// where the pin creates it. **Q910's review FIX 1.**
+///
+/// `MakeRootAgent` writes the lifted position over `m_pos`
+/// (`ScenePresence.cs` 1615 at Pin10) and calls `AddToPhysicalScene` in that
+/// same method -- 1628 on the `TeleportFlags.Default` branch and 1633 on the
+/// other -- and `AddToPhysicalScene` hands `PhysicsScene.AddAvatar` the position
+/// it just wrote and the appearance's box (5548-5552). `CreateAvatar` builds the
+/// `CharacterVirtual` from it, and the backend inserts the avatar's **query
+/// marker** with it: a kinematic body on the inert `AvatarQuery` layer whose own
+/// comment states the purpose, "so RayCast/Overlap/ShapeCast can find the
+/// avatar" (`JoltPhysicsBackend.cs` 3052-3064, `CreateAndAddBody` at 3063). All
+/// of it runs on the login thread, before the first reply and before any step,
+/// so the next arrival's cast meets it.
+///
+/// Ferroan deferred the create to the next heartbeat's post, and the frame
+/// answers successive requests before that heartbeat runs: `frame/run.rs` 609
+/// and 661 both `drain_inbound` and neither heartbeats, the heartbeat sitting
+/// only in the `wait.is_zero()` branch at 623. So a second login arriving on the
+/// first's reply cast its landing ray at a worker that did not yet know the
+/// first avatar was there, both answers read one centre, the two capsules
+/// started interpenetrating, and the first step resolved that by shoving them
+/// apart. The review measured the newcomer at `[127.62278, 127.67335,
+/// 26.050009]`, about 0.50 m sideways, four frames on; the rig in
+/// `frame/tests/character.rs` reproduces both replies as `[128, 128, 26.06]`.
+///
+/// The descriptor is the one [`work_for`] builds for this presence, from the
+/// same tuning off the same worker and the same centre arithmetic over the pose
+/// the record now holds, and the intent rides with it for the reason that one
+/// carries it: `CreateCharacterInternal` calls `PushMovement` straight after
+/// `CreateCharacter`, "so frame 1 already has flying/desired set and reports a
+/// valid state" (`JoltCharacter.cs` 155-174), and a handle-keyed movement list
+/// cannot carry that because the handle does not exist until the worker answers.
+///
+/// Two blocking posts, both on the queue the arrival's own landing ray is
+/// already on and both answered by one worker, so the create is in the scene
+/// before the next ray is cast. The module doc's "why the work rides the
+/// heartbeat" counts posts per avatar per frame; an arrival is one login and not
+/// a frame, and the pin's own `CreateAvatar` is one of those posts taken on the
+/// login thread.
+///
+/// Every refusal leaves no seat, so [`work_for`] asks again on the next
+/// heartbeat and the arrival is answered exactly as it is answered without this
+/// function. The bounds behind a refusal are the worker's own and already
+/// reported inside it: a character past 256 live ones is refused before any
+/// allocation as `physics.scene-characters`, and a full request queue as
+/// `physics.request-queue`. Nothing here adds a bound.
+pub(crate) fn create_at_arrival(
+    physics: Option<&Physics>,
+    scene: &mut Scene,
+    map: Option<&Heightmap>,
+    agent: Uuid,
+) {
+    let Some(physics) = physics else {
+        return;
+    };
+    // The same gate [`heartbeat_work`] answers default work on, so a stand-in
+    // region creates nothing here either and `Scene::characters` stays empty in
+    // it. `arrival_seated` reads the same one a few lines above the call.
+    if !scene.pose_owner.uses_characters() {
+        return;
+    }
+    let tuning = physics.avatar_tuning();
+    // Everything the create reads comes off the presence, and the borrow ends
+    // here: the seat below goes into the same scene.
+    let (position, rotation, desired, jump, flying) = {
+        let Some(avatar) = scene.presences.get(&agent) else {
+            return;
+        };
+        // The one predicate [`work_for`] gates its create on and the stand-in's
+        // tick guards on: a presence that does not step gets no character,
+        // seated or not, and an arrival that seated the avatar before serving it
+        // therefore creates nothing and lets the sit's own path own the pose.
+        if !avatar.body.steps() {
+            return;
+        }
+        let (desired, jump, flying) = push_of(&tuning, avatar, false);
+        (
+            avatar.pose.position,
+            avatar.pose.rotation,
+            desired,
+            jump,
+            flying,
+        )
+    };
+    // A presence the reconcile already seated keeps its seat: this is the create
+    // the heartbeat would have posted, moved earlier and not duplicated.
+    if scene.characters.contains_key(&agent) {
+        return;
+    }
+    let local_id = scene.local_ids.allocate();
+    // The one arithmetic, and the same call [`work_for`]'s create loop, the
+    // region's own ask and the arrival packet go through (Q829, Q833).
+    // `arrival_centre` never lowers and `arrival_seated` has already run it over
+    // this pose, so this is the identity over a record nothing has moved and the
+    // centre over one the landing ray raised.
+    let centre = arrival_centre_for(map, position);
+    let desc = marker_descriptor(MarkerRequest {
+        position: centre,
+        orientation: rotation,
+        size: DEFAULT_AVATAR_SIZE,
+        jump_speed: tuning.jump_speed,
+        subscribed_ms: SUBSCRIBED_MS,
+        user_data: local_id,
+    });
+    match physics.add_scene_character(desc) {
+        Ok(handle) => {
+            // The intent, straight after the create, as `CreateCharacterInternal`
+            // sends it. A push the worker refuses leaves the character in place
+            // with no intent, and the next heartbeat pushes again on the placed
+            // seat, which is the self-healing rule [`work_for`]'s movement loop
+            // already states.
+            let _ = physics.set_scene_character_movement(handle, desired, jump, flying);
+            // Placed and holding the position the worker's character holds, which
+            // is what the descriptor carried -- the same starting record
+            // [`CharacterSeat::asked`] gives an unplaced one, and the reason the
+            // next frame's transform loop carries nothing for it.
+            scene.characters.insert(
+                agent,
+                CharacterSeat {
+                    handle,
+                    local_id,
+                    latched: false,
+                    held: centre,
+                },
+            );
+        }
+        Err(error) => {
+            log::warn!(
+                "ferroan-scene: the worker refused to create the arriving character \
+                 for {agent} ({error:?}); the next heartbeat asks again"
+            );
+        }
+    }
 }
 
 /// Whether one heartbeat's character work is empty, which it is on every frame

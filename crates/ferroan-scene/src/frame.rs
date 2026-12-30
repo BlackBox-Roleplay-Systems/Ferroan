@@ -13752,6 +13752,21 @@ fn answer(
                 avatar.body.set_camera_center(avatar.pose.position);
             }
             let pose = avatar.pose;
+            // Q910's review FIX 1, and the pin's own order: `AddToPhysicalScene`
+            // runs at `ScenePresence.cs` 1628 and 1633, inside `MakeRootAgent`
+            // and after `AbsolutePosition = pos` at 1615, so the character and
+            // the query marker it inserts with it (`JoltPhysicsBackend.cs`
+            // 3052-3064) are in the scene before the parcel lookup reads the
+            // position back at 2485 and before any send at 2492. Ferroan deferred
+            // the create to the next heartbeat, which is a frame boundary the pin
+            // does not have, and a second login answering the first's reply cast
+            // its landing ray at a worker that did not yet know the first avatar
+            // was there.
+            //
+            // After `let pose` and not before it because the create takes
+            // `&mut Scene` and `avatar` borrows it; `stamp_arrival_parcel` below
+            // does the same, so the borrow has ended here either way.
+            character::create_at_arrival(physics, scene, map, agent);
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
