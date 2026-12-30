@@ -350,10 +350,18 @@ impl Scene {
     /// the pin's own answer for a `ParentPart` it cannot resolve, and not the
     /// last world snapshot.
     ///
-    /// `None` is a presence with no seat, which [`Scene::scene_un_sit`] has
-    /// already refused at 4080's `ParentID == 0`; it answers no stand rather
-    /// than guessing a point for a land lookup the pin never reaches.
-    fn seated_land_point(&self, agent: Uuid) -> Option<[f32; 3]> {
+    /// `None` is a presence with no seat. [`Scene::scene_un_sit`] has already
+    /// refused that at 4080's `ParentID == 0`, so there it answers no stand
+    /// rather than guessing a point for a land lookup the pin never reaches;
+    /// [`Scene::process_viewer_effect`] reads the same getter for a sender that
+    /// may or may not be seated, and takes the pose for that `None`, which is
+    /// 822's fall-through and the pin's own answer for a presence with no
+    /// `ParentPart`.
+    ///
+    /// `pub(super)` and not private because the viewer effect walk is a sibling
+    /// module of this one and reads the same `AbsolutePosition` getter; the
+    /// composition itself stays here, the one computation of it.
+    pub(super) fn seated_land_point(&self, agent: Uuid) -> Option<[f32; 3]> {
         let (part, offset) = self.seated_stand_seat(agent)?;
         let Some(facts) = self.objects.sit_facts(part) else {
             return Some(offset);
