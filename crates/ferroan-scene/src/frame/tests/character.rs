@@ -796,7 +796,11 @@ fn the_arrival_puts_one_number_on_the_wire() {
     let (physics, mut scene, agent, mut map) = q910_rig(0x910_0001);
     let centre = captured_arrival_centre();
     let seat = [128.0, 128.0, 0.0];
-    let _viewer = super::open_stored_viewer(&mut scene, agent);
+    // Load-bearing and never read: `full_of` returns `None` without a viewer
+    // (`frame.rs` 20827), so the arriving agent needs one of its own before the
+    // block below can be built. The second viewer is a different agent, because
+    // `announce` filters this one out.
+    let _arriving_viewer = super::open_stored_viewer(&mut scene, agent);
 
     let reported = q910_arrive(&mut scene, agent, &map, seat);
     assert_eq!(reported, centre, "the arriving viewer's packet");
@@ -806,6 +810,36 @@ fn the_arrival_puts_one_number_on_the_wire() {
          `announce` sends, the block `send_initial_data` (`frame.rs` 24611) sends \
          a newcomer, the `GridUser` row, and the descriptor the create loop \
          re-derives at `frame/character.rs` 658"
+    );
+
+    // The production door, driven here and in the window the repair closes:
+    // between the arrival and the first drain, which is the whole gap lifting a
+    // copy of the pose left open. `announce` filters the arriving agent out of
+    // its own list (`frame.rs` 24517), so the viewer below has to be another
+    // one or the block never goes out.
+    let neighbour = Uuid::from_u128(0x910_0002);
+    let neighbour_feed = super::open_stored_viewer(&mut scene, neighbour);
+    let _ = neighbour_feed.take_avatar_packets(usize::MAX);
+    scene.announce(agent);
+    let announced = neighbour_feed.take_avatar_packets(usize::MAX);
+    let Some(crate::AvatarPacket::Full(full)) = announced
+        .iter()
+        .find(|packet| matches!(packet, crate::AvatarPacket::Full(_)))
+    else {
+        panic!(
+            "the neighbour got no full block for the arrival: its feed held {} \
+             other packet(s)",
+            announced.len()
+        );
+    };
+    assert_eq!(full.agent, agent, "the block is the arrival's");
+    assert_eq!(
+        full.position, centre,
+        "and it carries the centre the arriving viewer was told, which is the \
+         record and nothing else: `announce` reads `full_of`, whose standing \
+         position is `avatar.pose.position`. Lifting a copy left this block at \
+         the seat, `0.0` over a 25.0 m cell, while the arriving viewer's own \
+         packet said `26.06` — two numbers on one wire"
     );
 
     q910_finish(&physics, &mut scene, &mut map);
