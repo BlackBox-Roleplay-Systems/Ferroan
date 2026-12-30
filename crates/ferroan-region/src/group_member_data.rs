@@ -106,7 +106,7 @@
 //! # Divergences
 //!
 //! [docs/found/Q762.md](../../../docs/found/Q762.md) records every departure
-//! this module makes from the pin, and there are three:
+//! this module makes from the pin, and there are four:
 //!
 //! - An unwired region, which the pin has no state for, answers 501 for the
 //!   reason `environment_caps.rs` 271-277 gives: the pin's module holds its scene
@@ -114,8 +114,10 @@
 //!   pin answers here, and the pin's own answer for an absent presence is a 200
 //!   with an empty document, which would hide an unwired region behind a
 //!   plausible list. A frame read that fails is a server fault and answers 500,
-//!   as `parcel_properties.rs` 153-168 does; so is a group-service read that
-//!   fails, under [`SimpleStreamHandler`]'s catch at 98-101.
+//!   as `parcel_properties.rs` 153-168 does; so is either list read that fails,
+//!   under [`SimpleStreamHandler`]'s catch at 98-101. The active-group fallback
+//!   at 2208-2213 makes no read of its own — it reads the session's cached
+//!   `ActiveGroupId` — so it answers neither and can raise no 500 (Q762).
 //! - `titles.Count == 0` (2253-2254) is unreachable, because every role either
 //!   adds the empty key or adds its own and 2216-2217 has already refused an
 //!   empty role list. The port keeps the test and records why it cannot fire.
@@ -128,6 +130,27 @@
 //!   text with the null folded, which arrives here as the one key already. The
 //!   same holds for `OnlineStatus`, whose null and empty spellings both write no
 //!   `last_login` (2271-2272).
+//! - The session cache the zero-id fallback reads has four writers at the pin and
+//!   one here. `LLClientView.m_activeGroupID` has no initialiser at 418, so a
+//!   fresh client holds `UUID.Zero`; `RefreshGroupMembership` (13198-13239) then
+//!   fills it from `GetActiveMembershipData` at 13225 or clears it at 13234, and
+//!   the `ScenePresence` constructor calls that at 1253;
+//!   `SendAgentDataUpdate` overwrites it at 3166 under the same-agent guard at
+//!   3164, on every (386) and (387) the region sends for the agent; a crossing
+//!   arrival overwrites it at `ScenePresence.cs` 5468 when the arriving agent's
+//!   group is one the client belongs to and asks the groups module for another
+//!   update at 5474-5478 when it is not; and `NPCModule.cs` 233 writes it on an
+//!   NPC's own client view at its creation. Ferroan posts the third —
+//!   `send_agent_data_update` sends `SceneCall::ActiveGroup` with the id the
+//!   (387) carries — and holds the first as `Uuid::nil()`. The constructor
+//!   refresh and the crossing write have no data to read here: the frame holds no
+//!   client and an arrival carries no active group, so a viewer who crosses in
+//!   and reads the cap before another (387) answers on the group its previous
+//!   session left cached, or on the zero and the empty document. The NPC record
+//!   carries the fourth word already
+//!   (`npc.rs` 439-440, against 233) and nothing posts it to the presence, so a
+//!   bot reads the zero too. [docs/found/Q762.md](../../../docs/found/Q762.md)
+//!   records all of it.
 //!
 //! # Bounds
 //!
@@ -290,6 +313,12 @@ impl GroupMemberDataCaps {
         if seated.is_none_or(|seat| seat.child || (seat.transit && !seat.local_transit)) {
             return empty(Uuid::nil(), exchange.agent_id);
         }
+        // `sp.ControllingClient.ActiveGroupId`, the session's own cached choice,
+        // which 2210 falls back to and which no service call answers (Q762). The
+        // frame holds no client to cache it on, so the word rides on the presence
+        // record and the circuit posts it as `SceneCall::ActiveGroup` on every
+        // (387) it sends for this agent.
+        let cached = seated.map_or(Uuid::nil(), |seat| seat.active_group);
         // 2193-2202: the body is LLSD XML that deserializes to a map. `Deserialize`
         // throws on a body that is not LLSD XML and the cast to a map throws on
         // one that is LLSD and not a map, and both land in the one catch, which
@@ -310,22 +339,18 @@ impl GroupMemberDataCaps {
             return empty(Uuid::nil(), exchange.agent_id);
         };
         let mut group = *named;
-        // 2208-2213: a zero id falls back to the presence's active group, and a
-        // zero there too breaks. `sp.ControllingClient.ActiveGroupId` is the
-        // client's own cached choice, which Ferroan has no mirror of; the stored
-        // membership is the read that answers the same question, and it is the
-        // one `group_bridge.rs`'s activate makes for the 387.
+        // 2208-2213: a zero id falls back to the session's cached active group,
+        // and a zero there too breaks. The cache is `LLClientView.m_activeGroupID`
+        // (418), written by `SendAgentDataUpdate` (3164-3168) on every (386) and
+        // (387) the region sends for this agent and restored from the arriving
+        // agent's crossing record at `ScenePresence.cs` 5468 when the client is a
+        // member of it. The pin makes no service call here and can answer 500 on
+        // none, so a stored membership that changed since the last (387) is not
+        // what this answers: the staleness is the pin's and is reproduced, and
+        // `docs/found/Q762.md` records the one writer Ferroan has no data for
+        // (Q762).
         if group.is_nil() {
-            match self.groups.active_membership(exchange.agent_id).await {
-                Ok(Some(membership)) => group = membership.group_id,
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        "ferroan-region: the GroupMemberData active group read failed: {error}"
-                    );
-                    return status(StatusCode::INTERNAL_SERVER_ERROR, Vec::new());
-                }
-            }
+            group = cached;
         }
         if group.is_nil() {
             return empty(Uuid::nil(), exchange.agent_id);
@@ -606,6 +631,25 @@ mod tests {
             .unwrap_or_else(|error| panic!("the recording's {key} does not parse: {error}"))
     }
 
+    /// One uuid the row's own `presence` block carries. The oracle's
+    /// `Harness.AddPresence` sets the client's `ActiveGroupId` to the case's own
+    /// value and records it beside the three flags, so the cached active group is
+    /// a per-row word and not the recording's top-level `active_group`: a row
+    /// that configures none carries the zero, and `group-id-zero-and-active`
+    /// carries the recording's (Q762).
+    fn presence_id(row: &serde_json::Value, key: &str) -> Uuid {
+        row["presence"][key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}: the presence carries no {key}", case(row)))
+            .parse()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{}: the presence's {key} does not parse: {error}",
+                    case(row)
+                )
+            })
+    }
+
     /// The bytes the request carried. The oracle writes them as the uppercase
     /// hex of what it posted, and as `-` where the pin never read a body at all.
     fn request_of(row: &serde_json::Value) -> Vec<u8> {
@@ -746,11 +790,17 @@ mod tests {
     /// The recording's name for one posted `METHOD`. The stub stands at the
     /// connector, where the pin's `IGroupsModule` methods have already become
     /// `GetGroupRoles` and `GetGroupMembers` (866-873 and 828-845); the fixture
-    /// records the module methods and these are the two names they carry.
+    /// records the module methods and these are the two names they carry. The
+    /// third is the active-membership read, whose module method is
+    /// `GetAgentActiveMembership` (748-756): the pin's cap never posts it,
+    /// because 2210 reads the client's own cache, and it is named here so that a
+    /// handler which does post it is recorded under a name no row holds rather
+    /// than dropped from the record (Q762).
     fn module_name(method: &str) -> &'static str {
         match method {
             "GETGROUPROLES" => "GroupRoleDataRequest",
             "GETGROUPMEMBERS" => "GroupMembersRequest",
+            "GETMEMBERSHIP" => "GetAgentActiveMembership",
             other => panic!("the handler posted an unknown METHOD: {other}"),
         }
     }
@@ -855,21 +905,20 @@ mod tests {
     }
 
     /// The one active-membership reply the recording needs, for
-    /// `group-id-zero-and-active`. `HandleGetMembership`'s non-`ALL` branch
-    /// (404-414) answers `RESULT` as the membership's own dictionary, and
-    /// [`GroupsClient::active_membership`] reads the four keys of it this handler
-    /// uses. The `type="List"` is the writer's mark on a dictionary
-    /// (`ServerUtils.BuildXmlResponse`), and the reader needs it: an element
-    /// without it is a text leaf, so one carrying children would refuse to parse.
-    fn active_xml() -> String {
+    /// `group-id-zero-and-active`, and the shape a second one takes when a test
+    /// points the store at a group other than the session's cache (Q762).
+    /// `HandleGetMembership`'s non-`ALL` branch (404-414) answers `RESULT` as the
+    /// membership's own dictionary, and [`GroupsClient::active_membership`] reads
+    /// the four keys of it this handler uses. The `type="List"` is the writer's
+    /// mark on a dictionary (`ServerUtils.BuildXmlResponse`), and the reader needs
+    /// it: an element without it is a text leaf, so one carrying children would
+    /// refuse to parse.
+    fn active_xml(group: Uuid) -> String {
         format!(
             "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">\
              <GroupID>{group}</GroupID><GroupName>Active</GroupName>\
              <GroupTitle>Member</GroupTitle><GroupPowers>1</GroupPowers>\
-             </RESULT></ServerResponse>",
-            group = recording()["active_group"]
-                .as_str()
-                .expect("the recording carries the active group"),
+             </RESULT></ServerResponse>"
         )
     }
 
@@ -901,17 +950,17 @@ mod tests {
                     let calls = Arc::clone(&handler_calls);
                     async move {
                         let method = fields.get("METHOD").cloned().unwrap_or_default();
-                        // The active-group read is not one of the recording's
-                        // `calls`: the pin reads `sp.ControllingClient.ActiveGroupId`,
-                        // a cached choice on the client, and makes no call (2210),
-                        // while Ferroan has no mirror of that cache and asks the
-                        // service. It is answered and not recorded.
-                        if method != "GETMEMBERSHIP" {
-                            calls.lock().expect("the call lock").push((
-                                module_name(&method),
-                                fields.get("GroupID").cloned().unwrap_or_default(),
-                            ));
-                        }
+                        // Every METHOD is recorded, the active-membership read
+                        // included. The pin's cap makes no such call -- 2210 reads
+                        // `sp.ControllingClient.ActiveGroupId`, the client's own
+                        // cache -- so a row's `calls` holds none, and a handler that
+                        // asks the service anyway is now recorded under a name no row
+                        // holds and fails `replay`'s comparison instead of passing
+                        // behind a skip (Q762).
+                        calls.lock().expect("the call lock").push((
+                            module_name(&method),
+                            fields.get("GroupID").cloned().unwrap_or_default(),
+                        ));
                         let reply = answer.lock().expect("the answer lock").reply_to(&method);
                         (StatusCode::OK, [("content-type", "application/xml")], reply)
                     }
@@ -966,7 +1015,7 @@ mod tests {
                     .as_str()
                     .expect("the recording carries the active group")
             {
-                active_xml()
+                active_xml(id("active_group"))
             } else {
                 null_xml()
             };
@@ -976,6 +1025,17 @@ mod tests {
                 active,
             };
             self.calls.lock().expect("the call lock").clear();
+        }
+
+        /// Point the store's active-membership answer at a group other than the
+        /// one a row's presence caches, so that a handler reading the store and
+        /// one reading the session cannot be told apart by their bytes alone
+        /// (Q762). [`Self::set`] answers the row's own cached group whenever the
+        /// row carries the recording's, which is exactly the case where the two
+        /// agree and the difference is invisible; this breaks that agreement. The
+        /// read record is left alone, because the caller has already replayed.
+        fn set_store_active(&self, group: Uuid) {
+            self.answer.lock().expect("the answer lock").active = active_xml(group);
         }
 
         /// Answer one read with a reply the parse refuses, for the 500.
@@ -1151,20 +1211,41 @@ mod tests {
     struct Frames {
         none: Arc<TerrainFrame>,
         child: Arc<TerrainFrame>,
-        seated: Vec<((bool, bool), Arc<TerrainFrame>)>,
+        seated: Vec<((bool, bool, Uuid), Arc<TerrainFrame>)>,
     }
 
     impl Frames {
         async fn build() -> Frames {
+            // One frame per distinct presence a root row configures, in the order
+            // the rows come: the three words the cap reads off it and nothing
+            // else. The oracle's `Harness.AddPresence`
+            // (`tools/group-members-oracle/Program.cs` 635) sets exactly these
+            // three on a real root `ScenePresence` and on its client's
+            // `ActiveGroupId`, so a frame holding the same three is the state the
+            // pin measured, and the cap's two reads -- the guard at 2186-2189 and
+            // the cache at 2210 -- come off one record as they do there (Q762).
             let mut seated = Vec::new();
-            for transit in [false, true] {
-                for local_transit in [false, true] {
-                    let frame = root().await;
-                    frame
-                        .set_in_transit(agent(), transit, local_transit)
-                        .expect("the raise posts");
-                    seated.push(((transit, local_transit), frame));
+            for row in cap_cases() {
+                let presence = &row["presence"];
+                if presence.is_null() || presence["child"].as_bool().expect("the flag") {
+                    continue;
                 }
+                let words = (
+                    presence["in_transit"].as_bool().expect("the flag"),
+                    presence["in_local_transit"].as_bool().expect("the flag"),
+                    presence_id(row, "active_group"),
+                );
+                if seated.iter().any(|(held, _)| *held == words) {
+                    continue;
+                }
+                let frame = root().await;
+                frame
+                    .set_in_transit(agent(), words.0, words.1)
+                    .expect("the raise posts");
+                frame
+                    .set_active_group(agent(), words.2)
+                    .expect("the cache posts");
+                seated.push((words, frame));
             }
             Frames {
                 none: bare().await,
@@ -1177,8 +1258,10 @@ mod tests {
         /// harness configuring none, which is the pin's `sp == null`; `deleted`
         /// is folded onto it, because Ferroan holds no deleted-presence state and
         /// a departure removes the presence together with its viewer
-        /// (`frame.rs` 188-192). Both fold before the crossing words, as the
-        /// pin's guard tests them in that order (2185-2189).
+        /// (`frame.rs` 188-192). Both fold before the three words below, as the
+        /// pin's guard tests them in that order (2185-2189) and breaks before
+        /// 2210 reads the cache. The two folded frames carry no cached active
+        /// group, which no row can observe: the guard has already answered.
         fn for_row(&self, row: &serde_json::Value) -> Arc<TerrainFrame> {
             let presence = &row["presence"];
             if presence.is_null() || presence["deleted"].as_bool().expect("the flag") {
@@ -1190,14 +1273,15 @@ mod tests {
             let words = (
                 presence["in_transit"].as_bool().expect("the flag"),
                 presence["in_local_transit"].as_bool().expect("the flag"),
+                presence_id(row, "active_group"),
             );
             self.seated
                 .iter()
-                .find(|(pair, _)| *pair == words)
+                .find(|(held, _)| *held == words)
                 .map(|(_, frame)| Arc::clone(frame))
                 .unwrap_or_else(|| {
                     panic!(
-                        "{}: the recording names the crossing pair {words:?} and no frame holds it",
+                        "{}: the recording names the presence {words:?} and no frame holds it",
                         case(row)
                     )
                 })
@@ -1524,17 +1608,78 @@ mod tests {
     /// than the bytes: both reads carry the active group's id and not the zero the
     /// request named, which is what the fallback has to produce. The pin makes no
     /// call for it — `ActiveGroupId` is a cached choice on the client (2210) — and
-    /// Ferroan has no mirror of that cache, so it asks the service.
+    /// Ferroan's mirror of that cache is the word the frame stores on the presence
+    /// and the circuit posts on every 387 (Q762), so each row is answered over the
+    /// frame its own `presence.active_group` configures and not over one frame
+    /// shared by all four: the two zero rows carry no cached group and the
+    /// fallback row carries the recording's.
     #[tokio::test]
     async fn the_group_id_refusals_and_the_active_group_fallback() {
         let service = Service::start().await;
-        let caps = GroupMemberDataCaps::new(Some(root().await), service.client.clone());
+        let frames = Frames::build().await;
         let named = rows_named(GROUP_ROWS);
         assert_eq!(named.len(), 4, "three refusals and the fallback");
         for row in named {
+            let caps = GroupMemberDataCaps::new(Some(frames.for_row(row)), service.client.clone());
             let answer = replay(row, &caps, &service).await;
             expect_row(&answer, row);
         }
+        service.stop().await;
+    }
+
+    /// 2208-2213 with the two values that separate them (Q762). The pin's
+    /// fallback reads `sp.ControllingClient.ActiveGroupId`, the session's own
+    /// cache, and makes no service call for it; Ferroan's mirror of that cache is
+    /// the word the frame stores on the presence and the circuit posts on every
+    /// 387. [`Service::set`] answers the store with the row's own cached group
+    /// whenever the row carries the recording's, which is every row this fallback
+    /// can reach, so the two values agree there and a handler reading either
+    /// answers the same bytes. This points the store at the recording's agent
+    /// instead — a uuid nothing else in the module reads as a group — and then
+    /// shows the divergence is real by reading the store directly.
+    #[tokio::test]
+    async fn the_zero_id_fallback_reads_the_session_cache_and_not_the_store() {
+        let service = Service::start().await;
+        let row = &rows_named(&["group-id-zero-and-active"])[0];
+        let session = presence_id(row, "active_group");
+        let store = agent();
+        assert_ne!(session, store, "the two values this test separates");
+        assert_eq!(
+            session,
+            id("active_group"),
+            "and the row caches the recording's active group, which is the one \
+             `Service::set` would answer the store with"
+        );
+        service.set(row);
+        service.set_store_active(store);
+
+        let frames = Frames::build().await;
+        let caps = GroupMemberDataCaps::new(Some(frames.for_row(row)), service.client.clone());
+        let answer = caps.handle(exchange_for(row)).await;
+        // The session's group, read twice: the document is the one the recording
+        // holds for it, and the two reads carry its id and not the store's.
+        expect_row(&answer, row);
+        assert_eq!(
+            service.calls(),
+            Service::expected_calls(row),
+            "the reads carry the session's group"
+        );
+        assert!(
+            !service.read_names().contains(&"GetAgentActiveMembership"),
+            "and 2210 makes no service call for the fallback at all, so the \
+             store's answer is never reached"
+        );
+
+        // The store really does answer a different group than the session caches,
+        // so the two assertions above separate two values and not one read twice.
+        let stored = service
+            .client
+            .active_membership(store)
+            .await
+            .expect("the store answers")
+            .expect("and holds a membership for the group it was pointed at");
+        assert_eq!(stored.group_id, store, "the store's own answer");
+        assert_ne!(stored.group_id, session, "which is not the session's");
         service.stop().await;
     }
 

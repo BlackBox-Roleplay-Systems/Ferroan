@@ -129,6 +129,19 @@ pub(super) enum Inbound {
         transit: bool,
         local_transit: bool,
     },
+    /// `LLClientView.SendAgentDataUpdate` (3164-3168) caching the active group
+    /// into `m_activeGroupID` on its way out (Q762). The region posts this when
+    /// it builds a (386) for the agent, and the cap's zero-id fallback at
+    /// `BunchOfCaps.cs` 2210 reads it back through [`Seat::active_group`]. The
+    /// value is the store's active membership's group and `Uuid::nil()` when the
+    /// store holds none, which is what `SendDataUpdate` computes before it calls
+    /// the send (`GroupsModule.cs` 1658-1672). A missing avatar is left alone, as
+    /// the pin's `agentid.Equals(m_agentId)` test leaves a different agent's
+    /// cache alone.
+    ActiveGroup {
+        agent: Uuid,
+        group: Uuid,
+    },
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
     /// the viewer asks for. Applied to the look, then the deferred broadcast and
     /// row write are queued.
@@ -1236,10 +1249,30 @@ pub(super) struct Avatar {
     /// circuit is the only writer, as the pin's transfer module is, and it posts
     /// both words together: the one raise that can separate them reads the
     /// *destination* region's `RegionLocY` (`EntityTransferModule.cs` 1006), and
-    /// every other writer sets both or clears both (`Cross` at 1851-1852, the
-    /// thaw and settle paths at 1129 and 1697). A forwarded `AgentUpdate` does
-    /// not touch it, the wire packet carrying no field for it.
+    /// every writer after it either sets both (`Cross` at 1851-1852) or clears
+    /// `IsInTransit` alone and leaves this where that raise put it (1866, 2164,
+    /// and the settle paths at 1103-1494). A forwarded `AgentUpdate` does not
+    /// touch it, the wire packet carrying no field for it.
     pub(super) in_local_transit: bool,
+    /// `LLClientView.m_activeGroupID`, the session's cached active group, which
+    /// the pin's `GroupMemberData` cap reads at 2210 as
+    /// `sp.ControllingClient.ActiveGroupId` when the request names no group
+    /// (Q762). It lives on the client and not on the presence, and Ferroan's
+    /// frame holds no client, so the word rides on the presence record here and
+    /// [`TerrainFrame::set_active_group`] writes it: the two readers the cap has
+    /// -- the presence guard at 2186-2189 and this cache -- then come off one
+    /// record, as `sp.ControllingClient` reaches one from the other.
+    ///
+    /// The field carries no initialiser at `LLClientView.cs` 418 and so starts
+    /// at `UUID.Zero`, which is what this does. Two writers fill it and both are
+    /// the pin's: `SendAgentDataUpdate` (3164-3168) writes the store's active
+    /// membership into it on every (386) it sends for this agent, zero included
+    /// when the store holds none, and the crossing arrival at
+    /// `ScenePresence.cs` 5468 restores it from the arriving agent's crossing
+    /// record when the client is a member of it. Ferroan has the first and not
+    /// the second -- its hop carries no active group -- and
+    /// `docs/found/Q762.md` records that.
+    pub(super) active_group: Uuid,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1474,6 +1507,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.in_transit = transit;
                 avatar.in_local_transit = local_transit;
+            }
+        }
+        Inbound::ActiveGroup { agent, group } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.active_group = group;
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
@@ -1939,6 +1977,11 @@ impl Avatar {
             // cap's guard needs to be false is the one the pin's constructor
             // turns on. Q762.
             in_local_transit: true,
+            // `LLClientView.m_activeGroupID` has no initialiser at 418, so a
+            // fresh session's cached active group is `UUID.Zero` and the cap's
+            // zero-id fallback at 2210 breaks rather than reading the store.
+            // Q762.
+            active_group: Uuid::nil(),
             interest,
             owner: Uuid::nil(),
             seat: None,

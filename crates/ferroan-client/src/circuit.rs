@@ -1304,6 +1304,16 @@ pub enum SceneCall {
     /// circuit between the two packets an activate answers with, where the pin
     /// runs it. One post, no answer worth sending.
     GroupTitle(String),
+    /// The group `LLClientView.SendAgentDataUpdate` (3164-3168) caches into
+    /// `m_activeGroupID` on its way out, posted by [`Self::send_agent_data_update`]
+    /// for the frame to store on the presence (Q762). The cap's zero-id fallback
+    /// reads that word back at `BunchOfCaps.cs` 2210 as
+    /// `sp.ControllingClient.ActiveGroupId` and makes no service call for it, and
+    /// the frame holds no client, so the circuit — which is the `LLClientView` —
+    /// posts the value it was handed and the region stores it. Not a packet of
+    /// its own, and posted beside [`Self::GroupTitle`] because the pin's two
+    /// writes ride the one send. One post, no answer worth sending.
+    ActiveGroup(Uuid),
     /// `AvatarPropertiesRequest` (169) for one avatar (Q885, row P5.47d):
     /// `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064) reads the
     /// packet's `AgentData.AvatarID` alone and raises
@@ -4630,6 +4640,19 @@ impl State {
         reply.agent_data.group_name = string_to_bytes(&data.group_name, 255);
         reply.agent_data.active_group_id = data.active_group_id;
         reply.agent_data.group_powers = data.group_powers;
+        // `LLClientView.SendAgentDataUpdate` 3164-3168 writes the cache before it
+        // builds the packet, under `if (agentid.Equals(m_agentId))`, and every
+        // reply this circuit sends carries its own agent, so the guard is
+        // inherent and the write is not conditional on the packet going out
+        // (Q762). The frame holds no client to store the word on, so the post
+        // carries it there: the cap's zero-id fallback at `BunchOfCaps.cs` 2210
+        // reads it back and makes no service call for it, which is the whole
+        // point — a store read that changes between two 387s changes what the
+        // cap answers only once this circuit has sent another.
+        self.post_scene(
+            expect.agent_id,
+            SceneCall::ActiveGroup(data.active_group_id),
+        );
         if let Err(error) = self.enqueue_task(&reply)
             && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
@@ -12052,6 +12075,7 @@ mod tests {
                 | SceneCall::InventoryRemove(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::InTransit(_, _)
+                | SceneCall::ActiveGroup(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
                 | SceneCall::HandshakeReply(_)

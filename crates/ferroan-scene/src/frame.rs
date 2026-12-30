@@ -2503,6 +2503,15 @@ pub struct Seat {
     /// initialiser.
     pub transit: bool,
     pub local_transit: bool,
+    /// `LLClientView.m_activeGroupID` (418), the session's cached active group,
+    /// which the cap reads at `BunchOfCaps.cs` 2210 as
+    /// `sp.ControllingClient.ActiveGroupId` when the request names no group
+    /// (Q762). The pin reaches it through the presence's controlling client and
+    /// Ferroan's frame holds no client, so the word rides on the presence record
+    /// and [`TerrainFrame::set_active_group`] writes it. `Uuid::nil()` for a
+    /// fresh session, as the field's missing initialiser gives, and zero is what
+    /// the cap's fallback breaks on.
+    pub active_group: Uuid,
 }
 
 /// One presence as the remote admin's agent list reads it (Q693, P5.76): the
@@ -5201,7 +5210,8 @@ pub(crate) enum Request {
     ScriptThreadHandle {
         reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
     },
-    /// The stored pose, the child and actor flags and the two crossing words.
+    /// The stored pose, the child and actor flags, the two crossing words and
+    /// the session's cached active group.
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
@@ -11704,6 +11714,23 @@ impl TerrainFrame {
         })
     }
 
+    /// The session's cached active group for one avatar (Q762). The pin writes
+    /// this word inside `LLClientView.SendAgentDataUpdate` (3164-3168), on its
+    /// way out and only when the update is for that client, so the region posts
+    /// it when it builds a (386) for the agent and when it answers a (368) —
+    /// both of which end in `SendDataUpdate`'s `GetAgentActiveMembership` read
+    /// (`GroupsModule.cs` 1658-1672), whose null answer is `UUID.Zero` and is
+    /// cached as such. A missing avatar is left alone, as the pin's
+    /// `agentid.Equals(m_agentId)` test leaves another agent's cache alone. One
+    /// inbound slot, no answer.
+    ///
+    /// The cap's zero-id fallback (`BunchOfCaps.cs` 2208-2213) reads it back
+    /// through [`Seat::active_group`] and makes no service call for it, so this
+    /// is the only reader of the word the frame stores.
+    pub fn set_active_group(&self, agent: Uuid, group: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ActiveGroup { agent, group })
+    }
+
     /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
     /// viewer is left alone, as C# logs and skips. One inbound slot, no answer.
     pub fn set_appearance(
@@ -15583,6 +15610,7 @@ fn answer(
                 camera: avatar.body.view().camera_center,
                 transit: avatar.in_transit,
                 local_transit: avatar.in_local_transit,
+                active_group: avatar.active_group,
             });
             let _ = reply.send(seat);
         }

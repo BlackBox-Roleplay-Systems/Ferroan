@@ -2310,6 +2310,13 @@ fn agent_data_update(
             .map_or((Uuid::nil(), String::new(), String::new(), 0), |m| {
                 (m.group_id, m.group_name, m.group_title, m.group_powers)
             });
+        // The id goes out on this 387 and the circuit caches it into the
+        // session's active group as it does (`LLClientView.SendAgentDataUpdate`
+        // 3164-3168, posted to the frame by `send_agent_data_update`), and that
+        // cache is what the cap's zero-id fallback reads at
+        // `BunchOfCaps.cs` 2210. Nothing here reads it back: a store read that
+        // changes after this 386 does not change what the cap answers until the
+        // next one (Q762).
         Ok(SceneReply::AgentDataUpdate(SceneAgentData {
             first_name: name.first,
             last_name: name.last,

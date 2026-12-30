@@ -692,6 +692,12 @@ pub(super) fn scene_call_with_address(
         // where the pin runs it (`GroupsModule.cs` 1644), so it is one post and
         // no answer the circuit reads.
         SceneCall::GroupTitle(title) => queued(frame.group_title(agent, title)),
+        // `LLClientView.SendAgentDataUpdate` (3164-3168) caches the id it is
+        // handed and the circuit posts it here on the send's way (Q762). The
+        // frame holds no client to cache it on, so the word rides on the
+        // presence record and `Seat::active_group` reads it back for the cap's
+        // zero-id fallback at `BunchOfCaps.cs` 2210. One post, no answer.
+        SceneCall::ActiveGroup(group) => queued(frame.set_active_group(agent, group)),
         SceneCall::RequestOnlineNotification(_) => {
             // Q862: the login-scene closure routes this call to the presence
             // bridge before it reaches the frame, as

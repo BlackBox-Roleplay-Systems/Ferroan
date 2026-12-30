@@ -1167,6 +1167,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryRemove(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::InTransit(_, _)
+            | SceneCall::ActiveGroup(_)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
             | SceneCall::HandshakeReply(_)
@@ -1368,21 +1369,37 @@ async fn an_agent_data_update_request_queues_the_scenes_active_group() {
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
-    state.login_scene = Some(Arc::new(|_agent, call| {
-        let SceneCall::AgentDataUpdateRequest = call else {
-            panic!("expected an agent data update request")
-        };
-        let result: crate::circuit::SceneResult = Ok(SceneReply::AgentDataUpdate(
-            crate::circuit::SceneAgentData {
-                first_name: "Chat".to_string(),
-                last_name: "Bot".to_string(),
-                group_title: "Member".to_string(),
-                group_name: "East".to_string(),
-                active_group_id: Uuid::from_u128(0x0a),
-                group_powers: 33554440,
-            },
-        ));
-        result.into()
+    // Two posts and not one. The bridge asks for the data, and
+    // `LLClientView.SendAgentDataUpdate` 3164-3168 then caches the active group
+    // the answer names before it builds the packet; the circuit posts that word
+    // to the frame on the send's way (`SceneCall::ActiveGroup`, Q762), and that
+    // cache is what the `GroupMemberData` cap's zero-id fallback reads at
+    // `BunchOfCaps.cs` 2210 with no service call. A post with no answer reads
+    // as `Applied`, as the title post beside it does (Q758).
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&posted);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        recorder
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call.clone());
+        match call {
+            SceneCall::AgentDataUpdateRequest => {
+                let result: crate::circuit::SceneResult = Ok(SceneReply::AgentDataUpdate(
+                    crate::circuit::SceneAgentData {
+                        first_name: "Chat".to_string(),
+                        last_name: "Bot".to_string(),
+                        group_title: "Member".to_string(),
+                        group_name: "East".to_string(),
+                        active_group_id: Uuid::from_u128(0x0a),
+                        group_powers: 33554440,
+                    },
+                ));
+                result.into()
+            }
+            SceneCall::ActiveGroup(_) => Ok(SceneReply::Applied).into(),
+            other => panic!("expected the request and the cache post, got {other:#?}"),
+        }
     }));
     let (tx, mut rx) = mpsc::channel(MAX_GROUP_UPDATES);
     state.group = Some(GroupUpdates {
@@ -1400,6 +1417,27 @@ async fn an_agent_data_update_request_queues_the_scenes_active_group() {
     let data = rx.recv().await.expect("the bridge answered");
     state.send_agent_data_update(&expect, data).unwrap();
     assert_eq!(state.pending_task.len(), 1);
+    // Read before the throttle below moves and the (387) is released: the cache
+    // post lands on the send's way and does not wait for the packet, which is
+    // what makes it the pin's write and not a side effect of the datagram. The
+    // block ends ahead of the first `await` below so no guard crosses one.
+    {
+        let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            calls.len(),
+            2,
+            "the request and the cache post, and nothing else"
+        );
+        assert!(
+            matches!(calls[0], SceneCall::AgentDataUpdateRequest),
+            "the bridge asked first, got {:#?}",
+            calls[0]
+        );
+        let SceneCall::ActiveGroup(cached) = &calls[1] else {
+            panic!("expected the cache post, got {:#?}", calls[1]);
+        };
+        assert_eq!(*cached, Uuid::from_u128(0x0a), "the group the answer named");
+    }
     state.advance_throttle(Duration::from_secs(600));
     release_throttled(&mut state, &io).await;
     let packets: Vec<_> = io
