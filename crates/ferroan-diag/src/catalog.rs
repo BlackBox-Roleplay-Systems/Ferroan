@@ -1891,6 +1891,23 @@ pub const BOT_SEED_BODY: &str = "bot.seed-body";
 pub const BOT_EVENT_BODY: &str = "bot.event-body";
 pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
 pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
+/// The bytes of one Q922 first-hour expected-gap list, read back from
+/// `fixtures/first-hour/gaps.txt` before a single line of it is parsed. The
+/// list holds one line per step and the item that closes it, so its size is a
+/// function of the step count and not of anything a region sends; a file past
+/// the bound is a file that is not this list, and the read stops.
+pub const BOT_FIRST_HOUR_GAPS_BYTES: &str = "bot.first-hour-gaps-bytes";
+/// The steps one Q922 first-hour expected-gap list may name. A step is one
+/// line, so this is the step count with room for the header comments.
+pub const BOT_FIRST_HOUR_GAP_ROWS: &str = "bot.first-hour-gap-rows";
+/// The bytes of one Q922 first-hour recording, read back from a run directory
+/// before a single line of it is parsed. A recording is written by the bot on
+/// one leg of the harness and read by the comparator on the other, so it is
+/// outside input to the process that judges it.
+pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
+/// The steps one Q922 first-hour recording may carry. Every step of the list
+/// appears exactly once, so this is the step count with room for the header.
+pub const BOT_FIRST_HOUR_RECORD_ROWS: &str = "bot.first-hour-record-rows";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
