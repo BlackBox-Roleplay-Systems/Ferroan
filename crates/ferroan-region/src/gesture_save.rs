@@ -41,8 +41,8 @@ use crate::inventory::{InvItem, InventoryClient};
 pub const ACTIVE_GESTURE_FLAG: u32 = 1;
 
 /// The service half of one admitted gesture toggle: the module's two arms over
-/// every id the packet listed, in packet order, one service round trip
-/// per id.
+/// every id the packet listed, in packet order, two service calls per
+/// id.
 ///
 /// The pin runs its two methods on the packet's own handler thread, raising one
 /// event per block (`LLClientView.cs` 11512-11517 and 11528-11532) and never
@@ -329,9 +329,9 @@ mod tests {
         }
     }
 
-    /// `GesturesModule.ActivateGesture` (82-95) is one service round trip per id
-    /// and not one over the list: `GetItem` at 86, the bit at 89, `UpdateItem` at
-    /// 90, then the next block. The record is the witness — a walk that read both
+    /// `GesturesModule.ActivateGesture` (82-95) is two service calls per id
+    /// and not one over the list: `GetItem` at 86, the bit at 89 which is local
+    /// and not a call, `UpdateItem` at 90, then the next block. The record is the witness — a walk that read both
     /// rows and wrote both afterwards would post the same four bodies in a
     /// different order, and this is the order the pin's handler raises its events
     /// in (`LLClientView.cs` 11512-11517).

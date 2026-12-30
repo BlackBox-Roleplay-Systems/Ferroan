@@ -77,13 +77,14 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // configuration can turn off. Of the seventeen names it registers, the
     // seven that save an item in the agent's own inventory are granted here,
     // unconditionally, in the same group as the inventory upload. The other ten
-    // belong elsewhere: the six object-inventory and legacy partners (254, 262,
-    // 266, 270, 274, 281) share a handler and a path with a name granted above,
-    // `UpdateScriptTask` (280) is the compile-and-start saver behind
-    // `TaskScriptUpdatedCall` (277), and `SetScriptEngine`,
-    // `CopyInventoryFromNotecard` and `CreateInventoryCategory` (286-294) save
-    // nothing. `docs/found/Q857.md` records the first two of the seven; Q929
-    // adds the gesture, settings, material and anim-set names.
+    // belong elsewhere: the five object-inventory and legacy partners (254, 262,
+    // 266, 270, 274) share a handler and a path with a name granted above,
+    // `UpdateScriptTask` and `UpdateScriptTaskInventory` (280-281) are the
+    // compile-and-start saver behind `TaskScriptUpdatedCall` (277) on a handler
+    // no granted name shares, and `SetScriptEngine`, `CopyInventoryFromNotecard`
+    // and `CreateInventoryCategory` (286-294) save nothing. `docs/found/Q857.md`
+    // records the first two of the seven; Q929 adds the gesture, settings,
+    // material and anim-set names.
     grants.grant("UpdateNotecardAgentInventory", CapTarget::Local);
     grants.grant("UpdateAnimSetAgentInventory", CapTarget::Local);
     grants.grant("UpdateScriptAgent", CapTarget::Local);
