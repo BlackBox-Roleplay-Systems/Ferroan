@@ -13483,9 +13483,9 @@ fn answer(
             // The lift is idempotent over its own answer — `arrival_centre` never
             // lowers, as `ArrivalCentreZ` does not (`JoltScene.cs` 1210,
             // 1218-1220) — so the create loop's re-derivation from the record
-            // (`frame/character.rs` 658) is the identity over a record this arm
-            // already lifted, and the spawn is the centre whether or not a frame
-            // ran in between.
+            // (`frame/character.rs` 658) is the identity over a record no tick
+            // has moved, and the spawn is the centre on the order the loop runs.
+            // The window below is the exception to that, pinned and not closed.
             //
             // One window is left and Q910 does not close it: a tick that runs
             // before the first heartbeat still moves the spawn, because
