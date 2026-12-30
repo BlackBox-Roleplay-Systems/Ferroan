@@ -163,11 +163,40 @@ pub struct BuildGroupCosts {
     pub linked_set_physics: f32,
 }
 
-/// One root's parts and the two sums they add to, walked once per request
-/// however many of its ids the request names.
+/// One root's parts, the two sums they add to, and the position of each of its
+/// parts by uuid.
+///
+/// All three are built by **one walk per distinct root**, which is the work
+/// bound [docs/limits/region.build-cost-ids.md](../../../../docs/limits/region.build-cost-ids.md)
+/// states and the one Q919's sixth finding found broken: the sums are cached,
+/// but the named part's own two numbers came from a scan of the group's parts
+/// from the beginning for every requested id, so a request naming every part of
+/// a linkset made a quadratic number of uuid comparisons over sums it had
+/// already paid for. [`Self::index`] is what removes it.
 struct RootCosts {
     parts: Vec<ObjectPart>,
     sums: Option<(f32, f32)>,
+    /// Each part's position in [`Self::parts`] by uuid, keyed once and read in
+    /// constant time per requested id. The **first** position wins a duplicate,
+    /// which is what the scan it replaces answered.
+    index: HashMap<Uuid, usize>,
+}
+
+impl RootCosts {
+    /// One walk of the group's parts: the index, then the two sums
+    /// [`group_sums`] makes over the same parts.
+    fn walk(
+        parts: Vec<ObjectPart>,
+        physics: Option<&Physics>,
+        cache: &mut HashMap<u32, Option<u32>>,
+    ) -> Self {
+        let mut index = HashMap::with_capacity(parts.len());
+        for (position, part) in parts.iter().enumerate() {
+            index.entry(part.uuid).or_insert(position);
+        }
+        let sums = group_sums(&parts, physics, cache);
+        Self { parts, sums, index }
+    }
 }
 
 /// The three sums `ResourceCostSelected` answers (`BunchOfCaps.cs` 1920-1922).
@@ -332,16 +361,15 @@ fn group_sums(
 /// iteration (2741-2745). A part that is not in the group leaves the two at the
 /// 0 the initialisers at 2723-2724 stored.
 fn group_costs(
-    parts: &[ObjectPart],
-    sums: Option<(f32, f32)>,
+    root: &RootCosts,
     apart: Option<&Uuid>,
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
 ) -> BuildGroupCosts {
-    let Some((linked_set_resource, linked_set_physics)) = sums else {
+    let Some((linked_set_resource, linked_set_physics)) = root.sums else {
         // 2748-2754: the part count converted to a float, so three parts read 3,
         // and the part's own two numbers the constant 1.
-        let length = parts.len() as f32;
+        let length = root.parts.len() as f32;
         return BuildGroupCosts {
             linked_set_resource: length,
             resource: 1.0,
@@ -350,7 +378,7 @@ fn group_costs(
         };
     };
 
-    let (resource, physics) = named_part_costs(parts, apart, physics, cache);
+    let (resource, physics) = named_part_costs(root, apart, physics, cache);
     BuildGroupCosts {
         linked_set_resource,
         resource,
@@ -362,8 +390,12 @@ fn group_costs(
 /// The named part's two numbers out of the same chain (2741-2745), and the 0
 /// the initialisers at 2723-2724 stored for an id the group does not hold or a
 /// request that named no part.
+///
+/// The part is found through [`RootCosts::index`], built with the group, and not
+/// by scanning: the scan was the quadratic term Q919's sixth finding measured,
+/// and it answered the same part, the first of a duplicated uuid included.
 fn named_part_costs(
-    parts: &[ObjectPart],
+    root: &RootCosts,
     apart: Option<&Uuid>,
     physics: Option<&Physics>,
     cache: &mut HashMap<u32, Option<u32>>,
@@ -371,7 +403,10 @@ fn named_part_costs(
     let Some(want) = apart else {
         return (0.0, 0.0);
     };
-    let Some(part) = parts.iter().find(|part| part.uuid == *want) else {
+    let Some(&position) = root.index.get(want) else {
+        return (0.0, 0.0);
+    };
+    let Some(part) = root.parts.get(position) else {
         return (0.0, 0.0);
     };
     largest_of_three(&part_costs(part, part.local_id, physics, cache))
@@ -448,9 +483,10 @@ impl Scene {
         // Each root's parts are walked once however many of them the request
         // names, because the group's two sums depend on the parts alone and the
         // only thing that differs between two ids of one group is which part is
-        // named: [`group_sums`] runs per root and [`named_part_costs`] per id,
-        // the second a cache hit on the first. The pin calls the whole method
-        // per id (1545 inside the loop at 1533) and answers the same numbers.
+        // named: [`RootCosts::walk`] runs per root and [`named_part_costs`] per
+        // id, the second an index hit on the first. The pin calls the whole
+        // method per id (1545 inside the loop at 1533) and answers the same
+        // numbers.
         let mut groups: HashMap<u32, RootCosts> = HashMap::new();
         let mut out = Vec::new();
         for id in ids {
@@ -465,13 +501,12 @@ impl Scene {
             };
             groups.entry(root).or_insert_with(|| {
                 let parts = self.live_group_parts(root).unwrap_or_default();
-                let sums = group_sums(&parts, physics, &mut cache);
-                RootCosts { parts, sums }
+                RootCosts::walk(parts, physics, &mut cache)
             });
-            let RootCosts { parts, sums } = &groups[&root];
+            let group = &groups[&root];
             out.push((
                 *id,
-                group_costs(parts, *sums, Some(&part.uuid), physics, &mut cache),
+                group_costs(group, Some(&part.uuid), physics, &mut cache),
             ));
         }
         out
@@ -586,8 +621,8 @@ mod tests {
         physics: Option<&Physics>,
         cache: &mut HashMap<u32, Option<u32>>,
     ) -> BuildGroupCosts {
-        let sums = group_sums(parts, physics, cache);
-        group_costs(parts, sums, apart, physics, cache)
+        let root = RootCosts::walk(parts.to_vec(), physics, cache);
+        group_costs(&root, apart, physics, cache)
     }
 
     fn part(shape: u8, flags: u32, scale: [f32; 3]) -> ObjectPart {
@@ -671,6 +706,34 @@ mod tests {
         // simple branch would have answered.
         assert_eq!(costs.linked_set_physics, 0.2);
         assert_eq!(costs.linked_set_resource, 2.0);
+    }
+
+    /// [`RootCosts::index`] keeps the **first** position of a duplicated uuid and
+    /// prices that part, which is what the scan it replaced answered: `find`
+    /// stops at the first match. A stored group cannot hold two parts of one uuid
+    /// — `StoredScene` keys its own index that way — so the test writes the
+    /// duplicate to hold the rule where a scan leaves it unwritten. The third part
+    /// is physical at scale 2, so its own physics cost is `0.1 * (1 + 0.01333 *
+    /// 6)` and the first part's is the plain `0.1`: an index that kept the last
+    /// position, or one that answered the group's sums instead of a part, reads
+    /// the first figure and not the second.
+    #[test]
+    fn a_duplicated_uuid_prices_the_first_of_the_two_parts() {
+        let mut parts = group(vec![
+            part(0, 0, [1.0; 3]),
+            part(SHAPE_NONE, 0, [1.0; 3]),
+            part(0, PHYSICS, [2.0, 1.0, 1.0]),
+        ]);
+        parts[2].uuid = parts[0].uuid;
+        let third = 0.1 * (1.0 + 0.01333 * 6.0);
+
+        let costs = resources_costs(&parts, Some(&parts[0].uuid), None, &mut HashMap::new());
+        assert_eq!(costs.resource, 1.0);
+        assert_eq!(costs.physics, 0.1);
+        // The group's two sums run over all three parts, index or no index, and
+        // the group is complex because the second part is `none`.
+        assert_eq!(costs.linked_set_physics, 0.1 + third);
+        assert_eq!(costs.linked_set_resource, 3.0);
     }
 
     /// `GetSelectedCosts` (2757-2774): the three getters summed over every part
