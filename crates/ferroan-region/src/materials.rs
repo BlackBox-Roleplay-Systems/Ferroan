@@ -789,18 +789,19 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// The two startup-bound tests each read `ferroan_diag`'s process-global
-    /// counter across a `drop_bound`, and libtest runs them in parallel threads of
-    /// this binary, so one's drop can land inside the other's two snapshots and be
-    /// counted twice. They take this in turn; neither fill outlasts a millisecond.
-    static STARTUP_BOUND_TURN: Mutex<()> = Mutex::new(());
-
-    /// The turn, recovering a lock another test poisoned instead of failing on it:
-    /// a panic in one bound test is no reason to report the other as failed.
-    fn startup_bound_turn() -> std::sync::MutexGuard<'static, ()> {
-        STARTUP_BOUND_TURN
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// The crate's test gate, held by both startup-bound tests.
+    ///
+    /// `ferroan_diag`'s counters are process-global and each of the two tests reads
+    /// one across a `drop_bound`, so neither may run while the other does: one's
+    /// crossing would land inside the other's two snapshots and be counted as its
+    /// own. The gate is [`crate::region_restart::test_gate`]'s and not a new one,
+    /// because it is the gate this crate's tests already hold for exactly that
+    /// reason and its own doc gives the shape — a `tokio` mutex and not `std`'s,
+    /// since a `std` guard held across an await parks the runtime worker the test's
+    /// own fill is about to need. `clippy::await_holding_lock` refuses the same
+    /// shape, which is how the first cut of this helper was caught.
+    async fn startup_bound_turn() -> tokio::sync::MutexGuard<'static, ()> {
+        crate::region_restart::test_gate().await
     }
 
     /// The same readout for a bound that drops work rather than refusing a
@@ -1180,7 +1181,7 @@ mod tests {
     /// reference`, against the recording's own `osmaterial` bytes.
     #[tokio::test]
     async fn the_startup_fill_stops_at_the_count_bound_and_reports_it() {
-        let _turn = startup_bound_turn();
+        let _turn = startup_bound_turn().await;
         let groups: Vec<ferroan_scene::ObjectGroup> = (0..=256u16)
             .map(|index| {
                 let mut bytes = [0u8; 16];
@@ -1238,7 +1239,7 @@ mod tests {
     /// the count bound instead, and a fill with no ceiling would run all 100.
     #[tokio::test]
     async fn the_startup_fill_stops_at_the_time_bound_and_reports_it() {
-        let _turn = startup_bound_turn();
+        let _turn = startup_bound_turn().await;
         let groups: Vec<ferroan_scene::ObjectGroup> = (0..100u16)
             .map(|index| {
                 let mut bytes = [0u8; 16];
