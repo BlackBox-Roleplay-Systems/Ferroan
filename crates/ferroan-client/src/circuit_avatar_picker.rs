@@ -1061,6 +1061,30 @@ mod tests {
         assert_eq!(matched + cuts + witnesses, recording.name_arrays.len());
     }
 
+    /// This row's cap is at most half the depth of the one queue it shares with the
+    /// presence and profile rows, which is what makes the test below a witness of
+    /// the cap and not of the queue. The four admitted jobs each take a slot of
+    /// `ASYNC_QUEUE`, and the fifth is refused at this row's own count before it
+    /// reaches `engine.jobs` at all, so the readout the test requires names
+    /// `client.avatar-pickers` and not `client.async-answers`, the depth's own id.
+    /// The factor of two is the margin and not the requirement: what the `Full` arm
+    /// in `request_avatar_picker` rests on is that a row at its cap cannot fill a
+    /// queue whose depth is the three rows' caps added, and this row is the
+    /// smallest of the three.
+    ///
+    /// A module-level const item and not an `assert!` inside the test, for the
+    /// reason `crates/ferroan-scene/src/frame/tests/velocity_mass_replay.rs`
+    /// 247-260 records there by measurement rather than by taste: clippy refuses
+    /// `assert!` on a value the compiler can fold -- `assertions_on_constants`, an
+    /// error here because the workspace denies warnings -- and the same relation
+    /// written as a const item is a fact of the build, refused by `cargo check` and
+    /// not only once a test binary exists.
+    const _: () = assert!(
+        ASYNC_QUEUE >= 2 * MAX_AVATAR_PICKERS,
+        "this row's cap is at most half the depth of the queue it shares, so the \
+         five jobs below reach it as four admitted and one refused by the cap"
+    );
+
     /// The cap itself, driven: four searches admitted on one circuit, a fifth
     /// refused before it queues and reported under its own id. Without this the
     /// bound could be deleted or moved and every test here would stay green, since
@@ -1107,11 +1131,6 @@ mod tests {
         };
 
         assert_eq!(MAX_AVATAR_PICKERS, 4, "the limits row's bound");
-        assert!(
-            ASYNC_QUEUE >= 2 * MAX_AVATAR_PICKERS,
-            "the one queue is deeper than twice this row's cap, so the five jobs below \
-             sit in it and the refusal is the cap's and not the queue's"
-        );
 
         let before = hits(ferroan_diag::CLIENT_AVATAR_PICKERS);
         for _ in 0..MAX_AVATAR_PICKERS {
