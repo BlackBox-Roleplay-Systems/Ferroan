@@ -52,6 +52,22 @@
 //! `POS` (`POSScene.cs` 113-122, a `POSCharacter` its own `Simulate` hand-
 //! integrates past the comment "Completely Bogus Collision Detection!!!" at 222).
 //!
+//! That second name is a fact about `AddAvatar` and not about the engine's whole
+//! behaviour, and the difference is measured rather than assumed: `POSScene`
+//! registers the scene (89), stores the prims it is given (148), tests the
+//! avatar's overlap against them inside `Simulate` (170) and restores the
+//! avatar's Z with the result (225). An avatar dropped from (40, 40, 13) over
+//! flat terrain for 25 steps of 0.05 s ends at Z 11.8975 m with zero vertical
+//! velocity beside a 4 m cube centred at (40, 40, 10), and at Z 5.0375 m at
+//! -12.25 m/s without one - `fixtures/walk/pos-cbcd-drop.json`, which
+//! `tools/pos-oracle` reruns against the module. Ferroan's stand-in ignores
+//! prims (`walk.rs` 28), so `physics = POS` is a value the pin answers to whose
+//! avatars stop at a prim and whose Ferroan stand-in walks through one.
+//! [D-Q924](../../../../docs/decisions/D-Q924-avatar-physics-on-by-default.md)
+//! records that difference as a deliberate compatibility exception; the
+//! stand-in stays, because the item's brief keeps D38's writer for one more
+//! release and Q196 is the row that removes it.
+//!
 //! The two sets are the whole of the pin's answer, and a value in neither leaves
 //! the region on the stand-in exactly as an absent key does, because on the pin a
 //! value in neither selects no module at all: every module passes `string.Empty`
@@ -92,11 +108,14 @@
 //! The console's `physics` toggle is a different axis and is not read here: it
 //! writes the per-region `DisablePhysics` flag the pin's `Scene.cs` 962 turns
 //! into `PhysicsEnabled`, and Ferroan's equivalent is
-//! [`ferroan_physics::console_physics`]. The script calls that depend on physics
-//! (`osGetPhysicsEngineType`, `osGetPhysicsEngineName` and `osCheckODE`) answer
-//! from [`ferroan_physics::ENGINE_TYPE`] whatever the pose owner resolved, as
-//! they did before this row: Ferroan runs Jolt for the prims under D110 either
-//! way, so no engine key moves them and neither does the operator key.
+//! [`ferroan_physics::console_physics`]. The three script calls that depend on
+//! physics answer from Ferroan's own engine identity and not from the key, as
+//! they did before this row: `osGetPhysicsEngineType` from
+//! [`ferroan_physics::ENGINE_TYPE`] (`scene_engine_identity.rs` 82),
+//! `osGetPhysicsEngineName` from [`ferroan_physics::ENGINE_NAME`] (97), and
+//! `osCheckODE` by comparing that same [`ENGINE_TYPE`] with
+//! `"OpenDynamicsEngine"` (111). Ferroan runs Jolt for the prims under D110
+//! either way, so no engine key moves them and neither does the operator key.
 //!
 //! The decision is made once when the scene opens and never per frame, which is
 //! [`super::character::PoseOwner`]'s own constraint and not repeated here.
@@ -124,14 +143,22 @@ use super::*;
 /// have to copy the names, which is the one thing a tying test must not do.
 pub(crate) const COLLISION_ENGINES: [&str; 3] = ["Jolt", "ubODE", "BulletSim"];
 
-/// The engine names the pin's modules answer to that do not collide an avatar
-/// (Q924), held for the test and compiled for nothing else.
+/// The engine names the pin's modules answer to whose `AddAvatar` builds no
+/// collision body (Q924), held for the test and compiled for nothing else.
 ///
 /// `basicphysics` and `POS`. [`select`] needs no arm for them: a name the pin
-/// answers to whose `AddAvatar` builds no collision body and a name no module
-/// answers to at all both leave `Scene.PhysicsScene` null on the pin, and both
-/// read here as "the pin gives the avatar no collision", which is the stand-in.
-/// The table exists so `the_two_name_tables_are_the_pins_own_five` can prove
+/// answers to whose `AddAvatar` builds no body and a name no module answers to
+/// at all both read here as "the pin gives Ferroan's avatar no collision it can
+/// use", which is the stand-in. The name is about `AddAvatar` and not about the
+/// engine's whole behaviour - `POSScene` does test the avatar against the prims
+/// and restore its Z (`POSScene.cs` 170 and 225, measured in
+/// `fixtures/walk/pos-cbcd-drop.json`) - and it is about the avatar and not
+/// about the scene: a name in *neither* table selects no module and leaves
+/// `Scene.PhysicsScene` null on the pin (`SceneGraph.cs` 118-124), while these
+/// two do select one.
+/// [D-Q924](../../../../docs/decisions/D-Q924-avatar-physics-on-by-default.md)
+/// records the `POS` half of that as a deliberate compatibility exception. The
+/// table exists so `the_two_name_tables_are_the_pins_own_five` can prove
 /// [`COLLISION_ENGINES`] is the pin's *collision* set and not its whole set -
 /// the difference between the two is the one a table built by reading the
 /// shipped ini's metadata line would get wrong. `#[cfg(test)]` and not
