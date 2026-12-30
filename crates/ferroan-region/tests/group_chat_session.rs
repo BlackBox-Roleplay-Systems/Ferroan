@@ -403,8 +403,8 @@ fn real_texts(text: &str) -> Vec<&str> {
 /// It is `MessageBlock.Position`, an `LLVector3` — `ImprovedInstantMessage` at
 /// `crates/ferroan-protocol/message_template.msg` 5648, its `MessageBlock` at
 /// 5655 and the field at 5660 — and an `LLVector3` is read by `Reader::vec3`
-/// (`crates/ferroan-protocol/src/lib.rs` 249-254) as three `f32::from_le_bytes`
-/// calls (`Reader::f32`, 234-236), which refuses no bit pattern.
+/// (`crates/ferroan-protocol/src/lib.rs` 268-273) as three `f32::from_le_bytes`
+/// calls (`Reader::f32`, 253-255), which refuses no bit pattern.
 /// `crates/ferroan-client/src/circuit.rs` decodes the packet in its
 /// `ImprovedInstantMessage` arm and its `SceneCall::GroupChat` fill then writes
 /// `position: block.position.to_array()` from the block, and the pin's own
