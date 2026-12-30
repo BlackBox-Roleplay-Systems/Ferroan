@@ -160,20 +160,20 @@ pub(super) fn group_activate(
 /// `login_position`), so the viewer cannot act on it either. What the order costs
 /// is the cancelled answer: a circuit that goes away while the read is in flight
 /// drops the answer's future before the post, so no presence is seated at all —
-/// the pin's shape, where the constructor has not finished and `AddAgent` has
+/// the pin's shape, where the constructor has not finished and `AddNewAgent` has
 /// nothing to publish, and not the post-first shape's, under which the presence
 /// stayed seated for a viewer that had left.
 ///
 /// With the module off nothing is named, as the pin's `m_GroupsModule != null`
 /// (13203) leaves the field at the zero id. A failed lookup logs and names
 /// nothing, and the arrival still posts: the pin lets the exception reach
-/// `Scene.AddAgent` (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3436) and
+/// `Scene.AddNewAgent` (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3382) and
 /// the viewer never arrives, and this path keeps the softer answer because a
 /// groups service that is down would otherwise take every arrival in the region
 /// with it; `docs/found/Q451.md` records the divergence.
 ///
 /// An agent with no active membership is left alone rather than zeroed. The
-/// pin's constructor runs where `AddAgent` creates a presence —
+/// pin's constructor runs where `AddNewAgent` creates a presence —
 /// `GetScenePresence` first and `CreateAndAddChildScenePresence` only when it
 /// answers null (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3430-3436) —
 /// so its zeroing branch clears a field that is already zero, while Ferroan's
