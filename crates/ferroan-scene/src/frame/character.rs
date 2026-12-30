@@ -260,7 +260,15 @@ impl PoseOwner {
     /// name the value `Jolt`, which stopped being true when the rule became the
     /// pin's three collision engines, and the stand-in arm now has two tails
     /// because an operator who wrote the Ferroan-own key has to be able to see
-    /// that it took. The harness reads the phrases and no more:
+    /// that it took. The review of that round found the generic stand-in tail's
+    /// second clause false for `POS`: the pin's `POSScene` registers the scene,
+    /// adds prims, tests the avatar's overlap against them inside `Simulate` and
+    /// restores the avatar's Z (`POSScene.cs` 89, 148, 170 and 225 at Pin10,
+    /// measured in `fixtures/walk/pos-cbcd-drop.json`), so `physics = POS` does
+    /// name an engine whose avatars collide with prims - and Ferroan's stand-in
+    /// ignores them anyway, the exception `D-Q924` records. The tail now names
+    /// the writer and what it does and claims nothing about the pin's engine.
+    /// The harness reads the phrases and no more:
     /// `pose_owner_log_ok` compares the prefix and `the_pose_owner_witness_is_the_line_the_region_writes`
     /// counts the two occurrences of the bracketed tag in this file, so a third
     /// arm writing its own tag reddens that test and has to bring a third
@@ -288,7 +296,8 @@ impl PoseOwner {
             ),
             (Self::StandIn, _) => tracing::info!(
                 "ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics \
-                 names no engine whose avatars collide"
+                 leaves D38's walking stand-in writing an avatar's position, which ignores \
+                 prims (D-Q924)"
             ),
         }
     }

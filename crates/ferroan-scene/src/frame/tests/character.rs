@@ -441,9 +441,16 @@ fn the_selection_carries_the_owner_the_line_and_the_operators_key() {
 /// for `[Startup] physics`, so a line written without the `region_ini` gate would
 /// be a region's readout emitted by every test frame in the workspace.
 ///
+/// The `POS` frame is the one the review of this row asked for. The pin's
+/// POS engine does stop an avatar at a prim (`POSScene.cs` 170 and 225, measured
+/// in `fixtures/walk/pos-cbcd-drop.json`), so the stand-in it selects has to name
+/// the writer and say that it ignores prims, and must not repeat the tail's old
+/// claim that the configured engine names no avatar collisions.
+///
 /// The harness reads the two bracketed phrases and nothing after them, so the
 /// tails are free to be true: Q924 reworded both because the old ones named the
-/// value `Jolt` and stopped being so.
+/// value `Jolt` and stopped being so, and reworded the stand-in tail a second
+/// time because the review found its second clause false for `POS`.
 #[test]
 fn the_region_names_the_owner_of_the_pose_it_resolved() {
     let opened = |config: Config| {
@@ -516,6 +523,36 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
     assert!(
         !stand_in.contains("[POSE OWNER] characters"),
         "one start names one owner; captured:\n{stand_in}"
+    );
+    // The frame the review of this row asked for. `POS` is the one value the pin
+    // answers to whose avatars do collide with prims: `POSScene` registers the
+    // scene, stores the prims, tests the avatar's overlap inside `Simulate` and
+    // restores its Z (`POSScene.cs` 89, 148, 170 and 225 at Pin10, measured in
+    // `fixtures/walk/pos-cbcd-drop.json`), and Ferroan's stand-in ignores prims
+    // anyway - the compatibility exception D-Q924 records. The stand-in stays
+    // because the brief keeps D38's writer; what the line must not do is repeat
+    // the tail's old claim about the configured engine.
+    let pos = opened_with("POS", "");
+    assert!(
+        pos.contains("[POSE OWNER] stand-in"),
+        "POS keeps the stand-in this row's brief asks for; captured:\n{pos}"
+    );
+    assert!(
+        !pos.contains("[POSE OWNER] characters"),
+        "one start names one owner; captured:\n{pos}"
+    );
+    assert!(
+        pos.contains("leaves D38's walking stand-in writing an avatar's position"),
+        "the tail has to name the writer it selected; captured:\n{pos}"
+    );
+    assert!(
+        pos.contains("which ignores prims"),
+        "and say what that writer does not do, because the pin's POS does; \
+         captured:\n{pos}"
+    );
+    assert!(
+        !pos.contains("names no engine whose avatars collide"),
+        "the claim the review found false for POS has to stay out; captured:\n{pos}"
     );
     // Q924's way back: the key wins over the engine key, and its own tail is the
     // only place an operator can see that it took.
