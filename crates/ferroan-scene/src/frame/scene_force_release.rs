@@ -69,9 +69,12 @@
 //!   is the pin's own third clause (3624-3626) and so answers `false` for every
 //!   sitter here, leaving the guard as the pin's first term alone.
 //!
-//! One leg that *does* have a counterpart is nonetheless untested: the stand-up
-//! at 6574-6575. No case seats a presence, and the entry file beside this one
-//! carries why the oracle cannot.
+//! The stand-up at 6574-6575 is the one leg the recording cannot drive: its
+//! `isSatOnObject` is false on all nineteen rows, because the permissions
+//! oracle cannot seat a presence. `force_release_stand_up.rs` in the tests
+//! seats one against a `&mut Scene` instead, over both of Ferroan's sit
+//! pipelines and the ground sit the guard refuses; the entry file beside this
+//! one carries the figures.
 //!
 //! `TakeAllScriptControls` (6623-6634) is [`ControlState::take_all`] and sends
 //! nothing itself; the one packet the path emits is `SendTakeControls` at 6562,
@@ -102,8 +105,9 @@ impl Scene {
     /// every control is released (6562); each holder's script items lose the
     /// take-control bit, but only the ones this presence granted
     /// (6566-6567); and an avatar sitting on an object stands up (6574-6575), a
-    /// ground sitter keeping its seat, the guard being `IsSatOnObject` (1019)
-    /// and not `IsSitting` (1020).
+    /// ground sitter keeping its seat — the guard being `IsSatOnObject` (1019)
+    /// and not `IsSitting` (1020), read across both of Ferroan's seat records
+    /// the way `scene_un_sit` reads the same `ParentID`.
     ///
     /// A presence the frame does not hold returns without doing anything. The
     /// pin's handler is a method on the presence, so it cannot be reached for one
@@ -168,18 +172,38 @@ impl Scene {
             }
         }
         // 6569-6570: `TriggerScriptControlsReleased` has no counterpart (Q475).
-        // 6574-6575: `IsSatOnObject && !ExperienceHoldsSeat()`, and the first
-        // term is `IsSatOnObject` (1019, `ParentID != 0`) and **not** `IsSitting`
-        // (1020), which also takes a ground sitter: a presence sitting on the
-        // ground keeps its seat through this button. Ferroan holds no
-        // `ExperienceModule`, which is the pin's own false at 3624-3626, so the
-        // second term is always true here and the guard is the first alone.
-        let seated = self
+        // 6574-6575: `IsSatOnObject && !ExperienceHoldsSeat()`. The first term is
+        // `IsSatOnObject` (1019, `ParentID != 0`) and **not** `IsSitting` (1020),
+        // whose other term is `SitGround`: a presence sitting on the ground keeps
+        // its seat through this button. Ferroan holds no `ExperienceModule`,
+        // which is the pin's own false at 3624-3626, so the second term is always
+        // true here and the guard is the first alone.
+        //
+        // The pin's one seat is Ferroan's two records, one per sit pipeline: the
+        // viewer's wire sit (`PhysicsSitResponse` 3749-3750, and the inline seat
+        // `send_sit_response` writes) records `Avatar::seat`, while the NPC door
+        // (`HandleAgentSit` 3922-3924) writes `Body::sit`. The read is the one
+        // `scene_un_sit` makes of the same `ParentID`, and so is the stand: the
+        // pin's one `StandUp()` (3334-3436) is two doors here, each releasing
+        // its own record. A ground sitter holds neither, which is 6574 reading
+        // 1019 and not 1020.
+        let viewer = self
             .presences
             .get(&agent)
-            .is_some_and(|avatar| avatar.body.sitting_on().is_some());
-        if seated {
-            self.stand_up_presence(agent);
+            .is_some_and(|avatar| avatar.seat.is_some());
+        let object_seat = viewer
+            || self
+                .presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.body.sitting_on().is_some());
+        if object_seat {
+            // The door the seat came from: each releases its own record, and the
+            // other's would leave the seat reference bound.
+            if viewer {
+                self.clear_seat(agent);
+            } else {
+                self.stand_up_presence(agent);
+            }
         }
     }
 }
