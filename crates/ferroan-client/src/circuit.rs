@@ -3206,6 +3206,18 @@ struct State {
     /// [`Self::in_transit`] when it drains, so the two cannot disagree, and not
     /// [`Self::in_local_transit`], which no packet carries (Q762).
     pending_transit: Option<(Uuid, bool, bool)>,
+    /// The latest session active-group cache write the frame has not taken yet,
+    /// held beside the (387) it travels with (Q762).
+    /// `LLClientView.SendAgentDataUpdate` 3164-3168 writes `m_activeGroupID`
+    /// *before* it builds the packet, so the two cannot disagree in the pin.
+    /// Here the write is a post to a queue that can be full, and a one-shot post
+    /// that dropped its refusal left the viewer holding a group the
+    /// `GroupMemberData` cap's zero-id fallback at `BunchOfCaps.cs` 2210 would
+    /// never read back. Only the newest is worth keeping, as with
+    /// [`Self::always_run`] and [`Self::pending_update`]: a second (387) for the
+    /// same agent replaces the first, so what stands here is always the latest
+    /// group the frame has not taken.
+    pending_active_group: Option<(Uuid, Uuid)>,
     /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
     /// sends it once per bake and does not resend, so a refused post would
     /// lose the look until the next outfit change; only the newest is worth
@@ -3369,6 +3381,7 @@ impl State {
             always_run: None,
             pending_update: None,
             pending_transit: None,
+            pending_active_group: None,
             pending_set_appearance: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
@@ -4849,10 +4862,16 @@ impl State {
         // reads it back and makes no service call for it, which is the whole
         // point — a store read that changes between two 387s changes what the
         // cap answers only once this circuit has sent another.
-        self.post_scene(
-            expect.agent_id,
-            SceneCall::ActiveGroup(data.active_group_id),
-        );
+        //
+        // The post is *held*, not fired and forgotten (Q762). The pin's write is
+        // a field assignment inside the same method as the packet build, so the
+        // viewer cannot hold a group the session does not; here the write crosses
+        // a queue that can be full, and a one-shot post that dropped its refusal
+        // left exactly that gap — the (387) went out carrying the new group while
+        // the cap's fallback kept reading the old one, and nothing ever retried.
+        // [`Self::forward_active_group`] keeps the latest value and
+        // [`Self::flush_motion`] posts it again on the next pass.
+        self.forward_active_group(expect.agent_id, data.active_group_id);
         if let Err(error) = self.enqueue_task(&reply)
             && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
@@ -7960,6 +7979,25 @@ impl State {
         self.flush_motion();
     }
 
+    /// The session's active-group cache write onto the frame, without waiting and
+    /// without a viewer packet (Q762). [`Self::send_agent_data_update`] holds it
+    /// beside the (387) it travels with, because the pin writes
+    /// `m_activeGroupID` *before* it builds that packet
+    /// (`LLClientView.cs` 3164-3168) and a post the frame refuses must not leave
+    /// the viewer holding a group the cap's zero-id fallback at
+    /// `BunchOfCaps.cs` 2210 never reads back. Only the latest value matters, so
+    /// a refused post replaces any older one waiting, as with
+    /// [`Self::forward_transit`]; the packet itself is queued whatever this does,
+    /// because the pin's `OutPacket` at 3179 is unconditional and a held group
+    /// would hold the viewer's panel with it.
+    fn forward_active_group(&mut self, agent: Uuid, group: Uuid) {
+        if self.login_scene.is_none() {
+            return;
+        }
+        self.pending_active_group = Some((agent, group));
+        self.flush_motion();
+    }
+
     /// A property, select, or delete post. A full inbound queue drops it.
     fn post_scene(&mut self, agent: Uuid, call: SceneCall) {
         if let Some(scene) = self.login_scene.clone() {
@@ -7978,14 +8016,23 @@ impl State {
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
     /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
-    /// `SetAlwaysRun`, the waiting `AgentUpdate`, and last the waiting crossing
-    /// state. The update stays while the always-run is still refused, so it
-    /// never applies with the old speed. An animation post does not wait behind
-    /// that always-run: a stop has to land. Neither does the appearance, which
-    /// goes before it, nor the crossing state, which goes after the update. The
-    /// region's word is not a viewer's and must not wait on a packet, and an
-    /// update carrying a stale word must not land after the transition that
-    /// supersedes it, so the two ends of the order are the two that matter (Q511c).
+    /// `SetAlwaysRun`, the waiting `AgentUpdate`, the waiting active-group cache
+    /// write, and last the waiting crossing state. The update stays while the
+    /// always-run is still refused, so it never applies with the old speed. An
+    /// animation post does not wait behind that always-run: a stop has to land.
+    /// Neither does the appearance, which goes before it, nor the crossing state,
+    /// which goes after the update. The region's word is not a viewer's and must
+    /// not wait on a packet, and an update carrying a stale word must not land
+    /// after the transition that supersedes it, so the two ends of the order are
+    /// the two that matter (Q511c).
+    ///
+    /// The active-group write sits between the update and the crossing state
+    /// because it is the (386)/(387)'s own companion and not the region's word:
+    /// the pin writes it inside `SendAgentDataUpdate` (3166-3168) and the crossing
+    /// raise inside `DoTeleportInternal` (1006-1007), and neither order is the
+    /// pin's to give. It is retried here rather than dropped, so a full frame
+    /// queue delays the cache and cannot split it from the packet the viewer
+    /// already holds (Q762).
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -8032,6 +8079,11 @@ impl State {
             if !scene(agent, SceneCall::AgentUpdate(update)).refused() {
                 self.pending_update = None;
             }
+        }
+        if let Some((agent, group)) = self.pending_active_group
+            && !scene(agent, SceneCall::ActiveGroup(group)).refused()
+        {
+            self.pending_active_group = None;
         }
         if let Some((agent, transit, local_transit)) = self.pending_transit
             && !scene(agent, SceneCall::InTransit(transit, local_transit)).refused()

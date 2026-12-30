@@ -1471,6 +1471,110 @@ async fn an_agent_data_update_request_queues_the_scenes_active_group() {
     assert_eq!(data.group_powers, 33554440);
 }
 
+/// The refused cache write is held and retried, so the viewer and the cap cannot
+/// end up on different groups (Q762's review). `LLClientView.SendAgentDataUpdate`
+/// 3164-3168 writes `m_activeGroupID` **before** it builds the packet, so in the
+/// pin the two can never disagree about which group a (387) carried. Here the
+/// write is a post into the frame's inbound queue, which is bounded and can be
+/// full: a one-shot post whose refusal the circuit dropped left the viewer holding
+/// a group the `GroupMemberData` cap's zero-id fallback at `BunchOfCaps.cs` 2210
+/// never reads back, for as long as the queue stayed full.
+///
+/// The probe refuses the **first** cache write and accepts the next, which is the
+/// shape the review measured: packet 387 still delivers the new group, and the
+/// write has to be attempted again once the queue has room. Both attempts must
+/// carry the group the packet delivered, and the hold must be empty afterwards.
+#[tokio::test(start_paused = true)]
+async fn a_refused_active_group_cache_write_is_held_and_retried() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&posted);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let refuses = Arc::clone(&attempts);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        let seen = refuses.fetch_add(1, Ordering::SeqCst);
+        recorder
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call.clone());
+        match call {
+            // `SCENE_INBOUND` is full, which is what a post into it answers when
+            // there is no room; the next one is the probe's acceptance.
+            SceneCall::ActiveGroup(_) if seen == 0 => Err(crate::circuit::SceneRefused).into(),
+            SceneCall::ActiveGroup(_) => Ok(SceneReply::Applied).into(),
+            other => panic!("expected only the cache post, got {other:#?}"),
+        }
+    }));
+    let io = FakeIo::default();
+    let data = crate::circuit::SceneAgentData {
+        first_name: "Chat".to_string(),
+        last_name: "Bot".to_string(),
+        group_title: "Member".to_string(),
+        group_name: "East".to_string(),
+        active_group_id: Uuid::from_u128(0x0a),
+        group_powers: 33554440,
+    };
+    state.send_agent_data_update(&expect, data).unwrap();
+    // The (387) is queued whatever the write does, because the pin's `OutPacket`
+    // at 3179 is unconditional and a held group would hold the viewer's panel with
+    // it. The refused attempt is the only one so far, and it is still standing.
+    assert_eq!(state.pending_task.len(), 1);
+    {
+        let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the refused attempt is the only one so far");
+        let SceneCall::ActiveGroup(cached) = &calls[0] else {
+            panic!("expected the cache post, got {:#?}", calls[0]);
+        };
+        assert_eq!(*cached, Uuid::from_u128(0x0a), "the group the answer named");
+    }
+    assert_eq!(
+        state.pending_active_group,
+        Some((expect.agent_id, Uuid::from_u128(0x0a))),
+        "the refusal is held beside the packet, not dropped"
+    );
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    // Maintenance runs again after the packet has gone out, and that pass is where
+    // the retry lands: the review's probe found exactly one write attempt here.
+    state.maintain(&io).await.unwrap();
+    let packets: Vec<_> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|bytes| parse_packet(bytes).unwrap())
+        .filter(|packet| packet.id == AgentDataUpdate::ID)
+        .collect();
+    assert_eq!(packets.len(), 1, "{:?}", packets.len());
+    let delivered = packets[0]
+        .decode::<AgentDataUpdate>()
+        .unwrap()
+        .agent_data
+        .active_group_id;
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        calls.len(),
+        2,
+        "the refused attempt and the retry the next maintenance pass made"
+    );
+    for call in calls.iter() {
+        let SceneCall::ActiveGroup(cached) = call else {
+            panic!("expected only cache posts, got {call:#?}");
+        };
+        assert_eq!(
+            *cached, delivered,
+            "the cap reads the group the viewer received, and {cached:#?} is not {delivered:#?}"
+        );
+    }
+    drop(calls);
+    assert!(
+        state.pending_active_group.is_none(),
+        "the accepted write clears the hold"
+    );
+}
+
 /// The same-agent guard of `GroupsModule.cs` 310–321: a request naming
 /// another agent is ignored even when it reaches the arm.
 #[tokio::test(start_paused = true)]
