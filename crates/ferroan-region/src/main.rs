@@ -19317,9 +19317,17 @@ mod tests {
             .expect("the stub names an endpoint");
         // The worker `startup.rs` spawns, on the frame's own receiver and with a
         // client of the test's own, so the chain below is the production one and
-        // only the service's address differs.
+        // only the service's address differs. Q912's gates are the region's own
+        // defaults here: bypass on, so the link's create gate admits, no staff
+        // gate bound, and no library, so a copy takes its inventory road.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
         let worker =
-            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
 
         let mut harness = Harness::with_scene(
             false,
@@ -19403,6 +19411,592 @@ mod tests {
                 expect.agent_id, first_item, second_item
             ),
             "then the items in packet order, and the packet named no agent of its own"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// One posted body as the terms the service reads: split on `&`, split each
+    /// pair on its first `=`, and [`ferroan_http::url_decode`] both halves. That
+    /// is the exact inverse of `build_query_string`, which is what
+    /// `ServerUtils.BuildQueryString`
+    /// (`Source/OpenSim.Server.Base/ServerUtils.cs` 355-414) writes, so a name
+    /// with a space in it arrives as `A+Copy` and reads back as `A Copy`, and a
+    /// key written with no value — the encoder drops the `=` for an empty one,
+    /// 397-410 — reads as a field holding the empty string and not as a field
+    /// that is absent. `inventory_ops_drive.rs`'s `form_fields` is the same
+    /// reader inside that module's own tests; this one is here because the
+    /// bodies below are compared term for term and not as text.
+    fn posted_terms(body: &str) -> Vec<(String, String)> {
+        body.split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (
+                    ferroan_http::url_decode(name),
+                    ferroan_http::url_decode(value),
+                )
+            })
+            .collect()
+    }
+
+    /// One term's value, by key. A body with no such key fails here and not
+    /// further down as a comparison against `None`.
+    fn posted_term(terms: &[(String, String)], key: &str) -> String {
+        terms
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("the body carries no {key} term: {terms:?}"))
+            .1
+            .clone()
+    }
+
+    /// The keys of one body, in the order the encoder wrote them. The write and
+    /// the add carry the pin's twenty-three terms and in that order
+    /// (`XInventoryServicesConnector.cs` 452-476), so this is the shape check
+    /// and the values below are the ones the packet decided.
+    fn posted_keys(terms: &[(String, String)]) -> Vec<&'static str> {
+        terms
+            .iter()
+            .map(|(name, _)| match name.as_str() {
+                "METHOD" => "METHOD",
+                "AssetID" => "AssetID",
+                "AssetType" => "AssetType",
+                "Name" => "Name",
+                "Owner" => "Owner",
+                "ID" => "ID",
+                "InvType" => "InvType",
+                "Folder" => "Folder",
+                "CreatorId" => "CreatorId",
+                "CreatorData" => "CreatorData",
+                "Description" => "Description",
+                "NextPermissions" => "NextPermissions",
+                "CurrentPermissions" => "CurrentPermissions",
+                "BasePermissions" => "BasePermissions",
+                "EveryOnePermissions" => "EveryOnePermissions",
+                "GroupPermissions" => "GroupPermissions",
+                "GroupID" => "GroupID",
+                "GroupOwned" => "GroupOwned",
+                "SalePrice" => "SalePrice",
+                "SaleType" => "SaleType",
+                "Flags" => "Flags",
+                "CreationDate" => "CreationDate",
+                "ExperienceID" => "ExperienceID",
+                other => panic!("the body carries a term this port does not write: {other}"),
+            })
+            .collect()
+    }
+
+    /// The twenty-three terms `AddItem` and `UpdateItem` each write, in the
+    /// pin's order: `METHOD` and then the connector's twenty-two fields,
+    /// `XInventoryServicesConnector.cs` 452-476.
+    const POSTED_WRITE_KEYS: [&str; 23] = [
+        "METHOD",
+        "AssetID",
+        "AssetType",
+        "Name",
+        "Owner",
+        "ID",
+        "InvType",
+        "Folder",
+        "CreatorId",
+        "CreatorData",
+        "Description",
+        "NextPermissions",
+        "CurrentPermissions",
+        "BasePermissions",
+        "EveryOnePermissions",
+        "GroupPermissions",
+        "GroupID",
+        "GroupOwned",
+        "SalePrice",
+        "SaleType",
+        "Flags",
+        "CreationDate",
+        "ExperienceID",
+    ];
+
+    /// One packet of `M::ID` off the viewer's socket, decoded as `M` and bounded
+    /// at twenty seconds like the worker's own deadline below. `wait_packet`
+    /// discards what it finds, and a create-update's callback id and item id are
+    /// the answer this test has to read, so this one hands the packet back.
+    async fn wait_decoded<M: Msg>(socket: &tokio::net::UdpSocket) -> M {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == M::ID {
+                    break packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {} reached the viewer within 20 s", M::NAME))
+    }
+
+    /// Q912's closing check, on the chain Q855's holds and for the reason its own
+    /// review gave: every other check stops short of one leg, and a mutation in
+    /// `inventory_ops_drive`'s `run` left all of them green with this one alone
+    /// reddening. A 266, a 269 and a 426 over one real circuit, through the
+    /// dispatch `circuit_dispatch` installs and the frame's own admission, are
+    /// spent by a **running** inventory worker as the five service calls the
+    /// pin's three handlers raise, and the two creates come back to the viewer as
+    /// the `UpdateCreateInventoryItem` (267) `CreateNewInventoryItem` 1777 outs.
+    ///
+    /// What is compared here is the chain and not every term. The pin's own call
+    /// list for each packet, and the twenty-three terms of every write against
+    /// the row the recording holds, are compared in
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s
+    /// `every_recorded_update_replays`, `every_recorded_copy_replays` and
+    /// `every_recorded_link_replays`, which call `perform_update`, `perform_copy`
+    /// and `perform_link` directly against `fixtures/give/cases.json`. The legs
+    /// those cannot hold are the ones this walks: the circuit's own id gate, the
+    /// production `scene_call`, the frame's bound and its one receiver, the
+    /// worker `ferroan_region::startup` spawns from the config's inventory URI,
+    /// and the reply out of the region to the viewer's socket.
+    ///
+    /// The order is the packets'. `Scene.UpdateInventoryItem`
+    /// (`Scene.Inventory.cs` 1016-1166) reads at 1027 and writes at 1141;
+    /// `Scene.CopyInventoryItem` (1592-1645) reads at 1605 and reaches
+    /// `CreateNewInventoryItem`'s core (1745-1786), whose add is at 1775 and
+    /// whose reply is at 1777; `Scene.HandleLinkInventoryItem` (1804-1848) reaches
+    /// the same core at 1837-1842 and so makes the add and the reply with no read
+    /// at all. The viewer's three packets therefore buy five calls, in that
+    /// order, and two replies.
+    ///
+    /// Expectation source: the C# at Pin10 `7dbaf74dd6` —
+    /// `LLClientView.HandleUpdateInventoryItem` 10479-10509,
+    /// `HandleCopyInventoryItem` 10511-10523 and `HandleLinkInventoryItem`
+    /// 10429-10442; the three scene methods above; and
+    /// `XInventoryServicesConnector.UpdateItem` 448-485 for the write's terms.
+    #[tokio::test]
+    async fn the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the two shapes Q912's packets reach: the row for a `GETITEM`,
+        // which is what makes the update's read at 1027 and the copy's at 1605
+        // land, and the `RESULT True` the pin's own recording fake answers for
+        // every write, which is what 1775's add needs to reach 1777's reply. A
+        // body no branch knows falls into the same `True`, so an unexpected call
+        // is answered and recorded rather than left to fail as a parse.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let row: Arc<Mutex<Option<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let row = Arc::clone(&row);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let row = Arc::clone(&row);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let answer = if body.contains("METHOD=GETITEM") {
+                            row.lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone()
+                                .unwrap_or_else(|| {
+                                    "<ServerResponse><RESULT>False</RESULT></ServerResponse>"
+                                        .to_owned()
+                                })
+                        } else {
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned()
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs. The gates are the region's own
+        // defaults, as Q855's test takes them: bypass on, so the link's create
+        // gate at 1812 admits, no staff gate bound, and no library, so the copy
+        // takes its inventory road at 1605 and not the library's at 1601.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        // The link's second gate, 1815: `TryGetScenePresence`. A viewer the frame
+        // does not hold is refused at 1844-1847 and makes no call at all, so the
+        // seat has to be on the frame and not merely on the circuit.
+        scene_until(
+            &frame,
+            |f| f.presence(expect.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+
+        let item = Uuid::from_u128(0x912_0301);
+        let asset = Uuid::from_u128(0x912_03a5);
+        let folder = Uuid::from_u128(0x912_03f1);
+        // The one row the stub serves, under the keys `build_item` reads
+        // (`crates/ferroan-region/src/inventory.rs` 800-829) and in the shape
+        // `get_item`'s caller reads back (218-225). Its values are chosen so the
+        // merge at 1029-1141 is the identity and so that neither rule which can
+        // make the pin send a bulk update is reachable: an object and not a
+        // landmark, so 1036-1052's two stay out, an object and not a wearable,
+        // so 1135-1139's does too, a full base mask with a creator who is the
+        // owner, so 1071's export test denies nothing, and a sale and three masks
+        // the packet below writes back unchanged, so no overwrite bit is set.
+        *row.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(format!(
+            concat!(
+                r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">"#,
+                r#"<AssetID>{asset}</AssetID><AssetType>6</AssetType>"#,
+                r#"<BasePermissions>647168</BasePermissions><CreationDate>1600000000</CreationDate>"#,
+                r#"<CreatorId>{agent}</CreatorId><CreatorData></CreatorData>"#,
+                r#"<CurrentPermissions>647168</CurrentPermissions><Description>an item</Description>"#,
+                r#"<EveryOnePermissions>0</EveryOnePermissions>"#,
+                r#"<ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID><Flags>0</Flags>"#,
+                r#"<Folder>{folder}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID>"#,
+                r#"<GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{item}</ID>"#,
+                r#"<InvType>6</InvType><Name>Item</Name><NextPermissions>49152</NextPermissions>"#,
+                r#"<Owner>{agent}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType>"#,
+                r#"</item></ServerResponse>"#
+            ),
+            asset = asset,
+            agent = expect.agent_id,
+            folder = folder,
+            item = item,
+        ));
+
+        // 266: one block. Its next-owner mask is what opens 1062's door — a block
+        // with no such mask has its flags' low byte merged at 1035 and nothing
+        // else written, and no call made at all — and its transaction id is zero,
+        // so 1144's other arm is the one that could send and `sendUpdate` is
+        // false, which is why the update buys no reply.
+        let mut update = ferroan_protocol::msgs::UpdateInventoryItem::default();
+        update.agent_data.agent_id = expect.agent_id;
+        update.agent_data.session_id = expect.session_id;
+        update.inventory_data = vec![
+            ferroan_protocol::msgs::update_inventory_item::InventoryData {
+                item_id: item,
+                folder_id: folder,
+                transaction_id: Uuid::nil(),
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 49152,
+                group_owned: false,
+                inv_type: 6,
+                sale_price: 0,
+                sale_type: 0,
+                flags: 0,
+                name: b"Renamed\0".to_vec(),
+                description: b"an item\0".to_vec(),
+                creation_date: 1_600_000_000,
+                ..Default::default()
+            },
+        ];
+        send(&socket, &update, 3).await;
+
+        // 269: one block naming the same item and this circuit's own agent, so
+        // 1620's first clause is true and the copy takes the source's five masks
+        // (1628-1629) and not the reduced set 1641-1642 gives another agent's.
+        // The folder is not nil, so `AddInventoryItem` 625-650 makes no fallback
+        // lookup and the copy buys one add and no folder read.
+        let mut copy = ferroan_protocol::msgs::CopyInventoryItem::default();
+        copy.agent_data.agent_id = expect.agent_id;
+        copy.agent_data.session_id = expect.session_id;
+        copy.inventory_data = vec![ferroan_protocol::msgs::copy_inventory_item::InventoryData {
+            callback_id: 31,
+            old_agent_id: expect.agent_id,
+            old_item_id: item,
+            new_folder_id: folder,
+            new_name: b"A Copy\0".to_vec(),
+        }];
+        send(&socket, &copy, 4).await;
+
+        // 426: one block, the recording's own pair of types and a folder of its
+        // own. A link reads nothing: 1837-1842 hands the core the linked item's
+        // id as the new item's *asset* id, so the add is the only call.
+        let mut link = ferroan_protocol::msgs::LinkInventoryItem::default();
+        link.agent_data.agent_id = expect.agent_id;
+        link.agent_data.session_id = expect.session_id;
+        link.inventory_block = ferroan_protocol::msgs::link_inventory_item::InventoryBlock {
+            callback_id: 32,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            old_item_id: item,
+            type_: 24,
+            inv_type: 6,
+            name: b"Jacket\0".to_vec(),
+            description: b"an outfit piece\0".to_vec(),
+        };
+        send(&socket, &link, 5).await;
+
+        // A deadline and not a bare wait, so a worker that drops a job leaves an
+        // assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.len()
+                };
+                if seen >= 5 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent all five of the three packets' calls within 20 s");
+        // A settle, because the worker is done when the fifth body is on the wire
+        // and a sixth call would be a bug this test has to name rather than miss
+        // by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies.len(),
+            5,
+            "the update's read and write, the copy's read and add, and the link's \
+             add, and no sixth: {bodies:?}"
+        );
+        let methods: Vec<String> = bodies
+            .iter()
+            .map(|body| posted_term(&posted_terms(body), "METHOD"))
+            .collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM", "GETITEM", "ADDITEM", "ADDITEM"],
+            "the pin's order: 1027 then 1141, 1605 then 1775, and 1837's add with no read \
+             before it"
+        );
+        for index in [0usize, 2] {
+            let terms = posted_terms(&bodies[index]);
+            assert_eq!(
+                posted_term(&terms, "ID"),
+                item.to_string(),
+                "the read-back at {index} names the item the packet carried"
+            );
+            assert_eq!(
+                posted_term(&terms, "PRINCIPAL"),
+                expect.agent_id.to_string(),
+                "the read-back at {index} names the circuit's agent, which is what 1027 and \
+                 1605 pass and no id in a packet can be"
+            );
+        }
+
+        let write = posted_terms(&bodies[1]);
+        assert_eq!(
+            posted_keys(&write),
+            POSTED_WRITE_KEYS,
+            "the write carries the connector's twenty-three terms in its order: {write:?}"
+        );
+        assert_eq!(posted_term(&write, "ID"), item.to_string());
+        assert_eq!(
+            posted_term(&write, "Name"),
+            "Renamed",
+            "1054's write of the name the handler read, and not the row's `Item`"
+        );
+        assert_eq!(posted_term(&write, "Description"), "an item");
+        assert_eq!(
+            posted_term(&write, "Folder"),
+            folder.to_string(),
+            "the row's own folder: 1125-1126 has the move commented out, so the folder the \
+             block named went nowhere and the write carries what the row held"
+        );
+        assert_eq!(posted_term(&write, "NextPermissions"), "49152");
+        assert_eq!(
+            posted_term(&write, "Flags"),
+            "0",
+            "1035's low-byte merge and no overwrite bit, the row's flags being zero too"
+        );
+        assert_eq!(
+            posted_term(&write, "CreationDate"),
+            "1600000000",
+            "1120-1123's zero arm not taken, so the block's own date is the one written"
+        );
+
+        // The two adds. The copy's carries the source's own asset, type and five
+        // masks (1626-1629); the link's carries the linked item's id as its
+        // asset id, the packet's two types and the pin's five masks (1839-1841).
+        // Both are stamped with the circuit's agent as owner (1753) and both are
+        // given a fresh v4 id at 1756, which is the only one of the twenty-three
+        // no packet and no row decided and which the reply below reads back.
+        let copy_add = posted_terms(&bodies[3]);
+        assert_eq!(
+            posted_keys(&copy_add),
+            POSTED_WRITE_KEYS,
+            "the copy's add carries the same twenty-three terms: {copy_add:?}"
+        );
+        assert_eq!(posted_term(&copy_add, "Name"), "A Copy");
+        assert_eq!(
+            posted_term(&copy_add, "AssetID"),
+            asset.to_string(),
+            "1627 passes the source's own asset id"
+        );
+        assert_eq!(posted_term(&copy_add, "AssetType"), "6");
+        assert_eq!(posted_term(&copy_add, "InvType"), "6");
+        assert_eq!(
+            posted_term(&copy_add, "Folder"),
+            folder.to_string(),
+            "the packet's `NewFolderID`, which 625-650 left alone"
+        );
+        assert_eq!(
+            posted_term(&copy_add, "CreatorId"),
+            expect.agent_id.to_string(),
+            "1626 passes the source's own creator, which is this agent's"
+        );
+        assert_eq!(posted_term(&copy_add, "CurrentPermissions"), "647168");
+        assert_eq!(posted_term(&copy_add, "BasePermissions"), "647168");
+        assert_eq!(posted_term(&copy_add, "NextPermissions"), "49152");
+        assert_eq!(
+            posted_term(&copy_add, "Description"),
+            "an item",
+            "1627 passes the source's own description"
+        );
+
+        let link_add = posted_terms(&bodies[4]);
+        assert_eq!(
+            posted_keys(&link_add),
+            POSTED_WRITE_KEYS,
+            "the link's add carries the same twenty-three terms: {link_add:?}"
+        );
+        assert_eq!(posted_term(&link_add, "Name"), "Jacket");
+        assert_eq!(posted_term(&link_add, "Description"), "an outfit piece");
+        assert_eq!(
+            posted_term(&link_add, "AssetID"),
+            item.to_string(),
+            "1839 passes `olditemID` as the new item's asset id, which is what makes a link \
+             a link"
+        );
+        assert_eq!(posted_term(&link_add, "AssetType"), "24");
+        assert_eq!(posted_term(&link_add, "InvType"), "6");
+        assert_eq!(
+            posted_term(&link_add, "CreatorData"),
+            "",
+            "1838's `string.Empty`, which the encoder writes as a bare key and the reader \
+             must not read as an absent field"
+        );
+        assert_eq!(
+            posted_term(&link_add, "EveryOnePermissions"),
+            "581632",
+            "1840-1841's five masks: `All` here and `All | Export` the other four"
+        );
+        assert_eq!(posted_term(&link_add, "BasePermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "CurrentPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "NextPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "GroupPermissions"), "647168");
+        assert_eq!(posted_term(&link_add, "Flags"), "0", "1839's `0`");
+        assert_eq!(
+            posted_term(&link_add, "GroupOwned"),
+            "False",
+            "1751-1771's initializer names no group, so both new items carry the pin's \
+             `false`, `0` and `0` whatever their source had"
+        );
+        assert_eq!(posted_term(&link_add, "SalePrice"), "0");
+        assert_eq!(posted_term(&link_add, "SaleType"), "0");
+
+        for (owner, name, id) in [
+            (&copy_add, "A Copy", posted_term(&copy_add, "ID")),
+            (&link_add, "Jacket", posted_term(&link_add, "ID")),
+        ] {
+            assert_eq!(
+                posted_term(owner, "Owner"),
+                expect.agent_id.to_string(),
+                "the new item's owner is 1753's `remoteClient`, the circuit's agent"
+            );
+            assert!(
+                Uuid::parse_str(&id).is_ok_and(|id| !id.is_nil()),
+                "1756's `UUID.Random()` gave the {name} a fresh id, and this one is nil: {id}"
+            );
+        }
+        assert_ne!(
+            posted_term(&copy_add, "ID"),
+            posted_term(&link_add, "ID"),
+            "two adds, two ids: 1756 is a fresh v4 per item and not a derivation"
+        );
+
+        // The two replies, which are the part of the chain no worker test holds:
+        // 1777's `SendInventoryItemCreateUpdate(item, callbackID)` over the item
+        // as the add left it, out of the region and onto the viewer's socket.
+        let first =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            first.agent_data.agent_id, expect.agent_id,
+            "the reply goes to the circuit's agent"
+        );
+        assert_eq!(first.inventory_data.len(), 1, "one item per reply");
+        assert_eq!(
+            first.inventory_data[0].callback_id, 31,
+            "the copy's own callback id, which 1777 passes and the core never stores"
+        );
+        assert_eq!(
+            first.inventory_data[0].item_id,
+            Uuid::parse_str(&posted_term(&copy_add, "ID"))
+                .expect("the add's own ID term is a uuid"),
+            "the reply carries the item the add made, read back off the wire's own term"
+        );
+        assert_eq!(
+            field_str(&first.inventory_data[0].name),
+            "A Copy",
+            "1777 outs the item as the add left it, name included"
+        );
+        assert_eq!(
+            first.inventory_data[0].folder_id, folder,
+            "and the folder 625-650 left alone"
+        );
+
+        let second =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            second.inventory_data[0].callback_id, 32,
+            "the link's own callback id, and a different one from the copy's"
+        );
+        assert_eq!(
+            second.inventory_data[0].item_id,
+            Uuid::parse_str(&posted_term(&link_add, "ID"))
+                .expect("the add's own ID term is a uuid"),
+            "the link's reply carries the item its own add made"
+        );
+        assert_eq!(field_str(&second.inventory_data[0].name), "Jacket");
+        assert_eq!(
+            second.inventory_data[0].type_, 24,
+            "1839's asset type, which is the one the viewer matches an outfit piece by"
+        );
+        assert_eq!(
+            second.inventory_data[0].asset_id, item,
+            "and the linked item's id as the asset id"
         );
 
         worker.abort();
