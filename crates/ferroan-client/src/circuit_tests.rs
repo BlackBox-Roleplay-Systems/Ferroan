@@ -20915,6 +20915,183 @@ fn heard_rows(rows: &serde_json::Value) -> Vec<ferroan_scene::now_wearing::Weari
         .collect()
 }
 
+/// One `AgentIsNowWearing` (383) as the circuit reads it, `rows` in packet
+/// order. The packet's own `AgentData` is left at its default: the handler does
+/// not read it, and the circuit's authenticated agent stands in for it as it
+/// does for every packet on this chain.
+fn wearing(rows: &[(Uuid, u8)]) -> AgentIsNowWearing {
+    let mut message = AgentIsNowWearing::default();
+    message.wearable_data = rows
+        .iter()
+        .map(|(item, slot)| ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
+            item_id: *item,
+            wearable_type: *slot,
+        })
+        .collect();
+    message
+}
+
+/// A circuit whose scene refuses every `AgentIsNowWearing` post while `busy` is
+/// set — the frame's queue is full, which is the only way a post stays on this
+/// circuit — and records the rows of every post it does take.
+fn busy_circuit(
+    busy: Arc<AtomicBool>,
+    posted: Arc<Mutex<Vec<Vec<ferroan_scene::now_wearing::Wearing>>>>,
+) -> (State, CircuitExpect) {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(Arc::new(move |_agent: Uuid, call: SceneCall| {
+        if let SceneCall::NowWearing(rows) = call {
+            if busy.load(Ordering::SeqCst) {
+                return Err(crate::circuit::SceneRefused).into();
+            }
+            posted
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(rows);
+        }
+        SceneAnswer::Ready(Ok(SceneReply::Applied))
+    }) as LoginScene);
+    (state, expect)
+}
+
+/// Q917 FIX 2. A viewer sends the list once per outfit change and does not
+/// resend, so a post the frame refused waits on this circuit. Two changes inside
+/// one hold name different slots, and holding the latest list alone loses the
+/// earlier one: the pin folds each list into the presence as it arrives
+/// (`AvatarFactoryModule.cs` 1311-1349), so both slots reach it. The hold keeps
+/// the latest complete layer for every slot the held packets named, a slot a
+/// later packet names being replaced whole rather than joined.
+#[tokio::test(start_paused = true)]
+async fn two_outfit_changes_inside_one_hold_reach_the_frame_both() {
+    let busy = Arc::new(AtomicBool::new(true));
+    let posted: Arc<Mutex<Vec<Vec<ferroan_scene::now_wearing::Wearing>>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let (mut state, expect) = busy_circuit(Arc::clone(&busy), Arc::clone(&posted));
+
+    // The shirt change arrives while the frame is busy, then the pants change.
+    let shirt = Uuid::from_u128(0x517);
+    let pants = Uuid::from_u128(0x4);
+    state.forward_now_wearing(&expect, &wearing(&[(shirt, 5)]));
+    state.forward_now_wearing(&expect, &wearing(&[(pants, 4)]));
+    assert!(
+        posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a refused post reached the frame"
+    );
+
+    // The retry goes through, and the hold carries both slots.
+    busy.store(false, Ordering::SeqCst);
+    state.flush_motion();
+    let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(got.len(), 1, "one post for the two changes");
+    let rows = &got[0];
+    let held = |slot: u8| -> Vec<Uuid> {
+        rows.iter()
+            .filter(|row| row.slot == slot)
+            .map(|row| row.item)
+            .collect()
+    };
+    assert_eq!(held(5), vec![shirt], "the shirt change survived");
+    assert_eq!(held(4), vec![pants], "the pants change survived");
+    assert_eq!(rows.len(), 2, "and nothing else was held");
+}
+
+/// Q917 FIX 2, the clear half. A later packet naming a slot the hold already
+/// carries replaces that slot's layer whole, so a zero item in it clears the
+/// slot the earlier packet put something in: `MergeNowWearing` 1401-1405 adds
+/// the listed items to an empty layer and `AvatarWearable.Add` 153-154 ignores a
+/// zero item, which `MergeNowWearing` 1328-1329 records as the historical
+/// meaning of "clear slot X". A slot the later packet does not name keeps what
+/// it had (1391-1396), and the hold reads in arrival order — the earlier slot
+/// first, the clearing packet last — because that is the order the pin folds.
+#[tokio::test(start_paused = true)]
+async fn a_held_clear_replaces_the_layer_the_hold_carried() {
+    let busy = Arc::new(AtomicBool::new(true));
+    let posted: Arc<Mutex<Vec<Vec<ferroan_scene::now_wearing::Wearing>>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let (mut state, expect) = busy_circuit(Arc::clone(&busy), Arc::clone(&posted));
+
+    let shirt = Uuid::from_u128(0x517);
+    let boots = Uuid::from_u128(0x61);
+    state.forward_now_wearing(&expect, &wearing(&[(shirt, 5), (boots, 6)]));
+    // Slot 5 is named again with a zero item: the viewer took the shirt off.
+    state.forward_now_wearing(&expect, &wearing(&[(Uuid::nil(), 5)]));
+    busy.store(false, Ordering::SeqCst);
+    state.flush_motion();
+
+    let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        got[0],
+        vec![
+            ferroan_scene::now_wearing::Wearing {
+                item: boots,
+                slot: 6
+            },
+            ferroan_scene::now_wearing::Wearing {
+                item: Uuid::nil(),
+                slot: 5
+            },
+        ],
+        "the kept slot arrives first and the clearing packet last"
+    );
+}
+
+/// Q917 FIX 2, the bound. The hold is bounded by the slot space the packet's
+/// byte names and by the five items `AvatarWearable.Add` (`AvatarWearable.cs`
+/// 160-161) keeps in one layer: every row past a slot's fifth is one the fold
+/// drops anyway, so a viewer that keeps sending while the frame's queue is full
+/// cannot grow the hold past `SLOTS * 5` rows for the slots it has already held
+/// plus the rows of the newest packet, which the template's own count byte caps
+/// at 255.
+#[tokio::test(start_paused = true)]
+async fn the_held_outfit_stays_within_the_slot_space_and_the_layer_cap() {
+    let busy = Arc::new(AtomicBool::new(true));
+    let posted: Arc<Mutex<Vec<Vec<ferroan_scene::now_wearing::Wearing>>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let (mut state, expect) = busy_circuit(Arc::clone(&busy), Arc::clone(&posted));
+
+    // 256 packets, each naming one slot with eight rows. The newest packet's
+    // rows are held as they arrived; every earlier slot keeps the five distinct
+    // items `AvatarWearable.Add` 160-161 would have taken, so the 255 slots
+    // behind the newest packet hold 1,275 rows and the newest holds 8.
+    for slot in 0..=255u8 {
+        let rows: Vec<(Uuid, u8)> = (0..8u8)
+            .map(|index| {
+                (
+                    Uuid::from_u128(u128::from(slot) * 16 + u128::from(index) + 1),
+                    slot,
+                )
+            })
+            .collect();
+        state.forward_now_wearing(&expect, &wearing(&rows.as_slice()));
+    }
+    let held = state
+        .pending_now_wearing
+        .as_ref()
+        .map_or(0, |(_, rows)| rows.len());
+    assert_eq!(held, 255 * 5 + 8, "one layer per held slot, five deep");
+    assert!(held <= 256 * 5 + 255, "within the stated bound");
+
+    // A slot named again is replaced whole, so the hold does not grow with the
+    // number of packets.
+    for _ in 0..64u8 {
+        state.forward_now_wearing(
+            &expect,
+            &wearing(&[(Uuid::from_u128(0x999), 5), (Uuid::from_u128(0x888), 5)]),
+        );
+    }
+    let held = state
+        .pending_now_wearing
+        .as_ref()
+        .map_or(0, |(_, rows)| rows.len());
+    assert_eq!(held, 255 * 5 + 2, "the named slot's layer was replaced");
+}
+
 /// Every `SoundTriggerPacket` the sound oracle recorded, each with all seven
 /// fields set to a different value. See `fixtures/sound/README.md`.
 fn sound_cases() -> Vec<serde_json::Value> {

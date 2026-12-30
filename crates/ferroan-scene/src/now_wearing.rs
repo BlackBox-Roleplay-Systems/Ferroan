@@ -92,7 +92,11 @@ pub struct Wearing {
 /// table is not a second bound of the same kind: the rows past it are unlisted
 /// by definition and [`merge_now_wearing`] copies them, so the table's width
 /// says nothing about the merged set's.
-const SLOTS: usize = u8::MAX as usize + 1;
+///
+/// Public because a circuit holding two refused posts has to answer the same
+/// question over the same space — which slots can a held list name — and the
+/// answer is this table's width, not a second constant (`Q917`).
+pub const SLOTS: usize = u8::MAX as usize + 1;
 
 /// `AvatarFactoryModule.MergeNowWearing` (1370-1410).
 ///
