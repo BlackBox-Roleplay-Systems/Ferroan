@@ -1792,7 +1792,150 @@ static class Program
             }),
             SaveCase(seated, new() { Name = "an-empty-body", Body = Array.Empty<byte>() }),
             SaveCase(seated, new() { Name = "one-byte-over-the-bound", Body = new byte[10000001] }),
-            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] })
+            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] }),
+            // ---- Q929: the four savers Q857 left ----
+            // The gesture, the environment settings and the material each save
+            // end to end on the region the notecard and the script run on, and
+            // each sends the alert its own arm names: 387 "gesture updated" in
+            // lower case, 398 "Setting updated", and nothing at all for the
+            // material, whose arm (401-409) breaks without sending.
+            SaveCase(seated, new()
+            {
+                Name = "gesture", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture
+            }),
+            // The one bit the gesture's arm asks. `an-item-without-copy` above
+            // is refused with Modify and Transfer and no Copy, because
+            // `CanEditNotecard` (1448-1471) wants both, while 381 wants Modify
+            // alone — so this case is admitted where that one is refused, and
+            // the pair fixes the gesture's question to the bit and no other.
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-with-modify-but-no-copy", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Modify
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-the-bits-refuse", Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The three configurations the notecard's and the script's arms move
+            // on and the gesture's does not. 381 reads `item.CurrentPermissions`
+            // and nothing else, so no bypass flag, no account level and no
+            // configured editor set reaches it, and each of these three refuses
+            // where `bypassed-region`,
+            // `a-script-an-administrator-saves-what-the-bits-refuse` and
+            // `a-script-the-configured-editor-set-refuses` admit.
+            SaveCase(bypassed, new()
+            {
+                Name = "a-gesture-the-bypassed-region-still-refuses",
+                Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(administrator, new()
+            {
+                Name = "a-gesture-an-administrator-cannot-save-what-the-bits-refuse",
+                Cap = "UpdateGestureAgentInventory",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "settings", Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-setting-the-bits-refuse", Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "a-setting-the-bypassed-region-still-refuses",
+                Cap = "UpdateSettingsAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "material", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material
+            }),
+            // 405: the material arm's refusal is the settings' text copied, so
+            // these two carry one message between them and only the case's own
+            // `inv_type` tells them apart.
+            SaveCase(seated, new()
+            {
+                Name = "a-material-the-bits-refuse", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "a-material-the-bypassed-region-still-refuses",
+                Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Material, Asset = AssetType.Material,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The cap's own asset type against the item's, for the three new
+            // types. Each is the shape `a-notecard-at-the-script-cap` already
+            // carries, and together they fix `ItemAssetType` (145-155) to the
+            // number the cap was registered with and not to the item's.
+            SaveCase(seated, new()
+            {
+                Name = "a-gesture-at-the-notecard-cap",
+                InvType = InventoryType.Gesture, Asset = AssetType.Gesture
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-notecard-at-the-gesture-cap", Cap = "UpdateGestureAgentInventory"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-setting-at-the-material-cap", Cap = "UpdateMaterialAgentInventory",
+                InvType = InventoryType.Settings, Asset = AssetType.Settings
+            }),
+            // ---- Q929: the anim-set, whose delegate is commented out ----
+            // `UpdateAnimSetItemAsset` (26-29) is one commented-out call, so the
+            // cap is registered and answered (257, with no partner: 258 is
+            // commented out too) and nothing else happens. The item is seeded as
+            // an anim-set on both numbers — 96 for `InvType` and 96 for
+            // `AssetType`, `CustomInventoryType.AnimationSet` and
+            // `CustomAssetType.AnimationSet` (`CustomTypes.cs` 30-40) — so a
+            // region that ran the save instead would have to match asset type 96
+            // at the offer and would answer an `LLSDAssetUploadResponse` here,
+            // which the recording reads as no body at all, one uploader and a
+            // repointed item.
+            SaveCase(seated, new()
+            {
+                Name = "anim-set", Cap = "UpdateAnimSetAgentInventory",
+                InvType = (InventoryType)OpenSim.Framework.CustomInventoryType.AnimationSet,
+                Asset = (AssetType)OpenSim.Framework.CustomAssetType.AnimationSet
+            }),
+            // The handler's own three gates still run ahead of the delegate, so
+            // the two refusals above it are the anim-set cap's as well.
+            SaveCase(seated, new()
+            {
+                Name = "get-on-the-anim-set-cap", Cap = "UpdateAnimSetAgentInventory",
+                OfferMethod = "GET"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-body-that-will-not-parse-on-the-anim-set-cap",
+                Cap = "UpdateAnimSetAgentInventory", Raw = "not llsd at all"
+            }),
+            // An anim-set item at a cap whose asset type is the gesture's, which
+            // is the one place the anim-set's number is compared with anything.
+            SaveCase(seated, new()
+            {
+                Name = "an-anim-set-at-the-gesture-cap", Cap = "UpdateGestureAgentInventory",
+                InvType = (InventoryType)OpenSim.Framework.CustomInventoryType.AnimationSet,
+                Asset = (AssetType)OpenSim.Framework.CustomAssetType.AnimationSet
+            }),
         };
         return new JsonObject
         {
@@ -1802,10 +1945,24 @@ static class Program
                 ["asset_type_notecard"] = (int)AssetType.Notecard,
                 ["asset_type_lsl_text"] = (int)AssetType.LSLText,
                 ["asset_type_texture"] = (int)AssetType.Texture,
+                // The three Q929 adds, and the anim-set's, which is not an
+                // `OpenMetaverse.AssetType` member at all: 28's commented-out
+                // call passes `CustomInventoryType.AnimationSet`, and
+                // `CustomTypes.cs` 30-40 declares the asset and the inventory
+                // number as the one value 0x60 under two names.
+                ["asset_type_gesture"] = (int)AssetType.Gesture,
+                ["asset_type_settings"] = (int)AssetType.Settings,
+                ["asset_type_material"] = (int)AssetType.Material,
+                ["asset_type_animation_set"] = (int)OpenSim.Framework.CustomAssetType.AnimationSet,
                 ["inventory_type_notecard"] = (int)InventoryType.Notecard,
                 ["inventory_type_lsl"] = (int)InventoryType.LSL,
                 ["inventory_type_object"] = (int)InventoryType.Object,
                 ["inventory_type_texture"] = (int)InventoryType.Texture,
+                ["inventory_type_gesture"] = (int)InventoryType.Gesture,
+                ["inventory_type_settings"] = (int)InventoryType.Settings,
+                ["inventory_type_material"] = (int)InventoryType.Material,
+                ["inventory_type_animation_set"] =
+                    (int)OpenSim.Framework.CustomInventoryType.AnimationSet,
                 ["permission_mask_modify"] = (int)OpenSim.Framework.PermissionMask.Modify,
                 ["permission_mask_copy"] = (int)OpenSim.Framework.PermissionMask.Copy,
                 ["permission_mask_transfer"] = (int)OpenSim.Framework.PermissionMask.Transfer
@@ -2208,7 +2365,13 @@ static class Program
             ?? throw new InvalidOperationException(s.Name + ": the cap path is not on the listener");
         byte[] request = s.Raw == null ? LlsdOffer(s) : Encoding.UTF8.GetBytes(s.Raw);
         int before = rig.Server.Count;
-        var offerReply = new TestOSHttpResponse();
+        // `HttpResponse`'s constructor sets `Status = HttpStatusCode.OK`
+        // (`HttpResponse.cs` 34-47), and every status recorded below comes from
+        // a handler that sets one of its own — except the anim-set's, whose
+        // delegate is commented out (`UpdateItemAsset.cs` 26-29) and leaves the
+        // response untouched. The mock's own default is 0, which is the mock's
+        // and not the server's, so each reply starts where the server's does.
+        var offerReply = new TestOSHttpResponse { StatusCode = 200 };
         offerHandler.Handle(
             new PostedBody(s.OfferMethod, capPath, IPAddress.Parse(s.OfferFrom),
                 new MemoryStream(request)),
@@ -2244,6 +2407,12 @@ static class Program
         if (offerReply.RawBuffer == null)
         {
             result["offer_body"] = null;
+            // The read-back is recorded here as well as after an upload, so a
+            // cap whose delegate answers nothing at all — the anim-set, whose
+            // body is one commented-out call (`UpdateItemAsset.cs` 26-29) — is
+            // witnessed as leaving the item, the store and the viewer exactly as
+            // it found them, and not merely as offering nothing.
+            RecordOutcome(result, rig, s, null);
             return result;
         }
         string offer = Encoding.UTF8.GetString(offerReply.RawBuffer);
@@ -2252,6 +2421,13 @@ static class Program
         if (at < 0)
         {
             result["offer_body"] = offer;
+            // The same read-back, for the shape a refusal at the offer takes: the
+            // module answered and wrote a body, and there is no uploader in it,
+            // so no upload runs. The item, the store and the viewer are recorded
+            // as they stand, which is what tells a reader that the refusal
+            // happened before the module's write at 412-416 rather than instead
+            // of a write that never differed from the seed.
+            RecordOutcome(result, rig, s, null);
             return result;
         }
         at += open.Length;
@@ -2266,7 +2442,15 @@ static class Program
         ISimpleStreamHandler binary = rig.Server.Find(uploaderPath);
         result["max_data_size"] = binary is SimpleBinaryHandler simple ? simple.MaxDataSize : (int?)null;
         if (binary == null)
+        {
+            // The offer named an uploader and the listener holds no handler for
+            // it. No case in the set reaches this — every offer the pin writes
+            // names an uploader `SimpleBinaryHandler` added — so the branch is
+            // recorded rather than assumed: the same read-back, an absent
+            // `max_data_size`, and nothing uploaded.
+            RecordOutcome(result, rig, s, null);
             return result;
+        }
         // `s.AssetStore` installs the service 414 reaches. `Scene.AssetService`
         // (613-623) caches the module's service into `m_AssetService` on its first
         // read, so the real one is read here first and put back below: the seed
@@ -2321,26 +2505,45 @@ static class Program
         // upload was admitted or refused; the transport's own 400 and 413 are
         // answered before it and leave the path where it was.
         result["uploader_kept"] = rig.Server.Find(uploaderPath) != null;
+        RecordOutcome(result, rig, s, uploadReply);
+        return result;
+    }
+
+    /// <summary>
+    /// What the case left behind: the upload's body when there was one, the
+    /// item read back after it, the document the asset store holds for it and
+    /// the two alerts the viewer heard.
+    /// </summary>
+    /// <param name="uploadReply">
+    /// Null when the offer wrote no answer and so there was no upload to run —
+    /// a refusal at the offer, or a cap whose delegate answers nothing at all.
+    /// </param>
+    static void RecordOutcome(
+        JsonObject result, SaveRig rig, SaveSettings s, TestOSHttpResponse uploadReply)
+    {
         // Read back under the item's own owner, not the cap's agent: for
         // `another-agents-item` the agent lookup finds nothing, which is the
         // pin's own reason for answering `item not found`, and this is the only
         // way to record that the stranger's item was left alone.
         InventoryItemBase after = rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
         bool saved = after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
-        string complete = uploadReply.RawBuffer == null
-            ? null
-            : Encoding.UTF8.GetString(uploadReply.RawBuffer)
-                .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
-                    saved ? NewAsset : OldAsset);
-        if (complete != null
-            && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
-            && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
-            throw new InvalidOperationException(s.Name + ": the completion does not name the stored asset");
-        result["upload_body"] = complete;
+        if (uploadReply is not null)
+        {
+            string complete = uploadReply.RawBuffer == null
+                ? null
+                : Encoding.UTF8.GetString(uploadReply.RawBuffer)
+                    .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
+                        saved ? NewAsset : OldAsset);
+            if (complete != null
+                && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
+                && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    s.Name + ": the completion does not name the stored asset");
+            result["upload_body"] = complete;
+        }
         result["item_after"] = after is null ? null : rig.Describe(after);
         result["stored"] = saved ? SaveRig.Stored(rig.Scene, after.AssetID) : null;
         result["alerts"] = rig.AlertFacts();
-        return result;
     }
 
     static byte[] LlsdOffer(SaveSettings s)
