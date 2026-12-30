@@ -565,18 +565,20 @@ pub struct SavedLifecycle {
     /// [`RegionHeld::saved_lifecycle`], `RuntimeState.GeneralEnable`
     /// (`SerializedRuntimeState.cs` 224).
     ///
-    /// Q509a's review FIX: the figure a row is written with is
-    /// [`RegionHeld::running`]'s and not the applied flag's on its own — a start
-    /// or stop asked for and not yet applied answers first, the order
-    /// `GetScriptRunning`'s read answers in at `PhloxExecutionScheduler.cs`
-    /// 931-937 — so a stop the channel carried ahead of this row is in it and
-    /// the restore's gate on the figure does not run a script the owner stopped.
-    /// The pin's row is the applied flag and nothing else, so the asked figure
-    /// riding in the row is Ferroan's rule in the start direction as much as the
-    /// stop's, and [`RegionHeld::saved_lifecycle`] records the reading and that
-    /// divergence rather than this field. A terminated session keeps the applied
-    /// flag, the pin's answer to an enable on a crashed script being a reset that
-    /// deletes the row (850) rather than an enable saved beside a reason.
+    /// Q509a's review FIXes: the figure a row is written with is the applied flag
+    /// and nothing else — the pin's own rule — except that a stop the channel
+    /// carried ahead of this row rides in it as well, because the pin's stop arm
+    /// clears the flag and asks for the save in the same breath
+    /// (`PhloxExecutionScheduler.cs` 2064 and 2072) and the row its flush writes
+    /// carries the cleared flag, while Ferroan's save is answered inside the
+    /// window before the apply reaches it. A start asked for and not yet applied
+    /// takes no part in the row: the pin's `WorkLoop` breaks on `m_Stop` before the
+    /// pass that would apply it (`PhloxMasterScheduler.cs` 132), so a start
+    /// outstanding at the shutdown restores the script stopped.
+    /// [`RegionHeld::saved_lifecycle`] records the reading. A terminated session
+    /// keeps the applied flag, the pin's answer to an enable on a crashed script
+    /// being a reset that deletes the row (850) rather than an enable saved beside
+    /// a reason.
     pub general_enable: bool,
     /// The engine's reason the session was held under,
     /// [`RegionHeld::terminated`], `RuntimeState.TerminatedReason`. The
@@ -2404,40 +2406,43 @@ impl RegionHeld {
     /// (`SerializedRuntimeState.cs` 224-225, `serState.Enabled =
     /// state.GeneralEnable;` beside `serState.TerminatedReason`), read the way a
     /// row that has to survive the restart it is written for has to be read
-    /// (Q509a's review FIX).
+    /// (Q509a's review FIXes).
     ///
-    /// The enable is [`Self::running`]'s figure and not [`Self::general_enable`]'s,
-    /// because a save is answered inside the command loop's window and the window
-    /// holds the pass that applies a batch off (`PhloxExecutionScheduler.cs` 1363
-    /// before 1370 is the order the window stands in for). A stop the owner asked
-    /// for and the channel carried ahead of the save is therefore not in the
-    /// applied flag yet, and a row written from the flag alone saves the script as
-    /// enabled and the restore's own gate on `lifecycle.general_enable` runs it
-    /// again after the restart: the owner's stop is lost. The pin does not lose it
-    /// on the path that writes the row because of the stop, because that arm clears
-    /// the flag and asks for the save in one breath — `GeneralEnable = false` at
-    /// 2064 and `StateManager?.ScriptChanged(script)` at 2072, whose own comment is
-    /// "a stopped script never runs again to get itself saved" — so the row its
-    /// final flush writes (`StateManager.cs` 250-258, `StopExcept` capturing the
-    /// dirty set) carries the cleared flag. [`Self::running`] is the figure the
-    /// owner's stop is visible in until the apply reaches it, the pin's
-    /// `GetScriptRunning` order of 931-937 ("a start or stop asked for and not yet
-    /// applied answers first"), and it is the one the row takes.
+    /// The row is the applied flag and nothing else — the pin's own rule
+    /// (`SerializedRuntimeState.cs` 224) — with one exception the window forces and
+    /// the pin's own stop arm makes: a **stop** the owner asked for and the channel
+    /// carried ahead of the save is not in the applied flag yet, and a row written
+    /// from the flag alone saves the script as enabled and the restore's own gate
+    /// on `lifecycle.general_enable` runs it again after the restart: the owner's
+    /// stop is lost. The pin does not lose it on the path that writes the row
+    /// because of the stop, because that arm clears the flag and asks for the save
+    /// in one breath — `GeneralEnable = false` at 2064 and
+    /// `StateManager?.ScriptChanged(script)` at 2072, whose own comment is "a
+    /// stopped script never runs again to get itself saved" — so the row its final
+    /// flush writes (`StateManager.cs` 250-258, `StopExcept` capturing the dirty
+    /// set) carries the cleared flag. Ferroan's save is answered inside the command
+    /// loop's window and the window holds the pass that applies a batch off
+    /// (`PhloxExecutionScheduler.cs` 1363 before 1370 is the order the window
+    /// stands in for), so the row takes [`Self::running`]'s figure for the stop —
+    /// the pin's `GetScriptRunning` order of 931-937 ("a start or stop asked for
+    /// and not yet applied answers first") — and the two figures agree.
     ///
-    /// **The start direction is Ferroan's rule and not the pin's**, and
-    /// `docs/found/Q509a.md` carries it rather than leaving it under the stop's
-    /// justification. The pin's row is the applied flag and nothing else
-    /// (`SerializedRuntimeState.cs` 224); its start arm sets that flag at 2048 and
-    /// calls no `ScriptChanged`, the dirty mark belonging to the stop arm at 2072,
-    /// the crash at 3469 and `ResetNow`'s stopped arm at 890; and its `WorkLoop`
-    /// breaks on `m_Stop` *before* the `DoWork` that would apply the queue
-    /// (`PhloxMasterScheduler.cs` 132 ahead of 134) with no final drain behind it,
-    /// `SaveStateAtStop` queueing the events a script had not taken up
+    /// A **start** asked for and not applied takes no part in the row, and that is
+    /// the pin's rule and not a Ferroan one. The pin's start arm sets the flag at
+    /// 2048 and calls no `ScriptChanged`, the dirty mark belonging to the stop arm
+    /// at 2072, the crash at 3469 and `ResetNow`'s stopped arm at 890; and its
+    /// `WorkLoop` breaks on `m_Stop` *before* the `DoWork` that would apply the
+    /// queue (`PhloxMasterScheduler.cs` 132 ahead of 134) with no final drain
+    /// behind it, `SaveStateAtStop` queueing the events a script had not taken up
     /// (`PhloxEngine.cs` 972-974) and never the enable requests. A start asked for
     /// shortly before the pin's shutdown is therefore unapplied at the capture and
     /// its row restores the script stopped: the owner's start lost, the same harm
-    /// as the stop's. Ferroan takes the figure the owner asked for in both
-    /// directions — one rule, and a rule the pin does not have.
+    /// as the stop's and in the same place. An earlier round of this review took
+    /// the asked figure in both directions as one rule; the review of
+    /// `4106f59aa5` found that the start half writes an enable the pin never
+    /// writes — a restart of a script whose start was never applied runs it where
+    /// the pin would not — and the row keeps the applied flag for the pending
+    /// start. `docs/found/Q509a.md` carries the change.
     ///
     /// A terminated session is the one exception and keeps the applied flag. The
     /// pin's answer to an enable on a script the engine ended is `ResetNow`
@@ -2459,7 +2464,16 @@ impl RegionHeld {
             general_enable: if terminated {
                 self.general_enable
             } else {
-                self.running()
+                match self.pending_enable {
+                    // A pending stop writes the row stopped: the pin's stop arm
+                    // clears the flag and asks for the save in the same breath,
+                    // so the row its flush writes carries the cleared flag. A
+                    // pending start keeps the applied flag: the pin's shutdown
+                    // breaks before the pass that would apply it, so the start
+                    // is unapplied at the capture and its row restores stopped.
+                    Some((false, _)) => false,
+                    _ => self.general_enable,
+                }
             },
             terminated: self.terminated.clone(),
         }
@@ -22305,35 +22319,35 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// route it takes from outside, and the one session whose row is not the
     /// applied flag's.
     ///
-    /// Four of these five arms take their figure from the pin and one does not, and
-    /// the one that does not is named rather than left under a blanket claim. A
-    /// stop clears `GeneralEnable` and asks for the save in the same arm
-    /// (`PhloxExecutionScheduler.cs` 2064 and 2072), so the row the pin's final
-    /// flush writes (`StateManager.cs` 250-258) carries the cleared flag: that is
-    /// the first arm. No request outstanding, the row *is* the flag
-    /// (`SerializedRuntimeState.cs` 224, `serState.Enabled = state.GeneralEnable`):
-    /// the third and the fourth. A crashed session's row is the stopped pair
-    /// `TerminateWithError` writes together (3460-3461 and 3469), and the pin's
-    /// answer to an enable on one is `ResetNow`, which deletes the saved state
-    /// (850) instead of saving an enable beside a reason — so no arm here pairs a
-    /// reason with an enable, which is the combination the exception exists to
-    /// keep out of the row.
+    /// Every arm takes its figure from the pin. A stop clears `GeneralEnable` and
+    /// asks for the save in the same arm (`PhloxExecutionScheduler.cs` 2064 and
+    /// 2072), so the row the pin's final flush writes (`StateManager.cs` 250-258)
+    /// carries the cleared flag: that is the first arm. No request outstanding, the
+    /// row *is* the flag (`SerializedRuntimeState.cs` 224, `serState.Enabled =
+    /// state.GeneralEnable`): the third and the fourth. A crashed session's row is
+    /// the stopped pair `TerminateWithError` writes together (3460-3461 and 3469),
+    /// and the pin's answer to an enable on one is `ResetNow`, which deletes the
+    /// saved state (850) instead of saving an enable beside a reason — so no arm
+    /// here pairs a reason with an enable, which is the combination the exception
+    /// exists to keep out of the row.
     ///
-    /// **The second arm is Ferroan's reading and not the pin's.** The pin never
-    /// writes a row out of a pending request: its row is the applied flag (224),
-    /// its start arm sets that flag at 2048 and calls no `ScriptChanged` (2043-2060
-    /// against the stop arm's 2072), and its `WorkLoop` breaks on `m_Stop` *before*
-    /// the `DoWork` that would apply the queue (`PhloxMasterScheduler.cs` 132 ahead
-    /// of 134) with no final drain behind it, `SaveStateAtStop` queueing the events
-    /// a script had not taken up (`PhloxEngine.cs` 972-974) and never the enable
-    /// requests. A start asked for shortly before the pin's shutdown is therefore
-    /// unapplied at the capture and its row restores the script stopped. Ferroan
+    /// **The second arm is the pin's rule too, and it took a review to see it.**
+    /// The pin never writes a row out of a pending request: its row is the applied
+    /// flag (224), its start arm sets that flag at 2048 and calls no `ScriptChanged`
+    /// (2043-2060 against the stop arm's 2072), and its `WorkLoop` breaks on
+    /// `m_Stop` *before* the `DoWork` that would apply the queue
+    /// (`PhloxMasterScheduler.cs` 132 ahead of 134) with no final drain behind it,
+    /// `SaveStateAtStop` queueing the events a script had not taken up
+    /// (`PhloxEngine.cs` 972-974) and never the enable requests. A start asked for
+    /// shortly before the pin's shutdown is therefore unapplied at the capture and
+    /// its row restores the script stopped — the owner's start lost, the same harm
+    /// as the stop's and in the same place. An earlier round of this review read
+    /// the row the other way and took the asked figure in both directions as one
+    /// rule; the review of `4106f59aa5` found that the start half writes an enable
+    /// the pin never writes, and the arm now reads the applied flag. Ferroan
     /// answers a save inside the window and the window holds the drain off, so the
     /// two routes are not the same route and only the figure a reader of the row
-    /// would expect agrees. The arm is kept because dropping it would leave
-    /// Ferroan's only reading of the start direction witnessed by nothing;
-    /// [`RegionHeld::saved_lifecycle`]'s doc and `docs/found/Q509a.md` both carry
-    /// it as a divergence in the mechanism and not in the result.
+    /// would expect agrees.
     #[test]
     fn the_saved_row_carries_the_state_change_before_it() {
         // A stop asked for and not applied, ahead of a save the window answers in
@@ -22346,14 +22360,15 @@ print(ll.UnescapeURL(\"%FF%41\"))
         );
         assert_eq!(stopped.terminated, None, "a stop wrote a reason");
 
-        // A start asked for and not applied over a stopped flag: the row carries
-        // the start, the same order the read answers in. Ferroan's reading and not
-        // the pin's — the doc above names the three figures it turns on.
+        // A start asked for and not applied over a stopped flag: the row keeps the
+        // applied flag, the pin's own rule — its WorkLoop breaks on m_Stop before
+        // the DoWork that would apply the queue, so a start outstanding at the
+        // shutdown restores the script stopped.
         assert!(
-            probe_held(false, Some((true, 8)), None)
+            !probe_held(false, Some((true, 8)), None)
                 .saved_lifecycle()
                 .general_enable,
-            "the row saved a script the owner had started as stopped"
+            "the row saved a start the batch never applied as enabled"
         );
 
         // No request outstanding: the row is the flag, both ways.
@@ -22746,6 +22761,95 @@ print(ll.UnescapeURL(\"%FF%41\"))
             !entries[0].lifecycle.general_enable,
             "the row the accepted save wrote carries the stop queued ahead of it as \
              enabled, so the owner's stop is lost across the restart"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A start queued behind an accepted save is not persisted as an enable the
+    /// batch never applied (Q509a's second review FIX).
+    ///
+    /// The review's case, driven through the production save: a stop takes effect
+    /// and the applied flag goes false, then a start, the save and the shutdown are
+    /// queued while the loop is parked. The window answers the save before the pass
+    /// that would apply the start reaches it, so the row the writer receives must
+    /// carry the applied flag — false — and not the start the owner asked for: the
+    /// pin's `WorkLoop` breaks on `m_Stop` before the `DoWork` that applies the
+    /// queue (`PhloxMasterScheduler.cs` 132 ahead of 134) and its row is the
+    /// applied flag (`SerializedRuntimeState.cs` 224), so a start outstanding at
+    /// the pin's shutdown restores the script stopped. Reading `running()`'s figure
+    /// for the start wrote the enabled row the review found.
+    #[test]
+    fn a_pending_start_at_shutdown_keeps_the_applied_flag() {
+        let mut thread = ScriptThread::start().unwrap();
+        let (sink, _notes) = channel_sink();
+        thread
+            .region_start(
+                item(74),
+                asset(74),
+                BATCH_PROBE_QUIET,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .expect("the script loaded");
+        // The stop takes effect first and the applied flag goes false, so the
+        // start queued behind it stands over a stopped flag — the review's own
+        // order, "I let a stop take effect, verified the applied flag was false,
+        // then queued a start, save and shutdown while the worker was parked".
+        thread
+            .queue_region_set_enabled(item(74), false)
+            .expect("the stop was accepted");
+        let deadline = Instant::now() + NOTE_WAIT;
+        loop {
+            let life = thread
+                .region_lifecycle(item(74))
+                .expect("the lifecycle read was answered");
+            if life.is_some_and(|life| !life.general_enable) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the stop never applied, so the start below would stand over the \
+                 running flag and witness nothing"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The park, then the three submissions in the review's order.
+        let mut parks = ParkReleases { parks: Vec::new() };
+        let first = parks.queue(&thread);
+        parks.entered(first);
+        thread
+            .queue_region_set_enabled(item(74), true)
+            .expect("the start was accepted");
+        let (writer_tx, writer_rx) = mpsc::channel();
+        let write: Box<dyn FnOnce(Vec<SavedScript>) + Send> = Box::new(move |entries| {
+            let _ = writer_tx.send(entries);
+        });
+        // Far shorter than any drive here: the loop is parked, so the save
+        // cannot be answered and the wait gives up, which is the state the
+        // review found the drain dropping.
+        let given_up = thread.save_scripts_within(Duration::from_millis(200), Some(write));
+        thread
+            .submit(Command::Stop)
+            .expect("the shutdown was accepted");
+        parks.release(first);
+
+        assert!(
+            matches!(given_up, BoundedSave::GivenUp),
+            "the save answered inside its bound while the loop was parked, so the case the \
+             review ran was never reached"
+        );
+        let entries = writer_rx
+            .recv_timeout(NOTE_WAIT)
+            .expect("the writer never landed the payloads the accepted save owed");
+        assert_eq!(entries.len(), 1, "the save wrote {} rows", entries.len());
+        assert_eq!(entries[0].item, item(74));
+        assert!(
+            !entries[0].lifecycle.general_enable,
+            "the row the accepted save wrote carries the start queued ahead of it as \
+             enabled, so a script whose start was never applied runs after the restart"
         );
         thread.stop().unwrap();
     }
