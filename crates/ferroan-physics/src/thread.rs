@@ -3742,8 +3742,14 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 .as_ref()
                 .map_or(frame_seconds as f32, SubstepAccumulator::step_seconds);
             let result = match engine.scene.as_mut() {
+                // `frame_seconds as f32` is the `Simulate` argument the pin
+                // carries down to `ReportStep` as `timeStep`
+                // (`JoltScene.cs` 3300, Pin10) and on to `ApplyStepState`'s
+                // `StepAcceleration` divisor (3199), which is the whole
+                // heartbeat and not the `n * dt` the backend actually drained
+                // (3299 — `DrainCoversSeconds`, used only at 710 and 998).
                 Some(scene) if dt.is_finite() && dt > 0.0 => scene
-                    .advance(step.count, dt, engine.collision_steps)
+                    .advance(step.count, dt, frame_seconds as f32, engine.collision_steps)
                     .map_err(|_| Refusal::Simulation),
                 _ => Ok(()),
             };

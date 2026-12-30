@@ -46,11 +46,25 @@
 //! awake flag. Nothing in this item's battery removes that walk, so the claim is
 //! the design's and not a test's.
 //!
-//! Every test reads `Physics::scene_prim_state` directly rather than a scene
-//! call, as `velocity_mass_worker` drives `Scene::scene_call` directly
-//! rather than a frame: there is no handler for this field yet — the binding,
-//! the gates and the recording are the next part of the row — and a frame's own
-//! heartbeat would land between a step and the read that checks it.
+//! Every test in this file reads `Physics::scene_prim_state` directly rather
+//! than a scene call, as `velocity_mass_worker` drives `Scene::scene_call`
+//! directly rather than a frame: a frame's own heartbeat would land between a
+//! step and the read that checks it. Q934 adds the handler — `llGetAccel` at
+//! binding 46501, in `frame/scene_acceleration.rs` — and its tests are in
+//! `frame/tests/scene_acceleration.rs`, which drives the call and not the
+//! worker; this file stays the witness for the figure under it, because a
+//! handler test that also had to be right about the drain would not say which
+//! of the two reddened.
+//!
+//! Q934 (P4.G8.2b's review of Q465b, `codex-review-auto-20261229-215801.md`
+//! FIXES 3-5) found three defects in that figure and this file now carries one
+//! test for each. All three reproduce the reviewer's measurements exactly on
+//! the tree Q465b landed and all three redden it: the push test answers
+//! `-0.19972801` in x where the pin's quotient of the same two measured
+//! velocities is `+109.8168`, the write test answers `+449.80005` where the
+//! quotient is `-0.19994259`, and the delink test answers `-243.78223` where it
+//! is `-9.699383`. The fourth is the guard on the first's fix and holds on both
+//! trees, which its own doc says.
 //!
 //! What each test witnesses, and what a mutation of the drain would cost it:
 //!
@@ -90,6 +104,33 @@
 //!   `llGetAccel`'s `group.RootPart != m_host` gate answers for it
 //!   (`LSLSystemAPI.cs` 2128-2133). A drain that reached into the compound's
 //!   parts reddens.
+//!
+//! The four Q934 tests and the mutation each one is the witness for. Their
+//! expectations are the pin's own quotient — `StepAcceleration`'s
+//! `(newVel - oldVel) / stepSeconds` (`JoltPrim.cs` 1226-1234, Pin10) applied to
+//! two velocities the test measured — and not a figure read off a run, which is
+//! the form the review's own verification names ("The expected numbers above
+//! apply the pinned arithmetic to the measured velocities").
+//!
+//! - `a_force_applied_in_the_first_step_is_reported_over_the_whole_heartbeat`
+//!   (FIX 3): the sample is the heartbeat's one and taken across all of it. A
+//!   drain that samples per fixed step and keeps the last reddens it by a factor
+//!   of 550, and the falling test above cannot see that — four steps of a 1/11 s
+//!   heartbeat cover 0.978 of it, which moves a free fall from `-9.703695` to
+//!   `-9.494384`, inside the pin's own band. The push is what makes the two
+//!   figures differ by three orders of magnitude instead.
+//! - `a_heartbeat_that_runs_no_step_keeps_the_earlier_report` (FIX 3's guard):
+//!   `if (n == 0) return 1f;` (`JoltScene.cs` 3262-3263). It holds on the tree
+//!   Q465b landed too, so it witnesses the new `steps > 0` condition around the
+//!   drain in `advance` and nothing else.
+//! - `a_velocity_a_script_writes_is_not_an_acceleration` (FIX 4): the write
+//!   seeds the comparison velocity (`JoltPrim.cs` 1806 over 727). A drain that
+//!   subtracts the pre-write velocity reddens it at `10 / (1/45)`, the impulse's
+//!   own scale, 2250 times the figure it should answer.
+//! - `a_child_taken_out_of_a_moving_object_starts_from_the_velocity_it_carries`
+//!   (FIX 5): the delink seeds the new body's history from the velocity it
+//!   inherited (`JoltPrim.cs` 2226 over 2235). A delink that starts it at zero
+//!   reddens it at the inherited speed over one step, 25 times gravity.
 
 use super::*;
 
@@ -134,6 +175,55 @@ const ACCEL_OWNER: u128 = 0x465d;
 const ACCEL_AT: [f32; 3] = [128.5, 64.5, 40.0];
 const ACCEL_TERRAIN: f32 = 25.0;
 
+/// The rig's box is the one-metre cube `box_group` builds, so its half-height is
+/// the 0.5 m it stands on once it has landed. The NIT Q465b's review asks for is
+/// this figure's: a landing bound measured from the terrain and the box's own
+/// half-height rather than from the drop height, so a zero reading in midair
+/// cannot satisfy the resting case.
+const ACCEL_BOX_HALF: f32 = 0.5;
+
+/// The metre the pin leaves over its own ground, read here on the box's **bottom
+/// face** rather than its centre. `PrimAccelerationTests.cs` 55 asserts
+/// `box.Position.Z < 26f` against a ground at 25 (`MeshShapesTodayHelpers.cs`
+/// 30) for a half-metre box that rests at 25.25, so its slack is 0.75 m and its
+/// bound the ground plus one. The rig's box is twice that size and rests at
+/// 25.5, so the same metre over the same ground gives 26.0 on the bottom face
+/// and the box lands half a metre inside it — a bound the geometry sets and not
+/// one measured off a run, and one a box that came to rest in midair cannot
+/// satisfy, which the drop-height bound this replaces could.
+const ACCEL_LAND_SLACK: f32 = 1.0;
+
+/// The horizontal push Q934's third finding is measured with, in metres per
+/// second per unit mass: `add_scene_prim_force` with `push` false is the pin's
+/// `AddForce` path (`scaled = force / last_time_step`, then a Jolt engine force
+/// the next step consumes), so ten times the body's mass is a ten-metre-per-second
+/// change of velocity, which is four orders of magnitude above the gravity the
+/// same heartbeat produces and cannot be mistaken for it.
+const ACCEL_PUSH: f32 = 10.0;
+
+/// A heartbeat that runs exactly one fixed step: the shipped 45 Hz step rate
+/// (`jolt_config.rs` 207) over 1/45 s, which is `SubstepAccumulator::advance`'s
+/// one whole step with no remainder left. Findings 4 and 5 are measured on one
+/// step so their divisor is the step's own rate and the pin's `StepAcceleration`
+/// arithmetic is a single quotient rather than a sum over four.
+const ACCEL_ONE_STEP: f64 = 1.0 / 45.0;
+
+/// A heartbeat that runs no step at all. Six heartbeats of [`ACCEL_STEP`] at 45 Hz
+/// leave `1/11 - 4/45 = 0.002020` s in the accumulator's carry, and 0.005 s on top
+/// of it is `0.007020` s against a step of `1/45 = 0.022222` s, so
+/// `SubstepAccumulator::advance` (`substep.rs`) floors to zero whole steps and
+/// `JoltScene.cs` 3262-3263's `if (n == 0) return 1f;` is the path this takes.
+const ACCEL_NO_STEP: f64 = 0.005;
+
+/// The tolerance on the pin's own quotient. [`ACCEL_STEP`] and the step rate are
+/// both dyadic rationals of one another's denominators and the worker's
+/// [`ferroan_physics`] drain and this file's arithmetic both run in `f32`, so the
+/// two agree to the last bit or within one rounding of it; a hundredth of a
+/// metre per second squared on a figure near 110 is one part in ten thousand and
+/// an order of magnitude below every defect this file's four new tests exist to
+/// redden, the smallest of which is off by 1%.
+const ACCEL_FORM_TOL: f32 = 0.01;
+
 /// A rig's worker, the scene that owns the placed parts, and the first root.
 struct AccelRig {
     physics: Physics,
@@ -161,6 +251,24 @@ impl AccelRig {
         self.physics
             .heartbeat(f64::from(ACCEL_STEP))
             .expect("the heartbeat");
+    }
+
+    /// One heartbeat of `seconds`, the form [`Self::beat`] takes for its one
+    /// figure. The two the Q934 tests need are below and above a step, and a
+    /// heartbeat that runs neither is the path `JoltScene.cs` 3262-3263 returns
+    /// on before it reports anything.
+    fn beat_for(&self, seconds: f64) {
+        self.physics.heartbeat(seconds).expect("the heartbeat");
+    }
+
+    /// The linkset's child: the second local id the group holds, root first, as
+    /// `velocity_mass_worker`'s rig takes it.
+    fn child(&self) -> u32 {
+        self.scene
+            .objects
+            .group_locals(self.root)
+            .and_then(|locals| locals.get(1).copied())
+            .expect("the linkset holds a child")
     }
 
     /// The pin's resting poll: step until the acceleration is the zero, with
@@ -268,9 +376,18 @@ fn a_falling_prim_accelerates_down_and_a_resting_one_does_not() {
     );
 
     let (taken, rest) = rig.rest(rig.root);
+    // Q465b's review NIT: the pin checks the body actually reached the ground
+    // (`PrimAccelerationTests.cs` 55, `Z < 26f` over a ground at 25) and this
+    // bound used to be measured from the drop height instead, so a box that came
+    // to rest 5 m below where it started — 10 m of air above the terrain — would
+    // have satisfied it and a zero reading taken in midair would have passed the
+    // resting case. The bound is now the terrain plus the pin's own metre, read
+    // on the box's bottom face, which the rig's one-metre box lands half of.
+    let bottom = rest[2] - ACCEL_BOX_HALF;
     assert!(
-        rest[2] < ACCEL_AT[2] - ACCEL_LANDED_DROP,
-        "the box did not land: z {} after {taken} heartbeats",
+        bottom <= ACCEL_TERRAIN + ACCEL_LAND_SLACK,
+        "the box did not land on the terrain at {ACCEL_TERRAIN}: its bottom face \
+         is at {bottom} (centre z {}) after {taken} heartbeats",
         rest[2]
     );
     assert_eq!(
@@ -384,5 +501,259 @@ fn a_welded_child_answers_zero_while_its_root_falls() {
     assert_eq!(
         state.acceleration, [0.0; 3],
         "a welded child answered an acceleration it has no body to drain"
+    );
+}
+
+/// Q934's third finding: the report is the heartbeat's one sample, taken over the
+/// whole of it, and not the last fixed step's.
+///
+/// A box in free fall cannot show the difference. Four steps of one heartbeat
+/// differ from the last step alone by the factor `(n * dt) / heartbeat`, 0.978 at
+/// the shipped 45 Hz over a 1/11 s heartbeat, and a fall's acceleration moves by
+/// that factor — `-9.703695` becomes `-9.494384` — which is inside the pin's own
+/// -9.9 to -9.3 band, so the test above stays green either way and cannot be the
+/// witness. A one-shot horizontal force applied in the heartbeat's **first** step
+/// shows it: the body takes the whole change once and the three steps after it
+/// carry it at speed, so the last step's own change is gravity alone while the
+/// heartbeat's is the impulse plus gravity.
+///
+/// The pin collects the body state on the last step only
+/// (`JoltScene.cs` 3288, `last ? _bodyBuf : Span<BodyState>.Empty`, Pin10) and
+/// reports once with the heartbeat's own duration (3300, over `ApplyStepState`'s
+/// `timeStep` at 3199), so `StepAcceleration` subtracts the velocity the
+/// **previous heartbeat's** report left and divides by the heartbeat. `DrainCoversSeconds
+/// = n * dt` one line above (3299) is the covered time and the pin keeps the two
+/// apart: it is what `_arrivalStepped` accumulates (`JoltPrim.cs` 710) and what a
+/// slow-step warning reads (998), never the divisor.
+///
+/// **This test reddens the tree Q465b landed.** Its drain ran inside `update`,
+/// once per fixed step, and answered the last step's change over the last step's
+/// slice: -0.19972801 m/s² in x on the same two measured velocities the pin's
+/// arithmetic turns into +109.8168, a factor of 550.
+#[test]
+fn a_force_applied_in_the_first_step_is_reported_over_the_whole_heartbeat() {
+    let rig = accel_rig(vec![accel_group(true)]);
+    for _ in 0..ACCEL_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let before = rig.state(rig.root);
+    assert!(
+        before.velocity[0].abs() < ACCEL_SIDEWAYS,
+        "the box was already moving sideways before the push: {:?}",
+        before.velocity
+    );
+    let mass = before.mass;
+    assert!(
+        mass > 0.0,
+        "the rig's box has no mass for the push to act on: {mass}"
+    );
+    // `add_scene_prim_force` with `push` false is the pin's `AddForce` path:
+    // `scaled = force / last_time_step` and then a Jolt engine force the next
+    // step consumes, so it is a one-shot change of velocity and not the
+    // sustained force `llApplyRotationalForce`'s sibling carries. It writes no
+    // velocity of its own, which is what makes the quotient below the pin's and
+    // not Q934's fourth finding.
+    rig.physics
+        .add_scene_prim_force(rig.root, [ACCEL_PUSH * mass, 0.0, 0.0], false)
+        .expect("the push");
+    rig.beat();
+    let after = rig.state(rig.root);
+    assert!(
+        after.velocity[0] > ACCEL_PUSH - 1.0,
+        "the push did not reach the body: x velocity {:?} after one heartbeat",
+        after.velocity
+    );
+    let pin = (after.velocity[0] - before.velocity[0]) / ACCEL_STEP;
+    assert!(
+        (after.acceleration[0] - pin).abs() <= ACCEL_FORM_TOL,
+        "the report is not the pin's quotient of the two measured velocities: \
+         reported {:?} in x, where ({} - {}) / {} = {pin}",
+        after.acceleration,
+        after.velocity[0],
+        before.velocity[0],
+        ACCEL_STEP
+    );
+    // The z half of the same report, which gravity alone answers and which the
+    // per-step drain also answered inside the pin's band: both figures are the
+    // pin's quotient here and the x figure is the one that discriminates.
+    let pin_z = (after.velocity[2] - before.velocity[2]) / ACCEL_STEP;
+    assert!(
+        (after.acceleration[2] - pin_z).abs() <= ACCEL_FORM_TOL,
+        "the report's z is not the pin's quotient either: {:?} against {pin_z}",
+        after.acceleration[2]
+    );
+}
+
+/// The other half of Q934's third finding: a heartbeat that runs no step reports
+/// nothing and leaves the earlier one standing.
+///
+/// `SimulateSubsteps` returns at `if (n == 0) return 1f;` (`JoltScene.cs`
+/// 3262-3263, Pin10) before it fills a state buffer or calls `ReportStep`, so
+/// the last report is the answer and a body that fell is still falling as far as
+/// a script reading it is concerned.
+///
+/// This one **holds on the tree Q465b landed too** — its drain ran inside
+/// `update`, which a zero-step heartbeat never calls — so it is not a test that
+/// reddens today. It is the guard on the `steps > 0` condition Q934's fix added
+/// around the drain in `advance`, and the reason the fix could move the sample
+/// out of `update` without changing what a heartbeat that steps nothing answers.
+#[test]
+fn a_heartbeat_that_runs_no_step_keeps_the_earlier_report() {
+    let rig = accel_rig(vec![accel_group(true)]);
+    for _ in 0..ACCEL_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let before = rig.state(rig.root);
+    assert_ne!(
+        before.acceleration, [0.0; 3],
+        "the box had already come to rest, so there is no earlier report to keep"
+    );
+    rig.beat_for(ACCEL_NO_STEP);
+    let after = rig.state(rig.root);
+    assert_eq!(
+        after.acceleration, before.acceleration,
+        "a heartbeat that ran no step reported a new acceleration"
+    );
+    assert_eq!(
+        after.velocity, before.velocity,
+        "a heartbeat that ran no step moved the body"
+    );
+}
+
+/// Q934's fourth finding: a velocity a script writes is the baseline the next
+/// report subtracts from, and not a change of velocity the report counts.
+///
+/// `JoltPrim.Velocity`'s setter takes `_velocity = v` (`JoltPrim.cs` 1806,
+/// Pin10) ahead of the push to the body at 1807, and `ApplyStepState` reads that
+/// field back as `StepAcceleration`'s `oldVel` at 727. `llSetVelocity` reaches
+/// that setter through `SceneObjectPart.SetVelocity` (2241-2263) and
+/// `set_scene_prim_linear` is Ferroan's path to it, so writing ten metres per
+/// second and stepping once at the shipped rate moves the body to 9.995557 and
+/// the pin's quotient of the two is -0.1999 — gravity less the damping's share of
+/// one step, the same figure a box in free fall answers.
+///
+/// **This test reddens the tree Q465b landed.** Its write left the comparison
+/// velocity at the pre-write zero, so the write itself became the change:
+/// +449.8001 m/s², which is `10 / (1/45)` and the impulse's own scale rather
+/// than anything the body did.
+#[test]
+fn a_velocity_a_script_writes_is_not_an_acceleration() {
+    let rig = accel_rig(vec![accel_group(true)]);
+    let placed = rig.state(rig.root);
+    assert_eq!(
+        placed.velocity, [0.0; 3],
+        "the rig's box was already moving, so the write is not the only change"
+    );
+    let written = [10.0_f32, 0.0, 0.0];
+    assert!(
+        rig.physics
+            .set_scene_prim_linear(rig.root, written)
+            .expect("the write"),
+        "the write was refused, so the body never carried it"
+    );
+    rig.beat_for(ACCEL_ONE_STEP);
+    let after = rig.state(rig.root);
+    assert!(
+        after.velocity[0] > ACCEL_PUSH - 1.0,
+        "the written velocity did not reach the body: {:?}",
+        after.velocity
+    );
+    // `StepAcceleration`'s `oldVel` is the velocity the prim's own field held
+    // before the step, which is the figure the setter wrote and not the one the
+    // body happened to have.
+    let pin = (after.velocity[0] - written[0]) / (ACCEL_ONE_STEP as f32);
+    assert!(
+        (after.acceleration[0] - pin).abs() <= ACCEL_FORM_TOL,
+        "a written velocity was counted as an acceleration: reported {:?} in x, \
+         where ({} - {}) / {} = {pin}",
+        after.acceleration,
+        after.velocity[0],
+        written[0],
+        (ACCEL_ONE_STEP as f32)
+    );
+    // The z half is the free fall's own quotient, and the two together are the
+    // whole report: x carries the write's residue and z carries gravity. The
+    // baseline is the placed velocity the assertion above fixed at zero.
+    let pin_z = (after.velocity[2] - placed.velocity[2]) / (ACCEL_ONE_STEP as f32);
+    assert!(
+        (after.acceleration[2] - pin_z).abs() <= ACCEL_FORM_TOL,
+        "the report's z is not the pin's quotient either: {:?} against {pin_z}",
+        after.acceleration[2]
+    );
+}
+
+/// Q934's fifth finding: a child taken out of a moving object starts from the
+/// velocity it carries.
+///
+/// `delink()` seeds `_velocity` with the root's velocity plus the cross product
+/// of its spin and the child's offset from the root (`JoltPrim.cs` 2226, Pin10)
+/// **before** `CreateBodyInternal()` recreates the independent body at 2235, so
+/// the new body's first report subtracts the motion it inherited and not the
+/// zero a fresh history starts at. A falling linkset's child inherits its
+/// root's -5.201841 m/s, reaches -5.417383 m/s one step later, and the pin's
+/// quotient of the two is -9.6994 — gravity again.
+///
+/// **This test reddens the tree Q465b landed.** Its delink seeded the new body's
+/// velocity correctly and left the acceleration history at zero, so the
+/// inheritance itself was counted: -243.7822 m/s², which is the inherited speed
+/// over one step and twenty-five times gravity.
+#[test]
+fn a_child_taken_out_of_a_moving_object_starts_from_the_velocity_it_carries() {
+    let rig = accel_rig(vec![accel_linkset()]);
+    for _ in 0..ACCEL_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let root = rig.state(rig.root);
+    assert!(
+        root.velocity[2] < -1.0,
+        "the linkset was not falling, so the child carries nothing: {:?}",
+        root.velocity
+    );
+    let child = rig.child();
+    let welded = rig.state(child);
+    assert!(
+        welded.welded,
+        "the child was not welded into the root's compound, so there is no delink"
+    );
+    // A welded child's own readout is the zero its weld record holds and not its
+    // root's motion — `ScenePrimState`'s welded arm answers `child.part.linear`
+    // — so what the child is about to inherit is the **root's** velocity and the
+    // figure below is the one the delink takes from it.
+    assert_eq!(
+        welded.velocity, [0.0; 3],
+        "the welded child already carried a velocity of its own"
+    );
+    assert!(
+        rig.physics.delink_scene_prim(child).expect("the delink"),
+        "the delink was refused, so the child never took its own body"
+    );
+    let carried = rig.state(child);
+    assert!(
+        !carried.welded,
+        "the child is still welded after the delink: {:?}",
+        carried
+    );
+    // `delink()` hands the child the root's velocity plus the cross product of
+    // the root's spin and the offset (`JoltPrim.cs` 2226, Pin10). The rig's
+    // linkset is stood at the identity and never spun, so the offset at 2 m
+    // contributes nothing and the child carries the root's own fall — which is
+    // the figure the report below must subtract from and not a zero.
+    assert!(
+        (carried.velocity[2] - root.velocity[2]).abs() <= ACCEL_FORM_TOL,
+        "the delinked child did not carry the root's velocity: {:?} against {:?}",
+        carried.velocity,
+        root.velocity
+    );
+    rig.beat_for(ACCEL_ONE_STEP);
+    let after = rig.state(child);
+    let pin = (after.velocity[2] - carried.velocity[2]) / (ACCEL_ONE_STEP as f32);
+    assert!(
+        (after.acceleration[2] - pin).abs() <= ACCEL_FORM_TOL,
+        "inherited motion was counted as a new acceleration: reported {:?} in z, \
+         where ({} - {}) / {} = {pin}",
+        after.acceleration,
+        after.velocity[2],
+        carried.velocity[2],
+        (ACCEL_ONE_STEP as f32)
     );
 }
