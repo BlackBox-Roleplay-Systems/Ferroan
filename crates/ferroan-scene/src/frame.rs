@@ -313,6 +313,13 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+// Q919's build-window cost model: the six getters one part answers and the two
+// the group answers over its parts, which the region's three cost caps turn
+// into bytes.
+mod scene_build_costs;
+pub use scene_build_costs::{
+    BuildGroupCosts, BuildPartPhysics, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList,
+};
 mod scene_buy_parcel_pass;
 mod scene_os_terrain_height;
 // Q737's terrain download's frame half, in its own file per the row's
@@ -4511,6 +4518,13 @@ pub(crate) enum Request {
         message: String,
         reply: Sender<Option<ScriptChat>>,
     },
+    /// `GetObjectCost`'s list (Q919): the four cost numbers of every requested
+    /// id whose part has a group. The ids arrive already cut to
+    /// `region.build-cost-ids` by the capability that reads them.
+    ObjectCosts {
+        ids: Vec<Uuid>,
+        reply: oneshot::Sender<Vec<(Uuid, BuildGroupCosts)>>,
+    },
     /// The stored media of one part, for the `ObjectMedia` capability get.
     ObjectMedia {
         prim: Uuid,
@@ -4525,6 +4539,13 @@ pub(crate) enum Request {
         prim: Uuid,
         op: crate::media_write::MediaWrite,
         reply: oneshot::Sender<Result<(), crate::media_write::MediaError>>,
+    },
+    /// `GetObjectPhysicsData`'s list (Q919): one row per requested id, in the
+    /// request's own order, carrying the five stored physics fields of the part
+    /// the scene holds for it and `None` for an id it does not.
+    ObjectPhysicsData {
+        ids: Vec<Uuid>,
+        reply: oneshot::Sender<BuildPartPhysicsRows>,
     },
     /// The stored prim for one object say. The caller blocks on `reply`.
     ObjectSay {
@@ -5208,6 +5229,13 @@ pub(crate) enum Request {
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
+    },
+    /// `ResourceCostSelected`'s three sums (Q919): the costs of one of the two
+    /// lists the request named, over the ids the capability already cut.
+    SelectedCosts {
+        list: SelectedList,
+        ids: Vec<Uuid>,
+        reply: oneshot::Sender<BuildSelectedCosts>,
     },
     /// `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207, Q636) behind
     /// `BotManager`'s gate: the bot's own instant message, built with the bot's
@@ -8370,6 +8398,50 @@ impl TerrainFrame {
     pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
+    }
+
+    /// What `GetObjectPhysicsData` (`BunchOfCaps.cs` 1467-1510 at Pin10) reads
+    /// of one list of object ids (Q919): one row per requested id, in the
+    /// request's own order, so the caller can tell an id the scene holds none of
+    /// from one it does not — the two write different bytes
+    /// ([`BuildPartPhysicsRows`]). The read runs on the frame thread, so it sees
+    /// a runtime prim and every edit the frame has applied (D6), as
+    /// [`Self::object_media`]'s does.
+    pub fn object_physics_data(
+        &self,
+        ids: Vec<Uuid>,
+    ) -> Result<Pending<BuildPartPhysicsRows>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectPhysicsData { ids, reply })?;
+        Ok(answer)
+    }
+
+    /// What `GetObjectCost` (`BunchOfCaps.cs` 1512-1573 at Pin10) reads of one
+    /// list of object ids (Q919): the four cost numbers of every part's group,
+    /// the requested part's own two of them beside them. The engine's actor
+    /// count is read on the frame thread beside the parts, because
+    /// [`Physics::scene_prim_body_state`] is the only door to it and it is a
+    /// hop to the physics thread.
+    pub fn object_costs(
+        &self,
+        ids: Vec<Uuid>,
+    ) -> Result<Pending<Vec<(Uuid, BuildGroupCosts)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectCosts { ids, reply })?;
+        Ok(answer)
+    }
+
+    /// What `ResourceCostSelected` (`BunchOfCaps.cs` 1864-1930 at Pin10) sums
+    /// over one of its two lists (Q919). A list naming two parts of one
+    /// linkset names one group twice and sums it twice, as the pin does.
+    pub fn selected_costs(
+        &self,
+        list: SelectedList,
+        ids: Vec<Uuid>,
+    ) -> Result<Pending<BuildSelectedCosts>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SelectedCosts { list, ids, reply })?;
         Ok(answer)
     }
 
@@ -14791,6 +14863,13 @@ fn answer(
             }
             let _ = reply.send(chat);
         }
+        Request::ObjectCosts { ids, reply } => {
+            // Q919: `GetObjectCost`'s four numbers per requested id, the
+            // engine's actor count read beside the parts because the physics
+            // thread is the only holder of it.
+            let costs = scene.build_costs(physics, &ids);
+            let _ = reply.send(costs);
+        }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
         }
@@ -14802,6 +14881,12 @@ fn answer(
         } => {
             let outcome = scene.object_media_write(agent, prim, op);
             let _ = reply.send(outcome);
+        }
+        Request::ObjectPhysicsData { ids, reply } => {
+            // Q919: the five stored fields per requested id. No actor is read —
+            // the pin's handler reads none either (1489-1495).
+            let data = scene.build_physics_data(&ids);
+            let _ = reply.send(data);
         }
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
@@ -15616,6 +15701,15 @@ fn answer(
                 camera: avatar.body.view().camera_center,
             });
             let _ = reply.send(seat);
+        }
+        Request::SelectedCosts { list, ids, reply } => {
+            // Q919: `ResourceCostSelected`'s two lists, the pin's else-if at
+            // 1869 and 1891 keeping them apart.
+            let costs = match list {
+                SelectedList::Roots => scene.selected_root_costs(physics, &ids),
+                SelectedList::Prims => scene.selected_part_costs(physics, &ids),
+            };
+            let _ = reply.send(costs);
         }
         Request::SendInstantMessageForBot {
             bot,

@@ -334,6 +334,9 @@ pub use frame::{
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame,
     TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
+pub use frame::{
+    BuildGroupCosts, BuildPartPhysics, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList,
+};
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use god_mode::GodController;
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};

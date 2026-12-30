@@ -1,0 +1,653 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//     (HasMesh 1847-1854, UsesComplexCost 1869-1879, PhysicsCost 1881-1904,
+//       StreamingCost 1906-1914, SimulationCost 1916-1927)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (GetResourcesCosts 2699-2755, GetSelectedCosts 2757-2774)
+//   Source/OpenSim.Framework/ExtraPhysicsData.cs (PhysShapeType 30-37)
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
+//     (ComplexityCount 273, PhysicsCost 276, PhysicsCostIsShapeCount 277)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The build window's cost model (Q919): the six getters one part answers and
+//! the two the group answers over its parts, which the three region-service
+//! caps [`object-costs`](../../../ferroan-region/src/object_costs.rs) turn
+//! into bytes.
+//!
+//! The pin's `PhysActor` is the physics module's actor for the part, and the
+//! region's engine is Jolt, whose actor answers the count of collision shapes
+//! it built and says so: `ComplexityCount` is `_hullCount` for a shape that is
+//! not `none` (`JoltPrim.cs` 273), `PhysicsCost` is that count (276) and
+//! `PhysicsCostIsShapeCount` is true (277), so the count leaves
+//! `SceneObjectPart.PhysicsCost` untouched at 1894-1895 and the scale factor
+//! at 1900-1901 is never reached for a part with an actor. The count is the
+//! cook's, not the shape's: a hollow box that is physical cooks to a compound
+//! of four cells and costs 4, the same hollow box that is not physical cooks
+//! to a triangle mesh and costs 1, and a part whose shape is `none` costs 0
+//! whatever it is. [docs/found/Q137.md](../../../../docs/found/Q137.md) and
+//! [docs/found/Q181.md](../../../../docs/found/Q181.md) record those counts
+//! off the pinned actor.
+//!
+//! Ferroan reaches the same number through the engine's own record. A part's
+//! cook is stored beside its body, and
+//! [`Physics::scene_prim_body_state`](../../../ferroan_physics/src/thread.rs)
+//! answers it by local id with `hulls` — `HullCount`, `JoltPrim.cs` 266 — for
+//! every placed part, physical or not, because the engine builds a body for
+//! both. `None` is the pin's null `PhysActor`: the part is not placed, the
+//! region runs no physics module, or the engine's thread refused the read, and
+//! the cost then falls to the 0.1 the pin's own `else` at 1897-1898 stores.
+//! This is a different read from [`ObjectPart::physics_cost`], which takes a
+//! stored-prim index and answers `Physics::shape_count` ("shapes a stored prim
+//! adds"), the door Q181's recreate tests drive; nothing in the frame holds a
+//! part-to-index map, so the local-id door is the one a caps read can reach.
+//!
+//! The group's two methods take the parts in the group's own order and sum in
+//! that order, because the sums are `f32` and the pin adds them in the same
+//! order: [`Self::selected_root_costs`] and
+//! [`Self::selected_part_costs`] accumulate per requested id without
+//! deduplicating, so a linkset whose two parts are both selected is counted
+//! twice, which is the pin's own answer and the Firestorm guess its comment at
+//! `BunchOfCaps.cs` 1873-1875 records.
+//!
+//! # Divergences
+//!
+//! - A part the engine's thread refuses to answer for costs what the pin's
+//!   null actor costs. The pin has no such state: its actor is a field on the
+//!   part. The refusal is not silent — [`Physics`] reports it — but this read
+//!   does not turn it into a failed reply, because the pin's reply is a 200
+//!   with numbers whatever the actor holds.
+//! - `UsesComplexCost` and `PhysicsCost` read the shape type as stored, as
+//!   [docs/found/Q895.md](../../../../docs/found/Q895.md) records for the
+//!   column the installer wrote: the pin's setter repairs a root's `none` to
+//!   the default on the way in, and a stored 1 therefore reads as `prim` on a
+//!   C# region and as `none` here, which moves both the complex-cost branch
+//!   and the zero.
+
+use super::*;
+
+use crate::prim_appearance::SCULPT_MESH;
+use crate::prim_flags::PHYSICS;
+
+/// `PhysShapeType.none` (`ExtraPhysicsData.cs` 33): the value that makes
+/// `PhysicsCost` answer 0 (1886-1887) and `UsesComplexCost` answer true
+/// (1874-1876). `prim` is 0 (32) and `convex` is 2 (34); a shape that is
+/// neither is read as stored, as the module note says.
+const SHAPE_NONE: u8 = 1;
+
+/// Which of `ResourceCostSelected`'s two lists a request named
+/// (`BunchOfCaps.cs` 1869 and 1891): `selected_roots`, which the pin prices
+/// per group through `GetGroupByPrim`, or `selected_prims`, which it prices per
+/// part and its own comment at 1893-1895 says neither viewer uses. The pin's
+/// `else if` keeps them apart, so a request naming both is priced as the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectedList {
+    /// `selected_roots`.
+    Roots,
+    /// `selected_prims`.
+    Prims,
+}
+
+/// One part's five stored fields, the map `GetObjectPhysicsData` writes for
+/// it (`BunchOfCaps.cs` 1489-1495): `PhysicsShapeType`, `Density`, `Friction`,
+/// `Restitution` and `GravityMultiplier`, the last of which the part calls
+/// `GravityModifier`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildPartPhysics {
+    /// `PhysicsShapeType` (1490), a byte out of `PhysShapeType`.
+    pub shape: u8,
+    /// `Density` (1491).
+    pub density: f32,
+    /// `Friction` (1492).
+    pub friction: f32,
+    /// `Restitution` (1493).
+    pub restitution: f32,
+    /// `GravityMultiplier` (1494), the part's `GravityModifier`.
+    pub gravity: f32,
+}
+
+/// `GetObjectPhysicsData`'s whole answer: one row per **requested** id, in the
+/// request's own order, `Some` for an id the scene holds a part for and `None`
+/// for an id it does not.
+///
+/// The row count and the entry count are different numbers and the bytes turn
+/// on both. The pin's loop (1487) runs once per requested id, its
+/// `if (obj != null)` (1492) decides only whether the entry is written, and the
+/// stray `AddEndMap` (1504) sits inside the loop and one indent level short of
+/// that `if`, so it closes a map for **every** requested id whether or not an
+/// entry was written beside it ([TB99](../../../../docs/tranquillity-bugs/tb99-a-stray-end-map.md)).
+/// A list of ids the scene holds none of therefore answers
+/// `<llsd><map></map></llsd>` and not an empty map, and a list of two of which
+/// one resolves answers one entry and two closes.
+pub type BuildPartPhysicsRows = Vec<(Uuid, Option<BuildPartPhysics>)>;
+
+/// The four numbers `GetObjectCost` writes for one requested id
+/// (`BunchOfCaps.cs` 1535-1538): the group's resource and physics cost beside
+/// the matched part's own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildGroupCosts {
+    /// `linked_set_resource_cost` (1535).
+    pub linked_set_resource: f32,
+    /// `resource_cost` (1536), the matched part's.
+    pub resource: f32,
+    /// `physics_cost` (1537), the matched part's.
+    pub physics: f32,
+    /// `linked_set_physics_cost` (1538).
+    pub linked_set_physics: f32,
+}
+
+/// The three sums `ResourceCostSelected` answers (`BunchOfCaps.cs` 1913-1917).
+/// The default is the pin's `float phys=0; stream=0; simul=0;` at 1865-1867,
+/// which is also what a request naming neither list answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BuildSelectedCosts {
+    /// `physics`.
+    pub physics: f32,
+    /// `streaming`.
+    pub streaming: f32,
+    /// `simulation`.
+    pub simulation: f32,
+}
+
+/// The three costs of one part, resolved once per part and kept for the
+/// request: the pin's getters are pure reads of the part and its actor, so a
+/// part two requested ids walk answers the same three numbers, and the engine
+/// is one channel hop away per lookup.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PartCosts {
+    /// `SceneObjectPart.PhysicsCost` (1881-1904).
+    physics: f32,
+    /// `SceneObjectPart.StreamingCost` (1906-1914).
+    streaming: f32,
+    /// `SceneObjectPart.SimulationCost` (1916-1927).
+    simulation: f32,
+}
+
+/// `SceneObjectPart.HasMesh` (1847-1854): the shape carries the mesh sculpt
+/// type. Ferroan's shape holds no `SculptType` field of its own — the type
+/// lives in the extra-params block, and [`extra_sculpt`] answers it only when
+/// the sculpt entry is in use, which is the pin's own pairing: its
+/// `PrimitiveBaseShape` writes `SculptType.None` where the entry is off
+/// (`PrimitiveBaseShape.cs` 282). This is the predicate
+/// [`number_of_sides`](crate::prim_appearance::number_of_sides) already reads.
+fn has_mesh(part: &ObjectPart) -> bool {
+    crate::xml::extra_sculpt(&part.shape.extra_params) == Some(SCULPT_MESH)
+}
+
+/// `SceneObjectPart.UsesComplexCost` (1869-1879): the shape is `none` or a
+/// mesh, either of which the group's simple-cost branch cannot price.
+fn uses_complex_cost(part: &ObjectPart) -> bool {
+    part.physics_shape_type == SHAPE_NONE || has_mesh(part)
+}
+
+/// `SceneObjectPart.StreamingCost` (1906-1914). The pin's own body is the
+/// constant, with the `PhysActor.StreamCost` read commented out at 1911 and
+/// the question mark at 1912.
+fn streaming_cost() -> f32 {
+    1.0
+}
+
+/// `SceneObjectPart.SimulationCost` (1916-1927): 1 for a physical part, 0.5
+/// for any other, scripts ignored as the comment at 1921 says.
+fn simulation_cost(part: &ObjectPart) -> f32 {
+    if part.flags & PHYSICS != 0 { 1.0 } else { 0.5 }
+}
+
+/// `SceneObjectPart.PhysicsCost` (1881-1904), with `hulls` the count the
+/// engine's actor for this part reports and `None` the pin's null `PhysActor`.
+fn physics_cost(part: &ObjectPart, hulls: Option<u32>) -> f32 {
+    if part.physics_shape_type == SHAPE_NONE {
+        // 1886-1887: the zero comes before the actor is read, and it is the
+        // same zero `JoltPrim.ComplexityCount` answers for a `none` shape
+        // (273), so the two agree whatever the engine holds.
+        return 0.0;
+    }
+    if let Some(hulls) = hulls {
+        // 1891-1896: `cost = pa.PhysicsCost` and `PhysicsCostIsShapeCount` is
+        // true for Jolt (277), so the engine's count of collision shapes leaves
+        // untouched — the comment at 1895 says "as it is" — and the scale
+        // factor below is never reached for a part with an actor.
+        return hulls as f32;
+    }
+    // 1897-1898: no actor, so the part's own default; 1900-1901 then scales it
+    // when the Physics flag is set. `1.0f + 0.01333f * Scale.LengthSquared()`,
+    // the comment at 1901 noting 0.01333 as 0.04/3. Every term is a float at
+    // the pin, so the product and the sum are too.
+    let mut cost = 0.1;
+    if part.flags & PHYSICS != 0 {
+        let squared = part.shape.scale.iter().map(|side| side * side).sum::<f32>();
+        cost *= 1.0 + 0.01333 * squared;
+    }
+    cost
+}
+
+/// The engine's actor count for one placed part, or `None` when the part has no
+/// actor: not placed, no physics module, or a refused read (the module note).
+/// `cache` keeps one answer per local id for the request, so a linkset walked
+/// twice for two requested ids costs one hop.
+fn actor_hulls(
+    cache: &mut HashMap<u32, Option<u32>>,
+    physics: Option<&Physics>,
+    local: u32,
+) -> Option<u32> {
+    if let Some(hulls) = cache.get(&local) {
+        return *hulls;
+    }
+    let hulls = physics
+        .and_then(|engine| engine.scene_prim_body_state(local).ok())
+        .flatten()
+        .map(|state| state.hulls);
+    cache.insert(local, hulls);
+    hulls
+}
+
+/// The three costs of one part, read once and cached by local id.
+fn part_costs(
+    part: &ObjectPart,
+    local: u32,
+    physics: Option<&Physics>,
+    cache: &mut HashMap<u32, Option<u32>>,
+) -> PartCosts {
+    PartCosts {
+        physics: physics_cost(part, actor_hulls(cache, physics, local)),
+        streaming: streaming_cost(),
+        simulation: simulation_cost(part),
+    }
+}
+
+/// `SceneObjectGroup.GetResourcesCosts` (2699-2755) for the part `apart` names.
+///
+/// The first loop (2708-2718) asks whether any part needs the complex price;
+/// when none does, the whole linkset answers 1 for both of the part's numbers
+/// and the part count for both of the group's (2748-2754), the count converted
+/// from the array's length to a float, so three parts read 3. When one does,
+/// each part's resource cost is the largest of its three getters and its
+/// physics cost is `PhysicsCost` alone — note that `tmpcost` is reassigned at
+/// 2735 before the two accumulations at 2738-2739, so the group's physics sum
+/// carries `PhysicsCost` and not the simulation cost the comparison left there
+/// — and the part the caller named takes the two numbers of its own iteration
+/// (2741-2745). A part that is not in the group leaves the two at the 0 the
+/// initialisers at 2723-2726 stored.
+fn resources_costs(
+    parts: &[ObjectPart],
+    apart: Option<&Uuid>,
+    physics: Option<&Physics>,
+    cache: &mut HashMap<u32, Option<u32>>,
+) -> BuildGroupCosts {
+    // 2708-2718: the first loop reads no actor, so it asks the two stored
+    // facts alone and the engine is not touched when the group is simple.
+    let complex = parts.iter().any(uses_complex_cost);
+    if !complex {
+        let length = parts.len() as f32;
+        return BuildGroupCosts {
+            linked_set_resource: length,
+            resource: 1.0,
+            physics: 1.0,
+            linked_set_physics: length,
+        };
+    }
+
+    let mut linked_set_resource = 0.0;
+    let mut linked_set_physics = 0.0;
+    let mut part_cost = 0.0;
+    let mut part_phys_cost = 0.0;
+    for part in parts {
+        let costs = part_costs(part, part.local_id, physics, cache);
+        let mut cost = costs.streaming;
+        let mut tmpcost = costs.simulation;
+        if tmpcost > cost {
+            cost = tmpcost;
+        }
+        tmpcost = costs.physics;
+        if tmpcost > cost {
+            cost = tmpcost;
+        }
+
+        linked_set_physics += tmpcost;
+        linked_set_resource += cost;
+
+        if apart.is_some_and(|apart| apart == &part.uuid) {
+            part_cost = cost;
+            part_phys_cost = tmpcost;
+        }
+    }
+    BuildGroupCosts {
+        linked_set_resource,
+        resource: part_cost,
+        physics: part_phys_cost,
+        linked_set_physics,
+    }
+}
+
+/// `SceneObjectGroup.GetSelectedCosts` (2757-2774): the three getters summed
+/// over every part of the group, in the group's order.
+fn selected_costs(
+    parts: &[ObjectPart],
+    physics: Option<&Physics>,
+    cache: &mut HashMap<u32, Option<u32>>,
+) -> BuildSelectedCosts {
+    let mut out = BuildSelectedCosts::default();
+    for part in parts {
+        let costs = part_costs(part, part.local_id, physics, cache);
+        out.streaming += costs.streaming;
+        out.simulation += costs.simulation;
+        out.physics += costs.physics;
+    }
+    out
+}
+
+impl Scene {
+    /// `GetObjectPhysicsData`'s answer (`BunchOfCaps.cs` 1483-1505): one row per
+    /// requested id, in the request's own order, `None` for an id the scene does
+    /// not hold — the row the loop reaches without writing an entry, and the row
+    /// the stray `AddEndMap` at 1504 still closes for.
+    pub(super) fn build_physics_data(&self, ids: &[Uuid]) -> BuildPartPhysicsRows {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push((
+                *id,
+                self.live_part_for(*id).map(|part| BuildPartPhysics {
+                    shape: part.physics_shape_type,
+                    density: part.density,
+                    friction: part.friction,
+                    restitution: part.restitution,
+                    gravity: part.gravity_modifier,
+                }),
+            ));
+        }
+        out
+    }
+
+    /// `GetObjectCost`'s answer (`BunchOfCaps.cs` 1529-1556): one entry per
+    /// requested id whose part has a group, each carrying that group's four
+    /// numbers with the requested part's own two of them. An id whose part the
+    /// scene does not hold, and an id whose part has no group, contribute
+    /// nothing — the pin's `grp != null` at 1533 — and a list where no id
+    /// contributed is what its `haveone` answers with the nil-uuid row at
+    /// 1558-1567.
+    pub(super) fn build_costs(
+        &self,
+        physics: Option<&Physics>,
+        ids: &[Uuid],
+    ) -> Vec<(Uuid, BuildGroupCosts)> {
+        let mut cache = HashMap::new();
+        // The group's parts are walked once per root however many of its parts
+        // the request names, because the walk is the expensive half and the
+        // only thing that differs between two ids of one group is `apart`.
+        let mut groups: HashMap<u32, Vec<ObjectPart>> = HashMap::new();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(local) = self.objects.local_of_uuid(*id) else {
+                continue;
+            };
+            let Some(part) = self.objects.script_part(local) else {
+                continue;
+            };
+            let Some(root) = self.objects.root_of_uuid(*id) else {
+                continue;
+            };
+            if !groups.contains_key(&root) {
+                let parts = self.live_group_parts(root).unwrap_or_default();
+                groups.insert(root, parts);
+            }
+            let parts = &groups[&root];
+            out.push((
+                *id,
+                resources_costs(parts, Some(&part.uuid), physics, &mut cache),
+            ));
+        }
+        out
+    }
+
+    /// `ResourceCostSelected`'s `selected_roots` half (`BunchOfCaps.cs`
+    /// 1869-1889): `GetGroupByPrim` per requested id, the group's
+    /// `GetSelectedCosts` summed into the running three. A list naming two
+    /// parts of one linkset names one group twice and sums it twice, as the
+    /// pin does and as the comment at 1873-1875 says the viewers' answers are
+    /// wrong for.
+    pub(super) fn selected_root_costs(
+        &self,
+        physics: Option<&Physics>,
+        ids: &[Uuid],
+    ) -> BuildSelectedCosts {
+        let mut cache = HashMap::new();
+        let mut out = BuildSelectedCosts::default();
+        for id in ids {
+            let Some(root) = self.objects.root_of_uuid(*id) else {
+                continue;
+            };
+            let Some(parts) = self.live_group_parts(root) else {
+                continue;
+            };
+            let costs = selected_costs(&parts, physics, &mut cache);
+            out.physics += costs.physics;
+            out.streaming += costs.streaming;
+            out.simulation += costs.simulation;
+        }
+        out
+    }
+
+    /// `ResourceCostSelected`'s `selected_prims` half (`BunchOfCaps.cs`
+    /// 1891-1910): the part's three getters summed per requested id, a part the
+    /// scene does not holding contributing nothing. The pin's own comment at
+    /// 1893-1895 says neither viewer uses this list.
+    pub(super) fn selected_part_costs(
+        &self,
+        physics: Option<&Physics>,
+        ids: &[Uuid],
+    ) -> BuildSelectedCosts {
+        let mut cache = HashMap::new();
+        let mut out = BuildSelectedCosts::default();
+        for id in ids {
+            let Some(local) = self.objects.local_of_uuid(*id) else {
+                continue;
+            };
+            let Some(part) = self.objects.script_part(local) else {
+                continue;
+            };
+            let costs = part_costs(&part, local, physics, &mut cache);
+            out.physics += costs.physics;
+            out.streaming += costs.streaming;
+            out.simulation += costs.simulation;
+        }
+        out
+    }
+
+    /// `Scene.GetSceneObjectPart(uuid)` (`Scene.cs` 5894, the resolution
+    /// [`StoredScene::local_of_uuid`] documents) over the live part
+    /// [`StoredScene::script_part`] reads: `None` for an id the scene does not
+    /// hold, which is the pin's null and every handler's skip.
+    fn live_part_for(&self, uuid: Uuid) -> Option<ObjectPart> {
+        let local = self.objects.local_of_uuid(uuid)?;
+        self.objects.script_part(local)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(shape: u8, flags: u32, scale: [f32; 3]) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.physics_shape_type = shape;
+        part.flags = flags;
+        part.shape.scale = scale;
+        part
+    }
+
+    fn group(mut parts: Vec<ObjectPart>) -> Vec<ObjectPart> {
+        for (index, part) in parts.iter_mut().enumerate() {
+            part.uuid = uuid::Uuid::from_u128(0x9190_0000 + index as u128);
+            part.local_id = index as u32 + 1;
+        }
+        parts
+    }
+
+    /// `GetResourcesCosts`' simple branch (2748-2754): no part is complex, so
+    /// the part's two numbers are 1 and both group numbers are the array's
+    /// length converted to a float.
+    #[test]
+    fn a_group_with_no_complex_part_costs_its_length() {
+        let parts = group(vec![part(0, 0, [1.0; 3]), part(0, 0, [2.0, 1.0, 1.0])]);
+        let costs = resources_costs(&parts, Some(&parts[1].uuid), None, &mut HashMap::new());
+        assert_eq!(costs.linked_set_resource, 2.0);
+        assert_eq!(costs.linked_set_physics, 2.0);
+        assert_eq!(costs.resource, 1.0);
+        assert_eq!(costs.physics, 1.0);
+    }
+
+    /// `GetResourcesCosts`' complex branch (2720-2746): one `none` part makes
+    /// the group complex, every part's resource cost is the largest of its
+    /// three getters — and `StreamingCost` is 1, so it is at least 1 whatever
+    /// the other two are — the group's physics sum carries `PhysicsCost` alone
+    /// and not the simulation cost the comparison left in `tmpcost`, and the
+    /// part the caller named takes the two numbers of its own iteration.
+    #[test]
+    fn a_complex_group_prices_each_part_and_sums_the_physics_costs() {
+        let parts = group(vec![
+            part(0, PHYSICS, [1.0; 3]),
+            part(SHAPE_NONE, 0, [1.0; 3]),
+        ]);
+        let scaled = 0.1 * (1.0 + 0.01333 * 3.0);
+
+        let first = resources_costs(&parts, Some(&parts[0].uuid), None, &mut HashMap::new());
+        assert_eq!(first.linked_set_resource, 2.0);
+        assert_eq!(first.linked_set_physics, scaled);
+        assert_eq!(first.resource, 1.0);
+        assert_eq!(first.physics, scaled);
+
+        // The second part is the `none` one: its own physics cost is 0, its
+        // simulation cost 0.5 and its streaming cost 1, so its resource cost is
+        // still 1 and the group's sum is unchanged.
+        let second = resources_costs(&parts, Some(&parts[1].uuid), None, &mut HashMap::new());
+        assert_eq!(second.linked_set_resource, 2.0);
+        assert_eq!(second.linked_set_physics, scaled);
+        assert_eq!(second.resource, 1.0);
+        assert_eq!(second.physics, 0.0);
+
+        // An id the group does not hold leaves the part's two at the 0 the
+        // initialisers stored (2723-2726) and the group's two at their sums.
+        let absent = resources_costs(&parts, None, None, &mut HashMap::new());
+        assert_eq!(absent.resource, 0.0);
+        assert_eq!(absent.physics, 0.0);
+        assert_eq!(absent.linked_set_resource, 2.0);
+    }
+
+    /// A mesh part is complex on its own (1874-1876), so a group of two boxes
+    /// and a mesh leaves the simple branch and prices each part.
+    #[test]
+    fn a_mesh_part_alone_makes_the_group_complex() {
+        let mut mesh = part(2, 0, [1.0; 3]);
+        mesh.shape.extra_params =
+            crate::prim_appearance::apply_extra(&[0], 0x30, true, &mesh_payload(SCULPT_MESH))
+                .expect("a sculpt entry");
+        let parts = group(vec![part(0, 0, [1.0; 3]), mesh]);
+        let costs = resources_costs(&parts, Some(&parts[0].uuid), None, &mut HashMap::new());
+        // The mesh is convex and not physical, so its physics cost is 0.1 and
+        // its resource cost 1: the group's physics sum is 0.2, not the 2 the
+        // simple branch would have answered.
+        assert_eq!(costs.linked_set_physics, 0.2);
+        assert_eq!(costs.linked_set_resource, 2.0);
+    }
+
+    /// `GetSelectedCosts` (2757-2774): the three getters summed over every part
+    /// in the group's order.
+    #[test]
+    fn the_selected_costs_sum_the_three_getters_over_the_group() {
+        let parts = group(vec![part(0, 0, [1.0; 3]), part(0, PHYSICS, [1.0; 3])]);
+        let costs = selected_costs(&parts, None, &mut HashMap::new());
+        assert_eq!(costs.streaming, 2.0);
+        // 0.5 for the part that is not physical and 1 for the one that is.
+        assert_eq!(costs.simulation, 1.5);
+        // Both are 0.1 with no actor: the second is physical, but the scale
+        // factor belongs to the branch a missing actor does not reach when the
+        // part is not physical, and here it does — 0.1 * (1 + 0.01333 * 3).
+        assert_eq!(costs.physics, 0.1 + 0.1 * (1.0 + 0.01333 * 3.0));
+    }
+
+    /// `PhysicsCost`'s four branches: the `none` zero ahead of the actor read,
+    /// the engine's count taken as it is, the 0.1 default, and the scale factor
+    /// the default takes only for a physical part.
+    #[test]
+    fn the_physics_cost_takes_the_four_branches_in_the_pins_order() {
+        let unit = [1.0, 1.0, 1.0];
+        assert_eq!(physics_cost(&part(SHAPE_NONE, PHYSICS, unit), Some(4)), 0.0);
+        assert_eq!(physics_cost(&part(SHAPE_NONE, 0, unit), None), 0.0);
+        // The count leaves untouched, and a physical part's scale factor does
+        // not reach it: 4 is 4 and not 4 * 1.04.
+        assert_eq!(physics_cost(&part(0, PHYSICS, unit), Some(4)), 4.0);
+        assert_eq!(physics_cost(&part(2, 0, [2.0, 2.0, 2.0]), Some(1)), 1.0);
+        assert_eq!(physics_cost(&part(0, 0, unit), None), 0.1);
+        let expected = 0.1 * (1.0 + 0.01333 * 3.0);
+        assert_eq!(physics_cost(&part(0, PHYSICS, unit), None), expected);
+        // A physical part at a scale that is not unit reads the factor, and a
+        // non-physical one reads the plain 0.1 whatever its scale.
+        let big = [3.0, 4.0, 0.0];
+        assert_eq!(
+            physics_cost(&part(0, PHYSICS, big), None),
+            0.1 * (1.0 + 0.01333 * 25.0)
+        );
+        assert_eq!(physics_cost(&part(0, 0, big), None), 0.1);
+    }
+
+    /// `SimulationCost` and `StreamingCost`: the constant, and the physics bit
+    /// alone.
+    #[test]
+    fn the_streaming_and_simulation_costs_read_the_physics_bit() {
+        assert_eq!(streaming_cost(), 1.0);
+        assert_eq!(simulation_cost(&part(0, 0, [1.0; 3])), 0.5);
+        assert_eq!(simulation_cost(&part(0, PHYSICS, [1.0; 3])), 1.0);
+    }
+
+    /// `UsesComplexCost`: `none` or a mesh, and nothing else.
+    #[test]
+    fn a_none_shape_and_a_mesh_are_the_complex_ones() {
+        assert!(uses_complex_cost(&part(SHAPE_NONE, 0, [1.0; 3])));
+        assert!(!uses_complex_cost(&part(0, 0, [1.0; 3])));
+        assert!(!uses_complex_cost(&part(2, 0, [1.0; 3])));
+        let mut mesh = part(0, 0, [1.0; 3]);
+        mesh.shape.extra_params =
+            crate::prim_appearance::apply_extra(&[0], 0x30, true, &mesh_payload(5))
+                .expect("a sculpt entry");
+        assert!(has_mesh(&mesh));
+        assert!(uses_complex_cost(&mesh));
+        // The mesh's own shape type is `convex` once the pin's setter has run,
+        // and the mesh alone is what makes the cost complex.
+        let mut convex = part(2, 0, [1.0; 3]);
+        convex.shape.extra_params = mesh.shape.extra_params.clone();
+        assert!(uses_complex_cost(&convex));
+    }
+
+    fn mesh_payload(kind: u8) -> Vec<u8> {
+        let mut payload = [0u8; 17];
+        payload[16] = kind;
+        payload.to_vec()
+    }
+}
