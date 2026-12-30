@@ -5171,6 +5171,21 @@ mod tests {
         /// What every write answers: the knob that turns a served call into the
         /// refusal the pin's warnings and [`CreateEnd::Refused`] read.
         answer: Arc<Mutex<bool>>,
+        /// The statuses the served writes answer with, in order, the last of them
+        /// repeating once the list runs out and the 200 the connector accepts
+        /// when it is empty. Q911 finding 3: a status that is not a success is
+        /// the connector's 847 rethrow and not [`MockCreate::answer`]'s `false`,
+        /// and the create's three roads stay three only while the mock can tell
+        /// them apart. A queue and not one status because an outage that has
+        /// recovered by the next request is what turned a failed add into a
+        /// second add in another folder.
+        write_status: Arc<Mutex<Vec<u16>>>,
+        /// The status `GETFOLDERFORTYPE` answers, `None` for the 200 every
+        /// other test in this rig gets. Q911 finding 3's second line: the type
+        /// read at 629 throws out of `AddInventoryItem` the way the add at 616
+        /// does, because the connector's `GetFolderForType` (190-199) catches
+        /// nothing, and a status is the one thing the mock has for saying so.
+        type_status: Arc<Mutex<Option<u16>>>,
         timeline: Arc<Mutex<Vec<String>>>,
         recorded: Arc<Mutex<Vec<String>>>,
         /// The assets the landmark's store posted, decoded.
@@ -5188,6 +5203,8 @@ mod tests {
                 typed: Arc::new(Mutex::new(None)),
                 root: Arc::new(Mutex::new(None)),
                 answer: Arc::new(Mutex::new(true)),
+                write_status: Arc::new(Mutex::new(Vec::new())),
+                type_status: Arc::new(Mutex::new(None)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
                 assets: Arc::new(Mutex::new(Vec::new())),
@@ -5323,10 +5340,16 @@ mod tests {
                         "GETFOLDERFORTYPE" => {
                             lock(&mock.timeline).push("METHOD=GETFOLDERFORTYPE".to_owned());
                             let row = lock(&mock.typed).clone();
-                            (
-                                axum::http::StatusCode::OK,
-                                row.unwrap_or_else(|| result_reply(false)),
-                            )
+                            // 629's read is on `post_raw_stream`, so a status
+                            // that is not a success is `InventoryError::Transport`
+                            // and not `Ok(None)` — the throw the pin's 190-199
+                            // lets escape and not 630's null folder.
+                            let status = match *lock(&mock.type_status) {
+                                Some(code) => axum::http::StatusCode::from_u16(code)
+                                    .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+                                None => axum::http::StatusCode::OK,
+                            };
+                            (status, row.unwrap_or_else(|| result_reply(false)))
                         }
                         "GETROOTFOLDER" => {
                             lock(&mock.timeline).push("METHOD=GETROOTFOLDER".to_owned());
@@ -5338,10 +5361,25 @@ mod tests {
                         }
                         served => {
                             lock(&mock.timeline).push(format!("METHOD={served}"));
-                            (
-                                axum::http::StatusCode::OK,
-                                result_reply(*lock(&mock.answer)),
-                            )
+                            // 503 and every other failure the connector's
+                            // `MakePostDicRequest` rethrows at 847, against the
+                            // 200 a `<RESULT>False</RESULT>` rides. One entry
+                            // answers every write with itself and two answer the
+                            // first and then the second for the rest.
+                            let code = {
+                                let mut queue = lock(&mock.write_status);
+                                if queue.len() > 1 {
+                                    Some(queue.remove(0))
+                                } else {
+                                    queue.first().copied()
+                                }
+                            };
+                            let status = match code {
+                                Some(code) => axum::http::StatusCode::from_u16(code)
+                                    .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+                                None => axum::http::StatusCode::OK,
+                            };
+                            (status, result_reply(*lock(&mock.answer)))
                         }
                     };
                     (status, reply).into_response()
@@ -5362,6 +5400,165 @@ mod tests {
             InventoryClient::new(&base, http.clone()).expect("the mock service has a uri"),
             AssetClient::new(&base, http).expect("the mock asset service has a uri"),
         )
+    }
+
+    /// Q911 finding 3: a service exception is not a refusal, and the create's
+    /// roads stay three.
+    ///
+    /// `Scene.AddInventoryItem` (`Scene.Inventory.cs` 613-672) asks the service at
+    /// 616 and walks 625's fallback only when that answers — 628-629's type folder,
+    /// 639's root — and asks a second time at 652. Nothing between them catches:
+    /// the connector's `AddItem` (413-445) catches nothing, `MakePostDicRequest`
+    /// logs and rethrows at 847, and a throw from 616 escapes the method before 625
+    /// is reached. The create's own body has no `catch` either — 1775's `if`
+    /// (`Scene.Inventory.cs` 1774-1786) is bare — and neither does
+    /// `HandleCreateInventoryItem` (`LLClientView.cs` 10411-10427), so the throw
+    /// leaves the packet handler and the creator is told nothing at all.
+    ///
+    /// What folding the two together cost is what the review saw: a 503 on the
+    /// first add became a second add and a create that landed in a folder the
+    /// packet never asked for — the root, and over an asset type whose
+    /// `Enum.IsDefined` 628 answers false for, which is why the first half's job
+    /// carries 4 and not 7. The control in the second half is the road that has
+    /// to keep working — a 200 carrying `<RESULT>False</RESULT>`, which is 616's
+    /// false and the one answer 625 follows — over the same rig and the same inv
+    /// type, so what the first half shows is the exception's effect and not the
+    /// rig's.
+    ///
+    /// The expectation is the pin's source read at the lines above, not a
+    /// recording: nothing in `tools/` covers an add whose service threw, and a
+    /// capture would carry one grid's outage and no second add to compare with.
+    /// The reply half is `create_job`'s `CreateEnd::Nothing` arm, which posts
+    /// nothing and frees the job's place; that a 267 does arrive on the road that
+    /// makes one is `main.rs`'s `a_packet_305_over_a_real_circuit_stores_the_item_
+    /// and_answers_the_267`.
+    #[tokio::test]
+    async fn a_service_failure_ends_the_create_and_a_refusal_walks_the_fallback() {
+        let root = Uuid::from_u128(0x911_0102);
+
+        // The exception, in the shape the review measured: an outage on the
+        // first request that has recovered by the second, over an asset type 628's
+        // `Enum.IsDefined` is false for, so the walk the pin makes goes straight
+        // to the root at 639. The root is seeded and would be found, and the
+        // second write would be answered, so a worker that folded the throw into
+        // a refusal makes the second add and places the item in a folder the
+        // packet never asked for.
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        *lock(&mock.root) = Some(folder_row(root, creator(), Uuid::nil(), 0, 1, "Root"));
+        *lock(&mock.write_status) = vec![503, 200];
+        let (client, _assets) = create_service(mock.clone()).await;
+        match perform_create(&create(4, 7, 0), facts(), &client, None).await {
+            CreateEnd::Nothing => {}
+            CreateEnd::Made(item) => {
+                panic!(
+                    "the service threw at 616 and the item was made in {}",
+                    item.folder
+                )
+            }
+            CreateEnd::Refused(item) => {
+                panic!(
+                    "the service threw at 616, which is not 1779's refusal, and the item was placed in {}",
+                    item.folder
+                )
+            }
+        }
+        assert_eq!(
+            mock.timeline(),
+            vec!["METHOD=ADDITEM".to_owned()],
+            "616's throw escaped before 625, so neither 629's type folder nor 639's root was asked for and there was no second add at 652"
+        );
+
+        // The refusal: the same rig and the same job with the service answering
+        // what it answers when its database would not take the document. 616 is
+        // false, 625 is reached, the type folder is found and the item is placed
+        // there — and 1779-1785's alert is the answer the creator gets.
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        *lock(&mock.root) = Some(folder_row(root, creator(), Uuid::nil(), 0, 1, "Root"));
+        let typed = Uuid::from_u128(0x911_0103);
+        *lock(&mock.typed) = Some(folder_row(typed, creator(), Uuid::nil(), 3, 1, "Typed"));
+        *lock(&mock.answer) = false;
+        let (client, _assets) = create_service(mock.clone()).await;
+        match perform_create(&create(7, 7, 0), facts(), &client, None).await {
+            CreateEnd::Refused(item) => {
+                assert_eq!(
+                    item.folder, typed,
+                    "629's type folder, which 631-634 moves the item into"
+                )
+            }
+            CreateEnd::Made(item) => panic!("the service refused the add: {}", item.id),
+            CreateEnd::Nothing => panic!("a refused add is not a `Nothing`"),
+        }
+        assert_eq!(
+            mock.timeline(),
+            vec![
+                "METHOD=ADDITEM".to_owned(),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "616's false walks 628-629's type folder and 652's second add, and the root at 639 is never reached because 630's folder is not null"
+        );
+    }
+
+    /// Q911 finding 3's second line: the type folder's failure ends the create
+    /// before 639's root is asked for.
+    ///
+    /// 629's `GetFolderForType` sits inside 625's fallback and the connector's
+    /// `GetFolderForType` (190-199) catches nothing, so its throw escapes
+    /// `AddInventoryItem` exactly as 616's add does — before the root at 639,
+    /// before the second add at 652, and out of the packet handler behind it.
+    /// The reviewed shape folded it into `None` with a warning, which is 630's
+    /// `folder is null` state and not the pin's: the create went on to the root
+    /// and placed the item there, in a folder the packet never asked for.
+    ///
+    /// The first add is answered `false` and not thrown at, because 625 is
+    /// reached only when 616 answers — a throw at 616 never gets as far as 629,
+    /// and the test above is that road. The typed folder is seeded anyway: under
+    /// a mutation that dropped the status and kept the fold, the item would land
+    /// in it rather than in the root, and the assertion below reddens either way
+    /// instead of one carrying the whole witness.
+    ///
+    /// The expectation is the pin's source read at those lines, not a recording:
+    /// nothing in `tools/` covers a folder read that threw inside a create's
+    /// fallback.
+    #[tokio::test]
+    async fn a_type_folder_failure_ends_the_create_before_the_root_is_asked() {
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        let root = Uuid::from_u128(0x911_0102);
+        *lock(&mock.root) = Some(folder_row(root, creator(), Uuid::nil(), 0, 1, "Root"));
+        *lock(&mock.typed) = Some(folder_row(
+            Uuid::from_u128(0x911_0103),
+            creator(),
+            Uuid::nil(),
+            3,
+            1,
+            "Typed",
+        ));
+        // Asset type 7 is inside `folder_type_defined`'s table, so 629 is asked.
+        *lock(&mock.answer) = false;
+        *lock(&mock.type_status) = Some(503);
+        let (client, _assets) = create_service(mock.clone()).await;
+        match perform_create(&create(7, 7, 0), facts(), &client, None).await {
+            CreateEnd::Nothing => {}
+            CreateEnd::Made(item) => panic!(
+                "the type folder threw at 629 and the item was made in {}; the pin reached neither the root nor a second add",
+                item.folder
+            ),
+            CreateEnd::Refused(item) => panic!(
+                "the type folder threw at 629, which is not 1779's refusal, and the item was placed in {}",
+                item.folder
+            ),
+        }
+        assert_eq!(
+            mock.timeline(),
+            vec![
+                "METHOD=ADDITEM".to_owned(),
+                "METHOD=GETFOLDERFORTYPE".to_owned(),
+            ],
+            "629's throw escaped before 639, so the root was never asked for and 652's second add was never made"
+        );
     }
 
     /// 254's branch: a new notecard names the grid's empty document, takes no
