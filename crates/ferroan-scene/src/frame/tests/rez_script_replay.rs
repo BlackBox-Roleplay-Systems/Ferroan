@@ -884,10 +884,10 @@ fn the_properties_reply_reaches_the_requester_alone() {
 /// The recorded prim admitted on a scene that holds `parcels`, with the part
 /// standing at `position` and belonging to `part_group`.
 ///
-/// [`door`] applies the act, and the parcel rule is read **between** the act and
-/// the start — the region's worker asks it after the fetch and before
-/// [`TerrainFrame::start_new_script`] — so this fixture needs the store and no
-/// packet. `recorded_group` leaves the loader's own default position and the
+/// [`door`] applies the act, and the parcel rule is read against the scene's own
+/// map where the frame handles the start — Q897's review FIX 1 moved the read out
+/// of the region's worker and into the handler — so this fixture needs the store
+/// and no packet. `recorded_group` leaves the loader's own default position and the
 /// recording's nil group, and both are figures this read turns on, so both are
 /// set here and nowhere else.
 fn parcelled(
@@ -906,10 +906,15 @@ fn parcelled(
 }
 
 /// `PhloxEngine.ScriptMayRunHere`'s arms against a live parcel map (Q897,
-/// P5.103a). The region's new-script worker reads this between the write and the
-/// start, and the pin's scheduler reads it of every start
+/// P5.103a). The frame's start handler reads this where it handles the start,
+/// after it re-reads the item and before it drives the session — Q897's review
+/// FIX 1 — and the pin's scheduler reads it of every start
 /// (`PhloxExecutionScheduler.cs` 594) and of every owner change (404), answering
-/// a pause and never a refusal (2758-2771, 2778-2800).
+/// a pause and never a refusal (2758-2771, 2778-2800). This test calls the rule
+/// directly and so holds its arms and not the door that reads them; the door is
+/// held by `a_new_script_on_restricted_land_lands_paused_and_never_spoken` in
+/// ferroan-region's binary, which is the test a constant in place of the frame's
+/// read reddens.
 ///
 /// Every figure below is the engine's own, at `PhloxEngine.cs` 1487-1526, and
 /// the two parcel bits are `ParcelFlags`' real values — 2 and 33554432

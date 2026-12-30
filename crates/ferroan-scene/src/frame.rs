@@ -3150,8 +3150,12 @@ pub enum ViewerAlert {
 }
 
 /// Where a start's parcel answer comes from (Q897 FIX 1). [`Self::Given`] is
-/// the caller's, for the three doors that read the parcel before the load and
-/// pass it down; [`Self::ReadHere`] is the frame's, read where the frame handles
+/// the caller's, for the three doors that were here before this enum and hand an
+/// answer down — and the answer is each door's own, not necessarily a parcel
+/// that door read: the remote load reads no parcel at all and passes a constant
+/// `true`, its own recorded divergence (`crates/ferroan-region/src/remote_load_drive.rs`,
+/// docs/found/Q452.md), so `Given` means "supplied, from wherever" and never
+/// "read here". [`Self::ReadHere`] is the frame's, read where the frame handles
 /// the start, because a caller's answer travels to the frame as a queued
 /// request and a land change landing between the read and the start would be
 /// spent on a decision the frame had already made.

@@ -28,18 +28,25 @@
 //! the rez, `remote_load_drive.rs` for a remote load and this one), and a fifth
 //! that mislabelled its own records would be worse than a fourth.
 //!
-//! The order the pin keeps is the order this keeps. The frame's answer arrives
-//! first, because the add has to land before the start reads it back
+//! The order the pin keeps is the order this keeps, with one act of the pin's
+//! that this walk deliberately does not. The frame's answer arrives first,
+//! because the add has to land before the start reads it back
 //! (`SceneObjectPartInventory.cs` 500-509); `DisableScripts` is read next,
 //! because the pin tests it at 494 ahead of the fetch at 533; the asset is
 //! fetched after both, so a grid that holds no default script asset refuses
 //! where the pin's `StoreScriptError` refuses (536) and not before the write
-//! the pin has already made (2731); and the parcel rule is read last, because
-//! the pin's `CreateScriptInstance` hands parcel refusals to an engine that
-//! enforces them itself (`Scene.Permissions.cs` 706-757, over
-//! `PhloxEngine.cs` 1331) and its scheduler evaluates the rule at the load's
-//! arrival (`PhloxExecutionScheduler.cs` 594) — so a script on land that does
-//! not allow it is stored, fetched and started paused.
+//! the pin has already made (2731). The parcel rule is **not read here**
+//! (Q897's review FIX 1): the pin's scheduler evaluates it at the load's
+//! completion (`PhloxExecutionScheduler.cs` 594), a point inside the frame's own
+//! handling of the start and on the thread that holds the parcel map, so the
+//! frame reads it there and this worker hands the start over with no answer. A
+//! worker that read the rule and then posted the start left two queued requests
+//! with a gap between them, and a land reset landing in that gap was spent on a
+//! decision the frame had already made. Nothing is lost by not reading it: the
+//! pin's `CreateScriptInstance` hands parcel refusals to an engine that
+//! enforces them itself (`Scene.Permissions.cs` 706-757, over `PhloxEngine.cs`
+//! 1331) and answers a pause and never a refusal, so a script on land that does
+//! not allow it is still stored, fetched and started paused.
 
 use std::sync::{Arc, Mutex};
 
