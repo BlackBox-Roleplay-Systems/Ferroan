@@ -3555,12 +3555,12 @@ impl StoredScene {
     ///   flag clear (2350–2360), so clearing physics and volume detection
     ///   together removes it too.
     /// - A part the edit takes out of a physical actor has its acceleration
-    ///   cache zeroed, which is `Stop()` (5948–5954) and its two live call
-    ///   sites 2517 and 4977 (Q934's review round). The `!keeps_actor` branch
-    ///   runs the pin's `Stop()` at 4977 too and is **not** zeroed here: this
-    ///   predicate folds the region's `CollidablePrims` into `keeps_actor` and
-    ///   4974's test does not, so zeroing there would stop parts whose actor the
-    ///   pin still holds. [docs/found/Q934.md](../../../docs/found/Q934.md)
+    ///   cache zeroed, which is `Stop()` (5948–5954) and two of its four live
+    ///   call sites, 2517 and 4977 (Q934's review round). The `!keeps_actor`
+    ///   branch runs the pin's `Stop()` at 4977 too and is **not** zeroed here:
+    ///   this predicate folds the region's `CollidablePrims` into `keeps_actor`
+    ///   and 4974's test does not, so zeroing there would stop parts whose actor
+    ///   the pin still holds. [docs/found/Q934.md](../../../docs/found/Q934.md)
     ///   records the divergence.
     fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) {
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {

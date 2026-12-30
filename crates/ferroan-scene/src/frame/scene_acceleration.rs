@@ -140,8 +140,10 @@
 //! module's first draft called two. `DoPhysicsPropertyUpdate` 2517 and
 //! `UpdatePrimFlags` 4977 are the two transitions out of a physical actor and
 //! the two the overlay carries; `SceneObjectGroup.cs` 1857, `CrossAsyncCompleted`
-//! for a group whose crossing was refused, and 1442, `CrossAsyncCore`'s
-//! `isTeleport` branch, are the two crossings. Ferroan carries the first of
+//! for the group that **stays** — the pin's own word at 1845, and its one
+//! caller at 1028 hands the method the `stayed` group `CrossAsync` returned
+//! instead of null (1023-1024) — and 1442, `CrossAsyncCore`'s `isTeleport`
+//! branch, are the two crossings. Ferroan carries the first of
 //! those too — `StoredScene::end_crossing_kept` assigns `[0.0; 3]` to the kept
 //! root's stored velocity, angular velocity and acceleration — and the overlay
 //! needs no third writer for it: the overlay holds a nonzero figure only while a
