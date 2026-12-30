@@ -888,6 +888,30 @@ pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-
 /// 3.9 MiB while the request itself is 784 KiB. Charged under each cap's own
 /// name as the route.
 pub const BUILD_COST_IDS: &str = "region.build-cost-ids";
+/// The two bounds the build window's three cost caps put on the JSON arm of
+/// their body sniff (`Q919`). `SimpleOSDMapHandler.cs` 99 reads a body through
+/// `OSDParser.Deserialize`, whose fourth arm is LitJson, and
+/// `crates/ferroan-region/src/object_costs.rs` carries that arm through
+/// `ferroan_services::profiles::wire::deserialize_json` — the port of
+/// `OSDParser.DeserializeJson` at libopenmetaverse `a3596616`, which is the
+/// reader the pin's arm runs. That port refuses two things the pin does not: it
+/// reads no body past `MAX_RPC_BODY_BYTES`, 1 MiB, and nests no value past
+/// `MAX_RPC_DEPTH`, 128, because LitJson's reader recurses one level per nested
+/// bracket and would run until the stack overflows. The outer bound is
+/// `region.cap-body-bytes`, 8 MiB, so a JSON body between the two is refused
+/// here and not there, and both refusals answer the 400 the pin's own `catch`
+/// at 101-105 answers for a body `Deserialize` will not read. A legal request
+/// stays well inside both: an id is 39 bytes in JSON, the dashed uuid in quotes
+/// and its comma, so 16 384 of them under `region.build-cost-ids` are 624 KiB
+/// against the XML form's 784 KiB, and each of the three handlers reads one
+/// flat list of ids and no nesting of its own. Charged under each cap's own
+/// name as the route.
+pub const CAP_JSON_BYTES: &str = "region.cap-json-bytes";
+/// The nesting half of [`CAP_JSON_BYTES`]: the same call site, the same reader
+/// and the same reason. `JsonError::Depth` carries no depth, so as at
+/// `profiles.rpc-depth` the observed count is the ceiling plus one for every
+/// over-deep body rather than the depth that body reached.
+pub const CAP_JSON_DEPTH: &str = "region.cap-json-depth";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
 /// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
 /// filled at connect by `OnNewClient` (113-116) and read by the permission

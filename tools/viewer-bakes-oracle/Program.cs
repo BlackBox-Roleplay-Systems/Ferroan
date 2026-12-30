@@ -3373,11 +3373,49 @@ static class Program
             new("not-post", Physics, IdList(simple), "GET"),
             new("not-post", Cost, IdList(simple), "GET"),
             new("not-post", Selected, RootsList(simple), "GET"),
-            new("bad-xml", Physics, Raw("not llsd at all")),
-            new("bad-xml", Cost, Raw("not llsd at all")),
+            // Not LLSD in any of the four encodings, so the sniff's fourth arm
+            // takes it and LitJson throws inside the `try` at 96-105. Named for
+            // what it is rather than for the arm an earlier reading of this row
+            // put it in: `Deserialize` dispatches on the body's format here
+            // (Q919's third finding), and a body that is not LLSD reaches the
+            // JSON arm, not the XML one.
+            new("not-llsd", Physics, Raw("not llsd at all")),
+            new("not-llsd", Cost, Raw("not llsd at all")),
             new("empty-body", Physics, Array.Empty<byte>()),
             new("empty-body", Cost, Array.Empty<byte>()),
             new("empty-body", Selected, Array.Empty<byte>()),
+            // Q919's third finding, the nine cases as the review posted them: one
+            // empty id list to each of the three handlers in each of the three
+            // encodings the sniff reads besides XML. Pin10 answered 200 to all
+            // nine and the reviewed listener answered 400 to all nine, because
+            // `object_costs.rs` read XML alone. The `empty-list` rows above are
+            // the XML control, which both sides answered 200 on.
+            new("encoding-json", Physics, JsonIdList()),
+            new("encoding-notation", Physics, NotationIdList()),
+            new("encoding-binary", Physics, BinaryIdList()),
+            new("encoding-json", Cost, JsonIdList()),
+            new("encoding-notation", Cost, NotationIdList()),
+            new("encoding-binary", Cost, BinaryIdList()),
+            new("encoding-json", Selected, JsonRootsList()),
+            new("encoding-notation", Selected, NotationRootsList()),
+            new("encoding-binary", Selected, BinaryRootsList()),
+            // The same three encodings over a request that names a part the scene
+            // holds, so the arms are recorded reaching the handler and not merely
+            // being accepted by the transport: the answer has to be the one the
+            // XML spelling of the same request gives, which is what the
+            // `one-found` rows above are.
+            new("encoding-json-found", Physics, JsonIdList(simple)),
+            new("encoding-notation-found", Physics, NotationIdList(simple)),
+            new("encoding-binary-found", Physics, BinaryIdList(simple)),
+            new("encoding-binary-found", Selected, BinaryRootsList(simple)),
+            // The unspaced `<?llsd/binary?>` the pin's own serializer writes. It
+            // names no arm of the sniff, falls through to LitJson and throws
+            // there, so it is the 400 on both sides — the review measured it
+            // agreeing before the fix, and a port that normalised the spacing
+            // would answer 200 where the pin answers 400.
+            new("unspaced-binary", Physics, UnspacedBinaryIdList(simple)),
+            new("unspaced-binary", Cost, UnspacedBinaryIdList(simple)),
+            new("unspaced-binary", Selected, UnspacedBinaryIdList(simple)),
             // `ResourceCostSelected`'s two arms. `selected_roots` goes through
             // `GetGroupByPrim` and sums `GetSelectedCosts` over the whole linkset
             // (2757-2774); `selected_prims` goes through `GetSceneObjectPart` and
@@ -3642,6 +3680,21 @@ static class Program
             ["method"] = c.Method,
             ["path_is_root_plus_uuid"] = CapPathIsUuid(capPath),
             ["request"] = Encoding.UTF8.GetString(c.Body),
+            // The lossless form, beside the readable one. `request` is
+            // `Encoding.UTF8.GetString` over these bytes and is therefore a
+            // rendering, not the request: LLSD binary writes every length as a
+            // big-endian 32-bit count — `6b 00 00 00 0a`, the ten bytes of the
+            // key `object_ids`, is one, in the row's own hex — so the first of
+            // those counts to reach 128 puts a byte at or above `0x80` into the
+            // body and `GetString` answers U+FFFD for it. No recorded body does:
+            // the widest binary row is 66 bytes and not one of the 71 carries a
+            // byte at or above `0x80`, so the two fields agree today, and that
+            // agreement is a property of these rows and not of the field.
+            // `request_len` and `request_sha256` are taken over `c.Body`, and
+            // this is the only field that witnesses them; the replay decodes it
+            // and asserts both. Q919's third finding is what put a binary row in
+            // the recording at all.
+            ["request_hex"] = Hex(c.Body),
             ["request_len"] = c.Body.Length,
             ["request_sha256"] = Digest(c.Body),
             ["status"] = reply.StatusCode,
@@ -3746,6 +3799,85 @@ static class Program
             }));
 
     static byte[] Raw(string text) => Encoding.UTF8.GetBytes(text);
+
+    /// <summary>
+    /// The four encodings `OSDParser.Deserialize` dispatches on
+    /// (`SimpleOSDMapHandler.cs` 99), each over the same map. Q919's third
+    /// finding posted an empty id list to each of the three cost handlers in
+    /// JSON, headered notation and binary LLSD with the spaced header, and Pin10
+    /// answered 200 to all nine cases where the reviewed listener — which read
+    /// XML alone — answered 400 to all nine. XML is the control the review also
+    /// posted, and the `empty-list` rows above are it.
+    /// </summary>
+    /// <remarks>
+    /// The binary arm is spliced and not written by
+    /// <c>SerializeLLSDBinary(map, true)</c>. That writer emits the *unspaced*
+    /// <c>&lt;?llsd/binary?&gt;</c>, which names no arm of the sniff and falls
+    /// through to LitJson, where it throws; `fixtures/region-write/cases/sniff.txt`
+    /// records both spellings, `sniff-header binary-framed` for the one the
+    /// writer produces and `sniff binary-spaced-header -&gt; parsed=Map` for the
+    /// spliced one. The unspaced form is recorded as a request rather than left
+    /// as a sniff row, because the review measured it answering 400 on both sides
+    /// and a port that "fixed" the spacing would diverge from the pin.
+    /// </remarks>
+    static byte[] JsonMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return Encoding.UTF8.GetBytes(
+            OpenMetaverse.StructuredData.OSDParser.SerializeJsonString(map));
+    }
+
+    /// <summary>Framed: the writer's own header is the spaced
+    /// `&lt;? llsd/notation ?&gt;` the sniff tests for, which the same fixture
+    /// records at `sniff notation-framed`.</summary>
+    static byte[] NotationMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return OpenMetaverse.StructuredData.OSDParser.SerializeLLSDNotationToBytes(map, true);
+    }
+
+    static byte[] BinaryMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return SpliceHeader(
+            "<? llsd/binary ?>\n",
+            OpenMetaverse.StructuredData.OSDParser.SerializeLLSDBinary(map, false));
+    }
+
+    static byte[] UnspacedBinaryMap(Action<OpenMetaverse.StructuredData.OSDMap> fill)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        fill(map);
+        return OpenMetaverse.StructuredData.OSDParser.SerializeLLSDBinary(map, true);
+    }
+
+    static byte[] SpliceHeader(string header, byte[] payload)
+    {
+        var bytes = new List<byte>(Encoding.UTF8.GetByteCount(header) + payload.Length);
+        bytes.AddRange(Encoding.UTF8.GetBytes(header));
+        bytes.AddRange(payload);
+        return bytes.ToArray();
+    }
+
+    /// <summary>The three request shapes above, in each of the four encodings.
+    /// The wrappers exist so a case reads as the request it is and not as the
+    /// encoding it is written in.</summary>
+    static byte[] JsonIdList(params UUID[] ids) => JsonMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] NotationIdList(params UUID[] ids) => NotationMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] BinaryIdList(params UUID[] ids) => BinaryMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] UnspacedBinaryIdList(params UUID[] ids) => UnspacedBinaryMap(map => map["object_ids"] = IdArray(ids));
+
+    static byte[] JsonRootsList(params UUID[] ids) => JsonMap(map => map["selected_roots"] = IdArray(ids));
+
+    static byte[] NotationRootsList(params UUID[] ids) => NotationMap(map => map["selected_roots"] = IdArray(ids));
+
+    static byte[] BinaryRootsList(params UUID[] ids) => BinaryMap(map => map["selected_roots"] = IdArray(ids));
 
     /// <summary>
     /// `MeshUploadFlagModule` over four configurations of `[Mesh] AllowMeshUpload`,

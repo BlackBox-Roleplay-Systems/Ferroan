@@ -150,6 +150,37 @@ fn hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// The bytes the oracle sent, decoded out of the recording's `request_hex`.
+///
+/// The readable `request` field is `Encoding.UTF8.GetString` over the same bytes
+/// and is a rendering, not the request. LLSD binary writes every length as a
+/// big-endian 32-bit count, so the first of those counts to reach 128 puts a byte
+/// at or above `0x80` into the body and `GetString` answers U+FFFD for it. None
+/// of the recorded bodies does — the widest binary row is 66 bytes and not one of
+/// the 71 carries a byte at or above `0x80` — so the two fields agree on every
+/// row today, and that agreement is a property of these rows and not of the
+/// field. `request_len` and `request_sha256` are taken over the bytes the pin
+/// saw, and the assertions in the replay bind the decoded hex to both, which is
+/// what makes this the witness and the text not.
+fn recorded_request(case: &Value, name: &str, cap: &str) -> Vec<u8> {
+    let text = case["request_hex"].as_str().expect("request_hex");
+    assert_eq!(
+        text.len() % 2,
+        0,
+        "{name}/{cap}: an odd-length request_hex is not hex"
+    );
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().chunks(2) {
+        let digit = |byte: u8| {
+            (byte as char)
+                .to_digit(16)
+                .unwrap_or_else(|| panic!("{name}/{cap}: request_hex is not hex"))
+        };
+        out.push((digit(pair[0]) * 16 + digit(pair[1])) as u8);
+    }
+    out
+}
+
 fn number(value: &Value) -> f32 {
     match value.as_f64() {
         Some(value) => value as f32,
@@ -334,18 +365,26 @@ async fn region() -> (String, BTreeMap<String, String>) {
     (base, urls)
 }
 
-/// All fifty-five recorded request-and-reply pairs, each asked of the cap a viewer
+/// All seventy-one recorded request-and-reply pairs, each asked of the cap a viewer
 /// was given and each answer compared whole: the status, the body's bytes by SHA-256
 /// and by length, and — for the rows the pin left the buffer on — that the body is
 /// empty.
 ///
 /// The request is compared before it is sent, by length and digest, so a difference
-/// below is known to be in the answer and not in the ask. Every one of the fifty-five
-/// is a case the row names: the stray close of `two-found` and `three-found` against
-/// the balanced `one-found`, the `none-found` empty map against the `empty-list` one,
-/// `both-keys` against `selected-prims`, `roots-twice` against `selected-roots`, the
-/// 400 of the first two caps against the 500 of the third, and the four verbs' worth
-/// of malformed body each handler answers in its own way.
+/// below is known to be in the answer and not in the ask. The bytes asked are
+/// decoded out of the row's `request_hex` and bound to its own `request_len` and
+/// `request_sha256` first, because the `request` text beside them is
+/// `Encoding.UTF8.GetString` over the same bytes and is a rendering and not the
+/// request. Every one of the seventy-one is a case the row names: the stray close
+/// of `two-found` and `three-found` against the balanced `one-found`, the
+/// `none-found` empty map against the `empty-list` one, `both-keys` against
+/// `selected-prims`, `roots-twice` against `selected-roots`, the 400 of the first
+/// two caps against the 500 of the third, the four verbs' worth of malformed body
+/// each handler answers in its own way, and the four encodings of one request —
+/// `encoding-json`, `encoding-notation` and `encoding-binary` across the three
+/// caps, the three `encoding-*-found` rows over a part the scene holds so an arm is
+/// proved to reach the handler and not merely to parse, and `unspaced-binary`, the
+/// spelling the pin's own serializer writes and its sniff does not name.
 #[tokio::test]
 async fn every_recorded_build_window_case_answers_the_pinned_bytes() {
     let build = fixture()["build_costs"].clone();
@@ -361,14 +400,14 @@ async fn every_recorded_build_window_case_answers_the_pinned_bytes() {
         let url = urls
             .get(cap)
             .unwrap_or_else(|| panic!("no granted URL for {cap}, so {name} was not asked"));
-        let request = case["request"].as_str().expect("request").as_bytes();
+        let request = recorded_request(case, name, cap);
         assert_eq!(
             request.len(),
             case["request_len"].as_u64().expect("request_len") as usize,
             "{name}/{cap}: the recorded request is not the length the oracle sent"
         );
         assert_eq!(
-            hex(request),
+            hex(&request),
             case["request_sha256"].as_str().expect("request_sha256"),
             "{name}/{cap}: the recorded request is not the bytes the oracle sent"
         );

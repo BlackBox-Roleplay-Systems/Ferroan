@@ -99,6 +99,21 @@
 //! asks for the reference's observable behavior rather than a correction nobody
 //! downstream depends on.
 //!
+//! # What a request body may be
+//!
+//! Four encodings, decided by the sniff at `SimpleOSDMapHandler.cs` 99 and not
+//! by a content type: LLSD XML (`<llsd>`, `<?xml` or the spaced `<? llsd/xml`),
+//! headered notation (`<? llsd/notatio`), headered binary (`<? llsd/binary`,
+//! **spaced** — the unspaced `<?llsd/binary?>` the pin's own serializer writes
+//! names no arm and falls through to the fourth), and everything else as LLSD
+//! JSON through LitJson. Q919's third finding measured all nine combinations of
+//! three handlers and three of those encodings against Pin10 and found the pin
+//! answering 200 where this listener answered 400, because it read XML alone;
+//! the dispatch is now the pin's and
+//! [`fixtures/viewer-bakes/cases.json`](../../../fixtures/viewer-bakes/cases.json)
+//! carries a representative request of each. [`deserialize_body`] is the
+//! dispatch, and the JSON arm's two bounds are Ferroan's own (below).
+//!
 //! # Divergences
 //!
 //! * `region.build-cost-ids` bounds the ids one request names. The pin caps
@@ -106,6 +121,13 @@
 //!   answered there with every entry under a 200; Ferroan refuses it before the
 //!   scene is asked, with the 400 its own handler mirror already answers for a
 //!   request it will not take, and reports a readout.
+//! * The JSON arm of the sniff carries two bounds the pin does not:
+//!   [`region.cap-json-bytes`](../../../docs/limits/region.cap-json-bytes.md),
+//!   1 MiB, and [`region.cap-json-depth`](../../../docs/limits/region.cap-json-depth.md),
+//!   128 levels. Both come from the port of `OSDParser.DeserializeJson` rather
+//!   than from a decision here, and both answer the same 400 the pin answers for
+//!   a body it cannot read; a legal request is 624 KiB and one level deep at the
+//!   widest the count bound allows, so neither is reachable by a viewer.
 //! * A region whose frame has not come up answers the 500 the handler's throw
 //!   path gives. The pin's `m_Scene` is set by its constructor and is never
 //!   null, so it has no state for this one; Ferroan's frame is optional before
@@ -126,12 +148,17 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapService};
-use ferroan_diag::{self, BUILD_COST_IDS, Kind};
-use ferroan_llsd::{Llsd, from_xml};
+use ferroan_diag::{self, BUILD_COST_IDS, CAP_JSON_BYTES, CAP_JSON_DEPTH, Kind};
+use ferroan_llsd::Llsd;
 use ferroan_scene::{
     BuildGroupCosts, BuildPartPhysicsRows, BuildSelectedCosts, SelectedList, TerrainFrame,
 };
+use ferroan_services::profiles::wire::{
+    JsonError, MAX_RPC_BODY_BYTES, MAX_RPC_DEPTH, Osd, deserialize_json,
+};
 use uuid::Uuid;
+
+use crate::region_info_write::{parse_body, sniffs_framed};
 
 // `OSD.AsUUID()` on one requested id (`BunchOfCaps.cs` 1489, 1535 and 1903),
 // the conversion `crate::experience_caps::osd_as_uuid` already carries from the
@@ -220,8 +247,8 @@ impl ObjectCosts {
         // 97-110: a body that will not deserialize, or that deserializes to
         // something the cast to `OSDMap` cannot take, is the 400. Ferroan's
         // reader answers those same two cases with an error and a non-map.
-        let Ok(value) = from_xml(&exchange.body) else {
-            ferroan_diag::log_malformed(&exchange.name, &exchange.body, "body is not llsd xml");
+        let Some(value) = deserialize_body(&exchange.name, &exchange.body) else {
+            ferroan_diag::log_malformed(&exchange.name, &exchange.body, "body is not llsd");
             return bad_request();
         };
         if !value.is_map() {
@@ -328,6 +355,115 @@ impl ObjectCosts {
             }
         };
         status(StatusCode::OK, encode_selected(&sums))
+    }
+}
+
+/// `OSDParser.Deserialize(httpRequest.InputStream)` at `SimpleOSDMapHandler.cs`
+/// 99, the four arms of which Q919's third finding measured against the pin.
+///
+/// The review posted an empty id list to each of the three handlers in JSON,
+/// headered LLSD notation and binary LLSD with the spaced header, and Pin10
+/// answered 200 in all nine cases where this listener answered 400 in all nine:
+/// it read XML alone. The dispatch is now the pin's, and the three framed arms
+/// are [`crate::region_info_write::parse_body`]'s, which carry the same sniff
+/// and the same prefix table for `DispatchRegionInfo`, `UpdateExperience` and
+/// the estate and environment caps.
+///
+/// The fourth arm is the one those caps refuse and these three do not. It is
+/// reached only for a body the sniff frames no reader — [`sniffs_framed`] is
+/// that test — so a body that sniffs to XML and then fails to parse is the 400
+/// here and never reaches the JSON arm, which is the pin's own order: its XML
+/// reader's catch answers an undef rather than throwing, and an undef cast to
+/// `OSDMap` throws into `Handle`'s catch at 101-105. `parse_body` keeps that
+/// refusal for its own callers because Q616 and Q669 recorded it and their
+/// fixtures pin it (docs/found/Q616.md, docs/found/Q669.md); the two decisions
+/// are per cap and not per sniff, and [`sniffs_framed`] is what lets one sniff
+/// carry both.
+///
+/// The unspaced `<?llsd/binary?>` the pin's own serializer writes names no arm
+/// on either side and is the 400 on both, which the review measured; the sniff
+/// table is `fixtures/region-write/cases/sniff.txt`, sixteen rows this function
+/// reproduces without changing any of them.
+fn deserialize_body(route: &str, body: &[u8]) -> Option<Llsd> {
+    if sniffs_framed(body) {
+        return parse_body(body);
+    }
+    json_body(route, body)
+}
+
+/// The sniff's fourth arm: LitJson, which the port is
+/// [`ferroan_services::profiles::wire::deserialize_json`] — the reader
+/// `OSDParser.DeserializeJson` runs at libopenmetaverse `a3596616`, measured
+/// against `fixtures/profiles/scalars.json`.
+///
+/// Its two bounds are Ferroan's and not the pin's, and both report: a body past
+/// [`MAX_RPC_BODY_BYTES`] is refused under [`CAP_JSON_BYTES`] and nesting past
+/// [`MAX_RPC_DEPTH`] under [`CAP_JSON_DEPTH`], each with the cap's own name as
+/// the route, and each answering the 400 the pin's `catch` at 101-105 answers
+/// for a body `Deserialize` will not read. Every other failure is a body the pin
+/// also fails to read — a LitJson `JsonException`, an empty body, a number only
+/// `ulong` holds — and reports nothing, because it crosses no bound;
+/// `log_malformed` at the call site already names the route and the bytes.
+///
+/// A legal request stays inside both: an id is 39 bytes in JSON and the three
+/// handlers read one flat list of ids and no nesting of their own, so 16 384 of
+/// them under [`BUILD_COST_IDS`] are 624 KiB against the bound's 1 MiB and
+/// none of the nesting is reached ([`docs/limits/region.cap-json-bytes`]).
+fn json_body(route: &str, body: &[u8]) -> Option<Llsd> {
+    match deserialize_json(body, MAX_RPC_DEPTH) {
+        Ok(value) => Some(osd_to_llsd(&value)),
+        Err(JsonError::TooLarge) => {
+            ferroan_diag::refuse(
+                CAP_JSON_BYTES,
+                Kind::Hard,
+                MAX_RPC_BODY_BYTES as u64,
+                body.len() as u64,
+                route,
+            );
+            None
+        }
+        // `JsonError::Depth` carries no depth, so as at `profiles.rpc-depth`
+        // the observed count is the ceiling plus one for every over-deep body
+        // rather than the depth that body reached.
+        Err(JsonError::Depth) => {
+            ferroan_diag::refuse(
+                CAP_JSON_DEPTH,
+                Kind::Hard,
+                MAX_RPC_DEPTH as u64,
+                (MAX_RPC_DEPTH + 1) as u64,
+                route,
+            );
+            None
+        }
+        Err(JsonError::Invalid(_) | JsonError::NoValue | JsonError::Overflow) => None,
+    }
+}
+
+/// An `Osd` the JSON arm read, as the `Llsd` the three handlers already read.
+///
+/// The conversion is total and loses nothing the handlers can observe.
+/// `Osd::Integer` is a `long` because OpenMetaverse boxes a JSON integer that
+/// way, and `Llsd::Integer` is an `i32`, so the narrowing is the pin's own
+/// unchecked `(int)` cast at `StructuredData.cs` 1224 rather than a Ferroan
+/// choice; it is unobservable on these three routes in any case, since every id
+/// goes through [`crate::experience_caps::osd_as_uuid`], which answers the nil
+/// id for anything that is not a string or a uuid element. `Osd` has no date,
+/// uri or binary form and `Llsd`'s three have no JSON spelling, so neither side
+/// meets a variant the other cannot carry.
+fn osd_to_llsd(value: &Osd) -> Llsd {
+    match value {
+        Osd::Undef => Llsd::Undef,
+        Osd::Boolean(flag) => Llsd::Boolean(*flag),
+        Osd::Integer(number) => Llsd::Integer(*number as i32),
+        Osd::Real(number) => Llsd::Real(*number),
+        Osd::String(text) => Llsd::String(text.clone()),
+        Osd::Uuid(id) => Llsd::Uuid(*id),
+        Osd::Array(items) => Llsd::Array(items.iter().map(osd_to_llsd).collect()),
+        Osd::Map(map) => Llsd::Map(
+            map.iter()
+                .map(|(name, item)| (name.clone(), osd_to_llsd(item)))
+                .collect(),
+        ),
     }
 }
 
@@ -560,6 +696,7 @@ fn refuse_bound(route: &str, observed: usize) -> CapAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_llsd::{to_binary, to_binary_framed, to_notation_full, to_xml_string};
     use ferroan_scene::{ObjectGroup, ObjectPart, blank_part};
 
     /// A held box, with the five stored physics fields the pin's handler reads
@@ -615,13 +752,21 @@ mod tests {
     }
 
     fn exchange(name: &str, method: &str, body: &str) -> CapExchange {
+        exchange_bytes(name, method, body.as_bytes())
+    }
+
+    /// The same exchange over bytes and not over text. [`to_binary`] answers a
+    /// `Vec<u8>` and the sniff's binary arm reads one, so a `&str` parameter
+    /// here would put a UTF-8 round trip between the two that neither promises
+    /// (Q919's third finding).
+    fn exchange_bytes(name: &str, method: &str, body: &[u8]) -> CapExchange {
         CapExchange {
             name: name.to_owned(),
             path: format!("/CAPS/{name}"),
             method: method.to_owned(),
             query: String::new(),
             range: None,
-            body: body.as_bytes().to_vec(),
+            body: body.to_vec(),
             agent_id: Uuid::nil(),
             peer: None,
         }
@@ -629,6 +774,10 @@ mod tests {
 
     async fn ask(costs: &ObjectCosts, name: &str, method: &str, body: &str) -> CapAnswer {
         costs.handle(exchange(name, method, body)).await
+    }
+
+    async fn ask_bytes(costs: &ObjectCosts, name: &str, method: &str, body: &[u8]) -> CapAnswer {
+        costs.handle(exchange_bytes(name, method, body)).await
     }
 
     fn body(answer: &CapAnswer) -> String {
@@ -1450,6 +1599,218 @@ mod tests {
             assert_eq!(answer.content_type, CONTENT_TYPE, "{name}");
             assert!(answer.handled, "{name}");
         }
+    }
+
+    // The four encodings a request body may arrive in (Q919's third finding).
+
+    /// The request the review posted to each of the three handlers: an empty
+    /// `object_ids` list. Two of the three take their `Count == 0` branch to
+    /// `<llsd><map /></llsd>` and the third reads no `object_ids` at all and
+    /// answers its three zeros.
+    fn empty_ids() -> Llsd {
+        let mut request = Llsd::new_map();
+        request.insert(OBJECT_IDS, Llsd::new_array());
+        request
+    }
+
+    /// One request in the four encodings the sniff at `SimpleOSDMapHandler.cs`
+    /// 99 reads: LLSD XML, headered notation, headered binary and LLSD JSON.
+    ///
+    /// The binary arm is spliced and not written by [`to_binary_framed`], whose
+    /// header is the **unspaced** `<?llsd/binary?>` the pin's own serializer
+    /// emits. That spelling names no arm of the sniff, falls through to LitJson
+    /// and throws, which is the 400 the review measured on both sides; the
+    /// spaced `<? llsd/binary ?>` is the one the sniff tests for, and
+    /// `fixtures/region-write/cases/sniff.txt` records the pin answering
+    /// `parsed=Map` to it.
+    ///
+    /// `json` is the request spelled as LLSD JSON by the caller, because the
+    /// fourth arm reads what a viewer sends and this crate writes no JSON.
+    fn encodings(request: &Llsd, json: &str) -> [Vec<u8>; 4] {
+        let mut binary = b"<? llsd/binary ?>\n".to_vec();
+        binary.extend_from_slice(&to_binary(request));
+        [
+            to_xml_string(request).into_bytes(),
+            to_notation_full(request).into_bytes(),
+            binary,
+            json.as_bytes().to_vec(),
+        ]
+    }
+
+    /// An id list written as LLSD JSON, the way a viewer writes one when it
+    /// sends the fourth arm: the dashed uuid in quotes and its comma, 39 bytes
+    /// an id, which is the figure both byte-bound rows are measured against.
+    fn json_list(key: &str, ids: &[Uuid]) -> String {
+        let mut out = format!("{{\"{key}\":[");
+        for (index, id) in ids.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("\"{id}\""));
+        }
+        out.push_str("]}");
+        out
+    }
+
+    /// Q919's third finding, measured: one request to all three handlers in all
+    /// four encodings, and one answer per handler however it arrives. The review
+    /// posted an empty id list to each handler in JSON, headered notation and
+    /// binary LLSD with the spaced header, found Pin10 answering 200 in all nine
+    /// cases and this listener answering 400 in all nine, because
+    /// `object_costs.rs` read XML alone while `SimpleOSDMapHandler.cs` 99
+    /// dispatches on the body's format. XML is the control the review also
+    /// posted and both sides answered 200 on.
+    #[tokio::test]
+    async fn the_same_request_answers_alike_in_all_four_encodings() {
+        let request = empty_ids();
+        let costs = costs(frame(vec![held(id(1), 1)]));
+        for name in [
+            PHYSICS_DATA_CAP,
+            OBJECT_COST_CAP,
+            RESOURCE_COST_SELECTED_CAP,
+        ] {
+            let mut answers = Vec::new();
+            for encoded in encodings(&request, r#"{"object_ids":[]}"#) {
+                let answer = ask_bytes(&costs, name, "POST", &encoded).await;
+                assert_eq!(
+                    answer.status,
+                    StatusCode::OK,
+                    "{name}: {}",
+                    String::from_utf8_lossy(&encoded)
+                );
+                answers.push(body(&answer));
+            }
+            assert_eq!(answers, vec![answers[0].clone(); 4], "{name}");
+        }
+    }
+
+    /// The four encodings over a request that names a part the scene holds, so
+    /// the arms are proved to reach the handler and not merely to parse: all
+    /// four answer the same 200 and the same bytes, and those bytes name the
+    /// part, which is the evidence the id survived the conversion out of the
+    /// JSON arm's `Osd` and into the `Llsd` the three handlers read.
+    #[tokio::test]
+    async fn a_request_naming_a_held_part_answers_alike_in_all_four_encodings() {
+        let wanted = id(1);
+        let mut ids = Llsd::new_array();
+        ids.push(wanted);
+        let mut request = Llsd::new_map();
+        request.insert(OBJECT_IDS, ids);
+        let costs = costs(frame(vec![held(wanted, 1)]));
+        let json = format!(r#"{{"object_ids":["{wanted}"]}}"#);
+        let mut answers = Vec::new();
+        for encoded in encodings(&request, &json) {
+            let answer = ask_bytes(&costs, PHYSICS_DATA_CAP, "POST", &encoded).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            answers.push(body(&answer));
+        }
+        assert_eq!(answers, vec![answers[0].clone(); 4]);
+        assert!(
+            answers[0].contains(&wanted.to_string()),
+            "the id did not reach the scene: {}",
+            answers[0]
+        );
+    }
+
+    /// The unspaced `<?llsd/binary?>` the pin's own serializer writes names no
+    /// arm of the sniff, falls through to LitJson and throws there, so it is the
+    /// 400 on both sides — the one row of the four the review measured agreeing
+    /// before the fix. [`to_binary_framed`] is that spelling, so the test uses
+    /// it rather than a literal of its own.
+    #[tokio::test]
+    async fn the_unspaced_binary_header_is_the_400_on_both_sides() {
+        let framed = to_binary_framed(&empty_ids());
+        assert!(framed.starts_with(b"<?llsd/binary?>"));
+        assert!(!sniffs_framed(&framed));
+        let costs = costs(frame(vec![held(id(1), 1)]));
+        for name in [
+            PHYSICS_DATA_CAP,
+            OBJECT_COST_CAP,
+            RESOURCE_COST_SELECTED_CAP,
+        ] {
+            let answer = ask_bytes(&costs, name, "POST", &framed).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name}");
+            assert!(answer.body.is_empty(), "{name}");
+        }
+    }
+
+    /// The cast at `SimpleOSDMapHandler.cs` 96-105 and the null test at 106-110,
+    /// reached from the JSON arm: a body that deserializes to something the cast
+    /// to `OSDMap` cannot take is the 400, and an array, a number, a string and
+    /// a null are four of them.
+    #[tokio::test]
+    async fn a_json_body_that_is_not_a_map_is_the_400() {
+        let costs = costs(frame(vec![held(id(1), 1)]));
+        for body in ["[]", "1", "\"text\"", "null", "{}[){"] {
+            let answer = ask(&costs, PHYSICS_DATA_CAP, "POST", body).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(answer.body.is_empty(), "{body}");
+        }
+    }
+
+    /// The JSON arm's two bounds, each reported under its own id and each
+    /// answering the 400 the pin's `catch` at 101-105 answers for a body
+    /// `Deserialize` will not read. Both nesting bodies are unterminated and
+    /// both answer the 400, so the witness is the readout and not the status:
+    /// 128 brackets cross no bound and report nothing, 129 cross it and report
+    /// one, and that pair is what puts the cap at this call site and not at a
+    /// smaller number.
+    #[tokio::test]
+    async fn the_json_bounds_refuse_and_report() {
+        let costs = costs(frame(vec![held(id(1), 1)]));
+
+        let wide = vec![b'x'; MAX_RPC_BODY_BYTES + 1];
+        let before = refused(&ferroan_diag::metrics(), CAP_JSON_BYTES);
+        let answer = ask_bytes(&costs, PHYSICS_DATA_CAP, "POST", &wide).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.body.is_empty());
+        assert_eq!(
+            refused(&ferroan_diag::metrics(), CAP_JSON_BYTES),
+            before + 1,
+            "a body past the byte bound refused without reporting it"
+        );
+
+        let deep = vec![b'['; MAX_RPC_DEPTH];
+        let before = refused(&ferroan_diag::metrics(), CAP_JSON_DEPTH);
+        let answer = ask_bytes(&costs, PHYSICS_DATA_CAP, "POST", &deep).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused(&ferroan_diag::metrics(), CAP_JSON_DEPTH),
+            before,
+            "a body at the nesting cap reported a bound it did not cross"
+        );
+
+        let over = vec![b'['; MAX_RPC_DEPTH + 1];
+        let before = refused(&ferroan_diag::metrics(), CAP_JSON_DEPTH);
+        let answer = ask_bytes(&costs, PHYSICS_DATA_CAP, "POST", &over).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused(&ferroan_diag::metrics(), CAP_JSON_DEPTH),
+            before + 1,
+            "a body past the nesting bound refused without reporting it"
+        );
+    }
+
+    /// The arithmetic both byte-bound rows are measured against, computed rather
+    /// than quoted: 16 384 ids — the widest request `region.build-cost-ids`
+    /// admits — are 624 KiB in JSON against `region.cap-json-bytes`' 1 MiB, and
+    /// the XML form the recording measures is the wider of the two.
+    #[test]
+    fn the_widest_request_the_count_bound_admits_is_inside_the_byte_bound() {
+        let ids = vec![id(7); MAX_IDS];
+        let json = json_list(OBJECT_IDS, &ids);
+        let xml = list(OBJECT_IDS, &ids);
+        assert!(
+            json.len() <= MAX_RPC_BODY_BYTES,
+            "{} bytes of JSON past the 1 MiB bound",
+            json.len()
+        );
+        assert!(
+            xml.len() > json.len(),
+            "the XML form was not the wider of the two: {} against {}",
+            xml.len(),
+            json.len()
+        );
     }
 
     /// How many times a limit id has refused in this process, read out of

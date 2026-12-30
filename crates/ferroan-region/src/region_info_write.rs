@@ -1208,26 +1208,71 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
     }
 }
 
+/// Which of the three framed readers the sniff picks, or `None` for the body
+/// that names no header at all and falls through to LitJson.
+///
+/// `OSDParser.Deserialize` compares the first 15 bytes ordinally and
+/// case-sensitively against its header constants, and the three arms are its own
+/// branches in its own order. The binary header is matched **spaced**: the
+/// pin's serializer writes the unspaced `<?llsd/binary?>`, which names no arm
+/// and falls through to LitJson, where it throws — a row
+/// [`the_sniff_picks_the_parser_like_the_pin`] records and Q919's third finding
+/// measured on both sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framed {
+    Xml,
+    Notation,
+    Binary,
+}
+
+/// The sniff itself, and the only copy of its prefix table in the crate.
+fn sniff(body: &[u8]) -> Option<Framed> {
+    if body.starts_with(b"<llsd>") || body.starts_with(b"<?xml") || body.starts_with(b"<? llsd/xml")
+    {
+        Some(Framed::Xml)
+    } else if body.starts_with(b"<? llsd/notatio") {
+        Some(Framed::Notation)
+    } else if body.starts_with(b"<? llsd/binary") {
+        Some(Framed::Binary)
+    } else {
+        None
+    }
+}
+
+/// Whether the sniff names a framed reader, so a caller carrying the fourth arm
+/// can tell a body the pin would read with LitJson from one it would not.
+///
+/// The fourth arm is not one decision and belongs to each cap rather than to
+/// this module: [`parse_body`]'s callers answer 400 for it and their fixtures
+/// record that refusal (docs/found/Q616.md, docs/found/Q669.md), while the build
+/// window's three cost caps read it through the port of
+/// `OSDParser.DeserializeJson` and answer what the pin answers (Q919's third
+/// finding, [`crate::object_costs::deserialize_body`]). That caller asks a
+/// framed body of [`parse_body`] and an unframed one of its own JSON arm, so a
+/// body that sniffs to XML and then fails to parse is the 400 and never reaches
+/// the JSON arm — the pin's own order, its XML reader's catch answering an undef
+/// rather than throwing and an undef cast to `OSDMap` throwing into `Handle`'s
+/// catch.
+pub(crate) fn sniffs_framed(body: &[u8]) -> bool {
+    sniff(body).is_some()
+}
+
 /// The pin's body sniff: the first 15 bytes, compared ordinally
 /// (case-sensitively), pick the parser — `OSDParser.Deserialize`'s header
-/// constants and branches. Anything else is the JSON fallback, which the
-/// pin parses with LitJson and Ferroan does not: those bodies answer 400
-/// here (docs/found/Q616.md). A body shorter than the header fails every
-/// test and lands in the same 400, as the pin's does.
+/// constants and branches — through [`sniff`]. Anything else is the JSON
+/// fallback, which the pin parses with LitJson and these caps do not: those
+/// bodies answer 400 here (docs/found/Q616.md). A body shorter than the header
+/// fails every test and lands in the same 400, as the pin's does.
 ///
 /// `pub(crate)` because Q669's `UpdateExperience` reads a body through the
 /// same call; the refusal a `None` answers is each cap's own, the pin's
 /// handler throwing differently in the two places.
 pub(crate) fn parse_body(body: &[u8]) -> Option<Llsd> {
-    if body.starts_with(b"<llsd>") || body.starts_with(b"<?xml") || body.starts_with(b"<? llsd/xml")
-    {
-        from_xml(body).ok()
-    } else if body.starts_with(b"<? llsd/notatio") {
-        from_notation(body).ok()
-    } else if body.starts_with(b"<? llsd/binary") {
-        from_binary(body).map(|(value, _)| value).ok()
-    } else {
-        None
+    match sniff(body) {
+        Some(Framed::Xml) => from_xml(body).ok(),
+        Some(Framed::Notation) => from_notation(body).ok(),
+        Some(Framed::Binary) => from_binary(body).map(|(value, _)| value).ok(),
+        None => None,
     }
 }
 
