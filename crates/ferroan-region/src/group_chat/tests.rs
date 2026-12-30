@@ -4149,11 +4149,11 @@ async fn the_frame_gives_the_place_back_once_the_packet_is_on_the_recipient_s_fe
 /// The place a delivery holds rides the request as its guard, so both ways a
 /// request can end without being answered have to give it back: the channel's
 /// own `Err` consumes the request, and a stop drops the requests still queued at
-/// `crates/ferroan-scene/src/frame/run.rs` 764's `drop(rx)`. This drives the
-/// second, and the join in [`ferroan_scene::TerrainFrame`]'s `Drop` makes it
-/// deterministic — by the time the last handle is dropped the loop has run, so
-/// every request it still held is gone and its place is back, whether the
-/// delivery was answered on the way or dropped with the queue.
+/// `crates/ferroan-scene/src/frame/run.rs` 764's `drop(rx)`. The join in
+/// [`ferroan_scene::TerrainFrame`]'s `Drop` makes the *question* deterministic
+/// — by the time the last handle is dropped the loop has run and 764 has
+/// executed — but not which of the two exits gave the place back: the loop is a
+/// thread of its own and may answer the request before it sees the stop.
 #[tokio::test]
 async fn a_closed_frame_gives_its_place_back() {
     let frame = Arc::new(
