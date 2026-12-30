@@ -197,7 +197,7 @@ impl SimulatorFeaturesCaps {
         // 330–334: the two PBR keys are written on the copy and not on the
         // store, so a viewer that did not ask for terrain PBR never sees them
         // and the next viewer that does still gets them.
-        if terrain_pbr(&source.caps, exchange.agent_id) {
+        if terrain_pbr(&source.caps, &exchange) {
             copy.insert(PBR_MATERIAL_SWATCH_ENABLED.to_owned(), Llsd::Boolean(true));
             copy.insert(PBR_TERRAIN_ENABLED.to_owned(), Llsd::Boolean(true));
         }
@@ -224,16 +224,27 @@ impl SimulatorFeaturesCaps {
     }
 }
 
-/// `CapsFlags.TPBR` for one agent (330), read off the seed flags the caps
-/// registry stores per agent. The bit is set by the seed names `VTPBR` and
-/// `VETPBR` (`crates/ferroan-client/src/caps.rs`), and an agent the registry
-/// holds no flags for has the pin's false.
-fn terrain_pbr(registry: &CapsRegistry, agent: Uuid) -> bool {
-    registry.seed_flags(agent).is_some_and(|flags| {
-        flags
-            .supports_terrain_pbr
-            .load(std::sync::atomic::Ordering::Acquire)
-    })
+/// `CapsFlags.TPBR` for the registration this request came to (330), read off
+/// the seed flags the caps registry stores per registration. The bit is set by
+/// the seed names `VTPBR` and `VETPBR` (`crates/ferroan-client/src/caps.rs`),
+/// and a request whose path no live registration holds — the pin's null `caps`
+/// — has the pin's false.
+///
+/// By path and not by agent, because the pin's handler is a closure over the
+/// `Caps` object `RegisterCaps` was handed (`SimulatorFeaturesModule.cs`
+/// 232–238) and 330 reads *that* object's flags. One agent can hold two
+/// registrations at once — a child reuse registers a second seed
+/// (`crates/ferroan-region/src/simulation.rs` 1469) — and each carries its own
+/// seed names, so an agent-keyed read answers a viewer that asked for terrain
+/// PBR on the second seed with the first seed's flags and drops both keys.
+fn terrain_pbr(registry: &CapsRegistry, exchange: &CapExchange) -> bool {
+    registry
+        .seed_flags_for_path(&exchange.path)
+        .is_some_and(|flags| {
+            flags
+                .supports_terrain_pbr
+                .load(std::sync::atomic::Ordering::Acquire)
+        })
 }
 
 /// 337–343: `Replace(dgl.AsString(), "[USERID]", caps.AgentID.ToString())`,
