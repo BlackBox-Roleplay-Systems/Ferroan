@@ -303,19 +303,22 @@ pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
 /// concurrency of one (`JobEngine.cs` 71 and 75-81) and `HandleGenericMessage`
 /// invokes whichever handler the one dictionary named inline (9006) inside the one
 /// job `ProcessPacketMethod` queued (786); the answers those jobs finish come back
-/// on one channel for the same reason, and its depth is the two admission caps
-/// added, `client.generic-requests` and `client.profile-requests`, 8 and 8.
+/// on one channel for the same reason, and its depth is the three admission caps
+/// added, `client.generic-requests`, `client.profile-requests` and
+/// `client.avatar-pickers`, 8, 8 and 4 — Q920 registered `PacketType.AvatarPickerRequest`
+/// async on the pin's same engine (`LLClientView.cs` 8567) and put its jobs on
+/// this queue as the (261) methods' are.
 ///
-/// This is a bound of its own and not a restatement of those two, because the
+/// This is a bound of its own and not a restatement of those three, because the
 /// worker lowers a row's count when it **sends** an answer and not when the serve
 /// loop **drains** it. A loop that is slow or stopped lets finished answers pile
 /// up while the counts fall back, and a later job's answer then finds the channel
 /// full and is dropped: the viewer never gets a reply the region already sent,
 /// which is the shape the pin's 5000-job drop has from the viewer at a far tighter
-/// figure. The two bridges' own full arms are unreachable by contrast, an admitted
-/// job occupying a slot of the same depth until the worker finishes it, and both
-/// stay reported rather than swallowed so a cap that moves without its queue
-/// leaves a readout behind.
+/// figure. The rows' own full arms are unreachable by contrast, an admitted
+/// job occupying a slot of the same depth until the worker finishes it, and all
+/// three stay reported rather than swallowed so a cap that moves without its
+/// queue leaves a readout behind.
 /// The configured count is the bound and the observed count is the bound plus the
 /// one answer dropped.
 pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";

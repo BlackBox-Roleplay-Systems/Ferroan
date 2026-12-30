@@ -674,8 +674,17 @@ pub fn string_to_bytes_uncapped_len(text: &str) -> usize {
 /// `fixtures/dialog-bytes/dialog-bytes.txt` (`str1`) answers what only the
 /// assembly knows about it:
 ///
-/// * an empty input answers the empty array, and so does an input whose first
-///   character is a NUL — the two cases `empty` and `nul-only` record;
+/// * the empty array is answered when the count is zero, which is an empty
+///   input or one that is a single NUL — the two cases `empty` and `nul-only`
+///   record — and nothing wider. An input whose *first* character is a NUL and
+///   which has characters after it is not among them: `\0a` answers three zero
+///   bytes, sized from the whole text with nothing copied into it, because the
+///   copy stops at a NUL it has not passed. The recording holds no row for that
+///   shape, so this one rests on the source reading and not on a measured one:
+///   `UtilsConversions.cs` 1982-1984 at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`
+///   answers `Array.Empty<byte>()` when `nbytes == 0` and otherwise allocates
+///   `new byte[nbytes + 1]`, the count being the whole text's and not what the
+///   copy will carry;
 /// * otherwise the array is the **whole input's** UTF-8 length plus one,
 ///   zero-filled, with the input's UTF-8 bytes copied in up to — not
 ///   including — the first NUL (`a600` is 601 bytes, `nul-mb` 603 where a

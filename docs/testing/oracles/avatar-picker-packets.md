@@ -124,12 +124,30 @@ those are recorded instead. Every id, name and address is invented by
 the query and user ids are counter-filled placeholders in three distinct blocks,
 and the endpoint is the RFC 5737 documentation address `192.0.2.7:54616`.
 
-Nothing reads the file yet. `crates/ferroan-client/src/circuit_avatar_picker.rs`
-holds the (26) in and the (28) out and
+Three readers hold it, and none restates a row.
+`recording()` in `crates/ferroan-client/src/circuit_avatar_picker.rs` 476
+`include_str!`s the file, and the seven tests beside it compare a Ferroan datagram
+against the rows: the header, the flags, the empty extra block and the body of
+every case the pin answered; the empty list as one short datagram and not the tail
+of an empty loop; the two flush offsets against the recording's own figures;
+`name-array-256-count-wraps` as a cut and not a match; `name-wider-than-the-buffer`
+as a refusal and not a match; and the fourteen `name_arrays` between them, ten
+matched, two cut and two witness-only, the three counts required to add up to the
+fixture's own. `picker_recording()` in `crates/ferroan-region/src/main.rs` 5508
+does the same on the route side: a real (26) over a real socket through the real
+circuit and dispatch, the (28) required byte for byte on the socket that asked.
+`the_name_array_count_is_the_one_the_pinned_encoder_allocated_for` in
+`crates/ferroan-protocol/src/tests.rs` 307 reads the file off the filesystem rather
+than `include_str!`ing it, and takes the count rule over the twelve rows a Rust
+`String` can hold an input for.
+
+What those settle is the (28)'s bytes, the name field's width under
 [`client.avatar-picker-name-bytes`](../../limits/client.avatar-picker-name-bytes.md)
-holds the width it writes, but no crate `include_str!`s the recording and no test
-compares a Ferroan datagram against one of its rows, so the comparison this
-fixture exists for is **pending** and is not claimed here. Regenerate it from the
+and the count rule beside it. What they do not settle is everything above them:
+how many searches one circuit may have out
+([`client.avatar-pickers`](../../limits/client.avatar-pickers.md)), the 256-datagram
+backstop, the sequence numbers, the socket, the throttle and the search itself all
+stay where the two paragraphs above put them. Regenerate the file from the
 repository root with the build command at the top of
 [tools/profiles-oracle/README.md](../../../tools/profiles-oracle/README.md) and
 then

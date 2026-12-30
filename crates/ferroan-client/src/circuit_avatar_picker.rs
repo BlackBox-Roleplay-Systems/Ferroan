@@ -1060,4 +1060,104 @@ mod tests {
         );
         assert_eq!(matched + cuts + witnesses, recording.name_arrays.len());
     }
+
+    /// The cap itself, driven: four searches admitted on one circuit, a fifth
+    /// refused before it queues and reported under its own id. Without this the
+    /// bound could be deleted or moved and every test here would stay green, since
+    /// the seven above are about the (28)'s bytes and not about how many searches
+    /// a circuit may have out.
+    ///
+    /// The scene never answers, and that is the point and not a shortcut:
+    /// [`spawn_async_engine`] runs **one** job at a time (`JobEngine.cs` 71,
+    /// 75-81, the pin's own concurrency), so a scene that answered at once would
+    /// let the worker drain the queue between the five calls and the count fall
+    /// back to zero before the fifth arrived — a probe that only counted the queue
+    /// would pass a bound it does not hold. `a_ninth_profile_request_is_refused_and_reported`
+    /// in `circuit_profiles.rs` is the same shape on the sibling row, and carries
+    /// the same figure written out rather than read from the const.
+    ///
+    /// No serial guard there: the refusal moves `client.avatar-pickers` and no
+    /// other test in the crate reads that counter, and the readout assertion below
+    /// looks for one named line rather than at a total.
+    #[tokio::test]
+    async fn a_fifth_concurrent_picker_search_on_one_circuit_is_refused_under_its_own_id() {
+        let agent = Uuid::from_u128(0x920);
+        let mut state = state(agent);
+        let posted = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&posted);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            counting.fetch_add(1, Ordering::AcqRel);
+            SceneAnswer::wait(std::future::pending::<SceneResult>())
+        });
+        // `_answers` stays bound: the worker does not call the scene at all once
+        // the answer channel has no receiver, and `posted` would then read 0.
+        let (engine, _answers) = spawn_async_engine(scene, agent);
+        state.async_engine = Some(engine);
+        let installed = state
+            .async_engine
+            .as_ref()
+            .expect("the engine is installed");
+        let in_flight = Arc::clone(&installed.picker);
+        let expect = expect(agent);
+        let a_request = || {
+            let mut request = AvatarPickerRequest::default();
+            request.agent_data.agent_id = agent;
+            request.data.name = b"someone\0".to_vec();
+            request
+        };
+
+        assert_eq!(MAX_AVATAR_PICKERS, 4, "the limits row's bound");
+        assert!(
+            ASYNC_QUEUE >= 2 * MAX_AVATAR_PICKERS,
+            "the one queue is deeper than twice this row's cap, so the five jobs below \
+             sit in it and the refusal is the cap's and not the queue's"
+        );
+
+        let before = hits(ferroan_diag::CLIENT_AVATAR_PICKERS);
+        for _ in 0..MAX_AVATAR_PICKERS {
+            state.request_avatar_picker(&expect, &a_request()).unwrap();
+        }
+        assert_eq!(
+            in_flight.load(Ordering::Acquire),
+            MAX_AVATAR_PICKERS,
+            "all four are admitted and none has finished"
+        );
+
+        // The worker takes the first and holds it, so the three behind it wait.
+        for _ in 0..4096 {
+            if posted.load(Ordering::Acquire) > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            posted.load(Ordering::Acquire),
+            1,
+            "the worker took the first search and is still holding it"
+        );
+
+        state.request_avatar_picker(&expect, &a_request()).unwrap();
+        assert_eq!(
+            in_flight.load(Ordering::Acquire),
+            MAX_AVATAR_PICKERS,
+            "the fifth search took no place"
+        );
+        assert_eq!(
+            posted.load(Ordering::Acquire),
+            1,
+            "and never reached the scene"
+        );
+        assert_eq!(
+            hits(ferroan_diag::CLIENT_AVATAR_PICKERS),
+            before + 1,
+            "the fifth search reports once"
+        );
+        assert!(
+            ferroan_diag::render().contains(
+                "limit client.avatar-pickers hard drop configured=4 observed=5 \
+                 route=avatar-picker"
+            ),
+            "the readout names the bound, the figure it was crossed at and the route"
+        );
+    }
 }

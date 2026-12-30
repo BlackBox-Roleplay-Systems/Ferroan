@@ -361,9 +361,9 @@ const MAX_AVATAR_PROPERTIES: usize = 4;
 /// (`UserManagementModule.cs` 276-323 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
 /// holds an HTTP post to the account service with a 30-second deadline and a
 /// 1 MiB reply bound, and the pin runs it one at a time on the engine the (261)
-/// methods share. A cap shared between the two rows would let a flood of picker
-/// searches take slots the presence and profile rows had not used, so this counts
-/// its own, and [`ASYNC_QUEUE`] is sized to hold all three.
+/// methods share. A cap shared with the presence and profile rows would let a
+/// flood of picker searches take slots those two had not used, so this counts its
+/// own, and [`ASYNC_QUEUE`] is sized to hold all three.
 ///
 /// Four is Ferroan's own figure and not the pin's, whose queue is 5000. A request
 /// past the cap is dropped with a readout and that (26) gets no reply, which is
@@ -438,17 +438,17 @@ const MAX_AVATAR_PICKER_DATAGRAMS: usize = 256;
 /// sizes, and that channel's own bound is `client.async-answers`.
 const MAX_PROFILE_REQUESTS: usize = 8;
 /// The depth of **both** halves of the circuit's one generic-message engine
-/// (Q860): the queue the two bridges post jobs on, and the channel their finished
-/// answers come back on. [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`]
+/// (Q860): the queue the rows post jobs on, and the channel their finished answers
+/// come back on. [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`]
 /// each cap the jobs of their own row that a circuit may have admitted and not
-/// finished, and the two added is what one channel has to carry — Q861's four
+/// finished, and the caps added is what one channel has to carry — Q861's four
 /// writes count inside the profile cap rather than beside it — so the **job**
 /// queue's `try_send` past its end cannot happen: an admitted job occupies a slot
 /// of the same depth until the worker finishes it, and the count is raised before
 /// the send and lowered after it.
 ///
 /// The **answer** channel's can, and that is the bound Q860's review fix had to
-/// give an id of its own rather than report under the two rows above. The worker
+/// give an id of its own rather than report under the rows above. The worker
 /// lowers a row's count when it sends an answer and not when the serve loop drains
 /// it, so a loop that is slow or stopped lets finished answers pile up while the
 /// counts fall back, and a later job's answer then finds the channel full. Both
@@ -2563,8 +2563,8 @@ enum ProfileRequest {
 /// sender side and the channel its finished answers arrive on, for the serve
 /// loop's select arm.
 ///
-/// One worker and not a task per request, and **one** queue for both rows rather
-/// than a queue each: the pin's engine is built per client (`LLClientView.cs`
+/// One worker and not a task per request, and **one** queue for all three rows
+/// rather than a queue each: the pin's engine is built per client (`LLClientView.cs`
 /// 555), leaves its concurrency at 1 (`JobEngine.cs` 71 and 75-81) and runs each
 /// action to completion (246) before it takes the next, and `HandleGenericMessage`
 /// invokes whichever handler the one dictionary named (9006) inside that job. So
@@ -2646,16 +2646,16 @@ fn spawn_async_engine(
                 match error {
                     mpsc::error::TrySendError::Full(_) => {
                         // Reachable, and the reason this channel carries an id of
-                        // its own instead of reporting under the two rows: the
+                        // its own instead of reporting under the rows: the
                         // worker lowers a count when it **sends** an answer and not
                         // when the serve loop **drains** it, so a loop that is slow
                         // or stopped lets finished answers pile up while the counts
                         // fall back, and a later job's answer then finds the channel
-                        // full. The bridges' own full arms are unreachable by
+                        // full. The rows' own full arms are unreachable by
                         // contrast, an admitted job occupying a slot of the same
                         // depth until the worker finishes it. The bound named here
                         // is this channel's and not a row's, since one channel
-                        // carries both rows and its depth is the two added.
+                        // carries all three rows and its depth is the three added.
                         ferroan_diag::drop_bound(
                             ferroan_diag::CLIENT_ASYNC_ANSWERS,
                             Kind::Hard,
@@ -11540,9 +11540,9 @@ async fn serve_socket_reporting(
                     None => std::future::pending().await,
                 }
             }, if async_rx.is_some() => {
-                // One arm for both rows, as the pin's one engine gives one: the
-                // answers come back in the order the jobs ran and every send here
-                // goes onto the one outbox, so a (42) the classifieds handler
+                // One arm for all three rows, as the pin's one engine gives one:
+                // the answers come back in the order the jobs ran and every send
+                // here goes onto the one outbox, so a (42) the classifieds handler
                 // wrote (`LLClientView.cs` 4411-4435) leaves before a (322) a
                 // later presence job wrote (3446-3462), and not after it as two
                 // ready arms of a `select!` would.
