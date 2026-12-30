@@ -115,17 +115,18 @@
 //!   to different vectors first, so the velocity field cannot stand in for the
 //!   spin field on the omega half.
 //!
-//! The last sixteen are Q889's, the spin of a physical root reaching its body.
+//! The last seventeen are Q889's, the spin of a physical root reaching its body.
 //! They sit here rather than in a file of their own because the rig above is
 //! the whole of what they need: a placed body, a settled worker, and the one
-//! scene call the pin's `PrimTargetOmega` reaches from. Nine of the sixteen
+//! scene call the pin's `PrimTargetOmega` reaches from. Nine of the seventeen
 //! answer an independent review's FIX: the two below are the first round's
 //! refused-physics and two-stop findings, the next five its owed-spin finding,
 //! and the last two the second round's. The sixteenth is this repository's own
 //! self-review's, and answers the owe an **earlier** rule queued in the same
-//! arm the fifteenth's FIX added. Those last eight are the only ones here that
-//! read a body **after** a synchronization: [`VelocityMassRig::resync`] is that
-//! pass.
+//! arm the fifteenth's FIX added. The seventeenth is the first-pass review's
+//! check 4, and answers the half of that same FIX's list that is not the root.
+//! Those last eight are the only ones here that read a body **after** a
+//! synchronization: [`VelocityMassRig::resync`] is that pass.
 //!
 //! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
 //!   (11220-11222) and the setter's actor write (1115-1119) on one call. A
@@ -218,6 +219,14 @@
 //!   that answered the fresh actor's zero leaves the part at zero under a body
 //!   the synchronization is about to turn, and hands the next equal request a
 //!   cache the actor does not hold.
+//! - `a_child_of_a_physical_group_loses_its_cache_with_its_actor`: the first-pass
+//!   review's check 4, the non-root half of the second round's FIX 3. `Stop()` at
+//!   `SceneObjectPart.cs` 2517 runs per part and its zero at 5951 assigns the
+//!   cache above 1116's root gate, so a welded child of a physical group loses
+//!   its own spin when a group edit takes its actor away. A `stopped` list gated
+//!   on `is_root` leaves that child holding the spin, and the single-prim rig
+//!   [`physics_off_again_before_the_synchronization_drops_the_owed_spin`] stands
+//!   on cannot see it.
 
 use super::*;
 
@@ -2780,5 +2789,144 @@ fn an_owed_spin_an_earlier_rule_queued_is_the_figure_the_read_answers() {
         "the body after the synchronization, under an owe an earlier rule queued",
         rig.motion(rig.root).1,
         [0.0, 0.0, 1.0],
+    );
+}
+
+/// The first-pass review's check 4 of 29 December: FIX 3's `stopped` list is per
+/// **part**, and the half of it that is not the root had no test. The pin's
+/// `DoPhysicsPropertyUpdate` runs per part, so `Stop()` at
+/// `SceneObjectPart.cs` 2517 reaches a child of a physical group too, and its
+/// `AngularVelocity = Vector3.Zero` at 5951 assigns the part's cache at 1111 and
+/// 1113 for whichever part it met — those two assignments sit **above** the
+/// `ParentGroup.RootPart == this` gate at 1116, and that gate withholds the
+/// actor's write at 1118 alone. [`crate::StoredScene::track_actor_edits`]
+/// therefore answers every part whose physical actor the edit takes away, root
+/// and child alike, and [`crate::StoredScene::zero_angular_velocity_silent`]
+/// runs over the whole list once the store has landed.
+///
+/// The rig is the welded linkset both halves of that list need. The child holds
+/// an actor and is welded into the root's compound, so the `Actor::Physical`
+/// entry the transition reads is one a member really carries, and the child takes
+/// a spin of its own through `llTargetOmega` — 1116's third test leaves that spin
+/// on the part and off every body, so the cache is the only place it lives. The
+/// root takes the same product, which 1116 admits and its body turns under, so
+/// the two zeros at the end are two parts that each held a spin and not one fact
+/// asserted twice.
+///
+/// What a wrong implementation costs: a `stopped` list gated on `is_root` leaves
+/// the child holding `<0,0,1>` under an actor that is no longer physical and
+/// reddens here while [`physics_off_again_before_the_synchronization_drops_the_owed_spin`]
+/// stays green on its single-prim rig; a list that never ran at all reddens both.
+/// Neither reads a body after a synchronization, because the cache is the
+/// readout this fix turns on and the bodies go at the next one.
+#[test]
+fn a_child_of_a_physical_group_loses_its_cache_with_its_actor() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_linkset(
+        [0.0, 0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    )]);
+    settle(&rig);
+    let child = rig.child();
+    assert_ne!(child, rig.root, "the child resolved to the root");
+
+    // The four facts the transition turns on, asserted rather than assumed: the
+    // group is physical, the child holds an actor, that actor is a welded member
+    // of the root's compound, and neither cache holds anything yet — without the
+    // last one the zeros below could be the rig's and not the edit's.
+    assert!(
+        rig.scene.objects.root_uses_physics(child).unwrap_or(false),
+        "the child's root carries no Physics bit, so the child's actor was never \
+         physical and no edit takes one away"
+    );
+    assert!(
+        rig.scene.objects.holds_actor(child),
+        "the child holds no actor, so 11223 would decide its spin and the \
+         transition below has no physical actor to take away"
+    );
+    assert!(
+        rig.state(child).welded,
+        "the child was not welded into its root's compound, so its actor is a \
+         body of its own and the group edit does not reach it"
+    );
+    assert_eq!(
+        rig.stored(child).1,
+        [0.0, 0.0, 0.0],
+        "the child's cache was not at rest before the spins below"
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 0.0],
+        "the root's cache was not at rest before the spins below"
+    );
+
+    // The child's spin: 11222's `axis * (spinrate * gain)`, stored on the part
+    // and written to no body, because 1116's third test fails for a member.
+    let call = rig.target_omega(child, [0.0, 0.0, 1.0], 2.0, 0.5);
+    assert_void(
+        "llTargetOmega from a script in a physical group's child",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(child).1,
+        [0.0, 0.0, 1.0],
+        "the addressed part did not take the spin the pin stores on it, so there \
+         is no cache for the edit below to clear"
+    );
+    assert_turned(
+        "the child's actor after the child's own ask",
+        rig.motion(child).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    // The root's, the same product, which 1116 admits: the body takes it and the
+    // part's cache takes it with the actor's.
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.5);
+    assert_void("llTargetOmega on the linkset's root", &rig.ask(&call));
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the root's part did not take 11222's product"
+    );
+    assert_turned(
+        "the root's body after the root's ask",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+
+    // The edit: `PRIM_PHYSICS, FALSE` on the group. It is a group edit — the
+    // pin's flag run hands the root and every child the same four flags — so both
+    // bits go, both actors turn nonphysical, and `Stop()` at 2517 runs on both.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(0),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS, FALSE on a physical linkset",
+        &rig.ask(&call),
+    );
+    assert!(
+        !rig.scene.objects.root_uses_physics(child).unwrap_or(false),
+        "the edit did not clear the group's Physics bit, so no actor turned \
+         nonphysical and `Stop()` ran nowhere"
+    );
+
+    // Both halves of the list, read back. The child's is the one no test carried
+    // before this one: a `stopped` list gated on `is_root` leaves it holding the
+    // spin under an actor that is no longer physical, and that cache is what the
+    // next omega rule compares against at 1081.
+    assert_eq!(
+        rig.stored(child).1,
+        [0.0, 0.0, 0.0],
+        "the child kept the spin `Stop()` (2517, assigning zero at 5951) clears \
+         per part and not per root, so the next omega rule would compare against \
+         a figure the pin's part no longer holds"
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 0.0],
+        "the root kept the spin the same `Stop()` clears"
     );
 }
