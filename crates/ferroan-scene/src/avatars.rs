@@ -603,6 +603,18 @@ pub enum AvatarPacket {
     /// the `Task` category (3881). The packet carries no `AgentData`, so there
     /// is no session to stamp.
     ScriptTeleportRequest(Box<ferroan_protocol::msgs::ScriptTeleportRequest>),
+    /// `LLClientView.SendViewerEffect` (Q865, 3367-3378): one viewer's
+    /// `ViewerEffect` (17), the blocks `Scene.ProcessViewerEffect`
+    /// (`Scene.PacketHandlers.cs` 493-529) decided this viewer is to see. The
+    /// pin builds one array and hands the same one to every recipient (497,
+    /// 523), so the frame holds the packet once behind an `Arc` and clones the
+    /// `Arc` per viewer rather than the blocks. C# leaves both `AgentData`
+    /// assignments commented out (3371-3372) and writes on the `Task` category
+    /// (3377), so the circuit stamps no session and the task outbox carries it;
+    /// the template marks 17 `NotTrusted Zerocoded`
+    /// (`message_template.msg` 8488), which the generated packet carries, so
+    /// `encode_payload` answers the wire's coding and reliability as written.
+    ViewerEffect(Arc<ferroan_protocol::msgs::ViewerEffect>),
     /// `LLClientView.SendTaskInventory` (Q856, P5.103): one prim's task
     /// inventory, answered to the viewer that asked for it with a
     /// `RequestTaskInventory` (289). `Scene.RequestTaskInventory`

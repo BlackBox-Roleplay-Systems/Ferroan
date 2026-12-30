@@ -26,7 +26,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
 use uuid::Uuid;
@@ -994,13 +994,41 @@ async fn diag() -> tokio::sync::MutexGuard<'static, ()> {
 
 /// What a loopback server does with the request it is handed.
 enum Answer {
-    /// Write these bytes and close the connection.
+    /// Write these bytes, then keep the connection open until the client has
+    /// closed its end, within [`HELD`].
     Bytes(Vec<u8>),
+    /// Write a head and a document, then the bytes behind them, and keep the
+    /// connection open until the client has closed its end, within [`HELD`].
+    ///
+    /// The bytes behind the declaration are written straight after the head,
+    /// with no pause between. That is the arrangement the witness depends on:
+    /// the rest goes out while the client is still connected and its receive
+    /// queue can still take it, so the write the kernel accepts is a rest that
+    /// was sent and left unread. A pause here is what gave the client time to
+    /// read the document and close, and a write to a connection the client has
+    /// left fails — the rest is never sent, and the record the test reads comes
+    /// back a zero for a write that should have gone out.
+    BytesThenRest(Vec<u8>, Vec<u8>),
     /// Write these bytes, then hold the connection open and write nothing more.
     BytesThenHold(Vec<u8>),
     /// Accept, read the request head, and write nothing at all.
     Stall,
 }
+
+/// How long one connection is held after its answer is written, waiting for the
+/// client's end.
+///
+/// A bound and not a schedule: the client closes as soon as it has the body its
+/// declaration named, which on loopback is well under a millisecond, and two
+/// seconds is thousands of them. What it buys is that a client which never
+/// closes cannot hold the server's thread, and [`Loopback::drop`] joins that
+/// thread.
+///
+/// One answer does have a client that never closes: a chunked body the console
+/// refuses part-way leaves the connection pooled and silent, so that test pays
+/// the bound and nothing more. It is the reason this is a bound and not a wait
+/// for the close.
+const HELD: Duration = Duration::from_secs(2);
 
 /// A loopback HTTP/1.1 server for one test.
 ///
@@ -1010,12 +1038,87 @@ enum Answer {
 /// the fetch. One thread answers, the listener is bound on port 0, and the thread
 /// ends when the guard is dropped, so no test leaves a listener, a thread or a
 /// connection behind.
+///
+/// # The accepted stream goes blocking, and a refusal is a failure
+///
+/// The listener polls for a connection so the guard's shutdown can reach this
+/// thread, and it is set non-blocking for that. An accepted stream takes that mode
+/// over from its listener on Windows and does not on Linux, and a non-blocking
+/// stream answers `WouldBlock` at once and gives `set_read_timeout` and
+/// `set_write_timeout` nothing to bind. So on Windows every read below was inert:
+/// [`drain_request_head`] left before the request was there, [`await_client_end`]
+/// took its own `WouldBlock` for the bound's timeout and said no end, and the
+/// server closed on a request nobody had read. Both link-file tests read
+/// `record.ends` as 0 where 1 was asserted on `checks (windows-latest)` for PR
+/// #1201, and the same trap cost
+/// `crates/ferroan-region/tests/script_outbound_door.rs` that host for PR #1150.
+///
+/// The stream is therefore set blocking straight after `accept` and before either
+/// bound, which is the mode Linux already handed it, so the two hosts agree. A
+/// stream that refuses the switch is a bug in this helper and not a test result:
+/// the thread stops on it, and [`Loopback::drop`] turns that into the failure of
+/// the test owning the server rather than leaving a zero record to read as a
+/// verdict.
+///
+/// # Why the server drains the head, and waits for the client's end
+///
+/// An answer that writes bytes behind its own declaration leaves them for nobody:
+/// HTTP/1.1's decoder ends the body at the length it was given, so the client
+/// takes the document and stops, and the rest sits unread in its receive queue. A
+/// close is answered with a reset rather than a finish when the closing side still
+/// holds unread bytes of its own, and a reset throws the peer's queue away — the
+/// declared document among them, if the client's own read had not reached it yet,
+/// and the fetch then fails with nothing to parse. Q926 is that fetch failing: five
+/// runs of the sibling test on `windows-latest` came back with `out` empty, never
+/// on Linux or macOS.
+///
+/// Which half of the helper keeps the document is a measurement and not an
+/// argument, and on Linux it is the drain. With the blocking repair in place and
+/// the wait lifted so the server closes at once, twenty runs of this module lose
+/// nothing: 61 tests green but the two end figures, and no fetch failure. With the
+/// request head left unread instead, three runs in twenty come back with `out`
+/// empty and one reports a refusal the decoder should not have seen. The drain is
+/// what protects the document on this host.
+///
+/// That measurement is of Linux and does not reach the host Q926 first failed on.
+/// The `checks (windows-latest)` log Q926 started from ran on the tip of the
+/// branch this one was cut from, and has the fetch answering on Windows with the
+/// wait in place and only the end figure wrong, so nothing here clears the wait on
+/// that host and it stays: the server writes the answer, waits for the client's
+/// end within [`HELD`], and only then lets go, so its close follows an end it
+/// has seen rather than preceding one it has not.
+/// [`Loopback::into_record`] counts those connections and the writes the kernel
+/// accepted, and the end figure is the only one in that record which tells a
+/// server which waits from one which closes at once — so it is what the two tests
+/// below read, and lifting the wait reddens them instead of passing every other
+/// assertion in the module.
+///
+/// The write is recorded and not assumed. A write to a connection the client has
+/// already left fails, and a test that only asks whether the document arrived
+/// cannot tell the two apart: the bytes behind the declaration were left unread
+/// in one case and never sent in the other, and only the first is the witness the
+/// test is for.
 struct Loopback {
     url: String,
     served: Arc<AtomicUsize>,
+    client_ends: Arc<AtomicUsize>,
+    rest_written: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
     shutdown: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
+}
+
+/// What one server's connections recorded, read after its thread has been joined.
+///
+/// Both figures are final at that point and not before, for the reason
+/// [`Loopback::into_record`] gives.
+struct LoopRecord {
+    /// Connections that ended on the client's close or on a reset under the
+    /// server, and not on the bound's own timeout.
+    ends: usize,
+    /// Writes of the bytes behind a declaration that the kernel accepted, so
+    /// bytes that went out and were left unread rather than bytes never sent.
+    rest: usize,
 }
 
 impl Loopback {
@@ -1030,9 +1133,13 @@ impl Loopback {
             .expect("the listener goes nonblocking");
         let shutdown = Arc::new(AtomicBool::new(false));
         let served = Arc::new(AtomicUsize::new(0));
+        let client_ends = Arc::new(AtomicUsize::new(0));
+        let rest_written = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let flag = Arc::clone(&shutdown);
         let counted = Arc::clone(&served);
+        let ended = Arc::clone(&client_ends);
+        let written = Arc::clone(&rest_written);
         let heads = Arc::clone(&requests);
         let thread = thread::spawn(move || {
             while !flag.load(Ordering::SeqCst) {
@@ -1046,6 +1153,29 @@ impl Loopback {
                     }
                     Err(_) => break,
                 };
+                // **The accepted stream goes back to blocking before either
+                // timeout is set.** An accepted stream takes its listener's
+                // non-blocking mode on Windows and does not on Linux, and
+                // `set_read_timeout` and `set_write_timeout` have no effect on a
+                // non-blocking stream. On Windows both bounds below were therefore
+                // inert and every read on `stream` answered `WouldBlock` at once:
+                // `drain_request_head` left before the request was there,
+                // `await_client_end` took that `WouldBlock` for its own bound and
+                // said the connection had not ended, and the server closed on a
+                // request nobody had read, which a stack answers with a reset.
+                // That is the two link-file tests' failure on
+                // `checks (windows-latest)` for PR #1201 — `record.ends` reading 0
+                // where 1 was asserted — and the same trap
+                // `crates/ferroan-region/tests/script_outbound_door.rs` lost on
+                // that host for PR #1150. Blocking is what Linux already handed
+                // this stream, so the two hosts agree and the bounds bind.
+                //
+                // A refusal is a bug in this helper and not a test result, so it
+                // is not ignored: the thread stops on it, and [`Loopback::drop`]
+                // turns that into the failure of the test owning the server.
+                stream
+                    .set_nonblocking(false)
+                    .expect("an accepted stream goes blocking");
                 counted.fetch_add(1, Ordering::SeqCst);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -1055,6 +1185,31 @@ impl Loopback {
                     Answer::Bytes(bytes) => {
                         let _ = stream.write_all(bytes);
                         let _ = stream.flush();
+                        if await_client_end(&mut stream, HELD) {
+                            ended.fetch_add(1, Ordering::SeqCst);
+                        }
+                        false
+                    }
+                    Answer::BytesThenRest(head, behind) => {
+                        let _ = stream.write_all(head);
+                        let _ = stream.flush();
+                        // The rest is written straight after the head, with no
+                        // pause, so it goes out while the client is still
+                        // connected and can still receive it. Whether the kernel
+                        // took these bytes is the difference between a document
+                        // whose rest was left unread and a document with no rest
+                        // at all, and only the write can tell the two. A pause
+                        // here would give the client time to close, and a write
+                        // to a connection it has left fails: the rest is never
+                        // sent and this records a zero. A failure is recorded as
+                        // a zero and the test below goes red on it.
+                        if stream.write_all(behind).is_ok() {
+                            written.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let _ = stream.flush();
+                        if await_client_end(&mut stream, HELD) {
+                            ended.fetch_add(1, Ordering::SeqCst);
+                        }
                         false
                     }
                     Answer::BytesThenHold(bytes) => {
@@ -1076,6 +1231,8 @@ impl Loopback {
         Self {
             url: format!("http://127.0.0.1:{port}/link.xml"),
             served,
+            client_ends,
+            rest_written,
             requests,
             shutdown,
             thread: Some(thread),
@@ -1092,23 +1249,118 @@ impl Loopback {
         self.served.load(Ordering::SeqCst)
     }
 
+    /// Stop the server and report what its connections recorded.
+    ///
+    /// Both counts are taken after the guard's join and not before. The server
+    /// records an end when its wait returns and a write when the kernel accepts
+    /// it, both of which can happen after the command that read the answer has
+    /// returned, so a count read while the thread is still serving costs a race
+    /// and reports zero for something that did happen.
+    fn into_record(self) -> LoopRecord {
+        let ends = Arc::clone(&self.client_ends);
+        let rest = Arc::clone(&self.rest_written);
+        drop(self);
+        LoopRecord {
+            ends: ends.load(Ordering::SeqCst),
+            rest: rest.load(Ordering::SeqCst),
+        }
+    }
+
     /// The request heads the server has read, in order.
     fn requests(&self) -> Vec<Vec<u8>> {
         self.requests.lock().expect("the heads").clone()
     }
 }
 
+/// Stop the server and join its thread.
+///
+/// The flag ends the accept loop and any held connection at once. A connection
+/// already inside its wait for the client's end is not cut short — see
+/// [`await_client_end`] — so the join can run out that wait, and the bound that
+/// ends it is [`HELD`] and not the connection's own ten seconds.
+///
+/// A thread that stopped on an error is a failure of the test owning this
+/// server, and the join is the only place that reaches the test: the accept loop
+/// refuses to serve a stream that will not go blocking instead of answering it
+/// with `WouldBlock` reads and a zero record. The `panicking` guard keeps a test
+/// that is already failing failing, because a second panic during an unwind
+/// aborts the binary and takes the rest of its tests with it; the server's own
+/// reason has been written by the panic hook by then either way.
 impl Drop for Loopback {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let failed = thread.join().is_err();
+            if failed && !std::thread::panicking() {
+                panic!("the loopback server thread stopped on an error");
+            }
         }
     }
 }
 
+/// Wait for the client's end of one connection, bounded, and say whether the
+/// connection ended rather than the bound.
+///
+/// `true` is an end: the client closed, or the connection was reset under the
+/// server. Either way the client is no longer reading, so the server may let go
+/// of its own side without racing a read. `false` is the bound's own timeout:
+/// the client is silent, the wait is over without having ended, and the server
+/// closes on a connection the client may still be reading.
+///
+/// A reset counts as an end and not as a failure to see one. A client that has
+/// its answer closes while bytes behind the declaration are still unread in its
+/// receive queue, and a stack answers a close carrying unread received data with
+/// a reset rather than a finish; that reset is what this wait reads, and the end
+/// it reports is the client's, and it came first.
+///
+/// The guard's shutdown flag is **not** consulted here, though the accept loop
+/// and the held connections both consult it. An in-flight wait is part of serving
+/// the connection it started, and cutting it short is what would make
+/// [`Loopback::into_record`] report a connection that did end as one that did not:
+/// the command that reads the answer returns long before the server has seen the
+/// client's end, so the guard is dropped, the flag is set, and a wait that
+/// watched it would leave at once and record nothing. Running to the bound keeps
+/// the guard's join a point after which the record is final, and the bound is
+/// what keeps that finite.
+///
+/// The read timeout is set to the bound so a client that says nothing costs the
+/// bound and not the connection's own ten seconds. A read timeout binds a blocking
+/// stream and has no effect on a non-blocking one, which is why [`Loopback::start`]
+/// puts the accepted stream back into blocking before it gets here: on a stream
+/// that never went blocking the first read answered `WouldBlock` at once and this
+/// returned `false` for a silence it had never waited through, so the Windows
+/// failure read as a zero end and not as an error.
+fn await_client_end(stream: &mut TcpStream, bound: Duration) -> bool {
+    let _ = stream.set_read_timeout(Some(bound));
+    let deadline = Instant::now() + bound;
+    let mut byte = [0u8; 1];
+    while Instant::now() < deadline {
+        match stream.read(&mut byte) {
+            // The client closed its end.
+            Ok(0) => return true,
+            // The client sent more than a head. It is drained, and the bound is
+            // what ends this if it never stops.
+            Ok(_) => {}
+            // The bound's own timeout: the client is silent, and this is over
+            // without having ended.
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return false;
+            }
+            // A reset: the connection ended under the server.
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 /// Read the request head so the client's write is drained, bounded so a test
 /// cannot hang on a client that never finishes it.
+///
+/// This is the drain the document survives by, and not the wait for the client's
+/// end: a server that closes with the head still unread in its own receive queue
+/// is answered with a reset rather than a finish, and that reset throws away the
+/// answer's bytes the client had not read yet. [`Loopback`] carries the measurement
+/// that separates the two.
 fn drain_request_head(stream: &mut TcpStream) -> Vec<u8> {
     let mut held = Vec::new();
     let mut byte = [0u8; 1];
@@ -1175,8 +1427,16 @@ fn not_found_with_length(body: &[u8]) -> Vec<u8> {
 }
 
 /// The document the loopback server answers with: one section whose host name no
-/// word of the command carries, so the console line that names it witnesses bytes
-/// that arrived over the socket and not a refusal.
+/// word of the command carries, so the console line naming it can only have come
+/// off the socket.
+///
+/// That line is a refusal and not a link: `Unable to link served.example: …`, the
+/// link the rig's silent gatekeeper sender refuses. What it witnesses is that the
+/// fetched bytes were parsed into a section and the link was attempted from them —
+/// a section a document that never arrived cannot name. What it cannot be is a
+/// fetch failure: `LinkFileError::Fetch` writes no line at all, as the pin's
+/// `catch` does, so an empty `out` is the document's absence and this line is its
+/// arrival.
 fn served_document() -> Vec<u8> {
     document(&section("Served", "served.example", 8002, 1, 2)).into_bytes()
 }
@@ -1500,9 +1760,12 @@ async fn a_small_declaration_hides_the_bytes_behind_it_from_the_streaming_cap() 
     // HTTP/1.1's decoder ends a body at the `Content-Length` it was given, so the
     // 200 KiB this server writes behind a declaration of one document are never
     // read: the streaming cap has nothing to catch and no refusal is reported, and
-    // the console line is the document's own — the witness that the bytes behind
-    // the declaration were left unread. A declaration past the allowance is what
-    // the first arm is for and the chunked body above is what the second is for.
+    // the console line is the document's own — its refusal of the link, naming a
+    // host no word of the command carries — the witness that the bytes behind the
+    // declaration were left unread. It is not a witness that the section linked:
+    // the rig's gatekeeper sender answers nothing, so every section this document
+    // can produce is refused. A declaration past the allowance is what the first
+    // arm is for and the chunked body above is what the second is for.
     let body = served_document();
     let mut response = ok_declaring(body.len() as u64);
     response.extend_from_slice(&body);
@@ -1523,6 +1786,95 @@ async fn a_small_declaration_hides_the_bytes_behind_it_from_the_streaming_cap() 
         0,
         "the decoder stopped at the declared length, so the cap saw no byte over \
          the allowance"
+    );
+    // The client's end is observed on this plain answer path and not only on the
+    // rest-written test below. The figure is the only one in the record that tells
+    // a server which waits for the client's end from one which closes at once, so
+    // a record that only the other path reads would let that wait be lifted here
+    // without a single test going red — the original close behaviour walking back
+    // into the path this test witnesses. What the wait is *not*: the reason the
+    // document survives. That is the request head drained before the answer, and
+    // [`Loopback`]'s note carries the measurement that tells the two apart.
+    let record = server.into_record();
+    assert_eq!(
+        record.ends, 1,
+        "the server saw the client's end on the plain answer path, so the wait that \
+         keeps a close from racing the client's read is the one this path runs"
+    );
+}
+
+#[tokio::test]
+async fn a_rest_written_behind_the_declaration_goes_out_and_is_left_unread() {
+    // The same witness as the test above, with the rest given a write of its own
+    // so the helper can record it: the server writes the head and the document,
+    // then the 16 KiB behind the declaration, then waits for the client's end.
+    // The console line is the document's own refusal of the link — not a witness
+    // that the section linked, which the rig's silent gatekeeper sender refuses
+    // every section this document can name — the cap saw no byte over the
+    // allowance, and the 16 KiB behind the declaration went out on the wire and
+    // were left unread.
+    //
+    // The rest is written straight after the head, with no pause, and that is the
+    // arrangement this witness depends on. A pause gave the client time to read
+    // the document and close, and a write to a connection the client has left
+    // fails: the console line is still the document's own and the cap still
+    // sees nothing over that failure, so every assertion but the record passes
+    // over a rest that was never
+    // sent — which is how a server that writes and closes at once came to fail
+    // about every second run on one host, a reset throwing away the bytes the
+    // client had not read yet. Writing the rest while the client is still
+    // connected is what lets its receive queue take it, and recording what the
+    // kernel took is what tells a rest that went out and was left unread from one
+    // that never went out at all.
+    //
+    // The rest is 16 KiB and not the sibling test's 200 KiB, and the size is part
+    // of the witness. The bytes have to fit the accepted socket's send buffer
+    // while the client is still connected, and Linux doubles a requested
+    // `SO_SNDBUF`: 16 KiB asks for 32 KiB, where a default socket carries
+    // `wmem_default`'s 208 KiB. 200 KiB fits the default and not the small one,
+    // so on a small buffer the write blocks, loses the race against the client's
+    // close and records a zero — the failure the review reproduced, over a
+    // document, a refusal count and an end that were all still green. 16 KiB goes
+    // out at both. What it gives up is this test's own cap assertion, which can
+    // only catch a decoder reading past the declaration when the body and the
+    // rest together pass the 64 KiB allowance: the sibling test's 200 KiB keeps
+    // that witness, and a decoder that read to the end reddens this one at
+    // `out.len()`, on the console's silence over a document it could not parse.
+    //
+    // Both figures are read after the guard's join and so are final: a server that
+    // closes at once records no end, and a rest that never went out records no
+    // write, and both go red on that helper and not on this one.
+    let body = served_document();
+    let mut declared = ok_declaring(body.len() as u64);
+    declared.extend_from_slice(&body);
+    let behind = vec![b'x'; 16 * 1024];
+    let server = Loopback::start(Answer::BytesThenRest(declared, behind));
+    let (console, _store) = rig();
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(
+        out[0].starts_with("Unable to link served.example:"),
+        "the declared document was not the one linked: {out:?}"
+    );
+    assert_eq!(
+        after.saturating_sub(before),
+        0,
+        "the decoder stopped at the declared length, so the cap saw no byte over \
+         the allowance"
+    );
+    let record = server.into_record();
+    assert_eq!(
+        record.ends, 1,
+        "the server saw the client's end before it let go of its own, so no close \
+         raced the client's read"
+    );
+    assert_eq!(
+        record.rest, 1,
+        "the kernel took the 16 KiB behind the declaration, so they went out and \
+         were left unread rather than never sent at all"
     );
 }
 

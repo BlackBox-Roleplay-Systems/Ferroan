@@ -418,7 +418,7 @@ fn the_frame_door_carries_the_spec_and_answers_the_report() {
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: look_of(&agent.as_u128().to_string()),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     };
