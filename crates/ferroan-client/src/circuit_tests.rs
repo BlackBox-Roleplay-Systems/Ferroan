@@ -20926,17 +20926,17 @@ fn heard_rows(rows: &serde_json::Value) -> Vec<ferroan_scene::now_wearing::Weari
 /// not read it, and the circuit's authenticated agent stands in for it as it
 /// does for every packet on this chain.
 fn wearing(rows: &[(Uuid, u8)]) -> AgentIsNowWearing {
-    let mut message = AgentIsNowWearing::default();
-    message.wearable_data = rows
-        .iter()
-        .map(
-            |(item, slot)| ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
-                item_id: *item,
-                wearable_type: *slot,
-            },
-        )
-        .collect();
-    message
+    let mut wearable_data = Vec::with_capacity(rows.len());
+    for (item, slot) in rows {
+        wearable_data.push(ferroan_protocol::msgs::agent_is_now_wearing::WearableData {
+            item_id: *item,
+            wearable_type: *slot,
+        });
+    }
+    AgentIsNowWearing {
+        wearable_data,
+        ..Default::default()
+    }
 }
 
 /// A circuit whose scene refuses every `AgentIsNowWearing` post while `busy` is
@@ -21076,7 +21076,7 @@ async fn the_held_outfit_stays_within_the_slot_space_and_the_layer_cap() {
                 )
             })
             .collect();
-        state.forward_now_wearing(&expect, &wearing(&rows.as_slice()));
+        state.forward_now_wearing(&expect, &wearing(rows.as_slice()));
     }
     let held = state
         .pending_now_wearing
