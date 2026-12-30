@@ -3350,7 +3350,7 @@ static class Program
             new("absent-key", Selected, IdList(simple)),
             // `{"object_ids": "hello"}`: the same cast, the same 400. An LLSD
             // *array* document is refused one step earlier, by the
-            // `(OSDMap)Deserialize(...)` cast at `SimpleOSDMapHandler.cs` 98.
+            // `(OSDMap)Deserialize(...)` cast at `SimpleOSDMapHandler.cs` 99.
             new("non-array", Physics, StringKey("object_ids", "hello")),
             new("non-array", Cost, StringKey("object_ids", "hello")),
             new("not-a-map", Physics, ArrayDocument()),
@@ -3693,7 +3693,7 @@ static class Program
     /// A request body whose one key is an array of ids. `OSDParser` is the encoder
     /// `MeshUploadFlagModule.cs` 133 and every other LLSD responder in the region
     /// writes with; it is not `LLSDxmlEncode2`, and the request side is only ever
-    /// read by `OSDParser.Deserialize` (`SimpleOSDMapHandler.cs` 98).
+    /// read by `OSDParser.Deserialize` (`SimpleOSDMapHandler.cs` 99).
     /// </summary>
     static byte[] IdList(params UUID[] ids) => LlsdMap(map => map["object_ids"] = IdArray(ids));
 
