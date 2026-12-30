@@ -230,7 +230,26 @@ fn collect_within(
     found: &mut Vec<(String, std::time::SystemTime, PathBuf)>,
     bound: usize,
 ) -> Result<(), String> {
-    let source = crate::live::source_dir();
+    collect_under(root, found, bound, &crate::live::source_dir())
+}
+
+/// [`collect_within`] with the path the checkout is skipped at passed in, so a
+/// test can put a readable recording inside that path and watch the scan count
+/// the directory and not enter it.
+///
+/// Production has the one caller above and passes [`crate::live::source_dir`].
+/// What the test below witnesses is therefore the skip and not the wiring: that
+/// a directory equal to the path is counted and left alone is witnessed here,
+/// and that production's path is the folder inside the root the compare walks is
+/// witnessed by the assertion that [`crate::live::source_dir`] sits inside
+/// [`crate::live::live_root`], without which the skip could never fire on the
+/// tree the compare searches.
+fn collect_under(
+    root: &Path,
+    found: &mut Vec<(String, std::time::SystemTime, PathBuf)>,
+    bound: usize,
+    source: &Path,
+) -> Result<(), String> {
     let mut stack = vec![root.to_path_buf()];
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
@@ -544,8 +563,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::summary;
     use super::{
-        Lists, RECORDING, SCAN_ENTRIES, collect, collect_within, compare_with, gaps, lists,
-        newest_of_each, record_at, recording_of, untried,
+        Lists, RECORDING, SCAN_ENTRIES, collect, collect_under, collect_within, compare_with, gaps,
+        lists, newest_of_each, record_at, recording_of, untried,
     };
     use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
 
@@ -738,6 +757,76 @@ mod tests {
             found.is_empty(),
             "a scan past its bound collects nothing rather than the part it reached: {found:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pin checkout is the one directory the scan counts and does not enter,
+    /// and it is the refusal the bound was raised for: `live compare` searches
+    /// `.scratch/live`, the checkout is inside that root by the harness's own
+    /// design, and it measured 16 078 entries on this host.
+    ///
+    /// No tree any other scan test builds has a directory at
+    /// [`crate::live::source_dir`], so the guard could be deleted and every one
+    /// of them stay green while the production walk went back into the pin and
+    /// the refusal named a path in it. The decoy below is therefore a recording
+    /// that *parses*, on the other side, one level into the folder the walk is
+    /// told to skip: a scan that entered it collects two and cannot be excused
+    /// for failing to read it, and a scan that skips it collects the run's own.
+    #[test]
+    fn the_pin_checkout_is_counted_and_not_entered() {
+        let dir = scratch("scan-source-skip");
+        let source = dir.join("src");
+
+        // The run's own recording, in the directory the compare looks in.
+        let run = dir.join("24672-1164702");
+        std::fs::create_dir_all(&run).expect("the run directory");
+        let log = run.join("region.log");
+        std::fs::write(
+            log.with_extension(RECORDING),
+            recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the recording");
+
+        // The decoy, inside the folder that is skipped.
+        std::fs::create_dir_all(&source).expect("the checkout folder");
+        let decoy = source.join("region.log");
+        std::fs::write(
+            decoy.with_extension(RECORDING),
+            recording_text("csharp", &observed(&[("chat", Verdict::Pass)])),
+        )
+        .expect("the recording inside the folder that is skipped");
+
+        let mut found = Vec::new();
+        collect_under(&dir, &mut found, SCAN_ENTRIES, &source)
+            .expect("the tree is far inside the bound");
+        assert_eq!(
+            found.len(),
+            1,
+            "the scan collected the checkout's recording as well as the run's: {found:?}"
+        );
+        assert_eq!(
+            found[0].0, "ferroan",
+            "what the scan collected is not the run's recording: {found:?}"
+        );
+        assert_eq!(
+            found[0].2, log,
+            "the scan handed the compare another directory's log: {found:?}"
+        );
+
+        // The skip can only fire if the folder it names is inside the root the
+        // compare walks, and that is a relation between two functions which no
+        // walk above can show: a checkout moved out of `live_root()` would leave
+        // every assertion here green and the production guard unfired.
+        let live = crate::live::live_root();
+        let checkout = crate::live::source_dir();
+        assert_eq!(
+            checkout.parent(),
+            Some(live.as_path()),
+            "the checkout at {} is not inside the root at {}, so the skip above could never fire on a real run",
+            checkout.display(),
+            live.display()
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
