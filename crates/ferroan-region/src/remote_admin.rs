@@ -536,21 +536,112 @@ pub struct AdminServices {
 /// has no cap, so this bound is the pin's HTTP-layer one and nothing tighter.
 pub const MAX_REQUEST_BODY: usize = 250 * 1024 * 1024;
 
-/// The element an XML-RPC document carries the grid method's name in, verbatim:
-/// [`crate::grid_instant_message::METHOD`] inside `<methodName>`.
-const GRID_METHOD_ELEMENT: &[u8] = b"<methodName>grid_instant_message</methodName>";
+/// The bound a crossing of an inbound body's size is reported under.
+///
+/// Two bounds read one body, and they are not the same bound: the message cap
+/// holds until the body has named its method and the admin cap holds after, so
+/// a refusal has to say which one was crossed or the readout names a bound the
+/// request never reached.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Leg {
+    /// [`crate::grid_instant_message::MAX_REQUEST_BODY`], reported under
+    /// `im.grid-inbound-body`.
+    Inbound,
+    /// [`MAX_REQUEST_BODY`], reported under `remote-admin.request-body`.
+    Admin,
+}
 
-/// The element an XML-RPC document opens its parameters with. [`names_grid_method`]
-/// stops at it, because everything from there on is what a caller sent and the
-/// name a document carries is ahead of it.
-const PARAMS_ELEMENT: &[u8] = b"<params";
+impl Leg {
+    /// The bound's bytes.
+    fn bytes(self) -> usize {
+        match self {
+            Self::Inbound => crate::grid_instant_message::MAX_REQUEST_BODY,
+            Self::Admin => MAX_REQUEST_BODY,
+        }
+    }
 
-/// The markup in which a document can hold bytes the deserializer never reads as
-/// an element: a comment, a CDATA section, and a declaration's internal subset.
-/// Each carries [`GRID_METHOD_ELEMENT`] verbatim in a well-formed body that is
-/// not a grid call, so an opening holding one of them ahead of that element is
-/// not read as naming the method.
-const UNREADABLE_MARKUP: [&[u8]; 3] = [b"<!--", b"<![CDATA[", b"<!DOCTYPE"];
+    /// Charge one crossing to this bound, with the size actually read.
+    pub(crate) fn refuse(self, observed: usize) {
+        match self {
+            Self::Inbound => crate::grid_instant_message::refuse_body(observed),
+            Self::Admin => refuse_body(observed),
+        }
+    }
+}
+
+/// The port a body arrives on, which fixes its bounds and the leg each reports
+/// a crossing under.
+///
+/// In the pin the two are one server and one dispatch
+/// (`BaseHttpServer.HandleXmlRpcRequests`), and one bound: `HttpRequest.cs` 15's
+/// `MAXCONTENTLENGTH` on the request as it arrives. Ferroan's region port also
+/// carries the message cap, because the only method it dispatches is the grid
+/// one and a body under that cap is the most it can use; the shared server
+/// carries the admin cap and reads the message cap first, because the bound that
+/// applies to the rest of a body is chosen by the name in its opening.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mount {
+    /// [`crate::grid_instant_message::root`], the region's own port.
+    Inbound,
+    /// [`root_with`], the shared server's XML-RPC dispatch.
+    Shared,
+}
+
+impl Mount {
+    /// The most the request's own frames may hold. A gzip stream is read through
+    /// this and no further however far it expands; [`Self::open_cap`] is the
+    /// bound on what it expands to and never passes it.
+    pub(crate) fn raw_cap(self) -> usize {
+        match self {
+            Self::Inbound => crate::grid_instant_message::MAX_REQUEST_BODY,
+            Self::Shared => MAX_REQUEST_BODY,
+        }
+    }
+
+    /// The leg a crossing of [`Self::raw_cap`] is reported under.
+    pub(crate) fn raw_leg(self) -> Leg {
+        match self {
+            Self::Inbound => Leg::Inbound,
+            Self::Shared => Leg::Admin,
+        }
+    }
+
+    /// The cap on the bytes a body reads as, counted after inflation, while its
+    /// method is not yet known.
+    fn open_cap(self) -> usize {
+        Leg::Inbound.bytes()
+    }
+
+    /// The cap and the leg that hold once the body has named its method: the
+    /// message cap for the grid one and the admin cap for the rest, never past
+    /// [`Self::raw_cap`].
+    fn named_cap(self, grid: bool) -> (usize, Leg) {
+        let leg = match (self, grid) {
+            (Self::Inbound, _) => Leg::Inbound,
+            (Self::Shared, true) => Leg::Inbound,
+            (Self::Shared, false) => Leg::Admin,
+        };
+        (leg.bytes().min(self.raw_cap()), leg)
+    }
+}
+
+/// Whether a [`Source`]'s head read the name the grid handler is registered under.
+///
+/// 1209-1213 looks the *parsed* name up, and [`xml::head`] reads the same name
+/// off the same bytes with the same reader [`MethodCall::parse`] uses, so the two
+/// agree on every body the head can read. The root's name is part of the test
+/// because the deserializer requires it: a `methodName` under another root is no
+/// method at all, and [`MethodCall::parse`] answers 404 for it rather than
+/// dispatching. A name the head has not read is `false`, which costs the routing
+/// and nothing more — the parse in [`RemoteAdmin::dispatch`] finds the name or
+/// answers as the pin answers.
+fn names_the_grid_method(head: &xml::Head) -> bool {
+    matches!(
+        head,
+        xml::Head::Method { root, text }
+            if root == "methodCall" && text == crate::grid_instant_message::METHOD
+    )
+}
 
 /// The password the shipped `RegionServerDefaults.ini` sets (1893).
 ///
@@ -907,121 +998,36 @@ impl RemoteAdmin {
     /// makes `ControlPlaneAccess.IsTrustedCaller` 216-219 refuse it for a
     /// privileged dialog.
     pub async fn handle_caller(&self, body: &[u8], caller: HttpCaller, gzip: bool) -> Reply {
-        // 1140–1153: an unreadable or empty body is 404 with no body and the
-        // connection closed.
-        if body.is_empty() {
-            return Reply::NotFound;
+        // One frame for a whole body, which is what [`Source`] is for: the same
+        // read the listener makes a frame at a time, over bytes already in hand.
+        let mut source = Source::new(gzip, Mount::Shared);
+        let mut read = source.push(body);
+        if read.is_ok() {
+            read = source.finish();
         }
-        // The read is staged, because the bound that applies to the rest of a body
-        // is chosen by the name in its opening. Stage one takes the handler's own
-        // cap of it and, for a gzip one, that many bytes of the stream once
-        // inflated — which is why the inflate is staged rather than run whole, and
-        // why a body that is not gzip fails below rather than here.
-        //
-        // The window is [`crate::grid_instant_message::MAX_REQUEST_BODY`] and not a
-        // figure of its own, so the staging adds no second bound to report: it looks
-        // at exactly as much of a body as the handler would take, and a name it does
-        // not see is a name in a body the handler would refuse anyway. The element
-        // it has to hold is [`GRID_METHOD_ELEMENT`], 43 bytes, and the opening of a
-        // document carries nothing ahead of the root element but a declaration and
-        // whitespace, so the window is never the thing that decides.
-        let mut decoder = gzip.then(|| GzDecoder::new(body));
-        let window = crate::grid_instant_message::MAX_REQUEST_BODY;
-        let opening: Cow<[u8]> = match decoder.as_mut() {
-            Some(stream) => {
-                let mut looked = Vec::new();
-                // `take` stops at the window and reads no further, and a stream
-                // shorter than the window ends here. A decode failure inside the
-                // window is left to the stage below, which reports it as 1176–1189's.
-                let _ = stream.take(window as u64).read_to_end(&mut looked);
-                Cow::Owned(looked)
-            }
-            None => Cow::Borrowed(&body[..body.len().min(window)]),
-        };
-        // 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so a
-        // name a region-wide module registered is answered by that module and by no
-        // password or address check of the plugin's. The handler bounds what it is
-        // given under `im.grid-inbound-body` and parses it itself, so the body is
-        // handed over here and the parse below never runs on it. Without this leg
-        // the whole body would be inflated and parsed under this row's 250 MiB and
-        // the handler's own cap would refuse only what was already spent on it,
-        // which is the order `docs/limits/im.grid-inbound-body.md` says does not
-        // happen on either mount.
-        //
-        // The lookup below is on the name the *parse* produced (1201-1213), so
-        // this leg has to agree with it and not with the body's every byte:
-        // [`names_grid_method`] reads the element only where a document can hold
-        // it as the root's own child, and a body that carries it in a comment, a
-        // CDATA section or a declaration is left to the parse, which answers it
-        // as the pin answers it.
-        if names_grid_method(&opening)
+        match read {
+            Ok(_) => self.handle_read(&source, caller).await,
+            Err(reply) => reply,
+        }
+    }
+
+    /// The dispatch once a [`Source`] has read the whole body.
+    ///
+    /// 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so a
+    /// name a region-wide module registered is answered by that module and by no
+    /// password or address check of the plugin's. The name is read here off the
+    /// [`Source`]'s head, which is what put this handler's cap on the body ahead
+    /// of its parameters, and read again by the parse in [`Self::dispatch`] for
+    /// every other name.
+    async fn handle_read(&self, source: &Source, caller: HttpCaller) -> Reply {
+        let body = source.body();
+        if names_the_grid_method(source.head())
             && let Some(grid) = self.grid_instant_message.read().await.clone()
         {
-            return match decoder.as_mut() {
-                // The stream is finished here under the handler's cap and handed
-                // over plain: `Handler::reply` inflates only a body it is told is
-                // compressed, and reading one byte past the cap is what makes its
-                // own bound fire and charge `im.grid-inbound-body` rather than this
-                // row's.
-                Some(stream) => {
-                    let finished = inflate_rest(
-                        stream,
-                        &opening,
-                        crate::grid_instant_message::MAX_REQUEST_BODY,
-                    );
-                    match finished {
-                        Ok(plain) => grid.reply(&plain, caller, false).await,
-                        Err(error) => {
-                            tracing::warn!(
-                                target: "ferroan::remote-admin",
-                                "Fail to decode XMLRPC request from {}: {error}",
-                                caller.address
-                            );
-                            Reply::NotFound
-                        }
-                    }
-                }
-                None => grid.reply(body, caller, false).await,
-            };
+            // The body is plain already: the source read the stream and the
+            // handler's own gzip leg belongs to a caller that holds raw frames.
+            return grid.reply(body, caller).await;
         }
-        // 1155–1163 wraps the stream when either header says gzip, and the
-        // catch at 1164–1173 covers only that construction, which reads nothing.
-        // A body that is not gzip therefore fails inside the deserialize block at
-        // 1176–1189, whose catch logs and leaves the request null, so the answer
-        // is the 404 set at 1137 and not a 400. `http.json` records both halves: a
-        // gzip body runs the method, and a body that is not gzip answers 404 with
-        // no body. The reason here is flate2's and not .NET's, which the pin logs
-        // instead.
-        let plain;
-        let body: &[u8] = if let Some(stream) = decoder.as_mut() {
-            // The reader stops one byte past the cap, so the buffer can never grow
-            // past it. Checking the length after `read_to_end` would admit a few
-            // hundred KiB of gzip that expands to gigabytes and allocate all of it
-            // first; the declared `Content-Length` check above says nothing about
-            // what the stream holds.
-            match inflate_rest(stream, &opening, MAX_REQUEST_BODY) {
-                Ok(inflated) => {
-                    // One byte past the cap means the stream held more than the cap,
-                    // and it is refused before it is parsed.
-                    if inflated.len() > MAX_REQUEST_BODY {
-                        refuse_body(inflated.len());
-                        return Reply::TooLarge;
-                    }
-                    plain = inflated;
-                    &plain
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        target: "ferroan::remote-admin",
-                        "Fail to decode XMLRPC request from {}: {error}",
-                        caller.address
-                    );
-                    return Reply::NotFound;
-                }
-            }
-        } else {
-            body
-        };
         self.dispatch(body, caller).await
     }
 
@@ -1065,18 +1071,17 @@ impl RemoteAdmin {
         // a name a region-wide module registered is answered by that module and
         // by no password or address check of the plugin's.
         //
-        // [`RemoteAdmin::handle_caller`] reaches this arm for the same name ahead
-        // of the parse, from the staged opening, and that is the leg that bounds
-        // the body under `im.grid-inbound-body` before it is spent. This one is
-        // the rest: a name the window did not see, which the parse found instead.
-        // The handler bounds what it is given either way, so the answer is the
-        // same and only the order differs. The body is already plain here — the
-        // inflate ran above — so the handler's own gzip leg belongs to the layer
-        // mount, which reads the body itself.
+        // [`RemoteAdmin::handle_read`] reaches this name first, off the head the
+        // [`Source`] read while the body was still arriving, and that is the leg
+        // that put `im.grid-inbound-body` on the body ahead of its parameters.
+        // This arm is the same lookup on the name the parse produced, which is
+        // the pin's own order at 1201-1213 and what answers a body the head
+        // could not read. The body is plain here — the source read the stream —
+        // so the handler takes it as it is.
         if name == crate::grid_instant_message::METHOD
             && let Some(grid) = self.grid_instant_message.read().await.clone()
         {
-            return grid.reply(body, caller, false).await;
+            return grid.reply(body, caller).await;
         }
         if !self.registered.contains(name) {
             // 1262–1269: nobody registered the name, so the server answers a
@@ -4366,8 +4371,13 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
     // 1176-1189) and which this row logs instead of charging to a bound it did
     // not observe. The observed size below is the bytes read up to and including
     // the frame that crossed the bound, not the bound itself.
+    //
+    // [`Source`] is the reading, and it refuses a frame at a time: a body that
+    // has passed the bound it is under ends here and the rest of it is never
+    // read, which is what puts the message cap on a grid call ahead of the
+    // parameters instead of after the whole body.
     let mut body = request.into_body();
-    let mut collected: Vec<u8> = Vec::new();
+    let mut source = Source::new(gzip, Mount::Shared);
     loop {
         let next = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
         match next {
@@ -4386,98 +4396,275 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
                 let Ok(chunk) = frame.into_data() else {
                     continue;
                 };
-                let observed = collected.len().saturating_add(chunk.len());
-                if observed > MAX_REQUEST_BODY {
-                    refuse_body(observed);
-                    return Reply::TooLarge.into_response();
+                if let Err(reply) = source.push(&chunk) {
+                    return reply.into_response();
                 }
-                collected.extend_from_slice(&chunk);
             }
         }
     }
-    admin
-        .handle_caller(&collected, caller, gzip)
-        .await
-        .into_response()
+    let read = source.finish();
+    if let Err(reply) = read {
+        return reply.into_response();
+    }
+    admin.handle_read(&source, caller).await.into_response()
 }
 
-/// Whether the opening of a body names the grid method.
+/// The raw length at which a [`Source`] first reads the head, and then doubles.
 ///
-/// The search is for [`GRID_METHOD_ELEMENT`] and not for the name alone, and it
-/// is exact about the bytes around it, because the pin's lookup at 1209-1213 is a
-/// dictionary hit on the raw string the deserializer produced: the padded-name
-/// cases `http.json` records settle that ` grid_instant_message ` does not
-/// dispatch but faults with the caller's own spaces inside the brackets, and a
-/// scan that trimmed would hand that body to a handler the pin would have faulted.
+/// The head is run over what has arrived, and running it over every frame a
+/// request delivers is quadratic in frames the caller chooses. Probing at
+/// geometric raw lengths makes the inflates and the head reads O(`src`) in all —
+/// each probe reads at most twice what the last one did — while the bound is
+/// still exact, because [`Source::push`] checks the raw length on every frame
+/// and not only at a probe.
+const FIRST_PROBE: usize = 256;
+
+/// One bounded read of an XML-RPC request body.
 ///
-/// A scan of bytes cannot read the document, though, and three places hold those
-/// bytes in a well-formed body that is not a grid call: a parameter's CDATA
-/// section, a comment, and a declaration's internal subset. The pin looks the
-/// *parsed* name up (1201-1213), so such a body dispatches the method it names
-/// and a scan that staged it would answer the not-found fault instead — an
-/// admin method handed to a handler that does not know it. The scan therefore
-/// reads the element only where a document can still hold it as the root's own
-/// child, ahead of the first [`PARAMS_ELEMENT`], and refuses any opening whose
-/// bytes ahead of that occurrence carry one of [`UNREADABLE_MARKUP`]. A body
-/// whose name sits in a parameter is refused by the first rule and one whose
-/// opening carries a comment, a CDATA section or a declaration ahead of the name
-/// by the second; what neither reads is staged, and what either reads is not.
+/// `BaseHttpServer.HandleXmlRpcRequests` 1155-1189 reads the stream whole inside
+/// the try whose catch answers 404, so the pin holds no state in which part of a
+/// body has been read and the rest has not: a decode failure anywhere ends the
+/// request and nothing read before it is dispatched. This is that reading, done
+/// a frame at a time, with the two bounds Ferroan puts in front of it.
 ///
-/// A `false` costs the staging and nothing more: the parse in
-/// [`RemoteAdmin::dispatch`] finds the name and reaches the same handler through
-/// the arm at the dictionary lookup, which bounds the body under
-/// `im.grid-inbound-body` as well. A `true` is therefore never wrong about the
-/// answer, only about how much of the body was read before it — which is why the
-/// second rule errs towards `false` and reads no occurrence whose opening bytes
-/// it cannot account for.
-fn names_grid_method(opening: &[u8]) -> bool {
-    let head = match opening
-        .windows(PARAMS_ELEMENT.len())
-        .position(|window| window == PARAMS_ELEMENT)
-    {
-        Some(at) => &opening[..at],
-        None => opening,
-    };
-    let Some(at) = head
-        .windows(GRID_METHOD_ELEMENT.len())
-        .position(|window| window == GRID_METHOD_ELEMENT)
-    else {
-        return false;
-    };
-    let ahead = &head[..at];
-    !UNREADABLE_MARKUP
-        .iter()
-        .any(|marker| carries(ahead, marker))
+/// The bound that holds while the body's method is not known is the message cap,
+/// because the bound that holds after is chosen by that name and the name is the
+/// last thing a body this size can be read for. [`xml::head`] reads it off what
+/// has arrived — the same reader [`MethodCall::parse`] uses, over the same bytes,
+/// so a name it finds is a name the parse finds — and a comment, a CDATA section
+/// or a declaration's internal subset ahead of it is the reader's business and
+/// not a list of markers. Once the name is known its own cap holds for the whole
+/// body: the message cap for `grid_instant_message` and the admin cap for the
+/// rest.
+///
+/// Every error of the source ends the request at once with the pin's answer. A
+/// gzip stream's checksum stands at the end of it, so [`Source::finish`] does not
+/// hand a body over until the stream has been read to its end.
+pub(crate) struct Source {
+    /// The port the body arrived on, which fixes both bounds.
+    mount: Mount,
+    /// Whether a header said `gzip` (1158), and so whether the frames are a
+    /// stream and the body is what it inflates to.
+    gzip: bool,
+    /// The request's own frames, in the order they arrived.
+    raw: Vec<u8>,
+    /// What the frames inflate to. Empty and unused when [`Self::gzip`] is false,
+    /// where [`Self::body`] is [`Self::raw`].
+    plain: Vec<u8>,
+    /// The cap on the bytes the body reads as, counted after inflation.
+    cap: usize,
+    /// The leg [`Self::cap`] reports a crossing under.
+    leg: Leg,
+    /// The raw length at which the head is read again, while it is not read.
+    next: usize,
+    /// What [`xml::head`] has read. Run again only while it is [`xml::Head::Open`]:
+    /// a name, once read, is read.
+    head: xml::Head,
 }
 
-/// Whether `haystack` holds `needle` at any offset. An empty needle is held by
-/// every slice, which is why no caller here passes one.
-fn carries(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
+impl Source {
+    /// A source for one request body. `gzip` is [`is_gzip`]'s answer on the
+    /// request's headers, and `mount` is the port the body arrived on.
+    pub(crate) fn new(gzip: bool, mount: Mount) -> Self {
+        Self {
+            mount,
+            gzip,
+            raw: Vec::new(),
+            plain: Vec::new(),
+            cap: mount.open_cap(),
+            leg: Leg::Inbound,
+            next: FIRST_PROBE,
+            head: xml::Head::Open,
+        }
+    }
+
+    /// The bytes the body reads as: the inflated stream for a gzip one and the
+    /// frames themselves for a raw one, which are the same bytes.
+    pub(crate) fn body(&self) -> &[u8] {
+        if self.gzip { &self.plain } else { &self.raw }
+    }
+
+    /// What [`xml::head`] read of [`Self::body`], and the body as it stood at the
+    /// probe that read it.
+    pub(crate) fn head(&self) -> &xml::Head {
+        &self.head
+    }
+
+    /// Take one frame of the request body.
+    ///
+    /// `Err` ends the request with that reply and the rest of the body is never
+    /// read: the bound is applied to the frame that crossed it and not to the
+    /// body it belongs to, so a request that keeps sending past a bound is
+    /// refused and not collected.
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), Reply> {
+        self.raw.extend_from_slice(chunk);
+        let observed = self.raw.len();
+        if observed > self.mount.raw_cap() {
+            self.mount.raw_leg().refuse(observed);
+            return Err(Reply::TooLarge);
+        }
+        if !self.gzip {
+            // The frames are the body, so its length is known on every frame and
+            // the cap is applied there and not at a probe. A raw body past the cap
+            // ends at the frame that crossed it and the rest of it is never read,
+            // which is what the collect loop this replaced could not do: it read
+            // to the admin cap before any bound the name chose was applied.
+            self.apply_cap()?;
+        }
+        // Once the head has read a name the cap is fixed and nothing more can be
+        // decided by reading further, so the probes stop and [`Self::finish`]
+        // applies the cap once to the whole body. A probe per frame after that
+        // point would re-inflate a stream as long as the request is, once per
+        // doubling of it.
+        if observed >= self.next && matches!(self.head, xml::Head::Open) {
+            self.probe()?;
+        }
+        Ok(())
+    }
+
+    /// The body has ended. `Err` ends the request with that reply.
+    ///
+    /// 1140–1153: an unreadable or empty body is 404 with no body, and the check
+    /// stands ahead of the stream's construction at 1155-1163, so an empty body
+    /// is never decoded.
+    pub(crate) fn finish(&mut self) -> Result<(), Reply> {
+        if self.raw.is_empty() {
+            return Err(Reply::NotFound);
+        }
+        // The stream is read to its end here and nowhere else a body is handed
+        // over, because a gzip checksum stands at that end: a document whole
+        // behind a damaged trailer answers 404 and is not dispatched.
+        self.inflate()?;
+        if matches!(self.head, xml::Head::Open) {
+            let before = self.cap;
+            self.name()?;
+            if self.cap != before {
+                // The name chose a wider cap than the one this inflate stopped
+                // at, so what it produced is a prefix of the body and not the
+                // body. Read it again under the cap that now holds.
+                self.inflate()?;
+            }
+        }
+        self.apply_cap()?;
+        Ok(())
+    }
+
+    /// Inflate what has arrived, read the head over it and apply the cap the head
+    /// has decided. Run while the name is not known, and not after.
+    ///
+    /// The head runs before the cap is applied to the body, because the cap the
+    /// body is read under is chosen by the name. A body whose name stands past the
+    /// cap it is still reading under is then named by the head and read again
+    /// under the cap that risen, and one whose name stands past that cap too is
+    /// refused for a name it never got to carry.
+    fn probe(&mut self) -> Result<(), Reply> {
+        self.inflate()?;
+        self.name()?;
+        self.apply_cap()?;
+        self.next = self.raw.len().saturating_mul(2).max(FIRST_PROBE);
+        Ok(())
+    }
+
+    /// Read the frames through the stream, into the buffer the last read filled.
+    fn inflate(&mut self) -> Result<(), Reply> {
+        if !self.gzip {
+            return Ok(());
+        }
+        // The inflate stops one byte past the cap, so the buffer can never grow
+        // past it: checking the length after `read_to_end` would admit a few
+        // hundred KiB of gzip that expands to gigabytes and allocate all of it
+        // first, and the declared `Content-Length` says nothing about what the
+        // stream holds. The last buffer is read into rather than a new one, so a
+        // probe does not hold two bodies at once.
+        match inflate_into(&mut self.plain, &self.raw, self.cap) {
+            Inflate::Whole | Inflate::Over => Ok(()),
+            Inflate::Decode(error) => {
+                // 1155–1163 wraps the stream when either header says gzip, and
+                // the catch at 1164–1173 covers only that construction, which
+                // reads nothing. The decode itself happens inside the deserialize
+                // block at 1176–1189, whose catch logs and leaves the request
+                // null, so the answer is the 404 set at 1137 and not a 400.
+                // `http.json` records both halves: a gzip body runs the method,
+                // and a body that is not gzip answers 404 with no body. The
+                // reason here is flate2's and not .NET's, which the pin logs
+                // instead.
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "Fail to decode XMLRPC request: {error}"
+                );
+                Err(Reply::NotFound)
+            }
+        }
+    }
+
+    /// Read the head over what has arrived, and take the cap the name chooses.
+    fn name(&mut self) -> Result<(), Reply> {
+        let read = xml::head(self.body());
+        if let xml::Head::Method { text, .. } = &read {
+            let (cap, leg) = self
+                .mount
+                .named_cap(text == crate::grid_instant_message::METHOD);
+            self.cap = cap;
+            self.leg = leg;
+        }
+        self.head = read;
+        Ok(())
+    }
+
+    /// Refuse a body that holds more than the cap the name chose.
+    fn apply_cap(&self) -> Result<(), Reply> {
+        let observed = self.body().len();
+        if observed > self.cap {
+            self.leg.refuse(observed);
+            return Err(Reply::TooLarge);
+        }
+        Ok(())
+    }
 }
 
-/// Finish a gzip stream whose first `prefix` bytes stage one of
-/// [`RemoteAdmin::handle_caller`] already read, under `bound` bytes in all.
+/// What an inflate produced.
+#[derive(Debug)]
+enum Inflate {
+    /// The stream ended inside the bound and its checksum is sound.
+    Whole,
+    /// The stream holds more than the bound.
+    Over,
+    /// The stream could not be decoded, the checksum of a complete one included.
+    Decode(std::io::Error),
+}
+
+/// Inflate `raw` into `out`, up to `bound` bytes and one byte more.
 ///
-/// One byte past the bound is read and the stream stopped, so a caller tells a
-/// stream that held more from one that did not by the length alone: checking the
-/// length after `read_to_end` would admit a few hundred KiB of gzip that expands
-/// to gigabytes and allocate all of it first. The error is the stream's own, which
-/// 1176–1189 logs and answers 404, and a stream that ends inside the bound is
-/// returned whole.
-fn inflate_rest(
-    stream: &mut impl Read,
-    prefix: &[u8],
-    bound: usize,
-) -> Result<Vec<u8>, std::io::Error> {
-    let mut all = Vec::with_capacity(bound.min(prefix.len() + 1));
-    all.extend_from_slice(prefix);
-    let room = bound.saturating_sub(all.len()) as u64 + 1;
-    stream.take(room).read_to_end(&mut all)?;
-    Ok(all)
+/// One byte past the bound is what tells a stream that held more from one that
+/// did not, and the reader stops there so the buffer cannot grow past it. The
+/// decoder is built over `raw` afresh each call: a [`GzDecoder`] cannot be
+/// starved and fed the bytes of its own stream as they arrive, because the first
+/// short read is fatal to it and its error state latches, so a probe reads the
+/// stream from the beginning and the geometric schedule of [`Source::probe`] is
+/// what keeps that cheap.
+///
+/// A stream inside the bound is read to its end, and the end is where a gzip
+/// checksum stands: `flate2` verifies it on the read that finds the end of the
+/// member, so a document whose trailer is damaged answers [`Inflate::Decode`]
+/// and not [`Inflate::Whole`]. A stream that ended exactly on the bound is read
+/// once more for a single byte, which is what makes the decoder reach its own
+/// end rather than stop at the limit.
+fn inflate_into(out: &mut Vec<u8>, raw: &[u8], bound: usize) -> Inflate {
+    out.clear();
+    let mut decoder = GzDecoder::new(raw);
+    if let Some(error) = (&mut decoder).take(bound as u64 + 1).read_to_end(out).err() {
+        return Inflate::Decode(error);
+    }
+    if out.len() > bound {
+        return Inflate::Over;
+    }
+    let mut tail = (&mut decoder).take(1);
+    let mut one = [0_u8; 1];
+    match tail.read(&mut one) {
+        Ok(1) => Inflate::Over,
+        Ok(_) => Inflate::Whole,
+        Err(error) => Inflate::Decode(error),
+    }
 }
 
 /// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
@@ -5959,32 +6146,43 @@ fn sink_guard() -> tracing::subscriber::DefaultGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MethodCall, Value, double_number, names_grid_method, reset_land_request_log, sample,
-    };
+    use super::{MethodCall, Mount, Reply, Value, double_number, reset_land_request_log, sample};
 
-    /// The staging scan reads the name a document carries and not the body's
-    /// every byte ([`names_grid_method`]). Every row is a body the pin's lookup
-    /// at 1201-1213 answers on its *parsed* name, so the scan has to agree with
-    /// that and not with a byte string: the first two rows are the grid call the
-    /// leg exists for, and the rest carry [`super::GRID_METHOD_ELEMENT`] without
-    /// naming the method — escaped in a parameter, as a raw element inside one,
-    /// in a CDATA section, in a comment, in a declaration's internal subset — or
-    /// name a method of their own. A row the scan reads as `true` hands that body
-    /// to a handler the pin would have answered itself.
+    /// The head reads the name a document carries and not the body's every byte,
+    /// which is what [`super::Source`] routes on. Every row is a body the pin's
+    /// lookup at 1201-1213 answers on its *parsed* name, so the head has to agree
+    /// with that and not with a byte string: the first three rows are the grid
+    /// call the routing exists for, and the rest carry
+    /// `<methodName>grid_instant_message</methodName>` without naming the method
+    /// — escaped in a parameter, as a raw element inside one, in a CDATA section,
+    /// in a comment, in a declaration's internal subset — or name a method of
+    /// their own. A row routed that the pin would have answered itself hands that
+    /// body to a handler that does not know it.
+    ///
+    /// The fourth row is the one the byte scan this replaced got wrong: a comment
+    /// ahead of the name is markup the document holds bytes in, and the reader
+    /// skips it as it skips every other, so the name behind it is read.
     #[test]
-    fn the_staging_scan_reads_the_name_and_not_the_body() {
-        let element = super::GRID_METHOD_ELEMENT;
-        let cases: [(&str, bool); 10] = [
+    fn the_head_reads_the_name_a_document_carries() {
+        let element = "<methodName>grid_instant_message</methodName>";
+        let cases: [(&str, bool); 11] = [
             (
                 "<methodCall><methodName>grid_instant_message</methodName><params><param>",
                 true,
             ),
             (
                 // A real grid call whose parameter text carries a comment: the
-                // element is ahead of `<params` and nothing unreadable is ahead
-                // of it, so the staging stands.
+                // name is the root's own child and the comment stands inside a
+                // parameter, so neither is in the way.
                 "<methodCall><methodName>grid_instant_message</methodName><params><param><value><string><!-- c -->",
+                true,
+            ),
+            (
+                // A comment, a CDATA section and a declaration's internal subset
+                // all ahead of the name.
+                &format!(
+                    "<!DOCTYPE methodCall [<!ENTITY e \"{element}\">]><!-- c --><methodCall><![CDATA[{element}]]><!-- c --><methodName>grid_instant_message</methodName>"
+                ),
                 true,
             ),
             (
@@ -5996,59 +6194,250 @@ mod tests {
                 false,
             ),
             (
-                // The element escaped inside a parameter: the old scan refused
-                // it too, and for the wrong reason — a well-formed document can
-                // hold those bytes unescaped in a CDATA section.
+                // The element escaped inside a parameter.
                 "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>&lt;methodName&gt;grid_instant_message&lt;/methodName&gt;",
                 false,
             ),
             (
                 // The element as a raw element inside a parameter, which is
-                // well-formed XML and no valid XML-RPC value, and which carries
-                // no markup a document holds bytes in: only the boundary at
-                // `<params` refuses it. What the pin's deserializer boxes for the
-                // body is not recorded, so this row witnesses the narrowing and
-                // not a divergence.
+                // well-formed XML and no valid XML-RPC value. The head takes the
+                // root's first `methodName` child and this one is not it.
                 "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct><member><name>x</name><value><methodName>grid_instant_message</methodName>",
                 false,
             ),
             (
                 // The same bytes unescaped, in a CDATA section inside a parameter.
                 &format!(
-                    "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string><![CDATA[{}]]></string>",
-                    String::from_utf8_lossy(element)
+                    "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string><![CDATA[{element}]]></string>"
                 ),
                 false,
             ),
             (
                 // The element in a comment ahead of the parameters.
                 &format!(
-                    "<methodCall><methodName>admin_broadcast</methodName><!-- {} --><params>",
-                    String::from_utf8_lossy(element)
+                    "<methodCall><methodName>admin_broadcast</methodName><!-- {element} --><params>"
                 ),
                 false,
             ),
             (
-                // The element in a CDATA section ahead of the parameters.
-                &format!(
-                    "<methodCall><![CDATA[{}]]></methodCall>",
-                    String::from_utf8_lossy(element)
-                ),
+                // The element in a CDATA section and nowhere else: the root
+                // carries no `methodName` child at all, which is the pin's blank
+                // name at 1201-1203 and the parse's answer.
+                &format!("<methodCall><![CDATA[{element}]]></methodCall>"),
                 false,
             ),
             (
                 // The element as an entity's value in a declaration's internal
-                // subset, which a document may hold before its root element.
+                // subset, and the name the root carries is another one.
                 &format!(
-                    "<!DOCTYPE methodCall [<!ENTITY e \"{}\">]><methodCall><methodName>admin_broadcast</methodName>",
-                    String::from_utf8_lossy(element)
+                    "<!DOCTYPE methodCall [<!ENTITY e \"{element}\">]><methodCall><methodName>admin_broadcast</methodName>"
                 ),
                 false,
             ),
         ];
-        for (body, staged) in cases {
-            assert_eq!(names_grid_method(body.as_bytes()), staged, "{body}");
+        for (body, routed) in cases {
+            let source = read(Mount::Shared, false, &[body.as_bytes()])
+                .unwrap_or_else(|reply| panic!("{body} answered {reply:?}"));
+            assert_eq!(
+                super::names_the_grid_method(source.head()),
+                routed,
+                "{body}"
+            );
         }
+    }
+
+    /// A body that has not named its method by the message cap is refused under
+    /// that cap and not under the admin one, on either kind of body. The name
+    /// stands past the padding in both, so neither the comment nor the CDATA row
+    /// above reaches it: the cap is applied to what has arrived and not to the
+    /// document as a whole.
+    #[test]
+    fn a_body_that_has_not_named_its_method_is_refused_at_the_message_cap() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let tail = "<methodName>grid_instant_message</methodName><params/>";
+        for prefix in [
+            // The name behind a comment, which the old scan refused outright.
+            "<methodCall><!-- c -->",
+            // The name behind a CDATA section holding a name that is not one.
+            "<methodCall><![CDATA[<methodName>admin_broadcast</methodName>]]>",
+        ] {
+            // The body with the name where it belongs is read and routed.
+            let named = format!("{prefix}{tail}");
+            let source = read(Mount::Shared, false, &[named.as_bytes()])
+                .unwrap_or_else(|reply| panic!("{prefix} named: {reply:?}"));
+            assert!(super::names_the_grid_method(source.head()));
+            assert_eq!(source.body().len(), named.len());
+            // The same bytes with a message's worth of padding ahead of the name.
+            // The name is still in the body and the head would still read it, but
+            // the cap holds while the name is not known, so the frame that crosses
+            // the cap ends the request and the name behind it is never reached.
+            let past = format!("{prefix}{}{tail}", "x".repeat(inbound));
+            let refused = read(Mount::Shared, false, &[past.as_bytes()]).err();
+            assert_eq!(refused, Some(Reply::TooLarge), "{prefix} unnamed");
+            // The bytes read are the frame that crossed the cap and not the whole
+            // body, which is 1 MiB and the tail longer.
+            assert!(
+                past.len() > inbound + tail.len(),
+                "the body must be past the cap for the row to mean anything"
+            );
+        }
+    }
+
+    /// A raw body is refused at the message cap while its name is not known, and
+    /// not at the admin cap after the whole body has been collected. This is the
+    /// frame the old collect loop spent: it read up to 250 MiB before any bound
+    /// the name chose was applied.
+    #[test]
+    fn a_raw_body_is_refused_frame_by_frame_at_the_message_cap() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let head = b"<methodCall><params><param><value><string>".to_vec();
+        let mut source = super::Source::new(false, Mount::Shared);
+        // 4 KiB frames, so the refusal lands several frames inside the body and
+        // not on the first one.
+        let frame = vec![b'x'; 4096];
+        let mut pushed = 0;
+        let refused = loop {
+            if pushed == 0 {
+                if let Err(reply) = source.push(&head) {
+                    break reply;
+                }
+            } else if let Err(reply) = source.push(&frame) {
+                break reply;
+            }
+            pushed += 1;
+            if pushed > 4 * inbound / frame.len() + 8 {
+                panic!("the body was never refused");
+            }
+        };
+        assert_eq!(refused, Reply::TooLarge);
+        // The frames read are the ones up to and including the frame that crossed
+        // the cap, and no more: a body that keeps sending past a bound is refused
+        // and not collected.
+        assert!(source.body().len() <= inbound + frame.len());
+        assert!(source.body().len() > inbound.saturating_sub(frame.len()));
+    }
+
+    /// A gzip body's checksum stands at the end of the stream, so a document that
+    /// is whole behind a damaged trailer is refused and not dispatched. The pin
+    /// reads the stream inside the deserialize block at 1176-1189, whose catch
+    /// leaves the request null and answers the 404 set at 1137.
+    #[test]
+    fn a_damaged_checksum_behind_a_complete_document_is_refused() {
+        let body = grid_call("hello");
+        let stream = stream_of(&body);
+        // The trailer is the last eight bytes: CRC32 then the input size. One bit
+        // flipped in either is the damage, and both are tried because a decoder
+        // is entitled to notice one and not the other.
+        for at in [stream.len() - 8, stream.len() - 1] {
+            let mut damaged = stream.clone();
+            damaged[at] ^= 0x01;
+            assert_eq!(
+                read(Mount::Shared, true, &[&damaged]).err(),
+                Some(Reply::NotFound),
+                "a bit flipped at {at}"
+            );
+            assert_eq!(
+                read(Mount::Inbound, true, &[&damaged]).err(),
+                Some(Reply::NotFound),
+                "a bit flipped at {at}, on the region's port"
+            );
+        }
+        // The same body undamaged is read, and its checksum is sound.
+        let source = read(Mount::Shared, true, &[&stream]).unwrap();
+        assert_eq!(source.body(), body.as_bytes());
+        assert!(super::names_the_grid_method(source.head()));
+    }
+
+    /// Once the name is known its own cap holds for the whole body: the message
+    /// cap for the grid one and the admin cap for the rest. A gzip body past the
+    /// message cap is refused under the bound its name chose, which is the leg
+    /// that says which of the two it was.
+    #[test]
+    fn a_named_body_is_read_under_the_cap_its_name_chose() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let padding = "x".repeat(inbound + 4096);
+        for (name, grid) in [
+            (crate::grid_instant_message::METHOD, true),
+            ("admin_broadcast", false),
+        ] {
+            let body = format!(
+                "<methodCall><methodName>{name}</methodName><params><param><value><string>{padding}</string>"
+            );
+            let stream = stream_of(&body);
+            let read = read(Mount::Shared, true, &[&stream]);
+            if grid {
+                // The grid call keeps the message cap, so the padding past it is
+                // refused and the leg is the message one.
+                assert_eq!(read.err(), Some(Reply::TooLarge), "{name}");
+            } else {
+                // The admin call is read whole under the admin cap, and the head
+                // routes it to the parse and not to the handler.
+                let source = read.unwrap_or_else(|reply| panic!("{name}: {reply:?}"));
+                assert_eq!(source.body().len(), body.len());
+                assert!(!super::names_the_grid_method(source.head()));
+            }
+        }
+        // The region's port caps its frames at the message cap and holds there,
+        // so an admin body past it is refused on either mount's gzip leg.
+        let body = format!(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>{padding}</string>"
+        );
+        let stream = stream_of(&body);
+        assert_eq!(
+            read(Mount::Inbound, true, &[&stream]).err(),
+            Some(Reply::TooLarge)
+        );
+    }
+
+    /// An empty body is the pin's 1140-1153 and not a decode, so it is never
+    /// handed to a stream: a gzip one that holds nothing answers 404 without
+    /// flate2 being asked about it.
+    #[test]
+    fn an_empty_body_is_refused_before_the_stream_is_built() {
+        for gzip in [false, true] {
+            assert_eq!(
+                read(Mount::Shared, gzip, &[b""]).err(),
+                Some(Reply::NotFound)
+            );
+            assert_eq!(
+                read(Mount::Inbound, gzip, &[b""]).err(),
+                Some(Reply::NotFound)
+            );
+        }
+    }
+
+    /// Read a whole body through a [`super::Source`], one frame per slice.
+    fn read(mount: Mount, gzip: bool, frames: &[&[u8]]) -> Result<super::Source, Reply> {
+        let mut source = super::Source::new(gzip, mount);
+        for frame in frames {
+            source.push(frame)?;
+        }
+        source.finish()?;
+        Ok(source)
+    }
+
+    /// `flate2::write::GzEncoder` over `body` at the default level, which is what
+    /// a .NET `GZipStream` and a viewer's `Content-Encoding: gzip` produce.
+    fn stream_of(body: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(body.as_bytes())
+            .expect("a buffer takes what it is given");
+        encoder.finish().expect("the encoder closes over a buffer")
+    }
+
+    /// A grid call of the shape `fixtures/` posts: one parameter struct with the
+    /// members the pin's cast at 267-383 reads.
+    fn grid_call(message: &str) -> String {
+        format!(
+            "<methodCall><methodName>grid_instant_message</methodName><params><param><value><struct>\
+             <member><name>from_agent_id</name><value><string>00000000-0000-0000-0000-000000000001</string></value></member>\
+             <member><name>to_agent_id</name><value><string>00000000-0000-0000-0000-000000000002</string></value></member>\
+             <member><name>im_session_id</name><value><integer>1</integer></value></member>\
+             <member><name>message</name><value><string>{message}</string></value></member>\
+             </struct></value></param></params></methodCall>"
+        )
     }
 
     /// Every `<double>` text the oracle probes, compared against the value the

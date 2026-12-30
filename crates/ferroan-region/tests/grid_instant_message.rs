@@ -56,6 +56,7 @@ use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, GodController, ObjectGroup, Presence, TerrainFrame,
     ViewerLink,
 };
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 /// The recipient who is here.
@@ -565,7 +566,6 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
         .reply(
             call("+g==", "AA==", &STAMP.to_string(), RECIPIENT).as_bytes(),
             outsider().into(),
-            false,
         )
         .await;
     let Reply::Xml { body, .. } = refused else {
@@ -583,7 +583,6 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
         .reply(
             call("AA==", "AA==", &STAMP.to_string(), RECIPIENT).as_bytes(),
             outsider().into(),
-            false,
         )
         .await;
     let Reply::Xml { body, .. } = answered else {
@@ -864,6 +863,280 @@ async fn the_shared_mount_bounds_a_grid_body_before_it_parses_it() {
             .await
             .is_some(),
         "the control post reached the seated viewer"
+    );
+}
+
+/// [`over_cap_and_unparseable`]'s opening is the sample's own, and a reader that
+/// only ever reads that exact prefix answers this body differently. A comment
+/// ahead of the method name is markup the document holds bytes in — the pin's
+/// reader skips it as it skips every other — so the name behind one is the name
+/// the lookup at `BaseHttpServer.cs` 1209-1213 finds, and the cap the name chose
+/// is `im.grid-inbound-body` and not the admin's 250 MiB.
+///
+/// A byte scan of the opening answers the other way: it reads markup it does not
+/// understand as a body that does not name the method, finishes the inflation
+/// under the admin's bound and parses the whole document, and the parse then
+/// refuses a body cut short before `</methodCall>` — so the answer is the 404 at
+/// 1198-1199 and no bound is ever reached. The status is the witness for which
+/// of the two ran.
+fn name_behind_a_comment() -> String {
+    over_cap_and_unparseable().replace(
+        "<methodCall>",
+        "<methodCall><!-- a comment the reader skips -->",
+    )
+}
+
+/// The second order [`the_shared_mount_bounds_a_grid_body_before_it_parses_it`]
+/// cannot see: the name itself stands past the cap. The body is well-formed up
+/// to the point the name arrives and never closes, so the parse refuses it and
+/// the answer is the 404 — for a reader that reaches the parse. A reader that
+/// bounds what it reads refuses at the frame that crosses the cap, which is
+/// before the name, and answers 413 for a body that named its method too late to
+/// be read.
+fn name_past_the_cap() -> String {
+    format!(
+        "<methodCall><params><param><value><string>{}</string></value></param>\
+         </params><methodName>grid_instant_message</methodName>",
+        "x".repeat(grid_instant_message::MAX_REQUEST_BODY + 1)
+    )
+}
+
+/// Ruling 3's first and second cases, over the socket and on the shared mount.
+///
+/// Both bodies are over `im.grid-inbound-body` and neither parses, so the two
+/// answers tell the orders apart: 404 is a reader that inflated and parsed under
+/// the admin's bound and was refused by the deserializer at 1176-1189, and 413 is
+/// a reader that bounded the body under the message cap before any of that.
+///
+/// The shared mount is the one under test. The layer mount reads its frames under
+/// the same cap and `an_oversized_body_is_refused_before_it_is_parsed` already
+/// answers 413 from it for a body over the cap; what neither of them can see is
+/// the order, because both of these bodies are ones the layer mount's own parse
+/// would answer 404 for and the shared mount's byte scan answered 404 for as
+/// well.
+#[tokio::test]
+async fn a_grid_body_the_reader_must_name_before_it_bounds_is_refused_at_the_message_cap() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = handler(&frame);
+    let base = shared_listener(
+        Arc::new(RemoteAdmin::new(&settings()).expect("a listener")),
+        handler,
+    )
+    .await;
+
+    let opening = "<methodCall><methodName>grid_instant_message</methodName>";
+    for (case, body) in [
+        ("a comment before the name", name_behind_a_comment()),
+        ("a name past the cap", name_past_the_cap()),
+    ] {
+        assert!(
+            body.len() > grid_instant_message::MAX_REQUEST_BODY,
+            "{case}: the sample is not over the cap"
+        );
+        assert!(
+            !body.starts_with(opening),
+            "{case}: the body must not carry the sample's exact opening, or the \
+             ordering test above already covers it"
+        );
+        let posted = reqwest::Client::new()
+            .post(&base)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(body)
+            .send()
+            .await
+            .expect("the shared mount answers");
+        assert_eq!(
+            posted.status().as_u16(),
+            413,
+            "{case}: a body over the message cap is refused under that cap and not \
+             parsed under the admin's"
+        );
+        assert!(
+            posted.bytes().await.expect("the reply").is_empty(),
+            "{case}: a refusal carries no body"
+        );
+    }
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "neither body reached the seated viewer"
+    );
+}
+
+/// One chunk of a `Transfer-Encoding: chunked` body, which is the framing that
+/// lets a request body run past the frames written and never end: with neither a
+/// `Content-Length` nor a chunking an HTTP/1.1 request body is empty, and a
+/// declared length would make the port wait for bytes that are not sent.
+fn chunk_of(body: &[u8]) -> Vec<u8> {
+    let mut out = format!("{:x}\r\n", body.len()).into_bytes();
+    out.extend_from_slice(body);
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
+/// Ruling 3's third case: a raw body whose first frame carries the name, and
+/// whose write side is never closed.
+///
+/// This is the frame the shared mount's collect loop spent. It read the body to
+/// its end before identifying the method, so a request that names the method in
+/// its first frame and then keeps sending waits for an end that does not come:
+/// the port never answers and the test times out. A reader that bounds what it
+/// reads refuses at the frame that crosses the message cap, answers 413, and
+/// leaves the rest of the body unread.
+///
+/// The 64 KiB chunks put the crossing several frames in and not on the first, so
+/// the refusal is witnessed at a frame boundary and not at the head. The writer's
+/// errors are ignored past the crossing: the port stops reading once it has
+/// refused, and what matters is that the cap was crossed before it did.
+#[tokio::test]
+async fn a_raw_body_that_never_ends_is_refused_at_the_frame_that_crosses_the_cap() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = handler(&frame);
+    let base = shared_listener(
+        Arc::new(RemoteAdmin::new(&settings()).expect("a listener")),
+        handler,
+    )
+    .await;
+    let address: SocketAddr = base
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .parse()
+        .expect("the listener bound an address");
+
+    // The method's opening, complete in the first frame.
+    let opening = b"<methodCall><methodName>grid_instant_message</methodName>\
+                   <params><param><value><string>"
+        .to_vec();
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("the shared mount is listening");
+    let mut head = format!(
+        "POST / HTTP/1.1\r\nHost: {address}\r\nContent-Type: text/xml\r\n\
+         Transfer-Encoding: chunked\r\n\r\n"
+    )
+    .into_bytes();
+    head.extend_from_slice(&chunk_of(&opening));
+    stream
+        .write_all(&head)
+        .await
+        .expect("the request head and the first frame go out");
+
+    let filler = vec![b'x'; 64 * 1024];
+    let mut written = head.len();
+    while written <= grid_instant_message::MAX_REQUEST_BODY {
+        if stream.write_all(&chunk_of(&filler)).await.is_err() {
+            break;
+        }
+        written += filler.len();
+    }
+    assert!(
+        written > grid_instant_message::MAX_REQUEST_BODY,
+        "the filler never crossed the message cap, so nothing was refused"
+    );
+
+    // The answer, read while the body is still streaming and the write side is
+    // still open. The stream is split so the read half can be buffered without
+    // giving up the write half, which stays open: closing it would end the body
+    // and hand a reader that collects it the end it was waiting for.
+    let (reader, _writer) = stream.into_split();
+    let mut buffered = tokio::io::BufReader::new(reader);
+    let mut line = Vec::new();
+    let read = tokio::time::timeout(
+        Duration::from_secs(60),
+        buffered.read_until(b'\n', &mut line),
+    )
+    .await;
+    let status = match read {
+        Ok(Ok(_)) => String::from_utf8_lossy(&line).trim_end().to_string(),
+        Ok(Err(error)) => panic!("the connection failed before the port answered: {error}"),
+        Err(_) => panic!(
+            "the port never answered a raw body that names the method in its first \
+             frame and runs past the message cap: it is still collecting the body \
+             it was told to bound"
+        ),
+    };
+    assert!(
+        status.starts_with("HTTP/1.1 413"),
+        "{status}: a body past the cap is refused and not collected"
+    );
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "a body refused before its end delivered nothing"
+    );
+}
+
+/// Ruling 3's fourth case, over the socket: a gzip body whose document is whole
+/// and whose checksum is not.
+///
+/// `GzDecoder` can emit the whole document and only then read the trailer and
+/// find the checksum wrong, so a reader that keeps the decoded prefix and
+/// discards the error dispatches a body the standalone mount rejects. The pin
+/// reads the stream inside the deserialize block at `BaseHttpServer.cs`
+/// 1176-1189, whose catch logs and leaves the request null, so the answer is the
+/// 404 set at 1137 — and nothing is delivered, which the feed witnesses and the
+/// status alone does not.
+///
+/// Both mounts are posted because they answered differently before: the region's
+/// own port already refused the stream at its end, and the shared mount delivered
+/// the message behind it.
+#[tokio::test]
+async fn a_damaged_checksum_behind_a_complete_document_delivers_nothing() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = handler(&frame);
+    let mounts = [
+        ("the layer mount", layer_listener(handler.clone()).await),
+        (
+            "the shared mount",
+            shared_listener(
+                Arc::new(RemoteAdmin::new(&settings()).expect("a listener")),
+                handler,
+            )
+            .await,
+        ),
+    ];
+    let body = call("AA==", "AA==", &seconds().to_string(), RECIPIENT);
+    let mut wire = gzipped(&body);
+    // The trailer is the last eight bytes and the checksum is the first four of
+    // them. One bit in one byte is the damage, and the document in front of it is
+    // whole and legal, so only the trailer can be what refuses the body.
+    let checksum = wire.len() - 8;
+    wire[checksum] ^= 0x01;
+
+    let client = reqwest::Client::new();
+    for (mount, base) in mounts {
+        let posted = client
+            .post(&base)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .header(reqwest::header::CONTENT_ENCODING, "gzip")
+            .body(wire.clone())
+            .send()
+            .await
+            .expect("the port answers");
+        assert_eq!(
+            posted.status().as_u16(),
+            404,
+            "{mount}: a body whose stream could not be decoded is not a body, and \
+             1176-1189's catch leaves the request null"
+        );
+        assert!(
+            posted.bytes().await.expect("the reply").is_empty(),
+            "{mount}: a 404 carries no body"
+        );
+    }
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "a document behind a damaged checksum reached nobody"
     );
 }
 
@@ -1392,7 +1665,6 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
         .reply(
             body.as_bytes(),
             std::net::IpAddr::from([127, 0, 0, 1]).into(),
-            false,
         )
         .await;
     assert!(

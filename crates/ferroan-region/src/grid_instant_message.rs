@@ -90,7 +90,6 @@
 
 use std::collections::BTreeSet;
 use std::future::poll_fn;
-use std::io::Read;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -104,7 +103,6 @@ use axum::http::Request;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::Response;
 use axum::{Router, body::Body, body::HttpBody};
-use flate2::read::GzDecoder;
 
 use ferroan_diag::{IM_GRID_INBOUND_BODY, Kind, refuse};
 use ferroan_http::control_plane::{ControlPlaneAccess, normalize_address};
@@ -113,8 +111,8 @@ use ferroan_scene::TerrainFrame;
 use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
 use crate::remote_admin::{
-    HttpCaller, MethodCall, RemoteAdmin, Reply, SERVER_ERROR_METHOD, Value, fault, is_gzip,
-    response, sample,
+    HttpCaller, MethodCall, Mount, RemoteAdmin, Reply, SERVER_ERROR_METHOD, Source, Value, fault,
+    is_gzip, response, sample,
 };
 
 /// The name `MessageTransferModule.PostInitialise` 108 registers, and the name
@@ -242,50 +240,21 @@ impl Handler {
     /// `remoteClient.Address` (303), and the script marker
     /// `ControlPlaneAccess.IsTrustedCaller` 216-219 refuses for a privileged
     /// dialog even from a trusted address. [`HttpCaller`] carries both halves;
-    /// `From<std::net::IpAddr>` gives a caller with no marker. `gzip` is true
-    /// when either `Content-Encoding` or `X-Content-Encoding` says `gzip`
-    /// (1158); the body has already been inflated when it reaches here.
-    pub async fn reply(&self, body: &[u8], caller: HttpCaller, gzip: bool) -> Reply {
-        let address = caller.address;
-        // `im.grid-inbound-body`, on the body as it arrives here. The route
-        // mount has already read no more than the cap (see [`MAX_REQUEST_BODY`]),
-        // so this leg is free there. On the shared-server mount
-        // `RemoteAdmin::handle_caller` reads the body's opening first, sees this
-        // method's name in it and finishes the inflate under this cap before
-        // handing it over, so this leg is the bound that answers there too and
-        // the parse below never runs on a body over it; it is what stops one the
-        // staged leg did not name, which the admin's parse reaches through the
-        // dictionary lookup and hands over whole.
+    /// `From<std::net::IpAddr>` gives a caller with no marker.
+    ///
+    /// The body is plain. Both mounts read it through
+    /// [`crate::remote_admin::Source`], which inflates a stream when a header
+    /// says `gzip` (1158), applies [`MAX_REQUEST_BODY`] to it while the body's
+    /// method is not known and to the whole of it once it is, and does not hand
+    /// over a gzip body until the stream has been read to its end — so this
+    /// handler neither inflates nor bounds a body it is given, and the check
+    /// below is what a caller outside those two mounts is held to.
+    pub async fn reply(&self, body: &[u8], caller: HttpCaller) -> Reply {
+        // `im.grid-inbound-body`, on the body as it arrives here.
         if body.len() > MAX_REQUEST_BODY {
             refuse_body(body.len());
             return Reply::TooLarge;
         }
-        let plain;
-        let body: &[u8] = if gzip {
-            let mut decoder = GzDecoder::new(body);
-            let mut inflated = Vec::new();
-            // One byte past the cap, so the buffer can never grow past it:
-            // checking the length after `read_to_end` would admit a few hundred
-            // KiB of gzip that expands to gigabytes and allocate all of it
-            // first, and the declared `Content-Length` says nothing about what
-            // the stream holds.
-            let mut bounded = (&mut decoder).take(MAX_REQUEST_BODY as u64 + 1);
-            if let Some(error) = bounded.read_to_end(&mut inflated).err() {
-                tracing::warn!(
-                    target: TARGET,
-                    "Fail to decode XMLRPC request from {address}: {error}"
-                );
-                return Reply::NotFound;
-            }
-            if inflated.len() > MAX_REQUEST_BODY {
-                refuse_body(inflated.len());
-                return Reply::TooLarge;
-            }
-            plain = inflated;
-            &plain
-        } else {
-            body
-        };
         // 1137-1153: an unreadable or empty body is 404 with no body.
         if body.is_empty() {
             return Reply::NotFound;
@@ -619,15 +588,17 @@ async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
     let caller = HttpCaller::of(request.headers(), address.ip());
     // `HttpRequest.cs` 327-328 refuses on the declared `Content-Length` before
     // any handler runs; the loop below then covers a body with no header at all,
-    // which a chunked request has.
+    // which a chunked request has. The bound is the mount's own, which is the
+    // one [`Source`] reads the frames under.
+    let mount = Mount::Inbound;
     if let Some(declared) = request
         .headers()
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
-        && declared > MAX_REQUEST_BODY as u64
+        && declared > mount.raw_cap() as u64
     {
-        refuse_body(declared as usize);
+        mount.raw_leg().refuse(declared as usize);
         return Reply::TooLarge.into_response();
     }
     // The body is read frame by frame rather than with `axum::body::to_bytes`,
@@ -637,8 +608,12 @@ async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
     // anything else is a transport fault the pin answers as a request whose body
     // it could not read. The observed size is the bytes read up to and including
     // the frame that crossed the bound, not the bound itself.
+    //
+    // [`Source`] is the reading, and it refuses a frame at a time: a body that
+    // has passed the cap ends here and the rest of it is never read, and a gzip
+    // one is not handed over until its stream has been read to its end.
     let mut body = request.into_body();
-    let mut collected: Vec<u8> = Vec::new();
+    let mut source = Source::new(gzip, mount);
     loop {
         let next = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
         match next {
@@ -656,19 +631,16 @@ async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
                 let Ok(chunk) = frame.into_data() else {
                     continue;
                 };
-                let observed = collected.len().saturating_add(chunk.len());
-                if observed > MAX_REQUEST_BODY {
-                    refuse_body(observed);
-                    return Reply::TooLarge.into_response();
+                if let Err(reply) = source.push(&chunk) {
+                    return reply.into_response();
                 }
-                collected.extend_from_slice(&chunk);
             }
         }
     }
-    handler
-        .reply(&collected, caller, gzip)
-        .await
-        .into_response()
+    if let Err(reply) = source.finish() {
+        return reply.into_response();
+    }
+    handler.reply(source.body(), caller).await.into_response()
 }
 
 /// `InstantMessageResponse` 441-448: one member, `"TRUE"` or `"FALSE"`. The
@@ -689,7 +661,10 @@ fn refusal() -> Reply {
     success_reply(false)
 }
 
-fn refuse_body(observed: usize) {
+/// Charge one crossing of [`MAX_REQUEST_BODY`] to `im.grid-inbound-body`, with
+/// the size actually read. `crate::remote_admin::Leg::Inbound` reaches it, which
+/// is what lets one source report a crossing under either of the two bounds.
+pub(crate) fn refuse_body(observed: usize) {
     refuse(
         IM_GRID_INBOUND_BODY,
         Kind::Hard,
@@ -807,7 +782,7 @@ mod tests {
                     <param><value><struct></struct></value></param></params></methodCall>";
         assert_eq!(
             handler
-                .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]).into(), false)
+                .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]).into())
                 .await,
             refusal(),
             "the bound turned the request away and the pin's answer is false"
