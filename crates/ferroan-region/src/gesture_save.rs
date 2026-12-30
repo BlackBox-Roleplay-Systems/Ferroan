@@ -75,14 +75,21 @@ pub const ACTIVE_GESTURE_FLAG: u32 = 1;
 /// The pin runs its two methods on the packet's own handler thread, raising one
 /// event per block (`LLClientView.cs` 11512-11517 and 11528-11532) and never
 /// answering the viewer, so this walk sends nothing and returns nothing. An item
-/// that fails does not stop the ones behind it, which is what the pin's null
-/// branch does at 92-94: it logs and returns out of the *method*, and the
-/// handler's loop raises the next block's event regardless. A throw from
-/// `UpdateItem` is the one thing that would differ — at the pin it escapes the
-/// handler and skips the remaining blocks, because neither `HandleActivateGestures`
-/// nor the module catches; here a transport failure lands in the `Err` arm below
-/// and the walk goes on. `docs/found/Q929.md` records the difference and why no
-/// fix is offered: the module's `Err` arm has no caller that could see it.
+/// that goes missing does not stop the ones behind it, which is what the pin's
+/// null branch does at 92-94: it logs and returns out of the *method*, and the
+/// handler's loop raises the next block's event regardless. A failed update does
+/// stop them. The pin's connector rethrows past its own retry at
+/// `XInventoryServicesConnector.cs` 847 — past `EnsureSuccessStatusCode` (836)
+/// on a nonzero status and past the stream reader (841) on a malformed reply
+/// that names a length — and neither the module's methods (82-110) nor
+/// `HandleActivateGestures` catch, so the throw ends the handler's loop with the
+/// blocks behind it unwalked; the review ran the pinned activate handler with two
+/// existing gestures and a throwing inventory service and recorded exactly one
+/// attempted update. The `Err` arm below ends the walk the same way. An ordinary
+/// false reply — `CheckReturn`'s false, which the module discards at 90 and 105
+/// — and a malformed reply that names no length, which the gate at 838 answers
+/// the empty dictionary for at 862, stop nothing and go on.
+/// `docs/found/Q929.md` records the pair.
 pub async fn perform_gesture(job: &GestureJob, inventory: &InventoryClient) {
     for &id in &job.items {
         // 86 `InventoryItemBase item = invService.GetItem(client.AgentId,
@@ -140,10 +147,25 @@ pub async fn perform_gesture(job: &GestureJob, inventory: &InventoryClient) {
                 "ferroan-region: the inventory service refused the update of gesture {id} for {}, which the pin discards",
                 job.actor
             ),
-            Err(error) => tracing::warn!(
-                "ferroan-region: the inventory update of gesture {id} for {} failed: {error}; the pin's connector rethrows and the packet's handler ends there",
-                job.actor
-            ),
+            Err(error) => {
+                // 847's rethrow, and the one arm that ends the packet: the pin's
+                // connector throws past its own retry — past
+                // `EnsureSuccessStatusCode` (836) on a nonzero status and past the
+                // stream reader (841) on a malformed reply under a declared length
+                // — `UpdateItem` (448-485) catches nothing, the module's arms
+                // (82-110) catch nothing, and the throw escapes
+                // `HandleActivateGestures`'s loop at 11514 (11530 on the
+                // deactivate side), so the blocks behind it are never raised. The
+                // walk ends with it. A malformed reply that names no length never
+                // reaches the reader: the gate at 838 answers the empty dictionary
+                // at 862, `CheckReturn` says false, and the `Ok(false)` arm above
+                // goes on.
+                tracing::warn!(
+                    "ferroan-region: the inventory update of gesture {id} for {} failed: {error}; the pin's connector rethrows, nothing catches, and the packet's handler ends here",
+                    job.actor
+                );
+                break;
+            }
         }
     }
 }
@@ -170,6 +192,7 @@ mod tests {
     use std::time::Duration;
 
     use axum::http::StatusCode;
+    use axum::response::IntoResponse;
     use ferroan_scene::inventory_ops::{GestureJob, MoveSlot};
     use uuid::Uuid;
 
@@ -194,12 +217,15 @@ mod tests {
     /// `UPDATEITEM`, whose `Flags` the mock stores so a second walk reads what the
     /// first wrote. Every body is recorded in order.
     ///
-    /// The three knobs are the three roads the pin's connector takes to the
-    /// module's one `if (item != null)` at 87 and to the discarded answer at 90: an
-    /// id on [`Rig::item_fail`] answers a nonzero status, which is the transport
-    /// failure `MakePostDicRequest` rethrows past its own retry and the connector
-    /// catches at 550-555; `update_answer` false is `CheckReturn`'s false; and an
-    /// id the rows lack is the null a missing row answers.
+    /// The knobs are the roads the pin's connector takes to the module's one
+    /// `if (item != null)` at 87 and past the discarded answer at 90: an id on
+    /// [`Rig::item_fail`] answers a nonzero status, which is the transport failure
+    /// the connector catches at 550-555 and answers null for; `update_answer`
+    /// false is `CheckReturn`'s false; `update_status` 500 is the rethrow at 847
+    /// the module never catches; `update_body` injects a document under either
+    /// framing, which is the road `fixtures/inventory-move-reply` records for
+    /// `MakePostDicRequest` and so for every method that reaches it; and an id the
+    /// rows lack is the null a missing row answers.
     #[derive(Clone)]
     struct Rig {
         rows: Arc<Mutex<HashMap<Uuid, u32>>>,
@@ -209,6 +235,11 @@ mod tests {
         item_fail: Arc<Mutex<Vec<Uuid>>>,
         update_status: Arc<Mutex<u16>>,
         update_answer: Arc<Mutex<bool>>,
+        /// The body `UPDATEITEM` answers instead of `result(...)`, and the framing
+        /// it answers it under: the injected road's two halves, as
+        /// `fixtures/inventory-move-reply` records them per case.
+        update_body: Arc<Mutex<Option<String>>>,
+        update_chunked: Arc<Mutex<bool>>,
     }
 
     impl Rig {
@@ -219,6 +250,8 @@ mod tests {
                 item_fail: Arc::default(),
                 update_status: Arc::new(Mutex::new(200)),
                 update_answer: Arc::new(Mutex::new(true)),
+                update_body: Arc::default(),
+                update_chunked: Arc::default(),
             }
         }
 
@@ -264,30 +297,37 @@ mod tests {
                             let failing = lock(&rig.item_fail).contains(&id);
                             let status = if failing { 500 } else { 200 };
                             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-                            match lock(&rig.rows).get(&id).copied() {
-                                Some(flags) if !failing => (status, item_reply(id, flags)),
-                                _ => (status, refusal()),
-                            }
+                            let reply = match lock(&rig.rows).get(&id).copied() {
+                                Some(flags) if !failing => item_reply(id, flags),
+                                _ => refusal(),
+                            };
+                            serve_reply(status, reply, false)
                         }
                         "UPDATEITEM" => {
                             let status = *lock(&rig.update_status);
                             let answer = *lock(&rig.update_answer);
+                            let injected = lock(&rig.update_body).clone();
+                            let chunked = *lock(&rig.update_chunked);
                             // The row moves only when the service both answered and
                             // said it did: a nonzero status never reaches
-                            // `InventoryService.update_item`'s `CheckReturn`, and a
-                            // false one reaches `store_item` no further.
-                            if status == 200 && answer {
+                            // `InventoryService.update_item`'s `CheckReturn`, a
+                            // false one reaches `store_item` no further, and an
+                            // injected document is a reply the pin's reader throws
+                            // on rather than one it answers.
+                            if injected.is_none() && status == 200 && answer {
                                 let flags: u32 = term(&body, "Flags").parse().unwrap_or(0);
                                 lock(&rig.rows).insert(id, flags);
                             }
-                            (
+                            serve_reply(
                                 StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
-                                result(answer),
+                                injected.unwrap_or_else(|| result(answer)),
+                                chunked,
                             )
                         }
-                        other => (
+                        other => serve_reply(
                             StatusCode::OK,
                             format!("<!-- the mock was asked for {other} -->"),
+                            false,
                         ),
                     }
                 }
@@ -302,6 +342,83 @@ mod tests {
             .build()
             .unwrap();
         InventoryClient::new(&base, http).expect("the mock names an endpoint")
+    }
+
+    /// One served reply under the framing the case recorded: a `(status, String)`
+    /// reply gets its `Content-Length` from axum, which is the recording's
+    /// `length` framing; `Body::from_stream` hands hyper a body of unknown length,
+    /// which HTTP/1.1 carries as chunked encoding and with no `Content-Length` at
+    /// all, and that is the header `MakePostDicRequest`'s test at
+    /// `XInventoryServicesConnector.cs` 838 looks for and does not find. The two
+    /// framings therefore differ on the wire and not only in the knob, so a knob
+    /// that stopped reaching the wire would leave the two runs below answering
+    /// alike rather than passing quietly.
+    fn serve_reply(status: StatusCode, reply: String, chunked: bool) -> axum::response::Response {
+        if !chunked {
+            return (status, reply).into_response();
+        }
+        axum::response::Response::builder()
+            .status(status)
+            .body(axum::body::Body::from_stream(OneBody::new(reply)))
+            .expect("a status the builder accepts")
+    }
+
+    /// A body that answers one chunk and then ends, so hyper writes chunked
+    /// encoding and no `Content-Length`: what `Transfer-Encoding: chunked` looks
+    /// like on the wire. `Body::from_stream` wants a `futures_core::Stream`, and
+    /// the `once` adapter lives in `futures-util`, which is not in this crate's
+    /// graph; `inventory_ops_drive.rs`'s copy of this type builds its move mock's
+    /// chunked replies the same way.
+    struct OneBody {
+        left: Option<axum::body::Bytes>,
+    }
+
+    impl OneBody {
+        fn new(reply: String) -> Self {
+            Self {
+                left: Some(axum::body::Bytes::from(reply.into_bytes())),
+            }
+        }
+    }
+
+    impl futures_core::Stream for OneBody {
+        type Item = Result<axum::body::Bytes, std::io::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            match self.get_mut().left.take() {
+                Some(chunk) => std::task::Poll::Ready(Some(Ok(chunk))),
+                None => std::task::Poll::Ready(None),
+            }
+        }
+    }
+
+    /// The 24 bytes `fixtures/inventory-move-reply`'s `move-truncated` records the
+    /// pin's connector throwing at: a `ServerResponse` whose `RESULT` is opened
+    /// and never closed, the shortest body that reaches `ScanXmlResponse`
+    /// (`ServerUtils.cs` 460-493) and throws there at 477. The recording is of
+    /// `MakePostDicRequest` (791) — the one reply path every POST through the
+    /// connector takes, `MoveItems` (487-514), `UpdateItem` (448-485) and
+    /// `GetItem` (536-561) all reaching it — so the bytes a move case records
+    /// throwing are the bytes an update case throws too, and the two tests below
+    /// serve them at `UPDATEITEM` rather than restating them.
+    const MALFORMED_UPDATE_REPLY: &str = "<ServerResponse><RESULT>";
+
+    /// The body `fixtures/inventory-move-reply`'s named case injected into the
+    /// pin's own connector at status 200.
+    fn injected_update_body(case: &str) -> String {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/inventory-move-reply");
+        let text = std::fs::read_to_string(root.join(format!("{case}.json")))
+            .unwrap_or_else(|error| panic!("{case} is committed: {error}"));
+        let value: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|error| panic!("{case} parses: {error}"));
+        value["injected_response"]["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{case}: the case records an injected body"))
+            .to_owned()
     }
 
     /// A `GETITEM` answer's `item` map, carrying every field [`build_item`] reads
@@ -498,40 +615,147 @@ mod tests {
         assert_eq!(rig.held(), vec![(first, 0), (second, 1)]);
     }
 
-    /// The update's two roads, both of which the pin discards: 90's answer is not
-    /// read, so a `False` is `CheckReturn`'s and a nonzero status is the rethrow
-    /// `MakePostDicRequest` makes past its own retry. Neither stops the walk, and
-    /// neither moves a row — the second is the divergence `perform_gesture`'s doc
-    /// names, where the pin's throw would escape the handler and skip the block
-    /// behind it.
+    /// The update's refused road: 200 with `CheckReturn`'s `False`, which the pin
+    /// discards at 90 and 105 — the answer is not read — and the walk goes on to
+    /// the block behind it. Neither a status nor a row moves: the refusal is the
+    /// service's answer to a well-formed request, and the module's one `if` has
+    /// already run.
     #[tokio::test]
-    async fn a_refused_or_failed_update_is_discarded_and_the_walk_goes_on() {
+    async fn a_refused_update_is_discarded_and_the_walk_goes_on() {
         let first = Uuid::from_u128(0x929_0140);
         let second = Uuid::from_u128(0x929_0141);
-        for (what, status, answer) in [
-            ("a refused update", 200, false),
-            ("a failed update", 500, true),
-        ] {
-            let rig = Rig::new([(first, 0), (second, 0)]);
-            *lock(&rig.update_status) = status;
-            *lock(&rig.update_answer) = answer;
-            let inventory = serve(&rig).await;
+        let rig = Rig::new([(first, 0), (second, 0)]);
+        *lock(&rig.update_answer) = false;
+        let inventory = serve(&rig).await;
 
-            perform_gesture(&job(vec![first, second], true), &inventory).await;
+        perform_gesture(&job(vec![first, second], true), &inventory).await;
 
-            let bodies = rig.bodies();
-            let methods: Vec<String> = bodies.iter().map(|body| term(body, "METHOD")).collect();
-            assert_eq!(
-                methods,
-                ["GETITEM", "UPDATEITEM", "GETITEM", "UPDATEITEM"],
-                "{what} stopped the walk at the item behind it: {bodies:?}"
-            );
-            assert_eq!(
-                rig.held(),
-                vec![(first, 0), (second, 0)],
-                "{what} moved no row, which is what the pin's discarded answer means"
-            );
-        }
+        let bodies = rig.bodies();
+        let methods: Vec<String> = bodies.iter().map(|body| term(body, "METHOD")).collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM", "GETITEM", "UPDATEITEM"],
+            "the refused update moved on to the block behind it: {bodies:?}"
+        );
+        assert_eq!(
+            rig.held(),
+            vec![(first, 0), (second, 0)],
+            "the refusal moved no row, which is what the pin's discarded answer means"
+        );
+    }
+
+    /// The update's failed road: a nonzero status, which the pin's connector
+    /// rethrows at `XInventoryServicesConnector.cs` 847 past
+    /// `EnsureSuccessStatusCode` (836), and neither the module's arms (82-110)
+    /// nor `HandleActivateGestures` (11512-11517) catch — so the throw ends the
+    /// handler's loop and the block behind the failed update goes unwalked. The
+    /// review ran exactly this against the pin: two existing gestures, a throwing
+    /// inventory service, and exactly one attempted update. The walk posts the
+    /// failed item's two bodies and no more, and leaves the second row untouched.
+    #[tokio::test]
+    async fn a_failed_update_ends_the_packet_and_the_row_behind_it_goes_unwalked() {
+        let first = Uuid::from_u128(0x929_0140);
+        let second = Uuid::from_u128(0x929_0141);
+        let rig = Rig::new([(first, 0), (second, 0)]);
+        *lock(&rig.update_status) = 500;
+        let inventory = serve(&rig).await;
+
+        perform_gesture(&job(vec![first, second], true), &inventory).await;
+
+        let bodies = rig.bodies();
+        let methods: Vec<String> = bodies.iter().map(|body| term(body, "METHOD")).collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM"],
+            "exactly one update was attempted, as the reviewer's pin run recorded: {bodies:?}"
+        );
+        assert_eq!(
+            rig.held(),
+            vec![(first, 0), (second, 0)],
+            "the failed update moved no row and the block behind it was never read"
+        );
+    }
+
+    /// The update's malformed road under a declared length, and the distinction
+    /// the review's FIX names beside the 500 above: the same 24 bytes
+    /// `fixtures/inventory-move-reply`'s `move-truncated` records the pin's
+    /// connector throwing at, served at `UPDATEITEM` at the status the case
+    /// recorded. The pin reads a reply that names a length through the stream
+    /// overload at 841, which has no catch, so the body throws at `ServerUtils.cs`
+    /// 477 and 847 rethrows it — `UpdateItem` catches nothing, the module's arms
+    /// catch nothing, and the packet ends with the block behind it unwalked.
+    /// Ferroan's `update_item` decodes through `Decode::Throwing` as of this fix
+    /// and lands in the same `Err` arm the 500 lands in; before it, the swallowing
+    /// decode answered the empty map and the walk went on past an update the pin
+    /// threw on.
+    #[tokio::test]
+    async fn a_malformed_update_reply_under_a_declared_length_ends_the_packet() {
+        assert_eq!(
+            injected_update_body("move-truncated"),
+            MALFORMED_UPDATE_REPLY,
+            "the body below is the one the pin's own connector answered; a drift \
+             would leave this test proving bytes no recording names"
+        );
+        let first = Uuid::from_u128(0x929_0140);
+        let second = Uuid::from_u128(0x929_0141);
+        let rig = Rig::new([(first, 0), (second, 0)]);
+        *lock(&rig.update_body) = Some(MALFORMED_UPDATE_REPLY.to_owned());
+        let inventory = serve(&rig).await;
+
+        perform_gesture(&job(vec![first, second], true), &inventory).await;
+
+        let bodies = rig.bodies();
+        let methods: Vec<String> = bodies.iter().map(|body| term(body, "METHOD")).collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM"],
+            "the packet ended at the update the pin's reader throws on: {bodies:?}"
+        );
+        assert_eq!(
+            rig.held(),
+            vec![(first, 0), (second, 0)],
+            "the malformed update moved no row and the block behind it was never read"
+        );
+    }
+
+    /// The same 24 bytes under the other framing, and the pair that names the
+    /// gate: `move-truncated-chunked` records the body answered with no
+    /// `Content-Length`, which `MakePostDicRequest` tests at 838 before it hands
+    /// the body to either reader and answers the empty dictionary for at 862. The
+    /// pin's `UpdateItem` never throws there — `CheckReturn` of the empty
+    /// dictionary is the module's discarded false at 90 — and the walk goes on to
+    /// the block behind it. The two runs differ in the framing the responder
+    /// writes and not in the bytes, so a framing that stopped reaching the wire
+    /// reddens one half or the other rather than passing quietly.
+    #[tokio::test]
+    async fn a_chunked_malformed_update_reply_is_a_refusal_and_the_walk_goes_on() {
+        assert_eq!(
+            injected_update_body("move-truncated-chunked"),
+            MALFORMED_UPDATE_REPLY,
+            "the chunked case carries `move-truncated`'s own body, so the two \
+             runs differ in the framing and not in the bytes"
+        );
+        let first = Uuid::from_u128(0x929_0140);
+        let second = Uuid::from_u128(0x929_0141);
+        let rig = Rig::new([(first, 0), (second, 0)]);
+        *lock(&rig.update_body) = Some(MALFORMED_UPDATE_REPLY.to_owned());
+        *lock(&rig.update_chunked) = true;
+        let inventory = serve(&rig).await;
+
+        perform_gesture(&job(vec![first, second], true), &inventory).await;
+
+        let bodies = rig.bodies();
+        let methods: Vec<String> = bodies.iter().map(|body| term(body, "METHOD")).collect();
+        assert_eq!(
+            methods,
+            ["GETITEM", "UPDATEITEM", "GETITEM", "UPDATEITEM"],
+            "the refused update moved on to the block behind it: {bodies:?}"
+        );
+        assert_eq!(
+            rig.held(),
+            vec![(first, 0), (second, 0)],
+            "the chunked refusal moved no row"
+        );
     }
 
     /// An empty list posts nothing. The frame's own admission returns before it

@@ -385,6 +385,19 @@ impl InventoryClient {
     /// (`Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs`
     /// 422–440), whose two service calls the pin discards. The service side of
     /// the verb has been served since Q73; this is the client half.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' and
+    /// [`delete_folders`]' do, because the pin's `UpdateItem` (448–485) catches
+    /// nothing and what it reaches rethrows at 847: a body the reader cannot
+    /// parse **under a declared length** escapes as an exception. What the escape
+    /// costs differs by caller, and each caller knows it. `GesturesModule`'s two
+    /// arms (82–110) catch nothing either, and neither does the handler loop that
+    /// raises them (`LLClientView.cs` 11514, 11530), so at the pin a thrown
+    /// update ends the packet and the blocks behind it go unwalked —
+    /// [`crate::gesture_save::perform_gesture`]'s `Err` arm ends the walk the
+    /// same way (Q929). A reply that names no length never reaches the reader:
+    /// the gate at 838 answers the empty dictionary at 862, [`check_return`] reads
+    /// it as the refusal the module discards at 90 and 105, and the walk goes on.
     pub async fn update_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -417,7 +430,7 @@ impl InventoryClient {
         put("CreationDate", item.creation_date.to_string());
         put("ExperienceID", item.experience_id.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -544,17 +557,17 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but the move and the folder delete: the reply is decoded as
-    /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
-    /// cannot parse answers the empty map and [`check_return`] reads it as a
-    /// refusal. See [`Decode`] for which sites that matches.
+    /// Every call but the move, the folder delete and the item update: the reply
+    /// is decoded as the pin's `ParseXmlResponse(string)` decodes it, so a body
+    /// the reader cannot parse answers the empty map and [`check_return`] reads
+    /// it as a refusal. See [`Decode`] for which sites that matches.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The two requests whose pin site catches nothing, [`move_items`] and
-    /// [`delete_folders`], which keep a body the reader cannot parse as a
-    /// failure instead of as a refusal.
+    /// The three requests whose pin site catches nothing, [`move_items`],
+    /// [`delete_folders`] and [`update_item`], which keep a body the reader
+    /// cannot parse as a failure instead of as a refusal.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }
@@ -650,7 +663,12 @@ impl InventoryClient {
 /// the same road without a fixture: the connector form reaches `MakeRequest`
 /// (697–703) and so the same `MakePostDicRequest`, and `Scene.RemoveInventoryFolder`
 /// (1871–1875) catches nothing, so the throw escapes as it does for the move.
-/// That one asks for [`Decode::Throwing`] on the reading. `DeleteItems`
+/// That one asks for [`Decode::Throwing`] on the reading, and so does
+/// `UpdateItem` (448–485) as of Q929: the connector form reaches
+/// `MakePostDicRequest`, `UpdateItem` catches nothing, and neither do
+/// `GesturesModule`'s two arms (82–110) or the handler loop that raises them
+/// (`LLClientView.cs` 11512–11517, 11528–11532), so a thrown update ends the
+/// packet and the blocks behind it go unwalked. `DeleteItems`
 /// (516–534) is the same shape and its scene caller (1862) catches nothing
 /// either, but it keeps the empty map: three shipped Ferroan doors reach it and
 /// all three log and carry on for either answer, so what a switch would move is
