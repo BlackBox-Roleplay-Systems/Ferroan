@@ -4164,9 +4164,19 @@ pub(crate) enum Request {
     /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
     /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
     /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
+    ///
+    /// `guard` is opaque to this crate (Q754) and is dropped at the end of the
+    /// arm, after `scene.send` has handed the packet on and not before. The
+    /// region's group chat fan-out puts one delivery permit in it, because
+    /// [`TerrainFrame::request`] writes to a channel that never refuses while
+    /// the receiver lives (12918-12920) and a request with no reply has nothing
+    /// else that could give a place back. Every exit drops it: the channel's own
+    /// `Err` consumes the request, and `frame/run.rs` 764 drops the requests
+    /// still queued when the loop stops.
     InstantMessageSend {
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
@@ -7325,12 +7335,18 @@ impl TerrainFrame {
     /// for the region's instant-message worker and not for a scene-call handler:
     /// a handler runs inside the loop that would answer, and the worker is the
     /// thread that asks.
+    ///
+    /// `guard` rides the request and the loop drops it once the packet is on the
+    /// recipient's feed (Q754). The region's instant-message door passes `None`
+    /// and is unchanged; the group chat fan-out passes one delivery permit, and
+    /// the `Err` this returns consumes the request and so gives it back.
     pub fn send_instant_message(
         &self,
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        guard: Option<Box<dyn Send>>,
     ) -> Result<(), TerrainError> {
-        self.request(Request::InstantMessageSend { to, message })
+        self.request(Request::InstantMessageSend { to, message, guard })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -14486,8 +14502,12 @@ fn answer(
             scene.instant_message = door;
             let _ = reply.send(());
         }
-        Request::InstantMessageSend { to, message } => {
+        Request::InstantMessageSend { to, message, guard } => {
             scene.send(&to, AvatarPacket::InstantMessage(message));
+            // Given back here and not before: the packet is on the recipient's
+            // feed, so the place the region took for this delivery is spent
+            // (Q754). `None` is the instant-message door's and costs nothing.
+            drop(guard);
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
