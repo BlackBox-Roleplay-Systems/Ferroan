@@ -4349,13 +4349,16 @@ mod tests {
     /// `SendAgentAlertMessage(message, false)`, and 1781 is its only caller on
     /// these three packets.
     ///
-    /// Only the **count** is compared against a replay, and the reason is Q912:
-    /// the worker's alert is `OpDelivery::FailedToCreate`, which carries no text
-    /// because the frame builds the packet from
-    /// `ferroan_scene::inventory_ops::CREATE_FAILED_ALERT` and the worker has no
-    /// other text to send. The wording is witnessed where the packet is built, in
+    /// A replay compares the **count** per case and, across the whole array, the
+    /// **wording**; the second lives after `every_recorded_copy_replays`'s loop, and
+    /// the reason it needs its own assertion is Q912. The worker's alert is
+    /// `OpDelivery::FailedToCreate`, which carries no text because the frame builds
+    /// the packet from `ferroan_scene::inventory_ops::CREATE_FAILED_ALERT` and the
+    /// worker has no other text to send — so
     /// `crates/ferroan-scene/src/frame.rs`'s
-    /// `a_failed_create_holds_its_place_until_the_frame_has_sent_the_alert`.
+    /// `a_failed_create_holds_its_place_until_the_frame_has_sent_the_alert`, which
+    /// compares the packet against that same constant, would be the code witnessing
+    /// itself and the recording's literal would be tied to nothing.
     fn recorded_alerts(case: &serde_json::Value) -> Vec<String> {
         let what = name(case);
         fixture_array(&case["expected"], "agentAlerts", &what)
@@ -5337,6 +5340,33 @@ mod tests {
                 recorded_alerts(case).len(),
                 "{what}: one alert per add the service refused, which is 1781's road \
                  and the only case that walks it is `copy-the-service-refuses-the-add`"
+            );
+        }
+
+        // The wording as well as the count, and read over the whole array rather
+        // than per case so that it cannot pass vacuously: ten of these eleven cases
+        // record no alert at all, and only `copy-the-service-refuses-the-add` walks
+        // 1781's road, so a per-case loop would assert nothing on ten of them and
+        // an empty collection here would mean the fixture had lost that case.
+        //
+        // The reason a count alone was not enough is that the worker's alert carries
+        // no text — `OpDelivery::FailedToCreate` is a marker and the frame builds
+        // the packet from `CREATE_FAILED_ALERT` — so the frame's own test, which
+        // compares the packet against that same constant, is the code witnessing
+        // itself. The recording holds the pin's literal, and this is what ties the
+        // two together.
+        let alerts: Vec<String> = cases.iter().flat_map(recorded_alerts).collect();
+        assert!(
+            !alerts.is_empty(),
+            "no recorded copy alert at all, so the wording below would prove nothing \
+             and `copy-the-service-refuses-the-add` has left the fixture"
+        );
+        for alert in &alerts {
+            assert_eq!(
+                alert.as_str(),
+                ferroan_scene::inventory_ops::CREATE_FAILED_ALERT,
+                "the alert 1781 raises is the constant's word for word, and the \
+                 recording is the only thing that says so"
             );
         }
     }
