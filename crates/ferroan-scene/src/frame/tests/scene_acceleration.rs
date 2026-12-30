@@ -1,0 +1,583 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q934's handler half: `llGetAccel` at binding 46501, driven through
+//! `Scene::scene_call` rather than read off the worker.
+//!
+//! [`super::acceleration_worker`] is the witness for the **figure** under the
+//! call — what `RegionScene::drain_accelerations` stores across a heartbeat and
+//! what the pin's `StepAcceleration` arithmetic turns it into — and this file is
+//! the witness for the **call**: the three gates at `LSLSystemAPI.cs` 2130-2131
+//! and the two sources `SceneObjectPart.Acceleration`'s getter (1123-1149)
+//! chooses between. The split is the one `velocity_mass_worker.rs` draws for the
+//! same family, and it is kept for the same reason: a handler test that also had
+//! to be right about the drain would not say which of the two reddened.
+//!
+//! Every test builds its own rig, because the gate under test is a fact about
+//! the part's *identity* in the linkset and the store, and a rig that already
+//! knew the answer would hide it.
+//!
+//! What each test witnesses, and what a mutation of the handler would cost it:
+//!
+//! - `a_physical_root_answers_the_readout_the_worker_drained`: the read reaches
+//!   the worker at all, and answers the drained figure and not the zero the
+//!   stored cache is born with. A handler that read only `script_part` — the
+//!   shape Q465b's review names at `docs/found/Q465b.md` 19 — answers `[0, 0, 0]`
+//!   over a box six heartbeats into free fall and reddens on the band.
+//! - `a_body_that_is_not_physical_answers_the_value_the_store_carries`: the
+//!   pin's `actor == null || !actor.IsPhysical` arm (1129, 1133) over a part
+//!   whose stored field a restore loaded from `AccelerationX/Y/Z`
+//!   (`objects.rs` 1220, 2142 and 2911). The rig's part is placed and holds a
+//!   body, so a handler that preferred the body over the cache answers the
+//!   worker's own figure and not the stored one; the worker's figure for a
+//!   static part is asserted to be the zero the cache was stood away from, which
+//!   is what makes the two routes tellable apart.
+//! - `a_child_answers_zero_and_its_root_answers_the_stored_value_beside_it`:
+//!   the `group.RootPart != m_host` gate (2131) on a linkset whose two parts
+//!   carry different stored values, so the zero below can only have come from
+//!   the gate and not from the cache. See the note above the test for why the
+//!   pin's own child test cannot carry this witness and neither can a physical
+//!   rig's.
+//! - `an_attachment_answers_zero_from_the_heartbeat_that_makes_it_so`: the
+//!   `group.IsAttachment` gate (2131) as a **before and after** on one part —
+//!   the same body, falling, answering its own figure before
+//!   [`StoredScene::set_attachment`] and the zero after it. A handler that
+//!   dropped the gate keeps answering the figure and reddens; one that answered
+//!   the zero for everything reddens on the first half.
+//! - `a_host_the_store_holds_no_part_for_answers_zero`: the pin's
+//!   `group == null` arm, on both of [`Scene::scene_owner_local`]'s and
+//!   [`StoredScene::describe`]'s `None`s, which between them are Ferroan's
+//!   `m_host?.ParentGroup`.
+//! - `a_read_with_no_worker_answers_the_stored_cache`: the `actor == null` arm
+//!   arriving through the call's absent worker rather than through the part's
+//!   flags, on a part that **is** physical. Both routes are asked and asserted
+//!   different, so the cache's answer cannot stand in for the body's.
+//!
+//! The pin states its three at once, off a `NullPhysicsActor` stand-in carrying
+//! `Accel`, in `Tests/InWorldz.Phlox.Tests/PhysicsStatusAndReadoutTests.cs`
+//! 266-293 — `GetAccelReturnsThePhysicalObjectsAcceleration` over
+//! `[1, 2, -3]`, `GetAccelInAChildIsZero` and `GetAccelInAnAttachmentIsZero`,
+//! the latter two each carrying the SL wiki line the handler's own doc quotes.
+//! The stand-in's `Accel` is the **actor's** acceleration and not the part's
+//! cache, which is the difference [`Scene::acceleration`] exists for; the value
+//! `[1, 2, -3]` is the pin's own and is reused below for the cache.
+
+use super::*;
+
+use ferroan_scripting::SceneArgs;
+
+/// The worker's step and the recording's heartbeat, 1/11 s: the figure
+/// [`super::acceleration_worker`] steps at, restated because the two rigs are
+/// built by separate helpers and a `const` in a test module is not shared with
+/// its neighbour's.
+const ACCEL_READ_STEP: f32 = 1.0 / 11.0;
+
+/// The heartbeats the falling reading takes, as the pin's poll and the parent's
+/// rig both take them: six, by which point the box is still well clear of the
+/// terrain at [`ACCEL_READ_TERRAIN`] and still moving.
+const ACCEL_READ_FALL_HEARTBEATS: u32 = 6;
+
+/// The pin's falling range and its sideways bound, as [`super::acceleration_worker`]
+/// states them: gravity `-9.80665` less the `0.02` damping's share at the speed
+/// six heartbeats have reached, against the pin's `-9.9` and `-9.3` and its
+/// `0.1`. The band is what makes a handler's zero tellable from a body's figure
+/// without naming either.
+const ACCEL_READ_FALL_FLOOR: f32 = -9.9;
+const ACCEL_READ_FALL_CEIL: f32 = -9.3;
+const ACCEL_READ_SIDEWAYS: f32 = 0.1;
+
+/// The rig's part key, its child's, the owner both carry, and a key no part
+/// carries: the last is [`SceneOwner::Part`]'s gone host, whose
+/// `local_id_of_uuid` answers `None` — the realistic route to the pin's null
+/// group, a region-start session whose part was deleted still holding its key.
+/// The first three are free in the `465x` block the family's rig keys live in.
+const ACCEL_READ_ROOT_UUID: u128 = 0x465e;
+const ACCEL_READ_CHILD_UUID: u128 = 0x4661;
+const ACCEL_READ_OWNER: u128 = 0x4662;
+const ACCEL_READ_GONE_UUID: u128 = 0x4663;
+
+/// A local id no part of any rig carries, for [`Scene::scene_owner_local`]'s
+/// `SceneOwner::Local` arm over [`StoredScene::describe`]'s `None`.
+// `u32::MAX as u64` and not `u64::from(u32::MAX)`: `From` is not yet a const
+// trait, so the widening will not run in a `const` item.
+const ACCEL_READ_GONE_LOCAL: u64 = u32::MAX as u64;
+
+/// Where the rig's box stands, as the parent's rig stands it: the same 14.5 m of
+/// air above the same terrain, so the two files' falling figures are the same
+/// figure and neither has to re-derive the other's.
+const ACCEL_READ_AT: [f32; 3] = [128.5, 64.5, 40.0];
+const ACCEL_READ_TERRAIN: f32 = 25.0;
+
+/// The stored acceleration a non-physical part is stood with: the pin's own
+/// stand-in value, `PhysicsStatusAndReadoutTests.cs` 270's
+/// `new Body { Accel = new Vector3(1, 2, -3) }`. On the pin it rides the actor
+/// and the getter copies it into the cache; here it rides the cache, because the
+/// point of the test is which of the two sources the handler chose and a value
+/// on the actor would be a value on the body.
+const ACCEL_READ_STORED: [f32; 3] = [1.0, 2.0, -3.0];
+
+/// The stored acceleration the child of the two-part rig is stood with, a
+/// vector apart from its root's so the two answers cannot be mistaken for one
+/// another.
+const ACCEL_READ_CHILD_STORED: [f32; 3] = [4.0, -5.0, 6.0];
+
+/// The attachment point the wear writes, the registry value
+/// [`StoredScene::set_attachment`] takes and `Scene::attach_to_agent`'s
+/// production door writes through it.
+const ACCEL_READ_POINT: u8 = 1;
+
+/// A rig's worker, the scene that owns the placed parts, and the first root.
+struct AccelReadRig {
+    physics: Physics,
+    scene: Scene,
+    root: u32,
+}
+
+impl AccelReadRig {
+    /// One part's whole state out of the worker, so the call's answer can be
+    /// compared against the figure under it rather than against a number this
+    /// file recomputed.
+    fn state(&self, local: u32) -> ferroan_physics::ScenePrimState {
+        self.physics
+            .scene_prim_state(local)
+            .expect("the prim readout")
+            .unwrap_or_else(|| panic!("the worker holds no state for the placed prim {local}"))
+    }
+
+    /// One part's drained acceleration: the worker's own answer, which the
+    /// handler's physical route is required to reproduce.
+    fn acceleration(&self, local: u32) -> [f32; 3] {
+        self.state(local).acceleration
+    }
+
+    /// One part's stored acceleration: the cache the handler's other route
+    /// answers, read here so a test can name what it stood the part with.
+    fn stored_accel(&self, local: u32) -> [f32; 3] {
+        self.scene
+            .objects
+            .script_part(local)
+            .unwrap_or_else(|| panic!("no live part carries local {local}"))
+            .acceleration
+    }
+
+    /// One heartbeat, as every other physics replay in this folder runs one.
+    fn beat(&self) {
+        self.physics
+            .heartbeat(f64::from(ACCEL_READ_STEP))
+            .expect("the heartbeat");
+    }
+
+    /// The linkset's child: the second local id the group holds, root first, as
+    /// [`super::acceleration_worker`]'s rig and `velocity_mass_worker`'s take it.
+    fn child(&self) -> u32 {
+        self.scene
+            .objects
+            .group_locals(self.root)
+            .and_then(|locals| locals.get(1).copied())
+            .expect("the linkset holds a child")
+    }
+
+    /// One `llGetAccel` call from the part at `host`, as `get_accel.cpp`'s
+    /// marker drains it: no arguments arrive, so every one of the six vector,
+    /// float, int, text, rotation and list slots is empty.
+    fn get_accel(&self, host: u32) -> SceneCall {
+        accel_read_call(SCENE_GET_ACCEL, SceneOwner::Local(u64::from(host)))
+    }
+
+    /// The same call from a part key, the `SceneOwner::Part` a region-start
+    /// session's script posts.
+    fn get_accel_by_uuid(&self, uuid: u128) -> SceneCall {
+        accel_read_call(SCENE_GET_ACCEL, SceneOwner::Part(Uuid::from_u128(uuid)))
+    }
+
+    /// The same call from a local id, the `SceneOwner::Local` a rezzed script's
+    /// part posts (`SceneObjectPartInventory.cs` 557-558).
+    fn get_accel_by_local(&self, local: u64) -> SceneCall {
+        accel_read_call(SCENE_GET_ACCEL, SceneOwner::Local(local))
+    }
+
+    /// One scene call, answered on this rig's worker.
+    fn ask(&mut self, call: &SceneCall) -> SceneAnswer {
+        self.scene.scene_call(call, None, Some(&self.physics))
+    }
+
+    /// The same call on the direct-call path, which has no worker to ask
+    /// (`Scene::scene_call`'s `physics` argument): the pin's `actor == null`
+    /// arm arriving from the call rather than from the part.
+    fn ask_without_worker(&mut self, call: &SceneCall) -> SceneAnswer {
+        self.scene.scene_call(call, None, None)
+    }
+}
+
+/// One `llGetAccel` call carrying an owner and nothing else.
+fn accel_read_call(func: i32, owner: SceneOwner) -> SceneCall {
+    SceneCall {
+        func,
+        owner,
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            texts: Vec::new(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            vectors: Vec::new(),
+            rotations: Vec::new(),
+            lists: Vec::new(),
+        },
+    }
+}
+
+/// One vector out of an answer, or the panic that names what came instead — the
+/// shape `velocity_mass_worker.rs`'s namesake gives, restated because the two
+/// files are separate rigs and a helper in one is not in scope in the other.
+fn assert_vector(what: &str, answer: &SceneAnswer) -> [f32; 3] {
+    match answer {
+        SceneAnswer::Value(SceneValue::Vector(value)) => *value,
+        other => panic!("{what} answered {other:?}"),
+    }
+}
+
+/// A rig of `groups`, placed in a real worker: the culling settings every object
+/// test uses with the interest list off, the terrain the falling body drops
+/// onto, and `sync_prim_bodies`' whole-scene pass, which is the placement the
+/// region's first frame runs. The same rig [`super::acceleration_worker`] and
+/// `velocity_mass_worker` build.
+fn accel_read_rig(groups: Vec<crate::ObjectGroup>) -> AccelReadRig {
+    let config = default_jolt_config().expect("the Jolt config parses");
+    let physics = Physics::start(&config, ACCEL_READ_STEP).expect("the worker starts");
+    let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+    physics
+        .set_scene_terrain(&vec![ACCEL_READ_TERRAIN; cells])
+        .expect("the terrain");
+    let mut scene = object_scene(
+        groups,
+        crate::culling::CullSettings {
+            enabled: false,
+            interval_ms: 5000.0,
+            distance: 32.0,
+            region_x: 256,
+            region_y: 256,
+            viewer_cache: true,
+        },
+    );
+    sync_prim_bodies(&physics, &mut scene, true);
+    let root = *scene
+        .objects
+        .physics_roots()
+        .first()
+        .expect("the placement admits no root");
+    AccelReadRig {
+        physics,
+        scene,
+        root,
+    }
+}
+
+/// The rig's one part: a placed box in the air above the terrain, stood at the
+/// identity and carrying the `Physics` flag when `physical` says so.
+fn accel_read_group(physical: bool) -> crate::ObjectGroup {
+    let mut group = box_group(
+        ACCEL_READ_ROOT_UUID,
+        Uuid::from_u128(ACCEL_READ_OWNER),
+        ACCEL_READ_AT,
+    );
+    group.parts[0].rotation = [0.0, 0.0, 0.0, 1.0];
+    group.parts[0].link_num = 1;
+    if physical {
+        group.parts[0].flags |= crate::prim_flags::PHYSICS;
+    }
+    group
+}
+
+/// A two-part linkset of placed boxes in the air, **neither part carrying the
+/// `Physics` flag**, the two stored accelerations stood a wide margin apart so
+/// the child gate has a value to be told from.
+///
+/// The flag is clear on both because [`Scene::acceleration`] reads `IsPhysical`
+/// off the group root (`root_uses_physics`), so a physical root would send both
+/// parts to their bodies and the child's cache would never be the answer under
+/// test — the note above `a_child_answers_zero_and_its_root_answers_the_stored_value_beside_it`
+/// is why. A child's own bit would be inert here whatever it said; leaving it
+/// clear keeps the rig reading as what it is.
+fn accel_read_linkset(root_stored: [f32; 3], child_stored: [f32; 3]) -> crate::ObjectGroup {
+    let mut group = accel_read_group(false);
+    group.parts[0].acceleration = root_stored;
+    let mut child = box_group(
+        ACCEL_READ_CHILD_UUID,
+        Uuid::from_u128(ACCEL_READ_OWNER),
+        ACCEL_READ_AT,
+    );
+    child.parts[0].link_num = 2;
+    child.parts[0].rotation = [0.0, 0.0, 0.0, 1.0];
+    child.parts[0].offset = [2.0, 0.0, 0.0];
+    child.parts[0].acceleration = child_stored;
+    group.parts.push(child.parts.remove(0));
+    group
+}
+
+/// The worker's own answer for a physical root six heartbeats into free fall,
+/// and what the call answers for it: the two are the same figure, the figure is
+/// inside the pin's band, and it is not the zero the stored cache is born with.
+#[test]
+fn a_physical_root_answers_the_readout_the_worker_drained() {
+    let mut rig = accel_read_rig(vec![accel_read_group(true)]);
+    for _ in 0..ACCEL_READ_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let host = rig.root;
+    let drained = rig.acceleration(host);
+    let answer = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        answer, drained,
+        "the call answers {:?} where the worker drained {:?} for the same part: \
+         the read is not reaching the body",
+        answer, drained
+    );
+    assert!(
+        answer[2] > ACCEL_READ_FALL_FLOOR && answer[2] < ACCEL_READ_FALL_CEIL,
+        "a box six heartbeats into free fall answers {:?}, and its z of {} is \
+         outside the pin's band of ({}, {}) where gravity less the 0.02 damping's \
+         share lands",
+        answer,
+        answer[2],
+        ACCEL_READ_FALL_FLOOR,
+        ACCEL_READ_FALL_CEIL
+    );
+    for axis in [0, 1] {
+        assert!(
+            answer[axis].abs() < ACCEL_READ_SIDEWAYS,
+            "a box in free fall answers {} in axis {axis}: the pin's bound is {}",
+            answer[axis],
+            ACCEL_READ_SIDEWAYS
+        );
+    }
+    assert_eq!(
+        rig.stored_accel(host),
+        [0.0; 3],
+        "the stored cache moved during the fall: nothing writes an acceleration at \
+         runtime on either side, so a handler answering the cache would answer this \
+         and not the body"
+    );
+}
+
+/// The pin's `actor == null || !actor.IsPhysical` arm (1129) answering the cache
+/// (1133), on a part that is **placed and holds a body** and is not physical:
+/// the worker's own figure for a static part is the zero the stored value was
+/// stood away from, so the two routes are tellable apart and the answer below
+/// names which one the handler took.
+#[test]
+fn a_body_that_is_not_physical_answers_the_value_the_store_carries() {
+    let mut group = accel_read_group(false);
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    rig.beat();
+    let host = rig.root;
+    assert_eq!(
+        rig.stored_accel(host),
+        ACCEL_READ_STORED,
+        "the restore's value did not reach the part the handler reads: the rig, \
+         not the handler, is what is wrong"
+    );
+    assert_eq!(
+        rig.acceleration(host),
+        [0.0; 3],
+        "the worker holds a figure for a part that is not physical, so this test \
+         cannot tell the handler's two routes apart"
+    );
+    let answer = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        answer, ACCEL_READ_STORED,
+        "a part that is not physical answered {:?} where the store carries \
+         {ACCEL_READ_STORED:?}: the read is the body's and not the cache's, which \
+         is the arm `SceneObjectPart.Acceleration` 1133 answers",
+        answer
+    );
+}
+
+/// The `group.RootPart != m_host` gate (2131), witnessed through a **non-physical
+/// root** and a child whose own stored value differs from its root's.
+///
+/// Two other rigs cannot carry this witness, and the reason is worth stating
+/// because it is the reason the pin's own child test is the weak one it is. On a
+/// physical linkset the child is welded into the root's compound and has no body
+/// of its own, so `ScenePrimState`'s welded arm answers the same `[0, 0, 0]` the
+/// gate answers (`crates/ferroan-physics/src/native.rs` 9794, cited at
+/// [`super::acceleration_worker`]'s `a_welded_child_answers_zero_while_its_root_falls`)
+/// — a handler that dropped the gate would still answer zero and stay green. The
+/// pin's `GetAccelInAChildIsZero` (277-284) has the same shape for the same
+/// reason: its `AddChild` stand-in carries no `PhysActor`, so the cache behind
+/// the dropped gate is the zero the field is born with. A gate needs a part whose
+/// ungated answer differs from its gated one, and the only such value a Ferroan
+/// child can carry is the stored field, which the three backends load from
+/// `AccelerationX/Y/Z` and nothing else writes.
+#[test]
+fn a_child_answers_zero_and_its_root_answers_the_stored_value_beside_it() {
+    let mut rig = accel_read_rig(vec![accel_read_linkset(
+        ACCEL_READ_STORED,
+        ACCEL_READ_CHILD_STORED,
+    )]);
+    rig.beat();
+    let child = rig.child();
+    assert_eq!(
+        rig.stored_accel(child),
+        ACCEL_READ_CHILD_STORED,
+        "the child's stored value did not reach the part the gate refuses, so the \
+         zero below would prove nothing"
+    );
+    let root_answer = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(rig.root)));
+    let child_answer = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(child)));
+    assert_eq!(
+        root_answer, ACCEL_READ_STORED,
+        "the linkset's root is not answering its own stored value, so the rig is \
+         not the two-part one this test names"
+    );
+    assert_eq!(
+        child_answer, [0.0; 3],
+        "a part that is not its group's root answered {:?} where the pin returns \
+         `Vector3.Zero` at `LSLSystemAPI.cs` 2130-2131 and the SL wiki line above \
+         it says \"it gives ZERO_VECTOR for attachments, and likewise for child \
+         prims\": the child gate is not firing, and the {ACCEL_READ_CHILD_STORED:?} \
+         above is what a dropped one answers",
+        child_answer
+    );
+}
+
+/// The `group.IsAttachment` gate (2131) as a before and after on one part: the
+/// same body, still falling, answering its own figure before the wear and the
+/// zero after it. Both halves matter — a handler that answered the zero for
+/// everything passes the second and reddens on the first, and one that dropped
+/// the gate passes the first and reddens on the second.
+///
+/// The stored value the part is stood with is what makes the second half a
+/// witness, and it is stood for the same reason the child rig's is: the wear
+/// takes the part out of [`StoredScene::holds_actor`] on its own (`IsAttachment-
+/// CheckFull`, which [`StoredScene::holds_actor`]'s doc names among the parts
+/// that hold no actor), so a handler that dropped the gate falls through to the
+/// cache and answers whatever the cache carries. With the cache at the zero it
+/// is born with — which is what the pin's own `GetAccelInAnAttachmentIsZero`
+/// (287-293) leaves behind, its stand-in wearing a part whose `m_acceleration`
+/// was never refreshed — the two routes agree and the mutation is invisible.
+/// [`ACCEL_READ_STORED`] is the pin's stand-in value moved to the cache, where
+/// Ferroan's restore can put it.
+#[test]
+fn an_attachment_answers_zero_from_the_heartbeat_that_makes_it_so() {
+    let mut group = accel_read_group(true);
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    for _ in 0..ACCEL_READ_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let host = rig.root;
+    assert_eq!(
+        rig.stored_accel(host),
+        ACCEL_READ_STORED,
+        "the stored value did not reach the part the gate refuses"
+    );
+    let falling = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        falling,
+        rig.acceleration(host),
+        "the unworn part answered {:?} where the worker drained {:?}: the first \
+         half is not witnessing the body route",
+        falling,
+        rig.acceleration(host)
+    );
+    assert!(
+        falling[2] > ACCEL_READ_FALL_FLOOR && falling[2] < ACCEL_READ_FALL_CEIL,
+        "the rig's root is not in free fall before the wear: its z of {} is \
+         outside the pin's band of ({}, {}), so the zero after it would not \
+         witness the gate",
+        falling[2],
+        ACCEL_READ_FALL_FLOOR,
+        ACCEL_READ_FALL_CEIL
+    );
+    rig.scene.objects.set_attachment(host, ACCEL_READ_POINT);
+    let worn = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        worn, [0.0; 3],
+        "an attachment answered {:?} where the pin returns `Vector3.Zero` at \
+         `LSLSystemAPI.cs` 2131 and its `GetAccelInAnAttachmentIsZero` (287-293) \
+         carries the SL wiki line \"Returns ZERO_VECTOR in attachments\"; the same \
+         body was answering {falling:?} one call earlier and the store carries \
+         {ACCEL_READ_STORED:?}, so a handler that dropped the gate answers one of \
+         those two and not this",
+        worn
+    );
+}
+
+/// The pin's `group == null` arm (2130), on both of the `None`s that stand in
+/// for Ferroan's `m_host?.ParentGroup`: [`Scene::scene_owner_local`] answering
+/// no live part for a part key, and [`StoredScene::describe`] answering no part
+/// for a local id. A handler that fell through to a root of its own, or that
+/// answered a failure where the pin answers a vector, reddens here.
+#[test]
+fn a_host_the_store_holds_no_part_for_answers_zero() {
+    let mut rig = accel_read_rig(vec![accel_read_group(true)]);
+    let by_uuid = assert_vector(
+        "llGetAccel from a part key no live part carries",
+        &rig.ask(&rig.get_accel_by_uuid(ACCEL_READ_GONE_UUID)),
+    );
+    assert_eq!(
+        by_uuid, [0.0; 3],
+        "a host the store no longer holds answered {:?} where `m_host?.ParentGroup` \
+         is null and the pin returns `Vector3.Zero` at `LSLSystemAPI.cs` 2130",
+        by_uuid
+    );
+    let by_local = assert_vector(
+        "llGetAccel from a local id no part carries",
+        &rig.ask(&rig.get_accel_by_local(ACCEL_READ_GONE_LOCAL)),
+    );
+    assert_eq!(
+        by_local, [0.0; 3],
+        "a local id the store holds no part for answered {:?}, and `describe`'s \
+         `None` is the second half of the same arm",
+        by_local
+    );
+    // The rig's own root still answers, so the two zeros above are the gone
+    // host's and not a rig whose part was never placed.
+    let host = rig.root;
+    let placed = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        placed,
+        rig.acceleration(host),
+        "the rig's own root stopped answering its body, so the two zeros above \
+         would have proved nothing"
+    );
+}
+
+/// The `actor == null` arm (1129) arriving through the call's absent worker, on
+/// a part that **is** physical and has never been stepped, so its drained figure
+/// is still the zero the cache was stood away from. Both routes are asked and
+/// asserted different: the cache's answer cannot stand in for the body's, and the
+/// body's cannot stand in for the cache's.
+#[test]
+fn a_read_with_no_worker_answers_the_stored_cache() {
+    let mut group = accel_read_group(true);
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    let host = rig.root;
+    let call = rig.get_accel(host);
+    let without = assert_vector("llGetAccel with no worker", &rig.ask_without_worker(&call));
+    assert_eq!(
+        without, ACCEL_READ_STORED,
+        "a call with no worker answered {:?} where the store carries \
+         {ACCEL_READ_STORED:?}: the pin's `actor == null` arm answers the cache at \
+         `SceneObjectPart.cs` 1133, and this part is physical, so the only thing \
+         missing is the worker",
+        without
+    );
+    let with = assert_vector("llGetAccel", &rig.ask(&call));
+    assert_eq!(
+        with,
+        rig.acceleration(host),
+        "the same call on a rig with a worker answered {:?} where the worker \
+         drained {:?}",
+        with,
+        rig.acceleration(host)
+    );
+    assert_ne!(
+        without, with,
+        "the two routes answered the same figure, so neither test above tells them \
+         apart and this one witnesses nothing"
+    );
+}

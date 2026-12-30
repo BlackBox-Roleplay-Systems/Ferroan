@@ -656,8 +656,19 @@ mod scene_part_camera;
 // name order and the `mod tests` line beside it. The two stored motion fields
 // the writes land on are `ScriptFieldEdit::Velocity` and
 // `ScriptFieldEdit::AngularVelocity` in `crate::stored_scene`. `llGetAccel`
-// is Q465b's and is not bound here: binding id 46501 stays free for it.
+// is Q465b's and is not bound here: its tenth name of the family is the next
+// module's, at binding id 46501.
 mod scene_velocity_mass;
+// Q934's (P4.G8.2b) own module, and Q465b's next part: the one handler `llGetAccel`
+// needs — the pin's three gates at `LSLSystemAPI.cs` 2130-2131 and the
+// actor-or-cache read at `SceneObjectPart.cs` 1126-1134 — lives in its own
+// `impl Scene` from the start, and this file carries only the declaration, the
+// one dispatch arm below in name order and no body of one. The binding is
+// `crates/ferroan-scripting/src/bindings/get_accel.cpp` at id 46501, the id
+// Q465 left free for this row out of its own 46500-46509 block, and the
+// `scene_ids` name the arm matches on arrives by the glob above as every row's
+// does.
+mod scene_acceleration;
 
 // Q199a (P3.79a)'s own module, not a Q795 move: the physics sit host — the
 // `[Jolt] PhysicsSit` gate read, the off-thread dispatch behind its bounded
@@ -27040,6 +27051,14 @@ impl Scene {
             SCENE_GET_VEL => self.scene_get_vel(call, physics),
             SCENE_SET_ANGULAR_VELOCITY => self.scene_set_angular_velocity(call, physics),
             SCENE_SET_VELOCITY => self.scene_set_velocity(call, physics),
+            // Q934's (P4.G8.2b) one arm, and the tenth name of the family above:
+            // `llGetAccel` (`LSLSystemAPI.cs` 2128-2133 at Pin10) over
+            // `SceneObjectPart.Acceleration` 1123-1149 and `JoltPrim.Acceleration`
+            // 1989-1991, with the pin's three gates at 2130-2131; the handler is
+            // this row's own module, `frame/scene_acceleration.rs`, and no body of
+            // one lives here. The row's edit to this file is this comment, the one
+            // arm, the `mod` line above and no `mod tests` line of its own.
+            SCENE_GET_ACCEL => self.scene_get_accel(call, physics),
             // Q542's ten sit-range and stand-target calls (P4.G21.3): the two
             // sit-target reads over Q479's fields, the two stand-offset writes
             // and their two link forms, and the two sit active range reads and
@@ -43142,6 +43161,15 @@ mod tests {
     mod rez_linked;
     mod save_appearance_replay;
     mod scale_replay;
+    // Q934's (P4.G8.2b) handler tests, beside the module they drive rather than
+    // beside `acceleration_worker`, which is this family's witness for the figure
+    // under the call and not for the call. The name is the module's.
+    mod scene_acceleration;
+    // Q934's (P4.G8.2b) replay of `fixtures/script-oracle/acceleration.txt`, the
+    // five sections' recorded lines driven through the frame's own region-start
+    // path rather than through the handler directly, as `velocity_mass_replay` is
+    // beside `velocity_mass_worker`.
+    mod scene_acceleration_replay;
     mod scene_admin;
     mod scene_grab_movement;
     mod scene_grab_replay;
