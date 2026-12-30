@@ -21,12 +21,17 @@
 //! What a unit test cannot prove is what these are for. The name is answered on
 //! the region's own root with no password and no address check, which is the
 //! pin's dictionary lookup at `BaseHttpServer.cs` 1209-1213 running before
-//! `RemoteAdminPlugin.InvokeXmlRpcMethod` 215-242 and not after it; the
-//! `[Messaging]` gate decides which of the two mounts carries it, and a module
-//! the gate turned off leaves the port answering as it did before. The dialog
-//! filter at `InstantMessageModule.cs` 146-156 refuses a dialog the viewer
-//! never shows while the reply still says `"TRUE"`, because the pin raises the
-//! event and the event's subscriber returns. `im.offline` reaches the packet as
+//! `RemoteAdminPlugin.InvokeXmlRpcMethod` 215-242 and not after it. The gate
+//! reaches the handler's `registered` flag and not the shape of the mount:
+//! `attach` installs the layer whatever the gate says, and a shared admin
+//! simply takes no handler. On a port whose own root dispatch holds no
+//! XML-RPC dispatcher, then, a module the gate turned off still answers a
+//! well-formed call with the pin's method-not-found fault at 1262-1269 and not
+//! with the 404 the bare port gave, which survives only for a body that does
+//! not deserialise or a name of only whitespace. The dialog filter at
+//! `InstantMessageModule.cs` 146-156 refuses a dialog the viewer never shows
+//! while the reply still says `"TRUE"`, because the pin raises the event and
+//! the event's subscriber returns. `im.offline` reaches the packet as
 //! the body left it, because 158-159 needs a client and `OnGridInstantMessage`
 //! 196-204 passes null. The key `[Messaging] MessageKey` holds is compared
 //! before the object is built, and the body bound answers 413 on both mounts,
