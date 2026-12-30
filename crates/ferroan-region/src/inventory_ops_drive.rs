@@ -780,13 +780,15 @@ async fn perform_update(
             }
             // 1044-1052: the `"@ htt…"` tail of a landmark description is
             // restored when the new description carries no `'@'` at all, which
-            // is the viewer's own way of saying it did not mean to drop it.
-            if let Some(index) = stored.description.rfind(LANDMARK_URL_TAIL) {
-                if !upd.description.contains('@') {
-                    upd.description
-                        .push_str(&format!(" {}", &stored.description[index..]));
-                    send_update = true;
-                }
+            // is the viewer's own way of saying it did not mean to drop it. The
+            // pin nests the two tests at 1045 and 1047; one conjunction is the
+            // same condition and neither test writes.
+            if let Some(index) = stored.description.rfind(LANDMARK_URL_TAIL)
+                && !upd.description.contains('@')
+            {
+                upd.description
+                    .push_str(&format!(" {}", &stored.description[index..]));
+                send_update = true;
             }
         }
         // 1054-1055: the two names the handler read are the two the item takes.

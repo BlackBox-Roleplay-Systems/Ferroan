@@ -20062,7 +20062,6 @@ async fn an_update_packet_posts_the_scene_call() {
             owner_mask: 0x2222,
             type_: 7,
             crc: 0xabcd,
-            ..Default::default()
         },
         ferroan_protocol::msgs::update_inventory_item::InventoryData {
             item_id: second,
@@ -20087,7 +20086,6 @@ async fn an_update_packet_posts_the_scene_call() {
             owner_mask: 0x4444,
             type_: -12,
             crc: 0x1234,
-            ..Default::default()
         },
     ];
     let bytes = wire(&packet, 1, &[]);
