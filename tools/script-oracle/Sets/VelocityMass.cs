@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// velocity-mass.txt: Q465's nine velocity and mass readouts (P4.G8.2), in four
-// sections over four part states:
+// velocity-mass.txt: Q465's nine velocity and mass readouts (P4.G8.2) and
+// Q465a's three attachment branches, in ten sections — four over part states
+// and six over the state of a wearer:
 //
 // - rest: an actor-less part with no Physics flag. The harness's scene never
 //   holds a physics actor (Inertia.cs's root section records the same), so
@@ -90,10 +91,69 @@
 // script: the root's own key, the child's key (a key no part carries outside
 // the linkset and weight sections, so the pin's `World?.GetScenePresence(key)
 // == null` arm, `LSLSystemAPI.cs` 2395), a key `UUID.TryParse` refuses, and the
-// zero key, which parses and names nothing. The wearer branches — `llGetVel`'s
-// and `llGetMass`'s `GetScenePresence(group.AttachedAvatar)` reads and
-// `llGetObjectMass`'s presence arm — are Q465a's, with the avatar's mass, and
-// no script here wears anything.
+// zero key, which parses and names nothing.
+//
+// The last six sections are **Q465a's** (P4.G8.2a), the three attachment
+// branches the four above left: `llGetVel`'s `GetScenePresence(group.AttachedAvatar)`
+// read at 2119-2120, `llGetMass`'s at 2376-2377, and `llGetObjectMass`'s
+// presence arm at 2394-2398. They run **one script text**,
+// `velocity-mass-wearer.lsl`, in all six, so a section's six said lines differ
+// only where the wearer's state differs and not where the question differs.
+// Each section is a harness of its own, as the four above are, and the wearer is
+// a presence the harness holds and a group worn on it through the pin's own
+// three writes.
+//
+// - worn: a standing wearer whose arriving actor is swapped for a
+//   `NullPhysicsActor` stand-in carrying a `Mass` and a `Velocity`, through the
+//   `PhysicsActor` property's private setter, the one the pin's own
+//   `AddToPhysicalScene` writes at 5560. `mass` and `mks` answer the
+//   wearer's, `om-wearer` answers the same mass through the presence arm, and
+//   `om-root` answers the worn group's own zero — the two branches told apart
+//   inside one run, which is the distinction the row's citations turn on. The
+//   mass is the pin's own `JoltCharacter.DefaultAvatarMass` (`JoltCharacter.cs`
+//   125; 108 `_mass = MassFor(size)` over the default appearance box at 129,
+//   and `Mass => _mass` at 422), not a literal invented here the way `weight`'s
+//   two are: it is the number a real region's default-size avatar answers, and
+//   the number Ferroan's `mass_for` computes for the size its own frame hands
+//   the worker, so the two can meet on a number rather than on a relation. The
+//   velocity is invented, as every motion in this file is, because the harness
+//   runs no step.
+// - worn-link: the same rig wearing a root and a linked child, the script in
+//   the **child**. The pin's branch is on `m_host.ParentGroup`, so a member of
+//   a worn group answers its wearer exactly as the root does, and `om-root`
+//   from the child still answers the group's own zero and not the wearer's.
+// - worn-seated: the same, with the wearer's `ParentPart` set to a seat part
+//   whose group carries a velocity of its own. `GetWorldVelocity`
+//   (`ScenePresence.cs` 1078-1086) answers `sitPart.ParentGroup.Velocity` and
+//   never the wearer's, and `SceneObjectGroup.Velocity` (2019-2024) is its
+//   `RootPart.Velocity`, whose getter refreshes from the actor only while the
+//   actor is physical (`SceneObjectPart.cs` 1046-1058) — so the seat's part
+//   holds the physical stand-in the `body` section uses and the two velocities
+//   are different numbers, which is how the section tells the seat's answer
+//   from the wearer's.
+// - worn-child: the same as `worn` with the wearer's `IsChildAgent` (1001) set.
+//   `llGetObjectMass` of the wearer answers `0.01f` (2397) and nothing
+//   else changes: the attachment's own `llGetMass` still answers the wearer's
+//   mass, because the child-agent test sits on the object-mass call alone.
+// - worn-gone: a group whose `AttachedAvatar` names the key the script also
+//   asks and the scene holds no presence for — the state a wearer who has left
+//   the region leaves behind, `GetScenePresence` answering null for both. This
+//   is the section the parent's four could not reach: the `?? Vector3.Zero` and
+//   `?? 0f` arms of 2120 and 2377, and `llGetObjectMass`'s `sp == null` arm at
+//   2395, all of which the worn sections answer with a real presence instead.
+// - worn-no-actor: the same rig with the wearer's actor taken away after one
+//   read. `GetMass`'s own write at 6289 fills `m_lastKnownMass` (569, whose doc
+//   names "standing up from a seat"), the property's setter guards on
+//   `value != null` (577-585) so nulling hands nothing to the new actor, and the
+//   `Velocity` getter (875-888) has already copied the stand-in's velocity into
+//   `m_velocity` — so the second run answers the mass the wearer **last had**
+//   and the velocity it last had, which is the row's parenthetical and not a
+//   zero. Two field lines carry both, read from the presence after the run.
+//   The pin's other writer of `m_lastKnownMass`, `RemoveFromPhysicalScene`
+//   (1821-1835), is not exercised: the harness installs a `BasicActor` whose
+//   `Mass` is `0f`, so removing it remembers nothing, and a stand-in swapped in
+//   through the property's setter was never added to the physics scene and
+//   cannot be un-registered from it.
 //
 // The runs rezz into the placed part (the harness's `RezScriptInto`), as the
 // inertia and scale sections run; the answers are the engine's and the part's.
@@ -120,6 +180,7 @@ internal static partial class Program
                 ("velocity-mass-set.lsl", VelocityMassSetScript),
                 ("velocity-mass-set-local.lsl", VelocityMassSetLocalScript),
                 ("velocity-mass-weight.lsl", VelocityMassWeightScript),
+                ("velocity-mass-wearer.lsl", VelocityMassWearerScript),
             };
     }
 
@@ -141,6 +202,43 @@ internal static partial class Program
     /// root's, the child's, and what the linked pair answers together.
     private const float VelocityMassRootMass = 1.25f;
     private const float VelocityMassChildMass = 2.5f;
+
+    // ── The wearer's keys, mass and motion ───────────────────────────────────
+
+    /// The wearer's own key: the key the harness makes a presence of, the key
+    /// the worn group's <c>AttachedAvatar</c> names, and the key the script asks
+    /// <c>llGetObjectMass</c> of, all three the same — which is what makes the
+    /// worn sections' <c>om-wearer</c> line the presence arm's answer and the
+    /// <c>worn-gone</c> section's the same key answering null instead. The
+    /// family's id block is 46500-46599 and 46501 stays Q465b's; Q465a adds no
+    /// binding, so it takes no id and these two literals carry the family's
+    /// number for the reader's sake alone.
+    private const string VelocityMassWearerKey = "00000000-0000-0000-0000-000000046510";
+
+    /// The seat part the wearer sits on in <c>worn-seated</c>, in a group of its
+    /// own and never worn: the wearer's <c>ParentPart</c>, which
+    /// <c>GetWorldVelocity</c> answers before it ever asks the wearer.
+    private const string VelocityMassSeatKey = "00000000-0000-0000-0000-000000046513";
+
+    /// <c>JoltCharacter.DefaultAvatarMass</c> (`JoltCharacter.cs` 125), the
+    /// mass a default-size avatar's actor answers: <c>Mass => _mass</c> (422)
+    /// over <c>_mass = MassFor(size)</c> (108), and <c>MassFor</c>'s default
+    /// size (129) is the box this very rig's appearance carries, so the ratio at
+    /// 134-138 is one and the product is the constant. Ferroan reaches the same
+    /// number the other way, <c>mass_for(DEFAULT_AVATAR_SIZE)</c> in
+    /// <c>crates/ferroan-physics/src/character.rs</c>, which is why this section
+    /// can be matched byte for byte where <c>weight</c>'s invented masses cannot.
+    private const float VelocityMassAvatarMass = 1.954922f;
+
+    /// The wearer's stand-in velocity, and the seat group's. Both invented, as
+    /// every motion in this file is, and different from one another and from the
+    /// four sections' seven and four, so no two sections' vectors can be one
+    /// another's and <c>worn-seated</c> can tell the seat's answer from the
+    /// wearer's.
+    private static readonly OpenMetaverse.Vector3 VelocityMassWearerVelocity =
+        new(-0.5f, 0.75f, 0f);
+    private static readonly OpenMetaverse.Vector3 VelocityMassSeatVelocity =
+        new(0f, 0f, -1.25f);
 
     // ── The scripts ──────────────────────────────────────────────────────────
 
@@ -183,6 +281,22 @@ internal static partial class Program
         + "        llSay(0, \"mks \" + F(llGetMassMKS()));\n"
         + "        llSay(0, \"om-root \" + F(llGetObjectMass(\"" + VelocityMassRootKey + "\")));\n"
         + "        llSay(0, \"om-child \" + F(llGetObjectMass(\"" + VelocityMassChildKey + "\")));\n");
+
+    /// The six wearer sections' one script. Three reads of the host and three of
+    /// a key: the wearer's velocity, mass and mass in kilograms; the worn group's
+    /// own root key, which is a part and so takes the part branch and answers the
+    /// group's mass and not the wearer's; the wearer's key, which is a presence
+    /// and so takes the presence arm; and the zero key, which is neither. The
+    /// read script's <c>om-bad</c> ask is not repeated here — `UUID.TryParse`
+    /// refusing a key is the parent's witness at 2391 and has nothing to do with
+    /// a wearer.
+    private static string VelocityMassWearerScript => VelocityMassScript(
+        "        llSay(0, \"vel \" + V(llGetVel()));\n"
+        + "        llSay(0, \"mass \" + F(llGetMass()));\n"
+        + "        llSay(0, \"mks \" + F(llGetMassMKS()));\n"
+        + "        llSay(0, \"om-root \" + F(llGetObjectMass(\"" + VelocityMassRootKey + "\")));\n"
+        + "        llSay(0, \"om-wearer \" + F(llGetObjectMass(\"" + VelocityMassWearerKey + "\")));\n"
+        + "        llSay(0, \"om-nil \" + F(llGetObjectMass(\"" + VelocityMassNilKey + "\")));\n");
 
     private static string VelocityMassScript(string body)
     {
@@ -294,6 +408,146 @@ internal static partial class Program
         public override float Mass => m_mass;
     }
 
+    /// <summary>
+    /// The wearer's stand-in: a <see cref="NullPhysicsActor"/> that carries a
+    /// mass and a velocity, stores the position the presence forwards to it, and
+    /// nothing else. <c>IsPhysical</c> stays the base <c>false</c>, which no read
+    /// here asks — <c>ScenePresence.GetMass</c> (6281-6291) tests the actor for
+    /// null and not for the physical bit, and so does the <c>Velocity</c> getter
+    /// (875-888) — so unlike the seat's stand-in below this one needs no flag and
+    /// no physicality. The position has to be stored rather than left at
+    /// <see cref="NullPhysicsActor.Position"/>'s <c>Vector3.Zero</c>, because
+    /// <c>AbsolutePosition</c>'s getter takes it from the actor while it has one
+    /// (788-798) and the wearer the rig builds stands at the harness's own
+    /// placement either way.
+    /// </summary>
+    private sealed class VelocityMassAvatar : NullPhysicsActor
+    {
+        private OpenMetaverse.Vector3 m_position;
+
+        public VelocityMassAvatar(
+            OpenMetaverse.Vector3 velocity, OpenMetaverse.Vector3 position)
+        {
+            Velocity = velocity;
+            m_position = position;
+        }
+
+        public override float Mass => VelocityMassAvatarMass;
+
+        public override OpenMetaverse.Vector3 Velocity { get; set; }
+
+        public override OpenMetaverse.Vector3 Position
+        {
+            get { return m_position; }
+            set { m_position = value; }
+        }
+    }
+
+    /// <summary>
+    /// The avatar's actor through the property's private setter
+    /// (<c>ScenePresence.cs</c> 571, <c>private set</c> at 577), the technique
+    /// the pin's own <c>AddToPhysicalScene</c> uses at 5560 for the same job and
+    /// for the same reason: the harness gives no other way to put an actor on a
+    /// presence, that being the only place the pin writes it. Both hands
+    /// the setter runs on a non-null value are inert here — <c>HandConstantForceTo</c>
+    /// (6333-6340) writes only when <c>ConstantForce</c> is not zero, and
+    /// <c>HandAttachmentPhysicsTo</c> (6398-6407) only when a buoyancy or a hover
+    /// is set — and no script in this file sets either. Passing null is inert by
+    /// the setter's own <c>value != null</c> guard (580), which is what
+    /// <c>worn-no-actor</c> relies on.
+    /// </summary>
+    private static void VelocityMassSetAvatarActor(ScenePresence sp, PhysicsActor pa)
+        => typeof(ScenePresence).GetProperty("PhysicsActor")!
+            .GetSetMethod(true)!.Invoke(sp, new object[] { pa });
+
+    /// <summary>
+    /// One wearer rig: the presence, the group worn on it and the part the
+    /// section's script rezzes into.
+    /// </summary>
+    private sealed class VelocityMassRig
+    {
+        public VelocityMassRig(ScenePresence wearer, SceneObjectGroup group, SceneObjectPart host)
+        {
+            Wearer = wearer;
+            Group = group;
+            Host = host;
+        }
+
+        /// The presence the group is worn on, and the key the script asks.
+        public ScenePresence Wearer { get; }
+
+        /// The worn group, whose <c>IsAttachment</c> the pin's branch tests.
+        public SceneObjectGroup Group { get; }
+
+        /// The part the script rezzes into: the group's root, or its child where
+        /// the section names one.
+        public SceneObjectPart Host { get; }
+    }
+
+    /// <summary>
+    /// Builds one wearer rig: a presence at the harness's own placement holding a
+    /// stand-in that carries <paramref name="wearerVelocity"/> and the avatar's
+    /// mass, and a group in the scene at the same place. The presence and its
+    /// position come first, as <c>Program.cs</c> 404-411's <c>Viewer</c> builds
+    /// them, and the stand-in replaces the arriving <c>BasicActor</c> after — the
+    /// harness's own carries a <c>Mass</c> of <c>0f</c>, which would answer the
+    /// pin's zeros and witness nothing.
+    /// </summary>
+    /// <param name="wearerVelocity">The stand-in's velocity; a wearer with no
+    /// actor at all is <c>worn-gone</c>'s, and that section builds its group
+    /// without a rig because a rig always makes a presence.</param>
+    private static VelocityMassRig NewVelocityMassRig(
+        SchedulerHarness h, string wearerKey, OpenMetaverse.Vector3 wearerVelocity)
+    {
+        Viewer(h, new OpenMetaverse.UUID(wearerKey), PrimAt);
+        var wearer = h.Scene.GetScenePresence(new OpenMetaverse.UUID(wearerKey));
+        Require(wearer != null, "the scene does not resolve the wearer " + wearerKey);
+        VelocityMassSetAvatarActor(wearer, new VelocityMassAvatar(wearerVelocity, PrimAt));
+        var root = NewVelocityMassPart("VMWorn", VelocityMassRootKey, OpenMetaverse.Quaternion.Identity);
+        var group = new SceneObjectGroup(root);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+        return new VelocityMassRig(wearer, group, root);
+    }
+
+    /// <summary>
+    /// The three writes that make a group worn, in the order
+    /// <c>AttachmentsModule.cs</c> 1144-1152 runs them: <c>AttachedAvatar</c>
+    /// (1145), <c>IsAttachment</c> (1149) and <c>AddAttachment</c> (1152).
+    /// <c>worn-gone</c> runs the first two and not the third, because there is
+    /// no wearer to hold it, which is the state a group is left in when its
+    /// wearer leaves the region.
+    /// </summary>
+    private static void VelocityMassWear(ScenePresence wearer, SceneObjectGroup group, string wearerKey)
+    {
+        var worn = new OpenMetaverse.UUID(wearerKey);
+        group.AttachedAvatar = worn;
+        group.IsAttachment = true;
+        wearer.AddAttachment(group);
+        Require(wearer.GetAttachmentsCount() == 1, "the wearer does not hold the attachment");
+        Require(group.IsAttachment, "the worn group does not answer as an attachment");
+        Require(group.AttachedAvatar == worn, "the worn group does not name its wearer");
+    }
+
+    /// <summary>
+    /// The seat <c>worn-seated</c> sits the wearer on: a part in a group of its
+    /// own at the harness's placement, holding the physical stand-in the <c>body</c>
+    /// section uses, so that <c>SceneObjectPart.Velocity</c>'s getter refreshes
+    /// from it (1046-1058) and the group answers the seat's velocity at
+    /// <c>SceneObjectGroup.cs</c> 2019-2024. Never worn, and never the wearer's
+    /// host: the seat is what <c>GetWorldVelocity</c> asks instead of the wearer.
+    /// </summary>
+    private static SceneObjectGroup NewVelocityMassSeat(SchedulerHarness h)
+    {
+        var part = NewVelocityMassPart("VMSeat", VelocityMassSeatKey, OpenMetaverse.Quaternion.Identity);
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+        part.AddFlag(PrimFlags.Physics);
+        part.PhysActor = new VelocityMassActor(VelocityMassSeatVelocity, OpenMetaverse.Vector3.Zero);
+        return group;
+    }
+
     /// 180 degrees about z, the turn that makes the local frame's ask answer a
     /// different vector from the global one without a rounding entering it:
     /// <c>(3, -1, 0)</c> turns to <c>(-3, 1, 0)</c> and <c>(1, 0, 0)</c> to
@@ -304,8 +558,8 @@ internal static partial class Program
     // ── The run ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The four sections, each in a harness of its own so no section's part,
-    /// flag or stand-in reaches the next.
+    /// The ten sections, each in a harness of its own so no section's part,
+    /// flag, wearer or stand-in reaches the next.
     /// </summary>
     private static string RunVelocityMass(string revision, bool yengine)
     {
@@ -427,13 +681,139 @@ internal static partial class Program
             RunVelocityMassSection(h, sb, childPart, "weight", VelocityMassWeightScript, 4);
         }
 
+        // ── worn: a standing wearer, and the three branches over it ──
+        using (var h = VelocityMassHarness(yengine))
+        {
+            var rig = NewVelocityMassRig(h, VelocityMassWearerKey, VelocityMassWearerVelocity);
+            VelocityMassWear(rig.Wearer, rig.Group, VelocityMassWearerKey);
+            Line(sb, "section worn");
+            Line(sb, "engine " + h.Engine.Name);
+            RunVelocityMassSection(h, sb, rig.Host, "worn", VelocityMassWearerScript, 6,
+                "worn " + (rig.Group.IsAttachment ? 1 : 0),
+                "wearer-mass " + F(rig.Wearer.GetMass()),
+                "wearer-vel " + V(rig.Wearer.GetWorldVelocity()),
+                "group-mass " + F(rig.Group.GetMass()));
+        }
+
+        // ── worn-link: the same, with the script in a member of the worn group ──
+        using (var h = VelocityMassHarness(yengine))
+        {
+            var rig = NewVelocityMassRig(h, VelocityMassWearerKey, VelocityMassWearerVelocity);
+            var childPart = NewVelocityMassPart(
+                "VMWornChild", VelocityMassChildKey, OpenMetaverse.Quaternion.Identity);
+            var childGroup = new SceneObjectGroup(childPart);
+            h.Scene.AddNewSceneObject(childGroup, false);
+            childGroup.AbsolutePosition = PrimAt;
+            rig.Group.LinkToGroup(childGroup);
+            Require(h.Scene.GetSceneObjectPart(childPart.LocalId) != null,
+                "the scene does not resolve the child part after linking");
+            Require(rig.Group.PrimCount == 2, "the worn linkset does not hold two parts");
+            VelocityMassWear(rig.Wearer, rig.Group, VelocityMassWearerKey);
+            Line(sb, "section worn-link");
+            Line(sb, "engine " + h.Engine.Name);
+            // The child's script answers its wearer exactly as the root's would,
+            // and `om-root` from it still asks a part of the same group and so
+            // answers the group's mass and not the wearer's — which is the
+            // `group-mass` line below, read from the child's own parent group.
+            RunVelocityMassSection(h, sb, childPart, "worn-link", VelocityMassWearerScript, 6,
+                "worn " + (rig.Group.IsAttachment ? 1 : 0),
+                "wearer-mass " + F(rig.Wearer.GetMass()),
+                "group-mass " + F(childPart.ParentGroup.GetMass()));
+        }
+
+        // ── worn-seated: the wearer's velocity is the seat's ──
+        using (var h = VelocityMassHarness(yengine))
+        {
+            var seat = NewVelocityMassSeat(h);
+            var rig = NewVelocityMassRig(h, VelocityMassWearerKey, VelocityMassWearerVelocity);
+            // Only what `GetWorldVelocity` reads (1078-1086): the pin's sit code
+            // sets more than this, and none of the rest reaches a velocity or a
+            // mass read. The two stand-ins carry different vectors, so the
+            // section's `vel` line is the seat's and not the wearer's.
+            rig.Wearer.ParentPart = seat.RootPart;
+            Require(rig.Wearer.ParentPart == seat.RootPart, "the wearer does not hold the seat part");
+            VelocityMassWear(rig.Wearer, rig.Group, VelocityMassWearerKey);
+            Line(sb, "section worn-seated");
+            Line(sb, "engine " + h.Engine.Name);
+            RunVelocityMassSection(h, sb, rig.Host, "worn-seated", VelocityMassWearerScript, 6,
+                "worn " + (rig.Group.IsAttachment ? 1 : 0),
+                "seated " + (rig.Wearer.ParentPart == seat.RootPart ? 1 : 0),
+                "seat-vel " + V(seat.RootPart.Velocity),
+                "wearer-vel " + V(rig.Wearer.Velocity),
+                "wearer-mass " + F(rig.Wearer.GetMass()));
+        }
+
+        // ── worn-child: a child agent answers 0.01 and nothing else changes ──
+        using (var h = VelocityMassHarness(yengine))
+        {
+            var rig = NewVelocityMassRig(h, VelocityMassWearerKey, VelocityMassWearerVelocity);
+            rig.Wearer.IsChildAgent = true;
+            Require(rig.Wearer.IsChildAgent, "the wearer does not answer as a child agent");
+            VelocityMassWear(rig.Wearer, rig.Group, VelocityMassWearerKey);
+            Line(sb, "section worn-child");
+            Line(sb, "engine " + h.Engine.Name);
+            RunVelocityMassSection(h, sb, rig.Host, "worn-child", VelocityMassWearerScript, 6,
+                "worn " + (rig.Group.IsAttachment ? 1 : 0),
+                "child-agent " + (rig.Wearer.IsChildAgent ? 1 : 0),
+                "wearer-mass " + F(rig.Wearer.GetMass()));
+        }
+
+        // ── worn-gone: the worn id names no presence ──
+        using (var h = VelocityMassHarness(yengine))
+        {
+            var root = NewVelocityMassPart("VMWorn", VelocityMassRootKey, OpenMetaverse.Quaternion.Identity);
+            var group = new SceneObjectGroup(root);
+            h.Scene.AddNewSceneObject(group, false);
+            group.AbsolutePosition = PrimAt;
+            group.AttachedAvatar = new OpenMetaverse.UUID(VelocityMassWearerKey);
+            group.IsAttachment = true;
+            Require(h.Scene.GetScenePresence(new OpenMetaverse.UUID(VelocityMassWearerKey)) is null,
+                "the gone worn id resolves to a presence");
+            Require(group.AttachedAvatar == new OpenMetaverse.UUID(VelocityMassWearerKey),
+                "the gone group does not name the key it was given");
+            Line(sb, "section worn-gone");
+            Line(sb, "engine " + h.Engine.Name);
+            RunVelocityMassSection(h, sb, root, "worn-gone", VelocityMassWearerScript, 6,
+                "worn " + (group.IsAttachment ? 1 : 0),
+                "presence " + (h.Scene.GetScenePresence(new OpenMetaverse.UUID(VelocityMassWearerKey))
+                    is null ? "none" : "found"));
+        }
+
+        // ── worn-no-actor: the mass and the velocity the wearer last had ──
+        using (var h = VelocityMassHarness(yengine))
+        {
+            var rig = NewVelocityMassRig(h, VelocityMassWearerKey, VelocityMassWearerVelocity);
+            VelocityMassWear(rig.Wearer, rig.Group, VelocityMassWearerKey);
+            Line(sb, "section worn-no-actor");
+            Line(sb, "engine " + h.Engine.Name);
+            // The first run fills `m_lastKnownMass` through `GetMass`'s own write
+            // (6289) and `m_velocity` through the `Velocity` getter (875-888). The
+            // actor goes between the two runs, and the second run answers what the
+            // wearer last had rather than a zero.
+            RunVelocityMassSection(h, sb, rig.Host, "with-actor", VelocityMassWearerScript, 6,
+                "worn " + (rig.Group.IsAttachment ? 1 : 0),
+                "actor " + (rig.Wearer.PhysicsActor is null
+                    ? "none" : rig.Wearer.PhysicsActor.GetType().Name));
+            VelocityMassSetAvatarActor(rig.Wearer, null);
+            Require(rig.Wearer.PhysicsActor is null, "the wearer still holds an actor");
+            RunVelocityMassSection(h, sb, rig.Host, "without-actor", VelocityMassWearerScript, 6,
+                "actor " + (rig.Wearer.PhysicsActor is null
+                    ? "none" : rig.Wearer.PhysicsActor.GetType().Name),
+                "remembered-mass " + F(rig.Wearer.GetMass()),
+                "remembered-vel " + V(rig.Wearer.GetWorldVelocity()));
+        }
+
         return sb.ToString();
     }
 
     /// <summary>
-    /// A harness for the four sections: the chat throttle's config the said
+    /// A harness for the ten sections: the chat throttle's config the said
     /// runs use and the ChatModule that records every llSay, as the inertia
-    /// harness is.
+    /// harness is. No physics module and no attachment module — the wearer a
+    /// section builds is a presence the harness holds and a group the presence
+    /// holds, which is all three of <c>llGetVel</c>, <c>llGetMass</c> and
+    /// <c>llGetObjectMass</c> look up, and <c>VelocityMassWear</c> needs no
+    /// more than this one to wear anything.
     /// </summary>
     private static SchedulerHarness VelocityMassHarness(bool yengine)
     {

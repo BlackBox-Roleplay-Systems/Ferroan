@@ -1051,13 +1051,44 @@ impl Scene {
             return false;
         }
 
-        // 725–726: the inventory add, skipped for an NPC presence.
+        // 725–726: the inventory add, skipped for an NPC presence. Its answer
+        // holds the seat below, and the pin's own order is why: 726 runs
+        // `UpdateUserInventoryWithAttachment` and 728 runs `AttachToAgent`, with
+        // nothing between them testing the first — but the first is not able to
+        // decline, it is able to **throw**. 752–753 take the new item's id out of
+        // `AddSceneObjectAsNewAttachmentInInv`'s return, and a copy that made no
+        // item throws there instead: `null` dereferenced under the guard at
+        // 1191–1192, or `[0]` of the list 1201 indexes. A throw leaves the frame
+        // past 728 as well as past 730–743's scripts and attach event, so the
+        // group is not worn and stays on the ground.
+        //
+        // Ferroan cannot throw, so the answer carries the same state: a copy this
+        // wear needs that was not admitted refuses the wear here, before the seat,
+        // and the group keeps the ground it arrived on. Seating it anyway would
+        // wear it with the nil `FromItemID` it arrived with, which 930–932 inside
+        // `DetachSingleAttachmentToInv` (916) reads as a temp attachment's and
+        // answers with `DeleteSceneObject` — so the resident's own object would be
+        // destroyed by the detach of the wear whose copy was refused, and the copy
+        // it needed is the one that did not run. Both refusals below are the
+        // frame's own — a full hold, and a copy the queue did not admit — rather
+        // than the pin's, and both leave the wear unable to publish the id 1205
+        // would have written.
+        //
+        // The group's own rights are not a third one. The pin tests nothing
+        // between 725 and 1205, so the copy is asked with
+        // [`crate::take::DerezGate::None`]: a `PERM_COPY` gate on this leg would
+        // refuse a wear the pin performs, and the loss it buys is larger than the
+        // nil `FromItemID` it guards — a nil id costs the next drop, and a
+        // refused leg costs the attachment (Q571g).
         let is_npc = self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
-        if add_to_inventory && !is_npc {
-            self.update_user_inventory_with_attachment(agent, root, point, append);
+        if add_to_inventory
+            && !is_npc
+            && !self.update_user_inventory_with_attachment(agent, root, point, append)
+        {
+            return false;
         }
 
         // 728: `AttachToAgent`. Its answer is this one's: the caller queues the
@@ -1188,13 +1219,30 @@ impl Scene {
     /// `!existingAttachment.AssetID.IsZero()`) never fires on a Ferroan-written
     /// record. That half is Q571c's and stays recorded in
     /// `docs/found/Q571c.md`.
+    ///
+    /// The answer is whether this wear's inventory leg completed: whether the
+    /// group carries an item id, or one was published for the copy that rode.
+    /// Both of its refusals are the frame's own — a full hold, and a copy the
+    /// queue did not admit — and both carry, because the pin's counterpart does
+    /// not seat the group either: 752–753 throw on a copy that made no item and
+    /// 728's `AttachToAgent` is past the throw (Q571g). A `false` therefore
+    /// leaves the group unworn on the ground, which is the state the pin's
+    /// exception leaves it in, and not a wear that happened.
+    ///
+    /// What may not refuse here is the group's own rights. The pin tests nothing
+    /// between 725 and 1205 — see [`crate::take::DerezGate`], which carries the
+    /// citations — so this leg asks the copy door with
+    /// [`crate::take::DerezGate::None`]. A `PERM_COPY` gate left in place would
+    /// answer `false` for a group the pin wears, and the wear that costs is
+    /// larger than the nil `FromItemID` it would protect against: a nil id costs
+    /// a drop, and a refused leg costs the attachment.
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
         root: u32,
         point: u8,
         append: bool,
-    ) {
+    ) -> bool {
         let from_item = self.objects.group_meta(root).0;
         if from_item.is_nil() {
             // 1198–1202: `CopyToInventory(DeRezAction.TakeCopy, the Object
@@ -1232,7 +1280,7 @@ impl Scene {
                     route: "attachment-copy-waits",
                     agent_id: Some(&who),
                 });
-                return;
+                return false;
             }
             if !self.derez_objects(
                 agent,
@@ -1240,6 +1288,13 @@ impl Scene {
                 Uuid::nil(),
                 std::slice::from_ref(&root),
                 Some(named),
+                // The pin runs this copy ungated, so the copy is not asked
+                // whether the wearer may take it (`crate::take::DerezGate`). A
+                // refusal that reaches the wear caller from here is one of the
+                // frame's own — a full hold, a queue that refused — and each of
+                // them the pin withholds 728's seat for too, by throwing at
+                // 1201 or 1205 rather than by answering.
+                crate::take::DerezGate::None,
             ) {
                 // No job rode, so no reply will come to answer the hold and no
                 // item will exist for the id to name: free the entry and leave
@@ -1247,16 +1302,17 @@ impl Scene {
                 // leaves the prims. The queue's own bound already reported the
                 // refusal, and the guard above reported a full hold.
                 self.attach_copy_waits.remove(&named);
-                return;
+                return false;
             }
             self.objects.set_from_item(root, named);
             // 755 sits behind 752's `if` and not inside an `else`: the pin shows
             // the attachment in the wearer's inventory for the copied id as it
             // does for one the group arrived with.
             self.show_attach_in_user_inventory(agent, point, named, append);
-            return;
+            return true;
         }
         self.show_attach_in_user_inventory(agent, point, from_item, append);
+        true
     }
 
     /// Take the hold a scripted wear's ground drop waits on (Q512), keyed by the

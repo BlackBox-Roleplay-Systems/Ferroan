@@ -140,16 +140,15 @@ pub(super) async fn dispatch_circuits(
     // event queues, and neither is the frame's. The gate is
     // `[Groups] MessagingModule` (83-127), which the shipped region leaves
     // unset, so `active()` answers false and the arm below posts nothing. The
-    // caps handle is copied out here because the terrain block below moves it.
-    let group_chat = ferroan_region::group_chat::GroupChat::new(
-        config.group_chat.clone(),
-        groups.clone(),
-        caps.clone(),
-    );
+    // module itself is built inside the terrain block: Q754 gave it three seams,
+    // the presence connector and two off the frame — the delivery 584 makes and
+    // the estate parent 97 stamps per line — and only the first needs no region
+    // with a frame at all.
     // The places a session packet may hold in flight, one region's worth. The
-    // module's two connector calls are async here and the circuit posts the
-    // packet fire-and-forget, so its work rides a spawned task and this is
-    // what bounds those tasks (`group_chat_post`).
+    // module's connector calls are async here and the circuit posts the packet
+    // fire-and-forget, so its work rides a spawned task and this is what bounds
+    // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
+    // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
     // UserProfileModule (P5.107, Q860): the four generic messages the module
     // registers — the (42) classifieds, the (176) notes, the (178) picks and the
@@ -196,6 +195,35 @@ pub(super) async fn dispatch_circuits(
     circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
+        // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
+        // and that neither the circuit nor the module carries, because the
+        // circuit holds the viewer's packet and not the region's `RegionInfo`.
+        // The region id is the configured one: `main.rs` 283-295 proves the
+        // stored row is looked up by it and so carries it, which is what the
+        // frame's own `im_region_id` resolves to. The estate parent 97 stamps is
+        // deliberately not read here. The pin reads it per message — 9135 builds
+        // one message per line — so the module asks the frame per line through
+        // `FrameEstate`, and an estate whose parent changes is followed on the
+        // next line. Reading it once at region start, as an earlier pass of this
+        // row did, left a changed parent to the next start;
+        // `docs/found/Q754.md` records the divergence and its closing.
+        let group_chat = ferroan_region::group_chat::GroupChat::new(
+            config.group_chat.clone(),
+            groups.clone(),
+            caps.clone(),
+            Arc::new(ferroan_region::group_chat::RegionPresence::new(
+                presence.clone(),
+            )),
+            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
+                &frame,
+            ))),
+            Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
+                &frame,
+            ))),
+            ferroan_region::group_chat::Identity {
+                region_id: config.id,
+            },
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -350,6 +378,38 @@ pub(super) async fn dispatch_circuits(
             // one such method here and not in Ferroan at all.
             if let SceneCall::GenericMessage { method, args } = call {
                 return generic_message(profiles.clone(), agent, &method, &args);
+            }
+            // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
+            // answers below. The call reaches the fall-through only while the
+            // profiles module is registered, because at the pin the module's
+            // registration is what puts its handler on the client at all.
+            // `UserProfileModule.Initialise` (275-315) leaves `Enabled` false
+            // and returns with no `[UserProfiles]` section (281-286) and with a
+            // section whose `ProfileServiceURL` is empty or absent (290-295);
+            // `RegionLoaded` (363-380) returns at 365-366 while it is false and
+            // subscribes `OnNewClient` at 378 only when it is not; and
+            // `OnNewClient` registers `RequestAvatarProperties` at 428. A region
+            // with neither therefore has no subscriber, so
+            // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
+            // invokes an empty delegate and the viewer hears nothing whatever
+            // the bot is. `registered()` is that same two-test state and the
+            // one Q860's four generic messages gate on above.
+            //
+            // The pin does answer something when the section is *absent*, and
+            // it is not this: `BasicProfileModule.Initialise` returns while the
+            // section is present (`BasicProfileModule.cs` 54-61), `AddRegion`
+            // subscribes the same scene event at 74 when it is not, and that
+            // module's `RequestAvatarProperties` (124-172) reads the user account
+            // at 144 and sends a basic reply — the account's name as its
+            // membership and its creation date as `M/d/yyyy` under the invariant
+            // culture (146-153, 163-164), empty about text (156), a zero image
+            // (158) and "No profile data" (155) — then an interests reply whose
+            // five fields are all empty (170-171). Ferroan has no such module,
+            // so an absent section sends nothing here and the difference is
+            // recorded as a divergence and a proposed split in `docs/found/Q885.md`
+            // rather than ported.
+            if matches!(call, SceneCall::AvatarProperties { .. }) && !profiles.registered() {
+                return SceneAnswer::Ready(Ok(SceneReply::Missing));
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
@@ -980,10 +1040,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 // from the presence's construction, posted between the attach
                 // and the arrival the circuit raises inside `serve_login`
                 // below. The frame answers requests in the order they arrive,
-                // so the arrival finds them; a refusal leaves the arriving
-                // presence with the constructor's empty attachment half, as a
-                // failed `getavatar` does. An attach that failed posts nothing,
-                // because there is no viewer for the rows to wait beside.
+                // so the arrival finds them. `None` is the failed `getavatar`
+                // `load` answers with (Q571g), and it rides the same post: the
+                // arrival marks the presence as never having read the rows, so
+                // the next appearance save keeps the resident's stored ones
+                // instead of writing an empty set over them. A refusal leaves
+                // the arriving presence with the constructor's empty attachment
+                // half. An attach that failed posts nothing, because there is no
+                // viewer for the rows to wait beside.
                 if let Err(error) = frame.stored_attachments(expect.agent_id, stored_attachments) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"

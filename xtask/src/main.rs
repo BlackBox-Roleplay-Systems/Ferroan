@@ -557,6 +557,16 @@ mod region_split;
 mod regionstore;
 mod remote_admin;
 mod schema;
+// Q895: the scripted-object sets a grid run installs into the home region
+// before the servers start. Every caller is in `grid.rs` behind
+// `#[cfg(target_os = "linux")]`, the gate `store_handoff.rs` and
+// `memory_run.rs` already carry there, so the module carries it too rather
+// than a single `#[allow(dead_code)]`: ungated it compiles on every target and
+// is dead on the one with no live grid, which `cargo xtask check`'s Windows
+// leg reports as 54 `never used` errors on the bin and one on its test target
+// instead of as the gate it is.
+#[cfg(target_os = "linux")]
+mod scripted_objects;
 mod sculpt_j2k;
 mod session_zone;
 mod signal;
@@ -838,6 +848,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>] [--rust login]
        cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
+       cargo xtask live run <scenario> grid --scripted <set>   (installs a scripted-object set into the home region before the servers start, Q895)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check [--rust login]
@@ -2233,6 +2244,10 @@ mod tests {
             "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run group-activate grid --region ferroan\n",
             "       cargo xtask live run group-activate grid --physics basicphysics\n",
+            "       cargo xtask live run temp-objects grid\n",
+            "       cargo xtask live run temp-objects grid --region ferroan\n",
+            "       cargo xtask live run attach grid --physics basicphysics\n",
+            "       cargo xtask live run attach grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
