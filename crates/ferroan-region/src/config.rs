@@ -190,8 +190,8 @@ pub struct RegionConfig {
     /// [`FriendsClient::from_config`](crate::friends::FriendsClient::from_config),
     /// which leaves the connector off when the module's key names another class
     /// or the section names no URI — the pin's two throws at
-    /// `FriendsServicesConnector.cs` 63-67 and 69-75, which `InitModule`
-    /// (166-192) turns into a `Connector load error` that stops the region. A
+    /// `FriendsServicesConnector.cs` 65-69 and 74-78, which `InitModule`
+    /// (168-192) turns into a `Connector load error` that stops the region. A
     /// Ferroan region with neither starts and answers the pin's null service on
     /// every door, which
     /// [`registered`](crate::friends::FriendsClient::registered) is; the

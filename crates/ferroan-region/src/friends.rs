@@ -24,9 +24,9 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs (UserFriendData 51-69; m_Friends 84; OnNewClient 352-373; CacheFriends 383-406; OnClientClosed 408-424; LocateClientObject 574-587; OnInstantMessage 667-696; ForwardFriendshipOffer 698-726; GetFriendshipRequesterName 728-732; OnApproveFriendRequest 734-738; AddFriendship 740-773; OnDenyFriendRequest 775-802; LocalFriendshipOffered 959-971; LocalFriendshipApproved 973-994; LocalFriendshipDenied 996-1008; GetFriendsFromCache 1080-1088; GetFriend 944-956; UpdateLocalCache 1096-1109; GetFriendsFromService 1111-1114; RecacheFriends 1116-1125; AreFriendsCached 1127-1129; StoreBackwards 1140-1143; StoreFriendships 1145-1148; DeleteFriendship 1150-1154)
+//   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs (UserFriendData 53-69; m_Friends 86; OnNewClient 352-373; CacheFriends 383-406; OnClientClosed 408-427; LocateClientObject 574-587; OnInstantMessage 667-696; ForwardFriendshipOffer 698-726; GetFriendshipRequesterName 728-732; OnApproveFriendRequest 734-738; AddFriendship 740-773; OnDenyFriendRequest 775-802; LocalFriendshipOffered 960-971; LocalFriendshipApproved 973-994; LocalFriendshipDenied 996-1010; GetFriendsFromCache 1079-1088; GetFriend 948-956; UpdateLocalCache 1096-1109; GetFriendsFromService 1111-1114; RecacheFriends 1116-1125; AreFriendsCached 1127-1131; StoreBackwards 1139-1142; StoreFriendships 1144-1148; DeleteFriendship 1150-1155)
 //   Source/OpenSim.Services.Connectors/Friends/FriendsServicesConnector.cs (Initialise 62-81; GetFriends 86-94; GetFriends 96-104; the shared GetFriends 106-156; StoreFriend 158-196; Delete 198-206; Delete 208-216; Delete 218-250)
-//   Source/OpenSim.Services.Interfaces/IFriendsService.cs (FriendInfo's dictionary constructor 50-65)
+//   Source/OpenSim.Services.Interfaces/IFriendsService.cs (FriendInfo's dictionary constructor 51-66)
 //   Source/OpenSim.Framework/GridInstantMessage.cs (the twelve-argument constructor 74-103 and the eight-argument one 105-112)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (HandlerImprovedInstantMessage 9126-9149; SendAgentAlertMessage 3232-3244; SendInstantMessage 1167-1256; SendAgentOnline 3446-3462; Name 451)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -38,7 +38,7 @@
 //!
 //! [`FriendsModule`] (`FriendsModule.cs` at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is one of the pin's shared
-//! region modules and subscribes four client events at `AddRegion` (202-215)
+//! region modules and subscribes four client events at `AddRegion` (202-216)
 //! and five more per client at `OnNewClient` (352-373). Three of those five
 //! are the doors this file ports, in the order Q914's brief gives them:
 //!
@@ -52,8 +52,8 @@
 //! `OnGrantUserRights` → `GrantRights` (891-946) — are **not** here, and the
 //! reason is one thing rather than two: each of them answers the *friend*, who
 //! is a second viewer on a second circuit, with a packet the frame's feed
-//! carries no variant for. `LocalFriendshipTerminated` (1010-1024) sends the
-//! friend a `TerminateFriendship` (300) and `LocalGrantRights` (1026-1054)
+//! carries no variant for. `LocalFriendshipTerminated` (1012-1026) sends the
+//! friend a `TerminateFriendship` (300) and `LocalGrantRights` (1028-1054)
 //! sends them `AgentOnline`/`AgentOffline` (322/323) and a `ChangeUserRights`
 //! (321). An instant message needs no such variant — [`TerrainFrame::send_instant_message`]
 //! already carries one to a named agent, which is how
@@ -73,9 +73,9 @@
 //!
 //! # The cache
 //!
-//! `m_Friends` (84) is a per-region dictionary of each seated agent's friend
-//! list with a refcount, filled synchronously at `OnNewClient` (371) — the pin's
-//! own comment at 365-370 says why it is not async, and [`FriendsCache::begin`]
+//! `m_Friends` (86) is a per-region dictionary of each seated agent's friend
+//! list with a refcount, filled synchronously at `OnNewClient` (372) — the pin's
+//! own comment at 365-371 says why it is not async, and [`FriendsCache::begin`]
 //! keeps the reason: a door that read the list before it arrived would answer
 //! from an empty one. [`FriendsCache`] is that dictionary. The lock the pin
 //! holds across `GetFriendsFromService` (1123) cannot be held across an `await`
@@ -90,9 +90,9 @@
 //!
 //! # What is not here
 //!
-//! - **The cross-region leg.** `ForwardFriendshipOffer` (711-724),
-//!   `AddFriendship` (759-772), `OnDenyFriendRequest` (788-801) and
-//!   `RemoveFriendship` (818-831) each fall through to
+//! - **The cross-region leg.** `ForwardFriendshipOffer` (710-720),
+//!   `AddFriendship` (762-770), `OnDenyFriendRequest` (789-797) and
+//!   `RemoveFriendship` (822-829) each fall through to
 //!   `PresenceService.GetAgents` and then to `FriendsSimConnector`'s
 //!   `friendship_offered`/`_approved`/`_denied`/`_terminated` forms when the
 //!   friend holds no presence here. [`crate::presence_bridge`] shows the
@@ -103,12 +103,12 @@
 //!   message dropped, which [`Outcome`] reports rather than hides.
 //! - **The calling-card trio** (`OfferCallingCard` 301, `AcceptCallingCard`
 //!   302, `DeclineCallingCard` 303, `CallingCardModule.cs`). `AddFriendship`'s
-//!   `ccm?.CreateCallingCard` (745-746) is a null-conditional call and a
+//!   `ccm?.CreateCallingCard` (745) is a null-conditional call and a
 //!   Ferroan region registers no `ICallingCardModule`, so it is a no-op here —
 //!   faithful to a region that does not load that module and a narrowing
 //!   against a stock pin that does.
-//! - **The login-time paths.** `SendFriendsOnlineIfNeeded` (440-499),
-//!   `StatusChange` (592-640) and `OnMakeRootAgent` (330-350) are the online
+//! - **The login-time paths.** `SendFriendsOnlineIfNeeded` (452-500),
+//!   `StatusChange` (594-621) and `OnMakeRootAgent` (335-350) are the online
 //!   notices a friend list owes at login, and they belong with the
 //!   `requestonlinenotification` route Q862 built.
 
@@ -134,18 +134,18 @@ use crate::grid::{service_fields, service_form_text};
 // `_ACCEPTED` (39) and `_DECLINED` (40), each measured by reflecting the
 // deployed `OpenMetaverse.InstantMessageDialog` rather than read from a name.
 // That enum stops at 42 (`StopTyping`), so **there is no `FriendshipTerminated`**
-// — which is why `LocalFriendshipTerminated` (1010-1024) sends the friend a
+// — which is why `LocalFriendshipTerminated` (1012-1026) sends the friend a
 // `TerminateFriendship` packet and not a message.
 
 /// `FriendRights.CanSeeOnline`: 1, measured on the same assembly
 /// (`OpenMetaverse.FriendRights`, an `Int32` enum of four). The other three are
 /// `None` 0, `CanSeeOnMap` 2 and `CanModifyObjects` 4.
 pub const FRIEND_RIGHTS_CAN_SEE_ONLINE: i32 = 1;
-/// `FriendRights.None`: 0, measured as above. `StoreBackwards` (1140-1143)
+/// `FriendRights.None`: 0, measured as above. `StoreBackwards` (1139-1142)
 /// writes the backwards half of an offer with it, the pin's comment at 689-690
 /// giving the reason: the relation is stored "in case the other is not online",
 /// and it carries no rights until the offerer accepts and `StoreFriendships`
-/// (1145-1148) writes both halves with `CanSeeOnline`.
+/// (1144-1148) writes both halves with `CanSeeOnline`.
 ///
 /// The backwards row is what makes an offer visible to the one it was sent to.
 /// The store answers `TheirFlags` from the *reverse* row and from nothing else
@@ -166,7 +166,7 @@ pub const ALERT_ALREADY_A_FRIEND: &str = "This person is already your friend. Pl
 pub const NAME_UNKNOWN: &str = "Unknown";
 
 /// One row of a `getfriends` reply, as `FriendInfo`'s dictionary constructor
-/// (`IFriendsService.cs` 50-65 at Pin10) builds it.
+/// (`IFriendsService.cs` 51-66 at Pin10) builds it.
 ///
 /// A field that is absent, null or not a number leaves the default the
 /// constructor set first: `PrincipalID` `UUID.Zero`, `Friend` the empty string,
@@ -180,7 +180,7 @@ pub const NAME_UNKNOWN: &str = "Unknown";
 /// two are different answers and a reader of a fixture has to keep them apart.
 ///
 /// `friend` is the reply's text and is not checked here. The pin's own walks
-/// compare it as text (`GetFriend` 944-956 matches `fi.Friend ==
+/// compare it as text (`GetFriend` 948-956 matches `fi.Friend ==
 /// friendID.ToString()`) and only `StatusChange` parses it, so a row whose text
 /// is not a uuid stays a row and is skipped where the pin skips it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,7 +196,7 @@ pub struct FriendRow {
 }
 
 impl FriendRow {
-    /// `FriendInfo`'s dictionary constructor (50-65), one row of a reply's map.
+    /// `FriendInfo`'s dictionary constructor (51-66), one row of a reply's map.
     fn from_fields(info: &FieldMap) -> Self {
         let principal_id = match info.get("PrincipalID") {
             Some(Field::Str(text)) => Uuid::parse_str(text).unwrap_or(Uuid::nil()),
@@ -204,7 +204,7 @@ impl FriendRow {
         };
         // `tmpo.ToString()` for a `Dictionary<string, object>` value is C#'s
         // `Object.ToString`, and `ServerUtils.ParseXmlResponse` answers text,
-        // lists and maps only (`ServerUtils.cs` 293). A row whose `Friend` is
+        // lists and maps only (`ServerUtils.cs` 509-526). A row whose `Friend` is
         // anything but text reads as the empty string here, which is what
         // `Friend = string.Empty` at 57 leaves it.
         let friend = match info.get("Friend") {
@@ -221,8 +221,8 @@ impl FriendRow {
 }
 
 /// `Int32.TryParse(tmpo.ToString(), out MyFlags)` (61-62) and the same at
-/// 63-64: a field that is absent, null or not a number leaves the default the
-/// constructor set at 60 and 58. C#'s `TryParse` reads an optional sign, digits
+/// 64-65: a field that is absent, null or not a number leaves the default the
+/// constructor set at 60 and 63. C#'s `TryParse` reads an optional sign, digits
 /// and nothing else, in one culture and with no thousands separator, so this is
 /// [`i32::from_str`] and not a looser read.
 fn parse_flags(info: &FieldMap, key: &str) -> i32 {
@@ -237,8 +237,8 @@ fn parse_flags(info: &FieldMap, key: &str) -> i32 {
 /// FriendsServerURI`, reached from `FriendsModule` through the scene's
 /// `IFriendsService` (`FriendsModule.cs` 118-127).
 ///
-/// The pin's connector **throws** when the section is absent (63-67) or its URI
-/// is empty (69-75), and `InitModule` (166-192) turns that into a `Connector
+/// The pin's connector **throws** when the section is absent (65-69) or its URI
+/// is empty (74-78), and `InitModule` (168-192) turns that into a `Connector
 /// load error` that stops the region. Ferroan answers the same two shapes with
 /// a connector that is off, which is the shape [`crate::profiles::ProfilesClient`]
 /// already takes for `[UserProfiles]` and the only one that leaves a region
@@ -253,9 +253,9 @@ pub struct FriendsClient {
 
 #[derive(Clone)]
 struct Source {
-    /// `m_ServerURI + "/friends"` (112), the URI every one of the four forms
+    /// `m_ServerURI + "/friends"` (109), the URI every one of the four forms
     /// posts to. `m_ServerURI` is the configured text with a trailing slash
-    /// trimmed (54) for the constructor and as it stands for `Initialise` (84);
+    /// trimmed (54) for the constructor and as it stands for `Initialise` (62-81);
     /// [`crate::profiles::ProfilesClient`] settles on the parsed form and this
     /// does the same, so the two connectors spell the endpoint alike.
     endpoint: String,
@@ -264,9 +264,9 @@ struct Source {
 impl FriendsClient {
     /// The module's two gates, in the order the pin meets them.
     ///
-    /// `[Modules] FriendsModule` (152-165): `Initialise` reads the key with
+    /// `[Modules] FriendsModule` (152-166): `Initialise` reads the key with
     /// `"FriendsModule"` as its default and loads the module only when the text
-    /// equals `Name`, which is that same word (229-232). So an absent key loads
+    /// equals `Name`, which is that same word (228-231). So an absent key loads
     /// the module and a key naming anything else — including the empty string,
     /// which `GetString` answers as itself — does not. This is a different rule
     /// from the one `RegionConfig::presence_module` carries, whose key is
@@ -274,13 +274,13 @@ impl FriendsClient {
     /// [`crate::config::setup_module_enabled`] reads; the pin's two modules are
     /// gated by two different keys with two different defaults.
     ///
-    /// `[FriendsService] FriendsServerURI` (61-84), and the two shapes are not
+    /// `[FriendsService] FriendsServerURI` (62-81), and the two shapes are not
     /// one. **No section, and an empty URI, leave the connector off** — which is
-    /// Ferroan's answer to the pin's two throws at 63-67 and 69-75, and the
+    /// Ferroan's answer to the pin's two throws at 65-69 and 74-78, and the
     /// narrowing this file documents. **A URI that is present and will not parse
     /// is a config error** and stops the region, through `check_uri` and
     /// `reqwest::Url::parse` as [`crate::profiles::ProfilesClient`] does for the
-    /// same key shape; that is the pin's own outcome, since `InitModule` (166-192)
+    /// same key shape; that is the pin's own outcome, since `InitModule` (168-192)
     /// turns the connector's throw into a `Connector load error` and the region
     /// does not start.
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
@@ -316,24 +316,24 @@ impl FriendsClient {
     }
 
     /// The module's own gate, which `OnNewClient` (352-373) is only reached
-    /// through: `FriendsModule.Initialise` (152-165) loads the module when
-    /// `[Modules] FriendsModule` names it and `InitModule` (166-192) then
+    /// through: `FriendsModule.Initialise` (152-166) loads the module when
+    /// `[Modules] FriendsModule` names it and `InitModule` (168-192) then
     /// requires the connector. A region that names no friends service has the
     /// module's throw and no doors at all.
     pub fn registered(&self) -> bool {
         self.source.is_some()
     }
 
-    /// `GetFriends(UUID PrincipalID)` (87-96) and the shared walk it calls
-    /// (109-152): `PRINCIPALID` and `METHOD=getfriends`, then one row per map
+    /// `GetFriends(UUID PrincipalID)` (86-94) and the shared walk it calls
+    /// (106-156): `PRINCIPALID` and `METHOD=getfriends`, then one row per map
     /// value the reply held, in document order.
     ///
     /// Every failure the pin catches answers the empty array, and so does this:
-    /// a call that threw (145-149), a reply that was empty (117), a body that
-    /// would not parse (121-124's `ParseXmlResponse` null), and a `result` of
-    /// the word `null` (126-129). The difference the pin keeps and this cannot
+    /// a call that threw (149-152), a reply that was empty (114), a body that
+    /// would not parse (116-118's `ParseXmlResponse` null), and a `result` of
+    /// the word `null` (120-123). The difference the pin keeps and this cannot
     /// is between "the service answered and there are no friends" and "the
-    /// service could not be reached"; both are `vec![]` at 151 and at 149, and
+    /// service could not be reached"; both are `vec![]` at 141 and at 154, and
     /// a door that re-reads the list afterwards cannot tell them apart either.
     ///
     /// The row count needs no bound of its own, on the arithmetic
@@ -341,7 +341,7 @@ impl FriendsClient {
     /// `MAX_SERVICE_REPLY`, one MiB, and a readout goes out with it. A row is at
     /// least four elements and the shortest one that yields a uuid is about
     /// a hundred bytes, so under ten thousand fit one reply and each becomes one
-    /// [`FriendRow`]. `GetFriend` (944-956) is a linear scan over them, which
+    /// [`FriendRow`]. `GetFriend` (948-956) is a linear scan over them, which
     /// is the pin's own `foreach` and stays quadratic here for the same reason
     /// [`crate::presence_bridge::split`] does: the order is what a reader
     /// reads.
@@ -354,32 +354,33 @@ impl FriendsClient {
         let text = match service_form_text(&source.endpoint, &fields).await {
             Ok(text) => text,
             Err(error) => {
-                // 145-149: the catch, and the empty array after it.
+                // 149-152: the catch, and the empty array it falls through to
+                // at 154.
                 tracing::warn!("ferroan-region: friends getfriends call failed: {error}");
                 return Vec::new();
             }
         };
         if text.is_empty() {
-            // 117: the reply arrived and held nothing, so 121-124 is never
-            // reached and 151 answers.
+            // 114: the reply arrived and held nothing, so 116-118 is never
+            // reached and 154 answers.
             return Vec::new();
         }
         let Ok(reply) = ferroan_http::parse_xml_response(&text) else {
-            // `ParseXmlResponse`'s null (509-526), which 121's guard turns into
-            // the log at 137-140 and the empty array at 151.
+            // `ParseXmlResponse`'s null (509-526), which 118's guard turns into
+            // the log at 143-145 and the empty array at 154.
             tracing::warn!("ferroan-region: friends getfriends reply did not parse");
             return Vec::new();
         };
         if let Some(Field::Str(result)) = reply.get("result")
             && result.eq_ignore_ascii_case("null")
         {
-            // 126-129: `.ToLower()` at 127, so the comparison takes one case.
+            // 120-123: `.ToLower()` at 120, so the comparison takes one case.
             return Vec::new();
         }
         let mut rows = Vec::new();
         for value in reply.values() {
             let Field::Map(info) = value else {
-                // 133-136: an element that is not a dictionary is logged and
+                // 135-137: an element that is not a dictionary is logged and
                 // skipped, and the walk goes on.
                 continue;
             };
@@ -396,7 +397,7 @@ impl FriendsClient {
     /// and `false` and nothing else — so a service that answers the word
     /// `Success` reads as `false`. It does not matter on this path: all four of
     /// the module's callers discard the answer, `StoreRights` (1133-1137)
-    /// returning its own `true` and `DeleteFriendship` (1150-1154) its own. The
+    /// returning its own `true` and `DeleteFriendship` (1150-1155) its own. The
     /// boolean is returned because the connector returns one, and no door here
     /// reads it.
     pub async fn store_friend(&self, principal: Uuid, friend: Uuid, flags: i32) -> bool {
@@ -413,8 +414,8 @@ impl FriendsClient {
     /// `Delete(UUID PrincipalID, string Friend)` (208-216) and the shared walk
     /// (218-250): `PRINCIPALID`, `FRIEND` and `METHOD=deletefriend`. The
     /// friend is text on the wire and a uuid here, because the module's only
-    /// caller passes `exfriendID.ToString()` (1152) and `friendID.ToString()`
-    /// (1151).
+    /// caller passes `exfriendID.ToString()` (1152) and `agentID.ToString()`
+    /// (1153).
     pub async fn delete_friend(&self, principal: Uuid, friend: Uuid) -> bool {
         let Some(source) = &self.source else {
             return false;
@@ -460,12 +461,12 @@ impl FriendsClient {
     }
 }
 
-/// `FriendsModule.UserFriendData` (51-69): one seated agent's list, and the
+/// `FriendsModule.UserFriendData` (53-69): one seated agent's list, and the
 /// count of clients holding it.
 ///
-/// The pin's third field, `PrincipalID` (53), is not here. `CacheFriends` sets
-/// it to the agent's own id (396) and the readers of it are
-/// `StatusChange` (592-640) and the online-friends walk, neither of which Q914's
+/// The pin's first field, `PrincipalID` (55), is not here. `CacheFriends` sets
+/// it to the agent's own id (397) and the readers of it are
+/// `StatusChange` (594-621) and the online-friends walk, neither of which Q914's
 /// first part ports; a field nothing reads would be a field a later part has to
 /// remember to add back, and the agent it would name is the dictionary's key.
 #[derive(Clone, Debug)]
@@ -474,7 +475,7 @@ struct UserFriendData {
     refcount: u32,
 }
 
-/// `FriendsModule.m_Friends` (84), the region's friend lists.
+/// `FriendsModule.m_Friends` (86), the region's friend lists.
 ///
 /// The pin holds one `lock (m_Friends)` over the whole dictionary and calls the
 /// service inside it (1123), which blocks every other thread for the length of
@@ -500,7 +501,7 @@ impl FriendsCache {
     /// lock (398); the caller fills it with [`Self::install`] once the service
     /// has answered, which is the only part of the method that cannot run here.
     ///
-    /// The refcount is what `OnClientClosed` (408-424) spends, and it is the
+    /// The refcount is what `OnClientClosed` (408-427) spends, and it is the
     /// reason a second viewer logging in as an agent already seated does not
     /// drop the first one's list.
     pub fn begin(&mut self, agent: Uuid) -> bool {
@@ -544,10 +545,10 @@ impl FriendsCache {
         }
     }
 
-    /// `GetFriendsFromCache` (1080-1088): the list, or the empty one for an
+    /// `GetFriendsFromCache` (1079-1088): the list, or the empty one for an
     /// agent the cache does not hold. A clone, because the pin hands out the
     /// array behind its lock and reads it without holding it again
-    /// (`GetFriend` 944-956 is called from doors that have released it).
+    /// (`GetFriend` 948-956 is called from doors that have released it).
     pub fn get_friends(&self, agent: Uuid) -> Vec<FriendRow> {
         self.users
             .get(&agent)
@@ -555,7 +556,7 @@ impl FriendsCache {
             .unwrap_or_default()
     }
 
-    /// `AreFriendsCached` (1127-1129).
+    /// `AreFriendsCached` (1127-1131).
     pub fn is_cached(&self, agent: Uuid) -> bool {
         self.users.contains_key(&agent)
     }
@@ -564,7 +565,7 @@ impl FriendsCache {
     /// relation now carries. It reads the friend's list, finds the requester's
     /// row and writes `TheirFlags`; it does not touch the requester's own list,
     /// which is what makes the name confusing at the pin and is kept here.
-    /// Q914's part does not call it — `LocalGrantRights` (1046) is the only
+    /// Q914's part does not call it — `LocalGrantRights` (1047) is the only
     /// caller and that door is not ported — and it is here because
     /// [`Friendships::accept`] and the decline leave the rows the service holds
     /// as the only record, and a later part that ports `GrantRights` needs the
@@ -579,7 +580,7 @@ impl FriendsCache {
         }
     }
 
-    /// `GetFriend` (944-956): the row whose `Friend` is `friend`'s text, in the
+    /// `GetFriend` (948-956): the row whose `Friend` is `friend`'s text, in the
     /// list's own order. The pin's `foreach` takes the first match and this
     /// does the same, so a list the service answered with two rows for one id
     /// reads the same on both sides.
@@ -599,7 +600,7 @@ pub enum Outcome {
     /// `OnInstantMessage` (682-687): the pair is already on the offerer's list,
     /// the alert went to them and the offer was not stored or forwarded.
     AlreadyFriends,
-    /// `LocalFriendshipOffered` (959-971) and its two siblings answered true:
+    /// `LocalFriendshipOffered` (960-971) and its two siblings answered true:
     /// the friend holds a presence here and the message or packet went to them.
     DeliveredLocally,
     /// The friend holds no presence here. The pin asks presence and forwards to
@@ -614,7 +615,7 @@ pub enum Outcome {
 /// One region's friends module: the connector, the cache and the three doors.
 ///
 /// The pin's `FriendsModule` is a shared module over every scene it was added
-/// to (`m_Scenes`, 82) and `LocateClientObject` (574-587) walks them; a
+/// to (`m_Scenes`, 73) and `LocateClientObject` (574-587) walks them; a
 /// Ferroan region has one frame, so [`Friendships`] holds the connector and the
 /// cache and takes the frame as an argument. [`Outcome::NotHere`] is therefore
 /// also the answer for "here, on another region of this grid", which is the
@@ -632,11 +633,11 @@ impl Friendships {
     /// The region's own three pieces, as `dispatch_circuits` builds them.
     ///
     /// `accounts` is `World.UserAccountService`, which `GetFriendshipRequesterName`
-    /// (728-732) reads and which `FriendsModule.UserAccountService` (133-136)
+    /// (728-732) reads and which `FriendsModule.UserAccountService` (135-138)
     /// reaches through the scene. An empty `[UserAccountService]` URI leaves
     /// [`crate::grid::LaneAccountNames::new`] with the pin's null service, and
     /// every offer then carries [`NAME_UNKNOWN`] — the pin's own answer for a
-    /// null account at 730.
+    /// null account at 731.
     pub fn new(
         client: FriendsClient,
         cache: Arc<Mutex<FriendsCache>>,
@@ -667,8 +668,8 @@ impl Friendships {
     /// [`FriendsClient::get_friends`], which the pin runs inside the lock at
     /// 398 and this runs between two holds.
     ///
-    /// `OnNewClient` (371) calls this for every client that is not an `INPC`,
-    /// and the pin's comment at 365-370 says it must not be async: code after
+    /// `OnNewClient` (372) calls this for every client that is not an `INPC`,
+    /// and the pin's comment at 365-371 says it must not be async: code after
     /// it can outrun it and read a still-empty list. A Ferroan login is already
     /// async and the doors read the cache through this same mutex, so the
     /// ordering the comment wants is the one a caller gets by awaiting this
@@ -686,11 +687,11 @@ impl Friendships {
         true
     }
 
-    /// `GetFriendsFromCache` (1080-1088): the list the cache holds for one
+    /// `GetFriendsFromCache` (1079-1088): the list the cache holds for one
     /// agent, and the empty one for an agent it does not hold.
     ///
     /// The pin's method is `public virtual` and its readers are `OnInstantMessage`
-    /// (679), `StatusChange` (593) and `GetRightsGrantedByFriend` (240-250); the
+    /// (678), `StatusChange` (596) and `GetRightsGrantedByFriend` (240-252); the
     /// first is ported and reads through [`FriendsCache::get_friend`], so this is
     /// the whole of the list and not a second route to it. A test reads it to
     /// witness what `RecacheFriends` (748) left behind.
@@ -711,33 +712,33 @@ impl Friendships {
     ///
     /// The order is the pin's and every step of it is observable:
     ///
-    /// 1. 679-687 — the offerer's own list is read and a row for `to` ends it
+    /// 1. 678-687 — the offerer's own list is read and a row for `to` ends it
     ///    with an alert. `GetFriendsFromCache` answers the empty array for an
-    ///    agent the cache does not hold (1086), so an offer from a viewer whose
+    ///    agent the cache does not hold (1087), so an offer from a viewer whose
     ///    list was never cached is not stopped here; that is the pin's shape
     ///    too, and [`Friendships::cache_friends`] at login is what keeps it
     ///    rare.
     /// 2. 691 — `StoreBackwards(friendID, principalID)`, which is
-    ///    `StoreFriend(friendID, principalID, 0)` (1140-1143): the relation is
+    ///    `StoreFriend(friendID, principalID, 0)` (1139-1142): the relation is
     ///    written backwards first, with no rights, "in case the other is not
     ///    online". It lands on the *friend's* list, and because the store reads
     ///    `TheirFlags` from the reverse row it puts the offerer there marked
     ///    `-1` — an outstanding offer — until the acceptor accepts and
     ///    `StoreFriendships` writes both halves back.
     /// 3. 694 — `ForwardFriendshipOffer`, which rewrites two fields of the
-    ///    message (703-704) and then tries the local sim (707), the grid
-    ///    (709-724, not ported) and gives up returning false (726).
+    ///    message (702-703) and then tries the local sim (706), the grid
+    ///    (710-720, not ported) and gives up returning false (725).
     ///
     /// The message the friend receives is the packet's own with those two
     /// fields replaced, `imSessionID` set to the offerer's id and the three the
-    /// pin's scene constructor stamps (74-102) filled from this region: the
+    /// pin's scene constructor stamps (74-103) filled from this region: the
     /// estate's parent, the region's uuid and the epoch seconds.
     pub async fn offer(&self, frame: &TerrainFrame, offer: &Packet) -> Outcome {
         if !self.client.registered() {
             return Outcome::NoService;
         }
         let stamp = self.stamp(frame).await;
-        // 679-687.
+        // 678-687.
         if self
             .cache
             .lock_for_read()
@@ -763,7 +764,7 @@ impl Friendships {
 
     /// `ForwardFriendshipOffer` (698-726) with the grid leg left out.
     ///
-    /// 703-704 rewrite the message before anything reads it: `imSessionID`
+    /// 702-703 rewrite the message before anything reads it: `imSessionID`
     /// becomes `fromAgentID`, the hack the pin's own comment describes, and
     /// `fromAgentName` becomes the account's name for the requester rather than
     /// the name the viewer's packet carried. [`Packet`] therefore carries
@@ -775,20 +776,20 @@ impl Friendships {
         name: &str,
         stamp: &Stamp,
     ) -> Outcome {
-        // 707: LocalFriendshipOffered(friendID, im), which is 959-971 — the
+        // 706: LocalFriendshipOffered(friendID, im), which is 960-971 — the
         // presence gate and `SendInstantMessage(im)`.
         let message = self.offer_message(offer, name, stamp);
         if self.deliver_message(frame, offer.to_agent, &message).await {
             return Outcome::DeliveredLocally;
         }
-        // 709-724 is the grid leg: PresenceService.GetAgents, then
+        // 710-720 is the grid leg: PresenceService.GetAgents, then
         // GridService.GetRegionByUUID, then FriendsSimConnector.FriendshipOffered.
-        // 726 answers false and the caller does nothing with it.
+        // 725 answers false and the caller does nothing with it.
         Outcome::NotHere
     }
 
     /// The `ImprovedInstantMessage` the friend hears: the packet's own fields
-    /// with the two 703-704 rewrites and the three the scene constructor stamps.
+    /// with the two 702-703 rewrites and the three the scene constructor stamps.
     fn offer_message(
         &self,
         offer: &Packet,
@@ -797,13 +798,13 @@ impl Friendships {
     ) -> ferroan_protocol::msgs::ImprovedInstantMessage {
         let message = OutboundMessage {
             from_agent_id: offer.from_agent,
-            // 704: the account's name for the offerer, not the packet's.
+            // 703: the account's name for the offerer, not the packet's.
             from_agent_name: name.to_owned(),
             to_agent_id: offer.to_agent,
             dialog: DIALOG_FRIENDSHIP_OFFERED,
             from_group: offer.from_group,
             message: offer.message.clone(),
-            // 703: the offerer's own id, so the acceptor's reply can name the
+            // 702: the offerer's own id, so the acceptor's reply can name the
             // offerer without carrying state.
             im_session_id: offer.from_agent,
             offline: offer.offline,
@@ -821,22 +822,22 @@ impl Friendships {
     /// `AddFriendship` (740-773) it calls.
     ///
     /// `friend` is the packet's `TransactionBlock.TransactionID` and not a field
-    /// named for a friend: the handler reads that one field (9157) and the
+    /// named for a friend: the handler reads that one field (9159) and the
     /// delegate that carries it is declared
     /// `FriendActionDelegate(IClientAPI remoteClient, UUID transactionID, List<UUID>
-    /// callingCardFolders)` (`IClientAPI.cs` 304-306), while
+    /// callingCardFolders)` (`IClientAPI.cs` 304-305), while
     /// `OnApproveFriendRequest`'s own parameter is named `friendID` (734) and is
     /// passed straight to `AddFriendship`. The two names disagree at the pin and
     /// the value stored is the transaction field; `docs/found/Q914.md` records
     /// it.
     ///
     /// `callingCardFolders` — the `FolderData` list the handler collects with no
-    /// cap (9160-9163) — is dropped, because its only reader is the
+    /// cap (9161-9164) — is dropped, because its only reader is the
     /// `ICallingCardModule` this region does not register.
     ///
     /// The order is the pin's: store both directions (742), the calling card
-    /// (745-746, a no-op here), re-read the acceptor's list (748), notify the
-    /// friend (753), and only then tell the acceptor the friend is online (757).
+    /// (745, a no-op here), re-read the acceptor's list (748), notify the
+    /// friend (755), and only then tell the acceptor the friend is online (757).
     /// The last is the one a reader expects first and the one the pin does last,
     /// and the answer the caller's circuit sends is that packet and nothing
     /// else.
@@ -857,12 +858,12 @@ impl Friendships {
         // 742: StoreFriendships(agentID, friendID) — both directions, each with
         // CanSeeOnline.
         self.store_friendships(agent, friend).await;
-        // 745-746: ccm?.CreateCallingCard(agentID, friendID, UUID.Zero). A
+        // 745: ccm?.CreateCallingCard(agentID, friendID, UUID.Zero). A
         // Ferroan region registers no ICallingCardModule, so the null-conditional
         // call is a no-op.
         // 748: RecacheFriends(client).
         self.recache(agent).await;
-        // 753: LocalFriendshipApproved(agentID, client.Name, friendID), which is
+        // 755: LocalFriendshipApproved(agentID, client.Name, friendID), which is
         // 973-994 — the message to the friend, the friend's own calling card,
         // and the friend's list re-read.
         let name = self.client_name(agent).await;
@@ -874,7 +875,7 @@ impl Friendships {
             self.recache(friend).await;
         }
         if !delivered {
-            // 759-772 is the grid leg. 757's send is inside the local branch's
+            // 762-770 is the grid leg. 757's send is inside the local branch's
             // `if` at the pin and again at 770 on the grid branch, and neither
             // runs when the friend is nowhere.
             return (Outcome::NotHere, none);
@@ -897,10 +898,10 @@ impl Friendships {
     /// `HandlerDeclineFriendship` (`LLClientView.cs` 9169-9173) raises with
     /// `null` for the calling-card folders.
     ///
-    /// `DeleteFriendship` (1150-1154) removes both directions and returns its
+    /// `DeleteFriendship` (1150-1155) removes both directions and returns its
     /// own `true` whatever the service answered, so nothing below reads an
     /// answer and no alert is raised on a failure. The message to the friend is
-    /// `LocalFriendshipDenied` (996-1008), which is the accept's with dialog 40
+    /// `LocalFriendshipDenied` (996-1010), which is the accept's with dialog 40
     /// and no calling card and no re-read of the friend's list.
     ///
     /// The decline answers no packet: the pin sends the caller nothing and the
@@ -922,19 +923,19 @@ impl Friendships {
         let stamp = self.stamp(frame).await;
         // 779: DeleteFriendship(agentID, friendID).
         self.delete_friendship(agent, friend).await;
-        // 787: LocalFriendshipDenied(agentID, client.Name, friendID).
+        // 786: LocalFriendshipDenied(agentID, client.Name, friendID).
         let name = self.client_name(agent).await;
         let message =
             self.response_message(agent, &name, friend, DIALOG_FRIENDSHIP_DECLINED, &stamp);
         if self.deliver_message(frame, friend, &message).await {
             return (Outcome::DeliveredLocally, none);
         }
-        // 790-801 is the grid leg, and 800's warning is the only thing it adds
-        // when the region cannot be found.
+        // 789-801 is the grid leg including its else, and 799's warning is the
+        // only thing it adds when the region cannot be found.
         (Outcome::NotHere, none)
     }
 
-    /// `StoreFriendships` (1145-1148): both directions, each with
+    /// `StoreFriendships` (1144-1148): both directions, each with
     /// `FriendRights.CanSeeOnline`. The two calls are sequential at the pin and
     /// their answers are discarded, so a failure of the first does not stop the
     /// second.
@@ -947,12 +948,12 @@ impl Friendships {
             .await;
     }
 
-    /// `DeleteFriendship` (1150-1154): both directions, and a `true` the pin's
+    /// `DeleteFriendship` (1150-1155): both directions, and a `true` the pin's
     /// own body supplies rather than the service's answer.
     async fn delete_friendship(&self, agent: Uuid, friend: Uuid) -> bool {
         self.client.delete_friend(agent, friend).await;
         self.client.delete_friend(friend, agent).await;
-        // 1153: `return true`, whatever either call answered.
+        // 1154: `return true`, whatever either call answered.
         true
     }
 
@@ -975,7 +976,7 @@ impl Friendships {
     }
 
     /// `LLClientView.Name` (451), `FirstName + " " + LastName`, which
-    /// `AddFriendship` (753) and `OnDenyFriendRequest` (787) pass as the
+    /// `AddFriendship` (755) and `OnDenyFriendRequest` (786) pass as the
     /// message's `fromAgentName`.
     ///
     /// The pin reads this off the client, whose two names came from the same
@@ -987,7 +988,7 @@ impl Friendships {
         self.joined_name(agent).await
     }
 
-    /// `account.FirstName + " " + LastName` (730), the one join both names above
+    /// `account.FirstName + " " + LastName` (731), the one join both names above
     /// come to, and [`NAME_UNKNOWN`] for the account the service did not answer.
     async fn joined_name(&self, agent: Uuid) -> String {
         match self.account_name(agent).await {
@@ -996,7 +997,7 @@ impl Friendships {
         }
     }
 
-    /// `UserAccountService.GetUserAccount(UUID.Zero, agentID)` (729), the scope
+    /// `UserAccountService.GetUserAccount(UUID.Zero, agentID)` (730), the scope
     /// the pin passes. A failed call is the pin's null account, which
     /// [`crate::grid::LaneAccountNames`] already answers as `None` rather than
     /// as an error, so the two branches above are one.
@@ -1118,8 +1119,8 @@ impl Friendships {
             region_id: stamp.region_id,
             timestamp: stamp.timestamp,
         };
-        // `viewer_message` applies the same rule at 1198: a nil session is the
-        // XOR of the two ids, which is what 110 asks for.
+        // `viewer_message` applies the same rule at `LLClientView.cs` 1198: a nil
+        // session is the XOR of the two ids, which is what 110 asks for.
         viewer_message(&message)
     }
 }

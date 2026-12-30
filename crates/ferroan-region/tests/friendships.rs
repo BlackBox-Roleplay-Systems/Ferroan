@@ -318,10 +318,10 @@ async fn message(feed: &ViewerFeed, deadline: Instant) -> Option<ImprovedInstant
 /// the same three calls the circuit's arm makes.
 ///
 /// `HandlerAcceptFriendship` (`LLClientView.cs` 9151-9167) reads
-/// `TransactionBlock.TransactionID` at 9157 and nothing else on the friendship
+/// `TransactionBlock.TransactionID` at 9159 and nothing else on the friendship
 /// path, and the delegate that carries it is declared
 /// `FriendActionDelegate(IClientAPI, UUID transactionID, List<UUID>)`
-/// (`IClientAPI.cs` 304-306) while the module's parameter is named `friendID`
+/// (`IClientAPI.cs` 304-305) while the module's parameter is named `friendID`
 /// (`FriendsModule.cs` 734). The test builds the packet the way the viewer does
 /// — the friend's key in the transaction field — and reads it back the way the
 /// region does.
@@ -500,7 +500,7 @@ async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
                 "0".to_owned()
             ),
         ],
-        "StoreFriendships (1145-1148) writes both halves"
+        "StoreFriendships (1144-1148) writes both halves"
     );
 
     service.stop().await;
@@ -532,7 +532,7 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
     ))
     .await;
     assert_eq!(online, vec![FRIEND]);
-    // 996-1008 sends to `friendID`, which on this door is the viewer whose offer
+    // 996-1010 sends to `friendID`, which on this door is the viewer whose offer
     // is being declined, so the accept's own message is taken off that feed here
     // and the decline's is the one this case reads.
     let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
@@ -573,7 +573,7 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
 
     assert!(
         service.rows().await.is_empty(),
-        "DeleteFriendship (1150-1154) removes both directions"
+        "DeleteFriendship (1150-1155) removes both directions"
     );
 
     service.stop().await;
@@ -635,7 +635,7 @@ async fn the_offer_stores_the_backwards_half_and_reaches_the_friend() {
             "0".to_owned(),
             "0".to_owned()
         )],
-        "StoreBackwards (1140-1143) writes one half with no rights"
+        "StoreBackwards (1139-1142) writes one half with no rights"
     );
 
     service.stop().await;
@@ -674,7 +674,7 @@ async fn a_friend_who_is_not_here_is_counted_and_nothing_is_sent() {
     service.stop().await;
 }
 
-/// **A viewer who is already a friend.** `OnInstantMessage` (679-687) reads the
+/// **A viewer who is already a friend.** `OnInstantMessage` (678-687) reads the
 /// offerer's cached list, finds the row and alerts them instead of storing or
 /// forwarding anything.
 #[tokio::test]

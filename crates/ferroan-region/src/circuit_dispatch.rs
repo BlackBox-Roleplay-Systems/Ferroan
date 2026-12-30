@@ -61,7 +61,7 @@ pub(super) struct DispatchCtx {
     /// the login-scene closure's three arms answer from. `serve_agent` holds the
     /// same `Arc` to fill the friend list at arrival and spend its refcount at
     /// departure, the two ends of the pin's `OnNewClient` (352-373) and
-    /// `OnClientClosed` (408-424).
+    /// `OnClientClosed` (408-427).
     pub(super) friendships: Arc<ferroan_region::friends::Friendships>,
 }
 
@@ -214,7 +214,7 @@ pub(super) async fn dispatch_circuits(
     // down, so the module the three doors run is one `Arc` in two places and not
     // one value moved twice. `serve_agent` holds the other, and it is what fills
     // the cache at arrival and spends the refcount at departure: the pin's
-    // `OnNewClient` (352-373) and `OnClientClosed` (408-424) are one module's two
+    // `OnNewClient` (352-373) and `OnClientClosed` (408-427) are one module's two
     // ends and so are these.
     let friendships_for_doors = Arc::clone(&friendships);
     // Q758: the caps registry the membership rows leave as an
@@ -1266,7 +1266,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // every arrival is a resident of this grid, as an empty HomeURI is.
         circuit.cache_arrival_name(expect.agent_id, &agent.first_name, &agent.last_name);
         // FriendsModule.OnNewClient (352-373), whose last instruction is
-        // `CacheFriends(client)` (371) and whose comment at 365-370 says it must
+        // `CacheFriends(client)` (372) and whose comment at 365-371 says it must
         // not be async: code after it can outrun the fill and read a still empty
         // list, which is what makes the offer's duplicate test at 679-687 able to
         // fire at all. The pin blocks the scene's event thread for the length of
@@ -1547,7 +1547,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // pin cannot reach: its `RezAttachments` runs to completion on the scene's
     // thread inside `CompleteMovement`, before any departure.
     attachment_walks.end(agent.expect.agent_id).await;
-    // FriendsModule.OnClientClosed (408-424)'s dictionary half, at the same
+    // FriendsModule.OnClientClosed (408-427)'s dictionary half, at the same
     // moment: the serve is over and the presence has left the frame, so the
     // refcount `CacheFriends` raised comes down and the list goes with the last
     // client holding it. `m_OnlineFriendsCache`'s removal at 419 and the
@@ -2012,7 +2012,7 @@ mod tests {
     /// per-agent session.**
     ///
     /// `FriendsModule.OnNewClient` (352-373) ends with `CacheFriends(client)`
-    /// (371) and `OnClientClosed` (408-424) spends the refcount that call raised.
+    /// (372) and `OnClientClosed` (408-427) spends the refcount that call raised.
     /// Both are calls in [`serve_agent`], and a test that reaches
     /// [`Friendships`](ferroan_region::friends::Friendships) itself cannot see
     /// either one: `crates/ferroan-region/tests/friendships.rs` calls
@@ -2221,7 +2221,7 @@ mod tests {
         };
         let session = tokio::spawn(serve_agent(ctx, accepted));
 
-        // --- arrival: the fill `OnNewClient` 371 runs ---
+        // --- arrival: the fill `OnNewClient` 372 runs ---
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let cached = loop {
             let rows = friendships.cached_friends(served);
