@@ -651,9 +651,13 @@ impl UploaderRoutes {
         self.grant_named(agent_id, path, String::new(), BodyBound::Cap)
     }
 
-    /// A saved-item uploader: `UpdateNotecardAgentInventory` or `UpdateScriptAgent`
-    /// handing its bytes to `UpdateItemAsset.cs` 129-131, whose handler carries
-    /// `MaxDataSize` 10000000 and answers a bare 413 above it.
+    /// A saved-item uploader: one of the five names whose delegate hands its
+    /// bytes to `UpdateItemAsset.cs` 129-131 — the notecard and the script
+    /// (253, 261) Q857 built, and the gesture, settings and material (273, 265,
+    /// 269) Q929 adds — whose handler carries `MaxDataSize` 10000000 and answers
+    /// a bare 413 above it. The sixth name the block registers, the anim-set
+    /// (257), never reaches here: its delegate is one commented-out call
+    /// (`UpdateItemAsset.cs` 26-29), so its offer adds no uploader.
     pub fn grant_save(&self, agent_id: Uuid, path: &str) -> bool {
         if !is_uuid_path(path) {
             return false;
