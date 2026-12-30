@@ -8566,6 +8566,246 @@ async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows(
     assert_eq!(replies[0].member_data[0].online_status, b"Online\0");
 }
 
+/// The lock the two `udp.group-member-hold` tests below take. Its counters are
+/// process-wide and not per-test — `limit_hits` reads the registry
+/// `ferroan-diag` publishes — and each test writes both an action, so the two
+/// run one after the other and their assertions on the counts are exact rather
+/// than relative. Neither test awaits, so the guard crosses no yield point.
+static HOLD_COUNTS: Mutex<()> = Mutex::new(());
+
+/// Every block of one very large member list reaches the viewer, and the count
+/// each one carries is the whole list's — the two claims
+/// `LLClientView.HandleGroupMembersRequest` makes together, and the one a bound
+/// on the task outbox can break apart.
+///
+/// The expectation is the pin's and not Ferroan's. The handler reads
+/// `members.Count` once (11950), writes that number into every block's
+/// `GroupData.MemberCount` (11967), and walks the whole list with
+/// `while (indx < memberCount)` (11952), cutting 25 rows to a packet
+/// (11954-11956). Every packet it builds goes to `LLUDPClient.EnqueueOutgoing`,
+/// which appends to `m_packetOutboxes[Task]`, an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156, 513-528), so no
+/// block is lost however long the list and a stall only delays it. A circuit
+/// that advertises 30,000 members and commits to 1,024 blocks has told the
+/// viewer a number its own packets contradict.
+///
+/// The circuit is idle: nothing unacknowledged and an empty land bucket, so
+/// `udp.unacked`'s 256 is not what stops the tail. A block of 25 short rows is
+/// one datagram — `exactly-25` in the recording is 858 bytes for one — and
+/// [`State::admits_whole`] lets a single datagram past the window check by
+/// design, so what stops it is `udp.task-outbox`'s 1,024 queued datagrams. The
+/// tail waits in [`State::held_members`] and resumes; before the hold it was
+/// dropped, which is what this test measured at 1,024 of 1,200.
+#[tokio::test]
+async fn a_large_member_list_loses_no_block_to_the_task_outbox() {
+    use ferroan_protocol::msgs::GroupMembersReply;
+
+    let _counters = HOLD_COUNTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    let rows = 30_000_usize;
+    let member_at = |index: usize| Uuid::from_u128(0x10_0000 + u128::from(index as u32));
+    let members: Vec<SceneGroupMember> = (0..rows)
+        .map(|index| SceneGroupMember {
+            agent_id: member_at(index),
+            contribution: index as i32,
+            online_status: "Online".to_string(),
+            agent_powers: 33554440,
+            title: "Member".to_string(),
+            is_owner: false,
+        })
+        .collect();
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let reported = limit_hits(UDP_GROUP_MEMBER_HOLD, "delay");
+    state
+        .send_group_members(&expect, group, request_id, members)
+        .unwrap();
+
+    let blocks = rows.div_ceil(GROUP_MEMBERS_BLOCK);
+    assert_eq!(blocks, 1_200, "the list is not the size this documents");
+    assert_eq!(
+        state.pending_task.len(),
+        MAX_TASK_OUTBOX,
+        "the outbox did not take every datagram it has room for"
+    );
+    let held = state
+        .held_members
+        .iter()
+        .map(|hold| hold.rows.len())
+        .sum::<usize>();
+    assert_eq!(
+        held,
+        rows - MAX_TASK_OUTBOX * GROUP_MEMBERS_BLOCK,
+        "the tail is held and not dropped"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_MEMBER_HOLD, "delay"),
+        reported + 1,
+        "a tail that waits leaves a readout"
+    );
+    // Once per list and not once per pass, the shape `udp.map-hold` and
+    // `udp.avatar-hold` give: two more passes with the same room short report
+    // nothing more, so a circuit whose viewer stops acknowledging does not fill
+    // the log with the same line every frame.
+    state.take_member_blocks();
+    state.take_member_blocks();
+    assert_eq!(
+        limit_hits(UDP_GROUP_MEMBER_HOLD, "delay"),
+        reported + 1,
+        "a tail that stays held reported again on every pass"
+    );
+
+    let reply = |state: &State, at: usize| -> GroupMembersReply {
+        let payload = &state.pending_task[at];
+        let raw = super::wire(payload, 0, payload.reliable, false);
+        parse_packet(&raw)
+            .expect("the send path's own framing")
+            .decode::<GroupMembersReply>()
+            .expect("the block decodes")
+    };
+    let head = reply(&state, 0);
+    assert_eq!(
+        head.group_data.member_count, rows as i32,
+        "the head advertises the whole list and not its own cut"
+    );
+    assert_eq!(
+        head.member_data.first().map(|row| row.agent_id),
+        Some(member_at(0)),
+        "the head starts at the first member"
+    );
+
+    // The outbox emptying is the room the tail waits for. Clearing it here stands
+    // in for `drain_task` and keeps the test off the task drip, which at 18,500
+    // B/s against 858-byte blocks would need some 57 s of clock to carry the
+    // 1,200 blocks this list cuts to; the drip is `release_throttled`'s claim and
+    // not this one's.
+    let mut delivered = state.pending_task.len();
+    loop {
+        state.pending_task.clear();
+        state.take_member_blocks();
+        delivered += state.pending_task.len();
+        if state.held_members.is_empty() || state.pending_task.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        state.held_members.is_empty(),
+        "the tail is still held once the outbox has emptied twice over"
+    );
+    assert_eq!(
+        delivered, blocks,
+        "the blocks this circuit committed to are not the blocks the list cuts to"
+    );
+    let last = reply(&state, state.pending_task.len() - 1);
+    assert_eq!(
+        last.group_data.member_count, rows as i32,
+        "the block that left last still advertises the whole list"
+    );
+    assert_eq!(
+        last.member_data.last().map(|row| row.agent_id),
+        Some(member_at(rows - 1)),
+        "the last block does not end at the last member"
+    );
+}
+
+/// The hold's own bound, and the readout its refusal leaves: the sum across the
+/// lists a circuit holds at once, and not a count on one list.
+///
+/// `udp.group-member-hold` is soft for the reason Q824 gives — a count of the
+/// service's on a single member list would refuse a list the pin answers, and
+/// `groups.store-rows` already bounds one read at 100,000 rows — so what the
+/// bound catches is the second and later list arriving while the first still
+/// waits. `client.group-requests` cannot: it counts bridges in flight and
+/// `request_group` releases the slot when the bridge answers, before the blocks
+/// its answer became have left, so a viewer that asks for two big groups in
+/// sequence holds both however many it asks for.
+///
+/// The three lists below are built at the boundary rather than past it. The
+/// first is a lone list and is admitted whatever its length; the second lands the
+/// sum exactly on the bound and is admitted; the third row of it is the one
+/// refused, with the readout. The outbox is filled first so neither list pays to
+/// encode the 1,024 blocks this test is not about.
+#[tokio::test]
+async fn a_second_member_list_past_the_hold_is_refused_with_a_readout() {
+    let _counters = HOLD_COUNTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    let list = |count: usize| -> Vec<SceneGroupMember> {
+        (0..count)
+            .map(|index| SceneGroupMember {
+                agent_id: Uuid::from_u128(0x10_0000 + u128::from(index as u32)),
+                contribution: index as i32,
+                online_status: "Online".to_string(),
+                agent_powers: 33554440,
+                title: "Member".to_string(),
+                is_owner: false,
+            })
+            .collect()
+    };
+    let held = |state: &State| {
+        state
+            .held_members
+            .iter()
+            .map(|hold| hold.rows.len())
+            .sum::<usize>()
+    };
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    while state.pending_task.len() < MAX_TASK_OUTBOX {
+        state.pending_task.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+
+    let refused = limit_hits(UDP_GROUP_MEMBER_HOLD, "refuse");
+    state
+        .send_group_members(&expect, group, request_id, list(30_000))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        30_000,
+        "a lone list is admitted whole, whatever its length"
+    );
+    state
+        .send_group_members(&expect, group, request_id, list(70_000))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        MAX_MEMBER_HELD_ROWS,
+        "the second list landed the sum exactly on the bound"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_MEMBER_HOLD, "refuse"),
+        refused,
+        "the boundary was refused; the bound is `<=` and not `<`"
+    );
+
+    state
+        .send_group_members(&expect, group, request_id, list(1))
+        .unwrap();
+    assert_eq!(
+        held(&state),
+        MAX_MEMBER_HELD_ROWS,
+        "the list one row past the bound joined the hold anyway"
+    );
+    assert_eq!(
+        limit_hits(UDP_GROUP_MEMBER_HOLD, "refuse"),
+        refused + 1,
+        "the refusal left no readout"
+    );
+}
+
 /// A foreign session drops the (355) at the generic id check before any arm,
 /// and the (353) cut mid-cell — 8 bytes into the GroupID cell — drops at the
 /// arm's own decode: a short read that is not at the body's end is

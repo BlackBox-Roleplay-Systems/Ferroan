@@ -243,6 +243,34 @@ pub const UDP_LAND_ADMISSION: &str = "udp.land-admission";
 /// a set waits, reported when the tail is held and once per episode rather than
 /// again on every frame it stays held (Q884).
 pub const UDP_MAP_HOLD: &str = "udp.map-hold";
+/// The member rows one circuit holds while the task outbox has no room for the
+/// rest of a (366)'s blocks (`State::held_members`, admitted by
+/// `State::take_member_blocks`). A member list leaves as blocks of 25 and the
+/// pin loses none of them however long it is: `HandleGroupMembersRequest` reads
+/// `members.Count` once (`LLClientView.cs` 11950), writes that number into every
+/// block's `GroupData.MemberCount` (11967) and walks the whole list with
+/// `while (indx < memberCount)` (11952), and each packet it builds goes to
+/// `LLUDPClient.EnqueueOutgoing`, which appends to an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156, 513-528). A
+/// refusal of the tail would therefore contradict the count the head advertises,
+/// so the tail waits here and leaves as `State::drain_task` empties the outbox —
+/// the hold-and-resume `udp.avatar-hold` and `udp.map-hold` give — and the
+/// outbox's own bound is not moved: `udp.task-outbox` still refuses a message
+/// that would push past its 1,024 queued datagrams, and a block that does not
+/// fit waits here instead of being dropped.
+///
+/// The bound is over the **sum across lists** and not over one list, and a lone
+/// list is admitted whatever its length: `groups.store-rows` bounds one read at
+/// 100,000 rows, so a count of this circuit's on a single list would refuse a
+/// list the pin answers, the refusal Q824 took back off the service's notice
+/// path. What the sum bounds is the number of answers a circuit can hold at
+/// once, which `client.group-requests` does not — that counts bridges in flight
+/// and releases the slot when the bridge answers, before the blocks it answered
+/// with have left. The observed value is the rows held when a block waits,
+/// reported once per episode rather than again on every pass the tail stays
+/// held, and the rows a refused list would have added when the sum is what
+/// refused it; both are soft, a delay and a refusal respectively.
+pub const UDP_GROUP_MEMBER_HOLD: &str = "udp.group-member-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";

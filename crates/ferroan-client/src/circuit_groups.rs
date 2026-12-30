@@ -444,11 +444,22 @@ impl State {
     /// The block count is finite without a bound of this file's: the member list
     /// comes from the groups service, whose reads the store bounds at
     /// `groups.store-rows` (100,000 rows per read), so at most 4,000 blocks one
-    /// request can queue and the readout for passing that bound is the store's.
+    /// request can build and the readout for passing that bound is the store's.
     /// Q824's row records why no count of the service's sits on the member lists.
-    /// The blocks go on the task outbox like every other reply, whose own window
-    /// is `udp.unacked`, so a viewer that stops acknowledging stalls the rest of
-    /// them rather than losing them.
+    ///
+    /// What the blocks meet on the way out is the task outbox, bounded at 1,024
+    /// queued datagrams, and `enqueue_task` answers that bound with success — so
+    /// a list crossing it used to lose its tail in silence while every block that
+    /// did queue advertised the whole count, on an idle circuit as much as a
+    /// stalled one, because a block of 25 short rows is one datagram and
+    /// [`super::State::admits_whole`] lets a single datagram past the window
+    /// check by design (Q762). The list therefore joins
+    /// [`super::State::held_members`] with its rows unencoded and
+    /// [`super::State::take_member_blocks`] cuts it one block at a time as the
+    /// outbox has room, the tail waiting and resuming instead of vanishing
+    /// (`udp.group-member-hold`). The bound that sum carries is the store's own
+    /// 100,000 rows across every list a circuit holds at once, and not a count on
+    /// one list.
     pub(super) fn send_group_members(
         &mut self,
         expect: &CircuitExpect,
@@ -456,39 +467,53 @@ impl State {
         request_id: Uuid,
         members: Vec<SceneGroupMember>,
     ) -> Result<(), CircuitError> {
-        // The pin's `memberCount` is a C# `int` (11950) and the block's field is
-        // an S32, so a list longer than `i32::MAX` cannot be counted truthfully.
-        // The store's bound makes that unreachable; the saturating conversion
-        // keeps an unreachable from becoming a panic on a path that reads a list
-        // from outside, and a count past the ceiling is the smaller of the two
-        // lies rather than a wrapped negative one.
-        let total = i32::try_from(members.len()).unwrap_or(i32::MAX);
-        for block in members.chunks(GROUP_MEMBERS_BLOCK) {
-            let mut reply = GroupMembersReply::default();
-            reply.agent_data.agent_id = expect.agent_id;
-            reply.group_data.group_id = group;
-            reply.group_data.request_id = request_id;
-            reply.group_data.member_count = total;
-            for member in block {
-                reply.member_data.push(group_members_reply::MemberData {
-                    agent_id: member.agent_id,
-                    contribution: member.contribution,
-                    // `Util.StringToBytes256(m.OnlineStatus)` (11977), with no
-                    // null test: the span of a null string is the empty span.
-                    online_status: string_to_bytes(&member.online_status, 255),
-                    agent_powers: member.agent_powers,
-                    // `m.Title == null ? [] : Util.StringToBytes256(m.Title)`
-                    // (11979): the null arm and the empty arm are the same bytes.
-                    title: string_to_bytes(&member.title, 255),
-                    is_owner: member.is_owner,
-                });
-            }
-            if let Err(error) = self.enqueue_task(&reply)
-                && !matches!(error, CircuitError::TooLarge)
-            {
-                return Err(error);
-            }
+        // 11952's `while (indx < memberCount)` never runs on an empty list, so
+        // an empty one joins no hold and sends no packet at all — the shape the
+        // paragraph above records, and the reason `SceneReply::GroupMembers`
+        // answers an empty list with an empty list.
+        if members.is_empty() {
+            return Ok(());
         }
+        // The hold's bound is the sum across the lists a circuit holds at once
+        // and not one list, so a lone list is admitted whatever its length:
+        // `groups.store-rows` bounds one read at 100,000 rows and a count of
+        // this circuit's on a single list would refuse a list the pin answers.
+        // What the sum catches is the second and later list arriving while the
+        // first still waits, which `client.group-requests` cannot — that id
+        // counts bridges in flight and `request_group` releases the slot when
+        // the bridge answers, above at 151, before the blocks its answer became
+        // have left.
+        let held: usize = self.held_members.iter().map(|hold| hold.rows.len()).sum();
+        if !self.held_members.is_empty()
+            && held.saturating_add(members.len()) > MAX_MEMBER_HELD_ROWS
+        {
+            ferroan_diag::refuse(
+                UDP_GROUP_MEMBER_HOLD,
+                Kind::Soft,
+                MAX_MEMBER_HELD_ROWS as u64,
+                held.saturating_add(members.len()) as u64,
+                "udp",
+            );
+            return Ok(());
+        }
+        self.held_members.push_back(HeldMembers {
+            agent_id: expect.agent_id,
+            group,
+            request_id,
+            // The pin's `memberCount` is a C# `int` (11950) and the block's field
+            // is an S32, so a list longer than `i32::MAX` cannot be counted
+            // truthfully. The store's bound makes that unreachable; the
+            // saturating conversion keeps an unreachable from becoming a panic on
+            // a path that reads a list from outside, and a count past the ceiling
+            // is the smaller of the two lies rather than a wrapped negative one.
+            total: i32::try_from(members.len()).unwrap_or(i32::MAX),
+            rows: members.into(),
+            reported: false,
+        });
+        // Admit what the outbox has room for on this call, so a list that fits
+        // leaves exactly as it did before the hold and the fifteen recorded
+        // cases below are unaffected by the change.
+        self.take_member_blocks();
         Ok(())
     }
 

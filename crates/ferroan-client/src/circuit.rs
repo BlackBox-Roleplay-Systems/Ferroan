@@ -101,9 +101,9 @@ use crate::world_map::{
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_AVATAR_HOLD, UDP_CIRCUIT_INBOX,
-    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_LAND_ADMISSION, UDP_MAP_HOLD, UDP_PENDING_LOGIN_BURST,
-    UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX,
-    UDP_UNACKED, UDP_WEARABLES_PENDING,
+    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_GROUP_MEMBER_HOLD, UDP_LAND_ADMISSION, UDP_MAP_HOLD,
+    UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX,
+    UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
@@ -299,6 +299,19 @@ pub const MAX_NAME_REPLIES: usize = 1024;
 /// the last writer that could push past this bound on its own and it checks it
 /// too.
 const MAX_TASK_OUTBOX: usize = 1024;
+/// The member rows one circuit may hold across every (366) answer waiting for
+/// the task outbox (Q762, `udp.group-member-hold`). The figure is the store's
+/// own: `groups.store-rows` refuses a member read past 100,000 rows, so one list
+/// cannot exceed it and a cap of this circuit's on a **single** list would only
+/// refuse a list the pin answers — the refusal Q824 took back off the service's
+/// notice path, and the reason this module's `//!` carries no count of the
+/// service's. What the figure bounds is the sum across the lists a circuit holds
+/// at once, which is the number `client.group-requests` cannot: that id counts
+/// bridges in flight and `request_group` releases the slot when the bridge
+/// answers, before the blocks its answer became have left. A lone list is
+/// admitted whatever its length, so the bound is soft and the pin's own absence
+/// of one is what it stands in for.
+const MAX_MEMBER_HELD_ROWS: usize = 100_000;
 /// Group bridges one circuit may have in flight. C# runs the 386 handler on
 /// the client's async job queue, bounded at 5000 jobs per client and dropped
 /// past that (`JobEngine.cs` 66, 182–215). Every Ferroan bridge holds two
@@ -2837,6 +2850,49 @@ struct HeldMap {
     reported: bool,
 }
 
+/// One (366) answer the task outbox has not taken whole: the rows still waiting,
+/// the three ids every block echoes, the length `LLClientView.cs` 11950 read once
+/// and wrote into every block's `MemberCount` at 11967, and whether the hold has
+/// reported `udp.group-member-hold` already (Q762).
+///
+/// The rows are held unencoded and drained as the pass cuts them, so a list
+/// waiting behind a full outbox has spent no encoding for the blocks it has not
+/// earned yet and what the hold holds shrinks as the list leaves — the shape
+/// [`HeldMap`] follows, which holds a `VecDeque` of `MapBlockReply` and encodes
+/// each in [`State::admit_map_reply`]. Draining is also what makes
+/// [`MAX_MEMBER_HELD_ROWS`] count rows the circuit has not committed rather than
+/// rows it has: a list that has nearly gone stops holding the bound the next
+/// list needs.
+struct HeldMembers {
+    agent_id: Uuid,
+    group: Uuid,
+    request_id: Uuid,
+    total: i32,
+    rows: VecDeque<SceneGroupMember>,
+    /// Whether this list has reported the hold already. One episode and not a
+    /// new one per pass the tail stays held, the shape [`HeldMap::reported`] and
+    /// [`State::held_avatar`] follow.
+    reported: bool,
+}
+
+/// One block cut off the head member list: the datagrams it encoded to, and the
+/// rows it carries, which is what the hold drains once the outbox has taken it.
+struct MemberBlock {
+    payloads: Payloads,
+    rows: usize,
+}
+
+/// What [`State::cut_next_member_block`] found on the head list.
+enum MemberCut {
+    /// No list is held, or the head one has no rows left.
+    Empty,
+    /// The block, encoded, with the rows it carries.
+    Block(MemberBlock),
+    /// The block could not be encoded at all, so its rows are cut past with the
+    /// readout `encode_payload` already reported, and the rows are how many.
+    Lost(usize),
+}
+
 struct State {
     sequence: SequenceCounter,
     peer: Option<SocketAddr>,
@@ -2915,6 +2971,18 @@ struct State {
     /// for nothing; the tail waits here instead and leaves as the slots come
     /// back, in the order the worker wrote it.
     held_map: Option<HeldMap>,
+    /// The (366) answers the task outbox has not taken whole, oldest first, with
+    /// their rows unencoded (`udp.group-member-hold`, Q762).
+    ///
+    /// A member list leaves as blocks of 25 and the pin loses none of them
+    /// however long it is, because the count every block advertises is the whole
+    /// list's (`LLClientView.cs` 11950, 11967) and `EnqueueOutgoing` bounds
+    /// nothing (`LLUDPClient.cs` 156, 513-528). The outbox is bounded here, so
+    /// the tail waits instead of being dropped and leaves as
+    /// [`State::drain_task`] empties it, in the order the handler wrote it. The
+    /// queue's own bound is the sum of its rows and not its length:
+    /// [`MAX_MEMBER_HELD_ROWS`].
+    held_members: VecDeque<HeldMembers>,
     /// Unsent TeleportLocal replies in the Task FIFO.
     pending_teleports: usize,
     /// Accepted logins acquire their chat queue only once the viewer connects.
@@ -3170,6 +3238,7 @@ impl State {
             pending_task: VecDeque::new(),
             held_avatar: None,
             held_map: None,
+            held_members: VecDeque::new(),
             pending_teleports: 0,
             pending_chat: None,
             chat: None,
@@ -3355,6 +3424,10 @@ impl State {
         self.take_wind();
         self.drain_wind(sock, peer).await?;
         self.take_avatar_packets()?;
+        // The member blocks the outbox has room for, ahead of the drain that
+        // empties it and behind the avatar feed, which keeps the priority this
+        // loop had before the hold existed (Q762).
+        self.take_member_blocks();
         self.release_wearables(now)?;
         self.drain_task(sock, peer).await?;
         if self.take_entity_updates()? {
@@ -8836,6 +8909,135 @@ impl State {
             }
             hop.start(hop_request, out).await;
         });
+    }
+
+    /// The (366) member blocks the task outbox has room for, cut off the held
+    /// lists in the order the lists arrived and admitted one block at a time
+    /// (Q762, `udp.group-member-hold`).
+    ///
+    /// The pin loses no block of a member list however long it is:
+    /// `HandleGroupMembersRequest` reads `members.Count` once
+    /// (`LLClientView.cs` 11950), writes that number into every block's
+    /// `GroupData.MemberCount` (11967) and walks the whole list with
+    /// `while (indx < memberCount)` (11952), and every packet it builds goes to
+    /// `EnqueueOutgoing`, which appends to an unbounded queue
+    /// (`LLUDPClient.cs` 156, 513-528). The outbox is bounded and its refusal
+    /// answered success to this caller, so the tail used to vanish while every
+    /// block that did queue advertised the whole list; it waits here instead and
+    /// leaves as [`Self::drain_task`] empties the outbox.
+    ///
+    /// The head list goes first and a block the outbox cannot carry stops the
+    /// pass, so no list is passed by the one behind it and the order the handler
+    /// wrote is the order the viewer reads — the policy [`Self::held_avatar`]
+    /// and [`State::held_map`] both follow. A block the encoder cannot carry at
+    /// all is cut past rather than held, because no room will ever fit it and
+    /// `encode_payload` has already reported which bound it ran into.
+    fn take_member_blocks(&mut self) {
+        loop {
+            // An exhausted list leaves the queue, so the next pass starts on the
+            // one behind it and a list that has fully gone costs nothing further.
+            if self
+                .held_members
+                .front()
+                .is_some_and(|hold| hold.rows.is_empty())
+            {
+                self.held_members.pop_front();
+                continue;
+            }
+            match self.cut_next_member_block() {
+                MemberCut::Empty => return,
+                // A block the encoder could not carry at all leaves the list with
+                // the readout `encode_payload` already wrote, and the pass goes on
+                // to the next one rather than looping on a block it cannot cut.
+                MemberCut::Lost(rows) => {
+                    if let Some(hold) = self.held_members.front_mut() {
+                        hold.rows.drain(..rows);
+                    }
+                }
+                MemberCut::Block(MemberBlock { payloads, rows }) => {
+                    if self.admits_whole(payloads.0.len()).is_err() {
+                        // The rows stay on the head list and the pass stops, so
+                        // the list leaves in the order it arrived. Nothing is
+                        // refused and `refuse_whole_message`'s two readouts are
+                        // not raised: the outbox took no message away, and what
+                        // happened instead is this circuit's own.
+                        self.report_member_hold();
+                        return;
+                    }
+                    self.pending_task.extend(payloads);
+                    if let Some(hold) = self.held_members.front_mut() {
+                        hold.rows.drain(..rows);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The hold's readout for a block that waits: once per list and not once per
+    /// pass the list stays held, the shape [`HeldMap::reported`] follows and the
+    /// reason [`HeldMembers::reported`] is on the hold rather than beside it.
+    fn report_member_hold(&mut self) {
+        let Some(hold) = self.held_members.front_mut() else {
+            return;
+        };
+        if hold.reported {
+            return;
+        }
+        hold.reported = true;
+        let agent = hold.agent_id.to_string();
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: UDP_GROUP_MEMBER_HOLD,
+            kind: Kind::Soft,
+            configured: MAX_MEMBER_HELD_ROWS as u64,
+            observed: hold.rows.len() as u64,
+            action: ferroan_diag::Action::Delay,
+            route: "udp",
+            agent_id: Some(&agent),
+        });
+    }
+
+    /// Cut the head list's next block and encode it, leaving the rows where they
+    /// are so the caller drains them only once the block has gone.
+    ///
+    /// The block is built exactly as `LLClientView.cs` 11963-11980 builds it and
+    /// in the pin's field order; the two comments below are the pin's own two
+    /// shapes for a text field, which this port reproduces and
+    /// [Q661 measured in the conversion itself](../../../fixtures/alert-bytes/README.md).
+    fn cut_next_member_block(&mut self) -> MemberCut {
+        let Some(hold) = self.held_members.front() else {
+            return MemberCut::Empty;
+        };
+        let rows = hold.rows.len().min(GROUP_MEMBERS_BLOCK);
+        let mut reply = GroupMembersReply::default();
+        reply.agent_data.agent_id = hold.agent_id;
+        reply.group_data.group_id = hold.group;
+        reply.group_data.request_id = hold.request_id;
+        reply.group_data.member_count = hold.total;
+        for member in hold.rows.iter().take(rows) {
+            reply.member_data.push(group_members_reply::MemberData {
+                agent_id: member.agent_id,
+                contribution: member.contribution,
+                // `Util.StringToBytes256(m.OnlineStatus)` (11977), with no null
+                // test: the span of a null string is the empty span.
+                online_status: string_to_bytes(&member.online_status, 255),
+                agent_powers: member.agent_powers,
+                // `m.Title == null ? [] : Util.StringToBytes256(m.Title)`
+                // (11979): the null arm and the empty arm are the same bytes.
+                title: string_to_bytes(&member.title, 255),
+                is_owner: member.is_owner,
+            });
+        }
+        match encode_payload(&reply) {
+            Ok(payloads) => MemberCut::Block(MemberBlock { payloads, rows }),
+            // `encode_payload` reports every refusal it can make through one of
+            // these two — `TooLarge` from the datagram check, `Split` from the
+            // splitter — and both have written their own readout before they
+            // arrive, so the block is cut past and the list goes on. The pin
+            // loses nothing here because the pin splits and enqueues every
+            // datagram it makes; a block past both bounds is past what any
+            // circuit carries.
+            Err(_) => MemberCut::Lost(rows),
+        }
     }
 
     /// The world-map replies the region's worker finished. `SendMapBlock` only
