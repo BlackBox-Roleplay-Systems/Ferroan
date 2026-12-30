@@ -90104,12 +90104,15 @@ mod tests {
             creation_date: 1_600_000_000,
         };
         let answered = [row(item, "Renamed"), row(second_item, "Second")];
+        // Each element holds the job's place, cloned in as the region's worker
+        // clones it, and the job's own holder goes with the end below.
         for update in &answered {
             frame
                 .op_answer(crate::inventory_ops::OpAnswer::sent(
                     editor,
                     None,
                     crate::inventory_ops::OpDelivery::Bulk(update.clone()),
+                    update_job.slot.clone(),
                 ))
                 .unwrap();
         }
@@ -90284,15 +90287,16 @@ mod tests {
             "the seventeenth copy is refused: sixteen places are held and none is free"
         );
 
-        // The worker's alert, posted and not yet consumed. The place is still
-        // the job's — this is the whole of FIX 5, and the old shape freed it
-        // here, the worker dropping the job when `delivered` stayed false with
-        // the alert still on the frame's channel.
+        // The worker's alert, posted and not yet consumed. The alert holds a
+        // place of its own now, cloned out of the job's, so the job's holder in
+        // `slots` and the frame's channel hold one place between them and the
+        // bound counts one job and not two.
         frame
             .op_answer(crate::inventory_ops::OpAnswer::sent(
                 copier,
                 Some(&first),
                 crate::inventory_ops::OpDelivery::FailedToCreate,
+                slots[0].clone(),
             ))
             .unwrap();
         settled();
@@ -90341,6 +90345,71 @@ mod tests {
         );
         drop(inbox);
         drop(slots);
+    }
+
+    /// Q912 FIX 5's second half: the cancellation window. A copy posts its first
+    /// block's answer and then runs the blocks behind it, and the region's
+    /// shutdown aborts the worker (`crates/ferroan-region/src/startup.rs` 3771)
+    /// wherever that leaves it. A place the worker alone holds is freed by that
+    /// abort while the frame still holds the answer the worker posted, so the
+    /// bound counts a job whose alert the viewer has not been told about.
+    #[test]
+    fn a_cancelled_copy_keeps_its_place_until_the_frame_has_consumed_what_it_posted() {
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let copier = Uuid::from_u128(0x912_0250);
+        let held = || waiting.load(Ordering::Acquire);
+
+        // The admission the three doors make (`scene_inventory_ops.rs` 100, 144
+        // and 182): one of the sixteen places, taken on the posting thread.
+        let job = crate::inventory_ops::MoveSlot::take(&waiting).expect("a place is free");
+        assert_eq!(held(), 1, "the admission holds one place");
+
+        // The worker posts the first block's refused-add alert
+        // (`Scene.Inventory.cs` 1781) and is then aborted before it posts the
+        // job's last message. The alert holds a clone of the job's place, so
+        // the worker's own drop below cannot free what the frame has not
+        // consumed. `posted` stands for the frame's channel holding that value
+        // with the worker gone.
+        let posted = crate::inventory_ops::OpAnswer::sent(
+            copier,
+            None,
+            crate::inventory_ops::OpDelivery::FailedToCreate,
+            job.clone(),
+        );
+        drop(job);
+
+        assert_eq!(
+            held(),
+            1,
+            "the cancelled job's alert is still on the frame's channel, so its place \
+             is still held against `region.inventory-op-jobs`"
+        );
+
+        // The bound's own answer to the next packet: the cancelled job's place is
+        // one of the sixteen, so the seventeenth admission is the one refused and
+        // reported, exactly as the test above witnesses for an answered job.
+        let mut fillers = Vec::new();
+        for _ in 1..INVENTORY_OP_JOBS {
+            fillers.push(
+                crate::inventory_ops::MoveSlot::take(&waiting)
+                    .expect("the other fifteen places are free"),
+            );
+        }
+        assert_eq!(held(), INVENTORY_OP_JOBS, "sixteen places are held");
+        assert!(
+            crate::inventory_ops::MoveSlot::take(&waiting).is_none(),
+            "the seventeenth is refused while the cancelled job's alert is pending"
+        );
+
+        drop(fillers);
+        assert_eq!(held(), 1, "the filler jobs are gone and one place is left");
+        drop(posted);
+        assert_eq!(
+            held(),
+            0,
+            "the frame has consumed the alert, so the place is free"
+        );
     }
 
     /// Q912 FIX 6: a completed inventory write survives a reconnect, and the
@@ -90479,6 +90548,7 @@ mod tests {
                         creation_date: 1_600_000_000,
                     },
                 },
+                job.slot.clone(),
             ))
             .unwrap();
         let slot = job.slot;

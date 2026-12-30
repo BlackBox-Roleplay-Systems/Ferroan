@@ -47,8 +47,10 @@ be held is the moment of the post. A place taken only on the far side would leav
 the queue in front of the frame unbilled, `TerrainFrame::request` being an
 unbounded send. The bound is `INVENTORY_OP_JOBS` (16), reported as
 [`region.inventory-op-jobs`](../../../docs/limits/region.inventory-op-jobs.md):
-the `MoveSlot` counts jobs admitted *and not yet answered*, freed when the frame
-applies the job's last delivery — and an alert counts as an answer (Q912 FIX 5).
+the `MoveSlot` counts jobs admitted *and not yet answered*, and **every answer a
+job posts holds that one place with it**, cloned in from the job and not taken
+again, so the count moves once per job and not once per answer and the place
+comes back with its last holder (Q912 FIX 5).
 A move, a removal, an edit, a copy and a link compete for the same places, so
 neither starves the other's queue. A full bound
 refuses the job with the readout and a closed one drops it with a log line naming
@@ -61,8 +63,13 @@ The answers come back as **one owned value**, `Request::OpAnswer` carrying
 `crate::inventory_ops::OpAnswer` — the circuit the packet arrived on, the payload
 and the job's place — and `Scene::deliver_op_answer` seats it with three arms and
 nothing else. The worker posts one value per thing it sends, in the order the pin
-sends them, and the value carrying the place is the last one; a job that sends
-nothing posts nothing and frees its place itself. `Bulk` is `remoteClient.SendBulkUpdateInventory(item)` at
+sends them, and **every one of those values holds the job's place**, so the place
+is free only once the frame has consumed the last of them. That is what covers
+the cancellation window: an edit posts a block's answer and then runs the blocks
+behind it, the region's shutdown aborts that worker wherever it has got to
+(`crates/ferroan-region/src/startup.rs` 3771), and a place only the worker held
+would be freed by the abort while the frame still held the answers it had posted.
+A job that sends nothing posts nothing and frees its place itself. `Bulk` is `remoteClient.SendBulkUpdateInventory(item)` at
 `Scene.Inventory.cs` 1157, reached only from the `sendUpdate` branches and only
 when the block's `TransactionID` is zero, and it is the same writer and the same
 queueing a move's row uses: one `BulkUpdateInventory` element on the editor's own
@@ -137,11 +144,17 @@ clause live, and the level off the seated viewer's controller — comparing the
 recording's four empty arrays directly. The circuit's decodes are held by
 `crates/ferroan-client/src/circuit_tests.rs`, the frame's admissions, bound and
 delivery by this crate's
-`an_inventory_edit_is_admitted_and_its_bulk_answer_seated`, the two review
+`an_inventory_edit_is_admitted_and_its_bulk_answer_seated`, the review's
 findings by this crate's
-`a_failed_create_holds_its_place_until_the_frame_has_sent_the_alert` (FIX 5) and
+`a_failed_create_holds_its_place_until_the_frame_has_sent_the_alert` and
+`a_cancelled_copy_keeps_its_place_until_the_frame_has_consumed_what_it_posted`
+(FIX 5) and
 `a_reconnect_during_a_slow_write_leaves_the_old_callback_with_the_old_circuit`
-(FIX 6), and the whole chain over a real circuit and a real viewer's socket by the
+(FIX 6), the two folder roads by the region's
+`a_copy_whose_type_folder_answer_names_no_folder_stops_before_the_root_and_the_write`
+and
+`a_copy_whose_root_folder_answer_names_no_folder_stops_before_the_write` (FIX 2),
+and the whole chain over a real circuit and a real viewer's socket by the
 region's
 `the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker`.
 [docs/found/Q912.md](../../../docs/found/Q912.md) carries the divergences and

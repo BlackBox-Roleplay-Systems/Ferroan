@@ -154,7 +154,24 @@ and the recording's four empty arrays are compared directly. `link-into-a-nil-fo
 is FIX 3's witness: 628's `Enum.IsDefined` gate keeps the type lookup out of a
 link's asset type 24 and the item lands in the root, which is the leg
 `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` could only reach by
-zeroing a recorded packet. And
+zeroing a recorded packet. The two roads that lookup's *answer* opens are
+`a_copy_whose_type_folder_answer_names_no_folder_stops_before_the_root_and_the_write`
+and
+`a_copy_whose_root_folder_answer_names_no_folder_stops_before_the_write`, which
+post a declared success carrying no `folder` map at each of the pin's two
+indices — `BuildFolder((Dictionary<string, object>)ret["folder"])` at
+`XInventoryServicesConnector.cs` 198 and the same index at 187. Nothing catches
+a `KeyNotFoundException` there (`MakePostDicRequest` rethrows at 847, and
+`Scene.AddInventoryItem` 614-672, `Scene.CopyInventoryItem` 1592-1645 and
+`LLClientView.HandleCopyInventoryItem` 10511-10523 have no `try`), so both
+lookups answer `InventoryError::Reply` and the copy stops: no fall-through to
+639's root, no add at 652, and neither 1777's create-update nor 1781's alert.
+The genuinely empty document stays `Ok(None)`, which is what
+`XInventoryInConnector.cs` 296-310 and 280-294 answer when the service has no
+folder of that type — no `RESULT` at all, so `CheckReturn` reads it as false at
+134 and the connector returns null — and
+`a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` is the test that
+holds that road. And
 `main.rs`'s `the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker`
 holds the chain whole over a real circuit, the production `scene_call`, the
 frame's admission and bound and a running worker — a real viewer's socket

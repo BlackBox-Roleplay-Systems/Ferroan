@@ -192,13 +192,13 @@ impl TerrainFrame {
     // ── The one post a worker of these jobs makes back ──────────────────────
 
     /// One answer a viewer inventory edit's worker made, as the one owned value
-    /// that carries the circuit it came from and the job's place (Q912 FIX 5
-    /// and FIX 6). The worker posts one per thing the pin sends, in the order
-    /// the pin sends them, and the value carrying the place is the last one;
+    /// that carries the circuit it came from and a holder of the job's place
+    /// (Q912 FIX 5 and FIX 6). The worker posts one per thing the pin sends, in
+    /// the order the pin sends them, and **every one of them holds the place**;
     /// the frame seats the payload on the captured circuit and then drops the
-    /// value, and that drop is what frees the place. A job that sends nothing
-    /// posts nothing here and its worker frees the place itself, as a removal's
-    /// does.
+    /// value, and the place comes back with its last holder. A job that sends
+    /// nothing posts nothing here and its worker frees the place itself, as a
+    /// removal's does.
     ///
     /// A stopped frame refuses the post and the payload and the place go with
     /// it, which is what the pin's `eq?.SendInventoryItemCreateUpdate` does with
@@ -366,11 +366,12 @@ impl Scene {
             payload,
             slot: _slot,
         } = answer;
-        // `_slot` drops at the end of this function and that drop is the free:
-        // the place in `region.inventory-op-jobs` comes back when the frame has
-        // consumed or dropped the answer, and not when the worker took the job
-        // (Q912 FIX 5). A value with no payload is the job's last post and
-        // seats nothing.
+        // `_slot` is this answer's holder of the job's place and drops at the end
+        // of this function. The place comes back with its **last** holder, so it
+        // frees here when this was the last value the job posted — and it frees
+        // here rather than with the worker when the region's shutdown aborts that
+        // worker between two blocks (Q912 FIX 5). A value with no payload is the
+        // job's last post and seats nothing.
         let Some(payload) = payload else {
             return;
         };

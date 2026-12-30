@@ -687,23 +687,31 @@ async fn update_job(job: UpdateJob, frame: &TerrainFrame, inventory: &InventoryC
     let mut delivered = false;
     perform_update(&job, inventory, &mut |delivery| {
         delivered = true;
-        if let Err(error) = frame.op_answer(OpAnswer::sent(actor, circuit.as_ref(), delivery)) {
+        // Every post holds the job's place, cloned in from the job (Q912 FIX
+        // 5). The frame frees it with the last holder, so a worker the region's
+        // shutdown aborts between two blocks cannot free a place whose answer
+        // the frame is still holding.
+        if let Err(error) = frame.op_answer(OpAnswer::sent(
+            actor,
+            circuit.as_ref(),
+            delivery,
+            job.slot.clone(),
+        )) {
             tracing::error!(
                 "ferroan-region: an inventory edit of {actor} was not posted to the frame: {error}; the editor is not told the item changed"
             );
         }
     })
     .await;
-    // The job's place in `region.inventory-op-jobs`, taken here because the
-    // service half borrows the job, and freed by the frame when it seats the
-    // end-of-job answer below — which follows the deliveries on one channel and
-    // so cannot be seated before them. A job that answered nothing frees its own
-    // place, as a move whose read-backs found no row does.
-    let slot = job.slot;
     if !delivered {
+        // The job answered nothing, so it posts nothing and frees its own place
+        // when the job drops, as a move whose read-backs found no row does.
         return;
     }
-    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), slot)) {
+    // The job's last post, which carries the place it has been holding and
+    // nothing to seat. The frame frees it after seating, or with the last of the
+    // deliveries above if the frame gets to them first.
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
         tracing::error!(
             "ferroan-region: the end of the update of {actor} was not posted to the frame: {error}"
         );
@@ -947,18 +955,29 @@ async fn copy_job(
     let mut delivered = false;
     perform_copy(&job, inventory, gates, &mut |delivery| {
         delivered = true;
-        if let Err(error) = frame.op_answer(OpAnswer::sent(actor, circuit.as_ref(), delivery)) {
+        // Every post holds the job's place, cloned in from the job (Q912 FIX
+        // 5). A copy is the job this bites: it posts one answer per block and
+        // then reads the blocks behind it, so the region's shutdown aborts it
+        // with answers on the frame's channel and no worker left to hold the
+        // place for them.
+        if let Err(error) = frame.op_answer(OpAnswer::sent(
+            actor,
+            circuit.as_ref(),
+            delivery,
+            job.slot.clone(),
+        )) {
             tracing::error!(
                 "ferroan-region: a copy of {actor} was not posted to the frame: {error}; the copier is not told the new item"
             );
         }
     })
     .await;
-    let slot = job.slot;
     if !delivered {
+        // The job answered nothing, so it posts nothing and frees its own place
+        // when the job drops.
         return;
     }
-    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), slot)) {
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
         tracing::error!(
             "ferroan-region: the end of the copy of {actor} was not posted to the frame: {error}"
         );
@@ -1113,18 +1132,26 @@ async fn link_job(
     let mut delivered = false;
     perform_link(&job, frame, inventory, gates, &mut |delivery| {
         delivered = true;
-        if let Err(error) = frame.op_answer(OpAnswer::sent(actor, circuit.as_ref(), delivery)) {
+        // Every post holds the job's place, cloned in from the job, as
+        // [`update_job`]'s and [`copy_job`]'s do (Q912 FIX 5).
+        if let Err(error) = frame.op_answer(OpAnswer::sent(
+            actor,
+            circuit.as_ref(),
+            delivery,
+            job.slot.clone(),
+        )) {
             tracing::error!(
                 "ferroan-region: a link of {actor} was not posted to the frame: {error}; the linker is not told the new item"
             );
         }
     })
     .await;
-    let slot = job.slot;
     if !delivered {
+        // The job answered nothing, so it posts nothing and frees its own place
+        // when the job drops.
         return;
     }
-    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), slot)) {
+    if let Err(error) = frame.op_answer(OpAnswer::ended(actor, circuit.as_ref(), job.slot)) {
         tracing::error!(
             "ferroan-region: the end of the link of {actor} was not posted to the frame: {error}"
         );

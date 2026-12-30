@@ -572,8 +572,10 @@ pub enum OpDelivery {
 /// whichever session holds that agent when it lands, and a completion that frees
 /// its place before the frame has consumed it lets the bound count jobs the
 /// viewer is still being told about. One value fixes both — the circuit is
-/// captured at admission and the place rides the last value the job posts, so
-/// the place is free when the frame has consumed or dropped it.
+/// captured at admission, and **every** value the job posts holds the job's
+/// place, so the place is free only when the frame has consumed or dropped the
+/// last of them (Q912 FIX 5's second half: a worker aborted between two blocks
+/// then cannot free a place whose answer the frame still holds).
 ///
 /// The pin does the same twice over. `CreateNewInventoryItem`'s core
 /// (`Scene.Inventory.cs` 1745-1786) takes `remoteClient` — the client the
@@ -600,41 +602,49 @@ pub struct OpAnswer {
     /// does for an agent it holds no viewer.
     pub circuit: Option<Arc<ViewerFeed>>,
     /// What the worker sends, or `None` for the job's last post, which carries
-    /// nothing to seat and gives [`Self::slot`] back.
+    /// nothing to seat.
     pub payload: Option<OpDelivery>,
-    /// The job's place in `region.inventory-op-jobs`, on the **last** value the
-    /// job posts and `None` on every one before it (Q912 FIX 5). The frame
-    /// drops the value after seating its payload, and that drop is the free, so
-    /// a frame that falls behind holds capacity instead of accumulating
-    /// completions and alerts past the bound. A job that sends nothing posts
-    /// nothing and its worker drops the place itself, exactly as a removal's
-    /// does.
-    pub slot: Option<MoveSlot>,
+    /// The job's place in `region.inventory-op-jobs`, held by **every** value the
+    /// job posts and by the job itself until it ends (Q912 FIX 5). The frame
+    /// drops a value after seating its payload and the place comes back with its
+    /// last holder, so a frame that falls behind holds capacity instead of
+    /// accumulating completions and alerts past the bound — and so a worker the
+    /// region's shutdown aborts between two blocks cannot free a place whose
+    /// answer the frame is still holding. A job that sends nothing posts nothing
+    /// and its worker drops the place itself, exactly as a removal's does.
+    pub slot: MoveSlot,
 }
 
 impl OpAnswer {
-    /// One thing the pin sends: a payload, the circuit it rides and no place.
-    /// The circuit is an `Arc` reference so each post the job makes clones the
-    /// one feed the frame captured at admission and none of them takes it.
-    pub fn sent(actor: Uuid, circuit: Option<&Arc<ViewerFeed>>, payload: OpDelivery) -> Self {
+    /// One thing the pin sends: a payload, the circuit it rides, and a holder of
+    /// the job's place. The circuit is an `Arc` reference so each post the job
+    /// makes clones the one feed the frame captured at admission and none of them
+    /// takes it; the place is cloned in from the job, so every post holds it and
+    /// the count moves once with the last (Q912 FIX 5).
+    pub fn sent(
+        actor: Uuid,
+        circuit: Option<&Arc<ViewerFeed>>,
+        payload: OpDelivery,
+        place: MoveSlot,
+    ) -> Self {
         Self {
             actor,
             circuit: circuit.cloned(),
             payload: Some(payload),
-            slot: None,
+            slot: place,
         }
     }
 
-    /// The job's last post: the place given back, and no payload. The worker
+    /// The job's last post: a holder of the place and no payload. The worker
     /// posts this only when the job sent something, because a job that sent
     /// nothing has nothing on the frame's channel to wait for and frees its own
     /// place, as [`OpJob`]'s removal does.
-    pub fn ended(actor: Uuid, circuit: Option<&Arc<ViewerFeed>>, slot: MoveSlot) -> Self {
+    pub fn ended(actor: Uuid, circuit: Option<&Arc<ViewerFeed>>, place: MoveSlot) -> Self {
         Self {
             actor,
             circuit: circuit.cloned(),
             payload: None,
-            slot: Some(slot),
+            slot: place,
         }
     }
 }
@@ -675,10 +685,10 @@ pub enum OpJob {
 /// was free to take the next packet while the frame had not yet seated the
 /// rows it owed, and a frame that fell behind accumulated an unbounded number
 /// of viewer-originated completions. This slot is the bound's own counter and
-/// is freed when the frame *applies* the job's last delivery, so capacity comes
-/// back through delivery and a slow frame holds it. Which door does the freeing
-/// differs by job, and the reason is always the same — there has to be something
-/// on the frame's channel for the free to follow:
+/// is freed when the frame has *applied* everything the job owed, so capacity
+/// comes back through delivery and a slow frame holds it. Which door does the
+/// freeing differs by job, and the reason is always the same — there has to be
+/// something on the frame's channel for the free to follow:
 ///
 /// - a **move** (Q854) posts its rows through
 ///   [`TerrainFrame::move_item_done`](crate::TerrainFrame::move_item_done) and
@@ -687,19 +697,43 @@ pub enum OpJob {
 /// - a **removal** (Q855) always delivers nothing, so its worker always frees
 ///   the place itself when the job drops;
 /// - an **edit, a copy or a link** (Q912) posts one [`OpAnswer`] per thing it
-///   sends and the last of those carries the slot
+///   sends and **every one of those values holds a place**
 ///   ([`TerrainFrame::op_answer`](crate::TerrainFrame::op_answer)), so the
-///   frame's arm frees it after seating that answer. The create-failure alert
-///   counts as one of those things (Q912 FIX 5): an alert-only job holds its
-///   place until the frame has consumed the alert, which is what stops a
-///   delayed frame from accumulating failed copies past the bound. A job that
-///   sends nothing at all posts nothing to wait for and its worker frees the
-///   slot itself, which is the same bound and costs no request.
+///   frame's arm frees the last of them when it has consumed it. The
+///   create-failure alert counts as one of those things (Q912 FIX 5): an
+///   alert-only job holds its place until the frame has consumed the alert,
+///   which is what stops a delayed frame from accumulating failed copies past
+///   the bound. A job that sends nothing at all posts nothing to wait for and
+///   its worker frees the slot itself, which is the same bound and costs no
+///   request.
+///
+/// A place is **shared, and its last holder frees it** (Q912 FIX 5), because an
+/// edit's worker posts its answers one at a time and then runs the blocks behind
+/// each one. The region's shutdown aborts that worker wherever it has got to
+/// (`crates/ferroan-region/src/startup.rs` 3771), and a place only the worker
+/// held would be freed by the abort while the frame still held the answers the
+/// worker had posted — so the bound would count neither the job nor the alert
+/// the viewer has not been told about. Cloning takes no second count: the
+/// counter is taken once by [`MoveSlot::take`] and comes back once, with the
+/// last holder, so the bound counts jobs and not answers.
 ///
 /// The shape the buy, take and set-home slots follow: reserved before the work
 /// is built, so a refused packet allocates nothing, and dropped — by the frame,
 /// by the worker, or by an abort — to free the place.
-pub struct MoveSlot(Option<Arc<AtomicUsize>>);
+pub struct MoveSlot(Option<Arc<Place>>);
+
+/// One job's place, behind the [`Arc`] every holder of it shares. The counter
+/// moves when the last of those holders drops it and not when each one does,
+/// which is what lets a job's posted answers and its worker hold the same place.
+struct Place {
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 impl MoveSlot {
     /// A place with no counter behind it: a job built outside the frame's
@@ -715,7 +749,9 @@ impl MoveSlot {
     pub(crate) fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
         let held = waiting.fetch_add(1, Ordering::AcqRel);
         if held < INVENTORY_OP_JOBS {
-            return Some(Self(Some(Arc::clone(waiting))));
+            return Some(Self(Some(Arc::new(Place {
+                waiting: Arc::clone(waiting),
+            }))));
         }
         waiting.fetch_sub(1, Ordering::AcqRel);
         refuse(
@@ -729,11 +765,14 @@ impl MoveSlot {
     }
 }
 
-impl Drop for MoveSlot {
-    fn drop(&mut self) {
-        if let Some(waiting) = self.0.as_ref() {
-            waiting.fetch_sub(1, Ordering::AcqRel);
-        }
+impl Clone for MoveSlot {
+    /// Another holder of the same place. The count was taken by
+    /// [`MoveSlot::take`] and is not taken again here; it comes back with the
+    /// last holder of the place, whoever that turns out to be — the worker, the
+    /// frame's channel, or the frame itself once it has consumed the value
+    /// carrying it (Q912 FIX 5).
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().map(|place| Arc::clone(place)))
     }
 }
 
