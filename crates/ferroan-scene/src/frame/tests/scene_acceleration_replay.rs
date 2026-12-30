@@ -121,7 +121,7 @@ const ACCEL_OWNER: u128 = 0x2222;
 /// child's is the one after it. The set's third, `…46503`, is the **wearer's**
 /// presence on the pin and has no counterpart here: this replay holds no presence,
 /// and `StoredScene::set_attachment` takes a root local id and a shape point and no
-/// avatar (`stored_scene.rs` 11952), which is the group-side half of
+/// avatar (`stored_scene.rs` 12149), which is the group-side half of
 /// `SceneObjectGroup.IsAttachment` and the half the frame's readers query.
 const ACCEL_ROOT_KEY: u128 = 0x46501;
 const ACCEL_CHILD_KEY: u128 = 0x46502;
@@ -885,10 +885,11 @@ fn the_attachment_section_matches_the_phlox_recording() {
 /// doc says why: their frames run with `CollidablePrims` off, so no placed part
 /// holds a body, the handler takes the cache route in every one of them, and the
 /// worker's argument is inert. Dropping it — the review's own mutation, at
-/// `crates/ferroan-scene/src/frame.rs` 15688, the one `Request::ScriptScene` arm
-/// that answers a scene call — left all nineteen acceleration tests green, the
-/// five recorded sections among them. This test builds the frame with the region's
-/// collidable prims **on**, so the startup placement puts a body under the part,
+/// `crates/ferroan-scene/src/frame.rs` 15832-15853, the one
+/// `Request::ScriptScene` arm that answers a scene call — left all nineteen
+/// acceleration tests green, the five recorded sections among them. This test
+/// builds the frame with the region's collidable prims **on**, so the startup
+/// placement puts a body under the part,
 /// stands the stored column at a vector no body drains to, and asks through the
 /// frame's request channel — the shape `FrameBridge::deliver` uses and the path
 /// `get_accel.cpp`'s marker reaches in production, and the only one of the two
