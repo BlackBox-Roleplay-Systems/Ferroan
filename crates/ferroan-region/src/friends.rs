@@ -257,8 +257,8 @@ pub struct FriendsClient {
 
 #[derive(Clone)]
 struct Source {
-    /// `m_ServerURI + "/friends"` (109), the URI every one of the four forms
-    /// posts to. `m_ServerURI` is the configured text with a trailing slash
+    /// `m_ServerURI + "/friends"` (109, 166, 221), the URI all three posting
+    /// methods build. `m_ServerURI` is the configured text with a trailing slash
     /// trimmed (54) for the constructor and as it stands for `Initialise` (62-81);
     /// [`crate::profiles::ProfilesClient`] settles on the parsed form and this
     /// does the same, so the two connectors spell the endpoint alike.
@@ -712,7 +712,7 @@ impl Friendships {
     /// **The offer.** `FriendsModule.OnInstantMessage` (667-696), which is
     /// reached from `HandlerImprovedInstantMessage` (9126-9149) raising
     /// `OnInstantMessage` — the subscription `OnNewClient` makes at 354, the
-    /// first of the five, and the one every client holds.
+    /// first of the six, and the one every client holds.
     ///
     /// The order is the pin's and every step of it is observable:
     ///
