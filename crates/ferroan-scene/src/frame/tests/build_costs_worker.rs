@@ -53,6 +53,13 @@
 //!   root's": a door that read the root's count for the child answers 8, one
 //!   that read the child's for the root answers 2, and the defect it replaces
 //!   answers 4.103999.
+//! - `a_four_part_welded_linkset_prices_each_child_through_its_own_record`:
+//!   three welded children whose counts differ, solid, hollow, solid. The
+//!   engine reads a welded child's record through an index by child local id
+//!   (the fix for the review's quadratic lookup), and this is the rig that
+//!   tells one child's record from another's: a position that belonged to a
+//!   different child prices the middle child at 1 where its own cook is 4, and
+//!   the group's sum moves with it.
 //! - `a_refused_read_fails_the_request_and_a_part_with_no_actor_does_not`: a
 //!   worker that has been stopped, which is the second finding's state. Its four
 //!   arms are written out above the test; the mutation each refuses is a refusal
@@ -92,6 +99,16 @@ impl BuildCostsRig {
             .group_locals(self.root)
             .and_then(|locals| locals.get(1).copied())
             .expect("the linkset holds a child")
+    }
+
+    /// The linkset's children in link order: every local id the group holds
+    /// after the root, which is the runtime link order Q71 keeps.
+    fn children(&self) -> Vec<u32> {
+        self.scene
+            .objects
+            .group_locals(self.root)
+            .map(|locals| locals.into_iter().skip(1).collect())
+            .expect("the linkset holds children")
     }
 
     /// One step, which is what welds the child: the drain rebuilds each marked
@@ -182,23 +199,34 @@ enum RigShape {
     None,
 }
 
-/// A two-part linkset of placed one-metre boxes: the root at `BUILD_COSTS_AT`
-/// and the child two metres along its x. Both carry the `Physics` flag, so the
-/// worker welds the child into the root's compound.
+/// A linkset of placed one-metre boxes: the root at `BUILD_COSTS_AT` and one
+/// child per remaining shape, two metres further along its x for each. Every
+/// part carries the `Physics` flag, so the worker welds them all into the
+/// root's compound.
 ///
-/// The two shapes are what makes a rig able to refuse the wrong source: two
-/// counts a recording tells apart, 4 and 1, and a shape whose actor is never
-/// read.
-fn linkset(root: RigShape, child: RigShape) -> crate::ObjectGroup {
-    let mut group = group_of(root, BUILD_COSTS_ROOT_UUID);
-    let mut kid = group_of(child, BUILD_COSTS_CHILD_UUID);
+/// The shapes are what makes a rig able to refuse the wrong source: counts a
+/// recording tells apart, 4 and 1, and a shape whose actor is never read. A
+/// linkset of more than two parts is what tells one child's record from
+/// another's: the engine indexes the welded records by child local id, and a
+/// position that belonged to a different child would price that child at the
+/// wrong count.
+fn linkset_of(shapes: &[RigShape]) -> crate::ObjectGroup {
+    let mut group = group_of(shapes[0], BUILD_COSTS_ROOT_UUID);
     group.parts[0].link_num = 1;
     group.parts[0].flags |= crate::prim_flags::PHYSICS;
-    kid.parts[0].link_num = 2;
-    kid.parts[0].flags |= crate::prim_flags::PHYSICS;
-    kid.parts[0].offset = [2.0, 0.0, 0.0];
-    group.parts.push(kid.parts.remove(0));
+    for (index, &shape) in shapes.iter().enumerate().skip(1) {
+        let mut kid = group_of(shape, BUILD_COSTS_CHILD_UUID + (index - 1) as u128);
+        kid.parts[0].link_num = (index + 1) as i32;
+        kid.parts[0].flags |= crate::prim_flags::PHYSICS;
+        kid.parts[0].offset = [2.0 * index as f32, 0.0, 0.0];
+        group.parts.push(kid.parts.remove(0));
+    }
     group
+}
+
+/// The two-part linkset the first two rigs stand on.
+fn linkset(root: RigShape, child: RigShape) -> crate::ObjectGroup {
+    linkset_of(&[root, child])
 }
 
 /// One part of a linkset, standing at `BUILD_COSTS_AT`.
@@ -340,6 +368,79 @@ fn a_hollow_root_and_a_solid_child_price_five_between_them() {
     assert_eq!(summed.physics, 5.0);
     assert_eq!(summed.streaming, 2.0);
     assert_eq!(summed.simulation, 2.0);
+}
+
+/// A four-part welded linkset — the hollow root and three children whose
+/// counts a recording tells apart, solid, hollow, solid — priced through the
+/// engine's index of the welded records. This is the rig that tells one
+/// child's record from another's: the two-part rigs above hold a single child,
+/// so a position that belonged to a different child could not show itself
+/// there, while here the middle child's 4 differs from its neighbours' 1 and
+/// the group's sum differs from every pairing of the wrong records.
+///
+/// The counts are the parts' own cooks, which the weld retains: the hollow box
+/// at the four cells `resize-cells.txt:197` reads (`hulls 4 ... cost
+/// 40800000` = 4.0f) and the solid box at the one hull `:199` reads (`hulls 1
+/// ... cost 3F800000` = 1.0f). The sums are `GetSelectedCosts` (2757-2774)
+/// over the four parts in the group's order: 4 + 1 + 4 + 1.
+#[test]
+fn a_four_part_welded_linkset_prices_each_child_through_its_own_record() {
+    let rig = build_costs_rig(vec![linkset_of(&[
+        RigShape::Hollow,
+        RigShape::Solid,
+        RigShape::Hollow,
+        RigShape::Solid,
+    ])]);
+    let children = rig.children();
+    assert_eq!(children.len(), 3, "the linkset holds three children");
+    let child_uuids: Vec<Uuid> = (0..3)
+        .map(|index| Uuid::from_u128(BUILD_COSTS_CHILD_UUID + index as u128))
+        .collect();
+
+    rig.settle();
+    // The weld took every child out of the part table, and each still answers
+    // its own cook.
+    for &child in &children {
+        assert!(
+            !rig.has_body(child),
+            "a child still holds a body, so the weld has not taken it"
+        );
+    }
+    assert_eq!(
+        rig.hulls(rig.root),
+        Some(4),
+        "the hollow root is not four cells"
+    );
+    for (index, &child) in children.iter().enumerate() {
+        let expected = if index == 1 { 4 } else { 1 };
+        assert_eq!(
+            rig.hulls(child),
+            Some(expected),
+            "child {index} answers a count that is not its own cook"
+        );
+    }
+
+    // Each child's own `PhysicsCost` on the selected-parts list: 1.0f for the
+    // solid boxes and 4.0f for the hollow one, where a record that belonged to
+    // a different child would answer the wrong one of the two.
+    for (index, uuid) in child_uuids.iter().enumerate() {
+        let named = rig
+            .prims(&[*uuid])
+            .expect("the worker answers for a part it holds a cook for");
+        let expected = if index == 1 { 4.0 } else { 1.0 };
+        assert_eq!(named.physics, expected, "child {index}'s own physics cost");
+        assert_eq!(named.streaming, 1.0);
+        assert_eq!(named.simulation, 1.0);
+    }
+
+    // The selected-roots list sums the group: 4 + 1 + 4 + 1 over the four
+    // parts, and the constant 1.0 each for streaming and simulation.
+    let summed = rig
+        .roots(&[child_uuids[1]])
+        .expect("the worker answers for a part it holds a cook for");
+    assert_eq!(summed.physics, 10.0);
+    assert_eq!(summed.streaming, 4.0);
+    assert_eq!(summed.simulation, 4.0);
 }
 
 /// The engine's thread declining a read, and the three states that are not it.
