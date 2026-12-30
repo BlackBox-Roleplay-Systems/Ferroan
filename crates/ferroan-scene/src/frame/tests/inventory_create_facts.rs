@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 //! Q911's create facts read through the frame's own request channel, so the six
-//! fields one `CreateInventoryItem` (305) is built from are witnessed against
+//! fields the `CreateInventoryItem` packet (305) carries are witnessed against
 //! the frame and not against a fixture.
 //!
 //! [`crate::frame::scene_inventory_create`] is the frame side's only reader of
 //! `InventoryCreateFacts`, and every test on the worker side builds the struct
 //! by hand: `crates/ferroan-region/src/inventory_ops_drive.rs`'s `fn facts()`
-//! feeds `perform_create` at twelve sites. The one test that drives a whole
+//! feeds `perform_create` at ten sites — seven calls pass `facts()` directly and
+//! three a local binding of that same call. The one test that drives a whole
 //! create — `a_packet_305_over_a_real_circuit_stores_the_item_and_answers_the_267`
 //! in `crates/ferroan-region/src/main.rs` — sends a notecard, so of the six
 //! fields only `present` is ever observed: a mis-mapped `pose.position` (the
