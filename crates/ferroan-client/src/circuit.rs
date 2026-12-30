@@ -13814,17 +13814,24 @@ mod tests {
     /// `HandleGroupNoticeRequest` (12169-12176) is `void` after the module call,
     /// so the only thing a viewer gets back for it is the region's side effect,
     /// the (37) instant message the module composes and hands to
-    /// `OutgoingInstantMessage` (1656-1665) on the door the region owns. What
-    /// this test compares is the recorded call and the logout reply: the notice
-    /// id arrives whole, and the post comes back. The name's "queues no packet"
-    /// half is no socket claim, and nothing here witnesses one. The circuit has
-    /// nothing to queue for a (60) because `request_group_notice`'s reply
-    /// mapper is `|_| None` (`circuit_groups.rs`), and `wait_for` discards any
-    /// datagram whose id is not the one it waits for, so a stray packet on this
-    /// socket would leave the test green. The witness the claim would need is a
-    /// bounded drain asserting that no datagram arrives before the logout reply,
-    /// as `an_agent_data_update_request_without_the_module_is_unanswered` above
-    /// gives it; no test here writes one.
+    /// `OutgoingInstantMessage` (1656-1665) on the door the region owns. That
+    /// message has its own end-to-end witness —
+    /// `a_60_notice_request_reads_the_stored_row_and_leaves_the_message_on_the_viewers_circuit`
+    /// in `crates/ferroan-region/src/main.rs`, which reads case 7a of
+    /// [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt)
+    /// and drives the (60) over the region's own circuit — so what this test
+    /// compares is the recorded call, the socket, and the logout reply: the
+    /// notice id arrives whole, and nothing the viewer would act on comes back.
+    ///
+    /// The socket half is a bounded drain that classifies every packet, as the
+    /// money silence window above does, and not a `wait_for` on the logout: that
+    /// wait discards any datagram whose id is not the one it waits for
+    /// (`wait_for` below), so a stray packet on this socket left the test green.
+    /// Changing `request_group_notice`'s reply mapper from `|_| None` to one
+    /// that queues an empty (59) for every request is exactly such a stray
+    /// packet, and this window fails on it by id. Ordinary circuit traffic is
+    /// allowed through and printed with the failure, so a reader can see the
+    /// window was not simply empty.
     #[tokio::test]
     async fn a_group_notice_request_reaches_the_scene_and_queues_no_packet() {
         use ferroan_protocol::msgs::GroupNoticeRequest;
@@ -13871,6 +13878,25 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(reached, "the packet reached the scene");
+        // The window opens once the call is recorded, so a reply a stray mapper
+        // queued lands inside it rather than before it.
+        let window = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            Some(classify(packet.id))
+        })
+        .await;
+        let replies: Vec<ferroan_protocol::MsgId> = window
+            .iter()
+            .filter_map(|packet| match packet {
+                Seen::Application(id) => Some(*id),
+                Seen::Housekeeping(_) => None,
+            })
+            .collect();
+        assert!(
+            replies.is_empty(),
+            "the pin's `HandleGroupNoticeRequest` is void and the circuit queues \
+             nothing for a (60), so no application reply may go out: {replies:?} \
+             (the window saw {window:?})"
+        );
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
