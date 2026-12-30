@@ -16175,15 +16175,6 @@ fn answer(
             // departure, which takes the viewer and the presence beside it.
             scene.pending_attachments.insert(agent, rows);
         }
-        Request::StoredWearables { agent, rows } => {
-            // Q917: the region posts the stored wearable rows between the
-            // viewer's attach and its arrival, and unlike `_ap_` they are read
-            // from here on rather than drained once — every `AgentIsNowWearing`
-            // folds into them, and the deferred save writes them back. One
-            // posted for an agent that never arrives leaves with its departure,
-            // which takes the viewer and the presence beside it.
-            scene.now_wearing.set(agent, rows);
-        }
         #[cfg(test)]
         Request::StoredVelocity { agent, velocity } => {
             // Both halves of the stand-in the oracle's rig installs, which is
@@ -16200,6 +16191,15 @@ fn answer(
                 avatar.pose.velocity = velocity;
                 avatar.body.set_step_velocity(velocity);
             }
+        }
+        Request::StoredWearables { agent, rows } => {
+            // Q917: the region posts the stored wearable rows between the
+            // viewer's attach and its arrival, and unlike `_ap_` they are read
+            // from here on rather than drained once — every `AgentIsNowWearing`
+            // folds into them, and the deferred save writes them back. One
+            // posted for an agent that never arrives leaves with its departure,
+            // which takes the viewer and the presence beside it.
+            scene.now_wearing.set(agent, rows);
         }
         Request::SwapEstate {
             estate,
