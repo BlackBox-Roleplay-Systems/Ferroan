@@ -16567,8 +16567,31 @@ async fn an_update_waits_while_the_always_run_before_it_is_refused() {
     assert!(matches!(&seen[1], SceneCall::AgentUpdate(update) if update.sequence == 6));
 }
 
-/// The region's own crossing word reaches the frame from the hop and from the
-/// settlement, and no viewer packet carries either (Q511c).
+/// Drive the pinned transition the region code reaches: `HopCommand::Start`
+/// carrying the **resolved** destination base region's `RegionLocY != 0`, the one
+/// thing that raises the presence pair (`EntityTransferModule.cs` 1006-1007,
+/// ahead of the start packet at 1015).
+///
+/// The receiver is dropped, so `HopOut::teleport_start` answers `false` and the
+/// region's `perform` stops at that line: these cases are about the word the
+/// circuit publishes and not about the transfer that follows it.
+async fn apply_pinned_transition(state: &mut State, io: &FakeIo, local_transit: bool) {
+    let (done, _waiting) = oneshot::channel();
+    state
+        .apply_hop(
+            io,
+            HopCommand::Start {
+                flags: crate::teleport::VIA_LOCATION,
+                local_transit,
+                done,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// The region's own crossing word reaches the frame from the pinned transition
+/// and from the settlement, and no viewer packet carries either (Q511c, Q762).
 ///
 /// The pin raises `IsInTransit` inside `EntityTransferModule.DoTeleportInternal`
 /// (`EntityTransferModule.cs` 1007) and clears it at every exit of that
@@ -16577,11 +16600,20 @@ async fn an_update_waits_while_the_always_run_before_it_is_refused() {
 /// moving after a crossing must not leave it stale in the admitting direction,
 /// and a transfer that fails must not leave it stale in the other one.
 ///
-/// The hop's handle is 256, region loc (0, 1), so the local half of the word is
-/// `true` on the raise and stays `true` on the settle: the pin's settle paths
-/// write `IsInTransit = false` and leave `IsInLocalTransit` where 1006 put it.
-/// `the_crossing_word_carries_the_destination_regions_y` is the test that tells
-/// the two halves apart.
+/// The raise is **not** on the viewer's request. 793 resolves the destination
+/// first, every precondition between there and 1006 can return -- a lookup miss
+/// at 795-815, a `GetFinalDestination` miss at 823-829, a refused access query,
+/// a refused demotion -- and a mark taken before the lookup resolved it
+/// suppressed a valid `GroupMemberData` request for as long as an offline
+/// destination's lookup was pending. So the request posts the departure and
+/// nothing else, and the word goes out with the command the region code reaches
+/// 1006 on. The circuit's own `in_transit`, which is the wider window
+/// `EntityTransferModule.DoTeleport` 894 raises, still goes up on the request.
+///
+/// The local half is `true` here and stays `true` on the settle: the pin's
+/// settle paths write `IsInTransit = false` and leave `IsInLocalTransit` where
+/// 1006 put it. `the_crossing_word_follows_the_region_and_contradicts_the_handle`
+/// is the test that tells the two apart.
 #[tokio::test(start_paused = true)]
 async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
     let expect = identity(Uuid::from_u128(1));
@@ -16617,8 +16649,21 @@ async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
     );
     assert!(
         state.in_transit,
-        "the circuit's own copy is raised with the hop"
+        "the circuit's own copy -- 894's wider window -- is raised with the request"
     );
+    // Nothing between here and the assertion awaits, so the task `begin_hop_for`
+    // spawned has not been polled and its `SettleOnDrop` has not queued a clear
+    // of its own.
+    let raised = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    assert!(
+        matches!(raised.as_slice(), [SceneCall::Departure]),
+        "the request posts the departure and no crossing word, because the destination is \
+         not resolved until the region's lookup returns: {raised:?}"
+    );
+    apply_pinned_transition(&mut state, &io, true).await;
     let raised = seen
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -16627,7 +16672,8 @@ async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
         raised
             .iter()
             .any(|call| matches!(call, SceneCall::InTransit(true, true))),
-        "and the frame hears the raise at once, before any movement update arrives: {raised:?}"
+        "and the frame hears the raise at the pinned transition, before any movement update \
+         arrives: {raised:?}"
     );
     state.apply_hop(&io, HopCommand::Settle).await.unwrap();
     assert!(!state.in_transit, "and is cleared on the settle");
@@ -16638,8 +16684,8 @@ async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
     );
 }
 
-/// The local half of the crossing word is the **destination** region's
-/// `RegionLocY != 0`, and the two handles below are the two halves (Q762).
+/// The local half of the crossing word is the one the region resolved, and the
+/// circuit publishes what it is given and nothing it works out for itself (Q762).
 ///
 /// `EntityTransferModule.cs` 1006 stores `sp.IsInLocalTransit = reg.RegionLocY
 /// != 0; // HG` beside the `IsInTransit = true` at 1007, and `reg` is not this
@@ -16651,21 +16697,32 @@ async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
 /// list for an agent it does not mark local, so the word decides whether a
 /// crossing root agent can read a group.
 ///
-/// Ferroan reads the loc off the handle with `source_hop::region_loc`, the pin's
-/// own `RegionHandleToRegionLoc` decode (`Util.cs` 433-438), because the circuit
-/// holds no grid service and `TeleportRegion` is this region's own world
-/// position. That agrees with the pin everywhere except an address offset inside
-/// a varregion whose base sits at `RegionLocY == 0`, where the pin walks to the
-/// base and reads its zero and this reads the address's; docs/found/Q762.md
-/// records the corner.
+/// Only the region code can give that word. The circuit holds no grid service
+/// and no region directory, and `TeleportRegion` is this region's own world
+/// position; the two handles below are the two ways decoding the requested one
+/// is wrong, and in each the resolved word contradicts the decode. A circuit
+/// that derived the word from the handle passes neither, and a circuit that
+/// posted a constant for it passes both.
 ///
-/// Handle 1 is region loc (0, 0) and so marks a crossing **not** local, which is
-/// the leg the cap refuses; handle 256 is (0, 1) and marks it local, which is the
-/// leg the cap answers. A circuit that posted a constant for the second word
-/// fails one of the two.
+/// The region side of the contract -- that the word it sends is
+/// `destination.end.loc_y != 0`, the resolved base region's own Y in metres and
+/// not the handle's -- is the single expression at the one call site in
+/// `crates/ferroan-region/src/source_hop.rs`, whose `perform` reaches it after
+/// `locate`, `viewer_endpoint`, the access query and the demotion and so never
+/// on a path the pin returns from before 1006.
 #[tokio::test(start_paused = true)]
-async fn the_crossing_word_carries_the_destination_regions_y() {
-    for (handle, local) in [(1u64, false), (256, true)] {
+async fn the_crossing_word_follows_the_region_and_contradicts_the_handle() {
+    for (handle, decoded, resolved) in [
+        // An address inside a varregion whose base region sits at `RegionLocY ==
+        // 0`: the pin walks to the base and reads its zero, and a decode of the
+        // handle reads the address's tile 1. docs/found/Q762.md records this
+        // corner as the one the old decode got wrong.
+        (256u64, true, false),
+        // A destination at tile Y 65536, so `RegionLocY` is 16777216 metres and
+        // not zero, while `source_hop::region_loc`'s `u16` -- the pin's own
+        // `ushort` for the map block -- reads it back as zero.
+        (0x0100_0000, false, true),
+    ] {
         let expect = identity(Uuid::from_u128(1));
         let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
         let mut state = State::new(
@@ -16690,8 +16747,12 @@ async fn the_crossing_word_carries_the_destination_regions_y() {
         let region = state.arrival.teleport.clone().unwrap();
         assert_eq!(
             crate::source_hop::region_loc(handle).1 != 0,
-            local,
-            "handle {handle} is not the region loc this case names"
+            decoded,
+            "handle {handle:#x} is not the case this row names"
+        );
+        assert_ne!(
+            decoded, resolved,
+            "the two halves must disagree to prove anything"
         );
         state.begin_hop_for(
             &expect,
@@ -16707,17 +16768,28 @@ async fn the_crossing_word_carries_the_destination_regions_y() {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         assert!(
-            raised.iter().any(|call| matches!(
-                call,
-                SceneCall::InTransit(true, half) if *half == local
-            )),
-            "handle {handle} must post the crossing word with the destination's own \
-             local half, {local}: {raised:?}"
+            !raised
+                .iter()
+                .any(|call| matches!(call, SceneCall::InTransit(true, _))),
+            "handle {handle:#x} must publish nothing before the transition, because a \
+             decode of it reads {decoded} where the resolved region is {resolved}: {raised:?}"
+        );
+        apply_pinned_transition(&mut state, &io, resolved).await;
+        let raised = seen
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert!(
+            raised
+                .iter()
+                .any(|call| matches!(call, SceneCall::InTransit(true, half) if *half == resolved)),
+            "handle {handle:#x} must post the crossing word with the region's own local \
+             half, {resolved}, and not the {decoded} a decode of it reads: {raised:?}"
         );
         state.apply_hop(&io, HopCommand::Settle).await.unwrap();
         let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
         assert!(
-            matches!(seen.last(), Some(SceneCall::InTransit(false, half)) if *half == local),
+            matches!(seen.last(), Some(SceneCall::InTransit(false, half)) if *half == resolved),
             "and the settle clears the first word and leaves the second where the \
              raise put it, as 1103-1494 leave it: {seen:?}"
         );
@@ -16725,13 +16797,18 @@ async fn the_crossing_word_carries_the_destination_regions_y() {
 }
 
 /// A refused `SetAlwaysRun` holds the update behind it and not the crossing word
-/// (Q511c).
+/// (Q511c, Q762).
 ///
 /// The always-run's refusal used to return from `flush_motion` early, which would
 /// now also swallow the crossing transition posted behind it. The hold is a flag
 /// on the update alone, so the region's word — which is not a viewer's and does
 /// not wait on a packet — still goes out, and an update carrying a stale word
 /// still cannot land after the transition that supersedes it.
+///
+/// The word now goes out at the pinned transition rather than at the viewer's
+/// request, and the property is the same one a little further on: the hold is
+/// still on the two viewer posts while the transition still posts, and the
+/// departure the request made is still ahead of both.
 #[tokio::test(start_paused = true)]
 async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
     let expect = identity(Uuid::from_u128(1));
@@ -16800,6 +16877,16 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
         peer(),
         &region,
     );
+    assert!(
+        matches!(
+            seen.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_slice(),
+            [SceneCall::Departure]
+        ),
+        "the request posted its departure while both viewer posts stayed held"
+    );
+    apply_pinned_transition(&mut state, &io, true).await;
     let raised = seen
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -16853,8 +16940,14 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
 /// (`EntityTransferModule.cs` 1102-1103), so a held update posts behind both.
 ///
 /// The two notifications are the region's own and not the viewer's, so they go
-/// out whatever the movement does: the raise at the hop's start and the clear at
-/// the settle, the second covering a transfer that ends without one.
+/// out whatever the movement does: the raise at the pinned transition and the
+/// clear at the settle, the second covering a transfer that ends without one.
+///
+/// The drop and the raise are read off two different words and stay that way
+/// (Q762). This circuit's mark is the wider one — 894's transfer state machine,
+/// raised when the request is made — and it is what drops the update; the
+/// presence pair the frame and the cap read is the narrower one, raised at 1007.
+/// An update in the window between the two is dropped here and not there.
 #[tokio::test]
 async fn a_movement_update_received_during_a_crossing_is_discarded() {
     let expect = identity(Uuid::from_u128(1));
@@ -16902,7 +16995,8 @@ async fn a_movement_update_received_during_a_crossing_is_discarded() {
         .unwrap();
     assert!(state.always_run.is_some(), "the always-run is held");
 
-    // The transfer starts and the frame hears the raise at once.
+    // The transfer starts, and the frame hears the raise when it reaches the
+    // pinned transition rather than when the viewer asked for it.
     let region = state.arrival.teleport.clone().unwrap();
     state.begin_hop_for(
         &expect,
@@ -16913,7 +17007,11 @@ async fn a_movement_update_received_during_a_crossing_is_discarded() {
         peer(),
         &region,
     );
-    assert!(state.in_transit, "the circuit carries the hop");
+    assert!(
+        state.in_transit,
+        "the circuit carries the hop, which is 894's window and is what drops this update"
+    );
+    apply_pinned_transition(&mut state, &io, true).await;
 
     // Sequence 5 arrives inside the transfer window, behind that hold.
     let mut message = ferroan_protocol::msgs::AgentUpdate::default();

@@ -86,7 +86,7 @@ use crate::server_teleport::{
     ServerTeleportHub, ServerTeleportSeat, TeleportLandmarkDestination, TeleportNameDestination,
     TeleportNameOutcome, TeleportNameSource,
 };
-use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop, region_loc};
+use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
     CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
@@ -3112,10 +3112,16 @@ struct State {
     /// [`MAX_LANDMARK_READS`], on the same slot-and-task shape as
     /// [`Self::name_reads`].
     landmark_reads: Arc<AtomicUsize>,
-    /// Set before the source hop is spawned. Cleared when that task settles.
+    /// Ferroan's mark that this circuit is running a source hop: raised on the
+    /// viewer's request, cleared when that task settles. The pin keeps two
+    /// windows apart and this one covers the wider, `EntityTransferModule`
+    /// 894's transfer state machine, which is raised when the request is made
+    /// and reset in the `finally` at 918; the presence pair the
+    /// `GroupMemberData` cap reads is the narrower word and is published at the
+    /// pinned transition by [`Self::apply_hop`] instead (Q762).
     in_transit: bool,
     /// `ScenePresence.IsInLocalTransit` for the hop this circuit is running,
-    /// read off the **destination** region's `RegionLocY` at the raise
+    /// sent by the region code with the start at the pinned transition
     /// (`EntityTransferModule.cs` 1006, `reg` being the destination base region
     /// `GetTeleportDestinationRegion` resolved at 793) and held so the settle
     /// posts the same word the pin's settle leaves in place: the pin's settle
@@ -3198,9 +3204,10 @@ struct State {
     /// hold at all: [`Self::forward_agent_update`] drops it where the pin drops
     /// it, at receipt (Q511c).
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
-    /// The latest crossing state the frame has not taken yet, raised when the
-    /// hop starts and cleared when it settles (Q511c). Only the newest is worth
-    /// keeping, as with [`Self::always_run`] and [`Self::pending_update`], and
+    /// The latest crossing state the frame has not taken yet, raised at the
+    /// pinned transition and cleared when the hop settles (Q511c, Q762). Only
+    /// the newest is worth keeping, as with [`Self::always_run`] and
+    /// [`Self::pending_update`], and
     /// it is posted behind any update the circuit is still holding, so the
     /// region's own transition is the later of the two; the held update carries
     /// [`Self::in_transit`] when it drains, so the two cannot disagree, and not
@@ -9154,23 +9161,39 @@ impl State {
             throttle: self.throttle.clone(),
             attachments: Vec::new(),
         };
+        // The circuit's own mark that a hop is running, raised on the request
+        // and cleared on the settle. The pin keeps two windows apart and this is
+        // the wider one: `EntityTransferModule.DoTeleport` raises
+        // `m_entityTransferStateMachine.SetInTransit` when the request is *made*
+        // (894, ahead of the destination lookup at 793) and resets it in the
+        // `finally` at 918 however the transfer ended, and that is what stops a
+        // second request starting a second hop while the first is still
+        // resolving its destination. The **presence** pair is the narrower word
+        // and is not raised here (Q762).
         self.in_transit = true;
-        // `EntityTransferModule.cs` 1006 stores `reg.RegionLocY != 0` as
-        // `IsInLocalTransit`, and `reg` is the **destination** base region
-        // `GetTeleportDestinationRegion` resolved the requested handle into at
-        // 793 — not the region the agent is leaving. `region_loc` is the pin's
-        // own `RegionHandleToRegionLoc` decode, which is what makes the word the
-        // `GroupMemberData` cap's guard reads at `BunchOfCaps.cs` 2188-2189 the
-        // destination's and not the source's (Q762).
-        self.in_local_transit = region_loc(handle).1 != 0;
+        // A far hop clears the wearables the viewer was seated with, and the
+        // circuit re-seats them from the arrival snapshot when the child create
+        // answers.
         self.bake = None;
-        self.note_slot_transit(true);
+        // The agent the failure and settle packets name. `HopCommand::Failed`
+        // reaches this circuit before the transfer reaches its transition,
+        // because `EntityTransferModule.cs` 801 and 828 send `SendTeleportFailed`
+        // for a destination the grid does not know and for a final destination
+        // it cannot resolve.
         self.hop_agent = expect.agent_id;
-        // The frame hears the raise here, and not on the viewer's next movement
-        // update: a viewer that stops moving sends none, and the window between
-        // this line and the settle is exactly where `osLocalTeleportAgent`'s
-        // guard at `LSLSystemAPI.cs` 13127 has to read the word (Q511c).
-        self.forward_transit(expect.agent_id, true, self.in_local_transit);
+        self.note_slot_transit(true);
+        // The presence pair the `GroupMemberData` cap's guard reads at
+        // `BunchOfCaps.cs` 2188-2189 is **not** published here. The pin raises
+        // `IsInLocalTransit` and `IsInTransit` at 1006-1007, after the
+        // destination lookup at 793 and after every precondition, and a mark
+        // taken from the requested handle before the lookup resolved it
+        // suppressed a valid member request for as long as an offline
+        // destination's lookup was pending -- and decoding that handle read the
+        // wrong region and narrowed the tile to 16 bits besides, so a resolved
+        // local destination at tile Y=65536 read as zero. The region code
+        // reaches the pinned transition and sends the resolved word with the
+        // start it reaches; [`Self::apply_hop`] publishes the pair from there
+        // (Q762).
         let out = HopOut::new(tx);
         tokio::spawn(async move {
             let _settle = SettleOnDrop(out.clone());
@@ -9506,11 +9529,33 @@ impl State {
                     // `IsInLocalTransit` where `DoTeleportInternal` put it
                     // (1103-1494). It is only ever read while `IsInTransit` holds
                     // (`BunchOfCaps.cs` 2188), so the two agree on every guard.
+                    //
+                    // A hop that failed before the pinned transition never
+                    // published a raise, and the clear it posts here is the
+                    // no-op it is: the presence holds the same two words, since
+                    // `in_local_transit` is written only by a raise and the
+                    // presence's own copy was cleared by the raise it follows
+                    // (Q762).
                     self.forward_transit(self.hop_agent, false, self.in_local_transit);
                 }
                 Ok(())
             }
-            HopCommand::Start { flags, done } => {
+            HopCommand::Start {
+                flags,
+                local_transit,
+                done,
+            } => {
+                // The presence pair, published at the pinned transition and ahead
+                // of the start packet, which is the order
+                // `EntityTransferModule.cs` 1006-1007 and 1015 give it. The
+                // circuit's own mark went up on the request and is not raised
+                // again here. The frame hears this and not the viewer's next
+                // movement update: a viewer that stops moving sends none, and the
+                // window between this line and the settle is exactly where
+                // `osLocalTeleportAgent`'s guard at `LSLSystemAPI.cs` 13127 has
+                // to read the word (Q511c).
+                self.in_local_transit = local_transit;
+                self.forward_transit(self.hop_agent, true, self.in_local_transit);
                 let sent = self
                     .send_reliable(sock, &teleport::start_packet(flags))
                     .await?;
