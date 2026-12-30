@@ -2883,9 +2883,19 @@ pub struct ViewerLink {
 /// override. The pin reads `sp.IsGod` and `sp.IsViewerUIGod` from the attached
 /// presence at the time of the check, not from the initial settings, so the
 /// region needs a window into the frame's live controller state.
+///
+/// Q759's third FIX added the third element, `GodController.UserLevel`. That one
+/// is not a flag and the toggle does not move it: it is the account level the
+/// presence was constructed with (`ScenePresence.cs` 1209-1213) and stays for
+/// the presence's life. It rides here because this is the frame's record of
+/// which agents have a presence and what its god state is, and the pin's
+/// group-create gate reads the two together — `TryGetScenePresence` at
+/// `GroupsModule.cs` 981 and then `avatar.GodController.UserLevel` at 985. A
+/// region that read the level off the account cache instead would lose it an
+/// hour after login, because that cache purges on access.
 #[derive(Clone, Debug, Default)]
 pub struct LiveGodFlags {
-    flags: Arc<std::sync::Mutex<HashMap<Uuid, (bool, bool)>>>,
+    flags: Arc<std::sync::Mutex<HashMap<Uuid, (bool, bool, i32)>>>,
 }
 
 impl LiveGodFlags {
@@ -2895,9 +2905,13 @@ impl LiveGodFlags {
     }
 
     /// Write the flags for `agent`. Called at attach and at every toggle.
-    pub fn set(&self, agent: Uuid, is_god: bool, is_viewer_ui_god: bool) {
+    ///
+    /// `user_level` is the presence's own and not a flag: the toggle passes the
+    /// level it read back, so one value stands for the presence's life, as the
+    /// pin's does.
+    pub fn set(&self, agent: Uuid, is_god: bool, is_viewer_ui_god: bool, user_level: i32) {
         if let Ok(mut map) = self.flags.lock() {
-            map.insert(agent, (is_god, is_viewer_ui_god));
+            map.insert(agent, (is_god, is_viewer_ui_god, user_level));
         }
     }
 
@@ -2912,10 +2926,25 @@ impl LiveGodFlags {
     /// or the lock is poisoned.
     #[must_use]
     pub fn get(&self, agent: Uuid) -> Option<(bool, bool)> {
+        self.flags.lock().ok().and_then(|map| {
+            map.get(&agent)
+                .map(|&(is_god, is_viewer_ui_god, _)| (is_god, is_viewer_ui_god))
+        })
+    }
+
+    /// Read `agent`'s presence level, and `None` with it when the frame holds no
+    /// presence for `agent`.
+    ///
+    /// The pair is the pin's: `TryGetScenePresence` answers whether to look at
+    /// all (`GroupsModule.cs` 981-983) and `GodController.UserLevel` is what it
+    /// looks at (985). A `None` here is the pin's `avatar == null`, which takes
+    /// its caller past the test and not through a zero.
+    #[must_use]
+    pub fn level(&self, agent: Uuid) -> Option<i32> {
         self.flags
             .lock()
             .ok()
-            .and_then(|map| map.get(&agent).copied())
+            .and_then(|map| map.get(&agent).map(|&(_, _, level)| level))
     }
 }
 
@@ -13564,6 +13593,12 @@ fn answer(
             // insert moves `link` into the record: one lookup instead of three,
             // and no indexing of an entry this same arm has just written.
             let (is_god, viewer_ui_god) = (link.god.is_god(), link.god.viewer_ui_god());
+            // Q759 FIX 3: `m_userLevel` (GodController.cs 53, 66) rides into the
+            // mirror with the two flags. It is the presence's own account level,
+            // fixed for the presence's life, and the pin's group-create gate
+            // (`GroupsModule.cs` 981-985) reads it off the presence it found
+            // rather than off the account service.
+            let user_level = link.god.user_level();
             // Q368's dialog seat: the feed the family's four sends write to,
             // cloned out of the link before the link moves into the viewer.
             scene.dialog_seats.seat(agent, Arc::clone(&link.feed));
@@ -13581,7 +13616,9 @@ fn answer(
                 },
             );
             scene.note_group_powers(agent, &group_powers);
-            scene.live_god_flags.set(agent, is_god, viewer_ui_god);
+            scene
+                .live_god_flags
+                .set(agent, is_god, viewer_ui_god, user_level);
             let _ = reply.send(local_id);
         }
         Request::AttachmentCopyUnmade { agent, item } => {

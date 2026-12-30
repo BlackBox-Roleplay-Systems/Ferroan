@@ -68,7 +68,11 @@
 //! hand-off's OSD; `HasMovedAway` (248-256), the reset `ScenePresence.cs`
 //! 7611 makes when a presence leaves the region; and the `UserLevel` setter
 //! (261), which nothing in the pin calls. `docs/found/Q858.md` records what
-//! each would change and what the row ships instead. `SyncViewerState`
+//! each would change and what the row ships instead. Q759's third FIX added the
+//! `m_userLevel` *field* beside them — 53, written once at 66 — with the getter
+//! [`GodController::user_level`] and the builder that fills it; the setter stays
+//! unported, and the field is therefore fixed for the presence's life exactly as
+//! the pin's is. `SyncViewerState`
 //! (200-211), the arrival-time resend `ScenePresence.cs` 2478 makes once a
 //! movement completes, is ported as [`GodController::sync_viewer_state`] and
 //! called from the arrival arm.
@@ -83,7 +87,7 @@
 /// threshold; this is the one the controller compares against.
 pub const GOD_LEVEL: i32 = 200;
 
-/// `GodController`'s five level fields and the one config key that steers
+/// `GodController`'s six level fields and the one config key that steers
 /// them. Built by [`GodController::new`] at a viewer's attach and moved by
 /// [`GodController::request_god_mode`] while it is attached.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -107,6 +111,16 @@ pub struct GodController {
     /// `m_lastLevelToViewer` (60): the level already sent, so a toggle that
     /// lands where the viewer already is sends nothing.
     last_level_to_viewer: i32,
+    /// `m_userLevel` (53): the account level the presence was constructed with
+    /// (`ScenePresence.cs` 1209-1213 pass `account.UserLevel`, or 0 when
+    /// `GetUserAccount` returns null at 1208), set once at 66 and never moved by
+    /// the constructor's own arithmetic. Q759's third FIX added it: the pin's
+    /// group-create gate (`GroupsModule.cs` 985) reads this and not the account
+    /// service, so an account level whose cache entry has expired cannot take a
+    /// still-present resident's permission away from them. The setter (261) stays
+    /// unported — nothing in the pin calls it — so this is written once, by
+    /// [`GodController::with_user_level`], at construction.
+    user_level: i32,
 }
 
 impl GodController {
@@ -132,6 +146,43 @@ impl GodController {
             controller.god_level = rights;
         }
         controller
+    }
+
+    /// Set `m_userLevel` (66), the account level the presence is constructed
+    /// with, and hand back the controller.
+    ///
+    /// A builder and not a fourth argument to [`GodController::new`], because
+    /// the two levels arrive from two different places and not every caller has
+    /// both. The rights level is arithmetic the region does
+    /// (`StaffGate::rights_god_level`); the account level is a fetch
+    /// (`StaffGate::god_level`), and a caller that only wants the god flags from
+    /// a rights level it already holds has no account level to give. The pin's
+    /// one constructor takes both because it is called from one place,
+    /// `ScenePresence.cs` 1209-1218, which has both in hand.
+    ///
+    /// Leaving it out reads `m_userLevel` as 0, which is what the constructor's
+    /// null-account branch (`ScenePresence.cs` 1214-1218) stores and what
+    /// [`GodController::new`]'s default already gives.
+    #[must_use]
+    pub fn with_user_level(mut self, user_level: i32) -> Self {
+        self.user_level = user_level;
+        self
+    }
+
+    /// `GodController.UserLevel` (258-262): the account level this presence was
+    /// constructed with.
+    ///
+    /// The pin's readers of it are gates that ask "is this resident allowed",
+    /// not "is this viewer a god": the group-create level
+    /// (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 985, which Q759's third
+    /// FIX ports), the upload level (`BunchOfCaps.cs` 491,
+    /// `AssetTransactionModule.cs` 254), the HGFriends level
+    /// (`HGFriendsModule.cs` 134) and the grid-god branch of
+    /// `CalcRightsGodLevel` (138-139). Ferroan reads the first; the rest are
+    /// rows that have not been ported.
+    #[must_use]
+    pub fn user_level(&self) -> i32 {
+        self.user_level
     }
 
     /// `GodController.CanBeGod` (156-159): the rights level alone, with no
@@ -280,6 +331,47 @@ mod tests {
                 assert_eq!(god.last_level_to_viewer(), 0);
             }
         }
+    }
+
+    /// `m_userLevel` (53) is stored once and nothing in the controller moves it:
+    /// Q759's third FIX added the field so `GroupsModule.CreateGroup` 985 could
+    /// read the presence's own account level, and the pin's only writer is the
+    /// constructor at 66.
+    #[test]
+    fn the_account_level_is_stored_once_and_the_toggle_does_not_move_it() {
+        // Left unset it reads 0, which is what the pin's null-account branch
+        // stores (`ScenePresence.cs` 1214-1218) and what `Default` gives.
+        assert_eq!(GodController::new(200, false, true).user_level(), 0);
+
+        let plain = GodController::new(200, false, true);
+        let stored = plain.with_user_level(5);
+        assert_eq!(stored.user_level(), 5);
+
+        // The field is not an input to the constructor's fold here. The pin
+        // folds `m_userLevel >= 200` into its rights level inside
+        // `CalcRightsGodLevel` (138-139), which the region does as
+        // `StaffGate::rights_god_level`'s second argument (`ferroan-region`
+        // `staff.rs` 1102-1106), so the fold is spent before a controller
+        // exists and setting the level afterwards cannot move a derived level.
+        for (implicit, automatic) in [(false, false), (true, false), (false, true), (true, true)] {
+            for rights in [0, 199, 200, 240] {
+                let before = GodController::new(rights, implicit, automatic);
+                let after = before.with_user_level(rights + 100);
+                assert_eq!(before.viewer_god_level(), after.viewer_god_level());
+                assert_eq!(before.god_level(), after.god_level());
+                assert_eq!(before.is_god(), after.is_god());
+                assert_eq!(before.viewer_ui_god(), after.viewer_ui_god());
+            }
+        }
+
+        // And the toggle leaves it alone, which is what lets the frame's mirror
+        // be rewritten at every toggle with the same value it was written with
+        // at attach (`frame/scene_god_mode.rs` 125).
+        let mut toggled = stored;
+        assert_eq!(toggled.request_god_mode(true), Some(200));
+        assert_eq!(toggled.user_level(), 5);
+        assert_eq!(toggled.request_god_mode(false), Some(0));
+        assert_eq!(toggled.user_level(), 5);
     }
 
     /// `UpdateGodLevels` (161-198) over both keys and both rights sides.
