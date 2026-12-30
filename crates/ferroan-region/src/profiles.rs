@@ -697,7 +697,7 @@ impl ProfileCache {
             if self
                 .entries
                 .get(&avatar)
-                .is_some_and(|entry| entry.value.waiting.iter().any(|held| *held == id))
+                .is_some_and(|entry| entry.value.waiting.contains(&id))
             {
                 // 1689-1690: the viewer is already waiting on this avatar, so no
                 // second request is pushed and the first one's packets are the
@@ -790,12 +790,19 @@ impl ProfileCache {
             .entries
             .get_mut(&avatar)
             .map(|entry| std::mem::take(&mut entry.value.waiting));
-        let mut value = ProfileCacheEntry::default();
-        value.props = settled.props;
-        value.born = settled.born;
-        value.membership_type = settled.membership_type;
-        value.flags = settled.flags;
-        value.avatar_groups = settled.avatar_groups;
+        // The five fields 165-171's lock block writes over the entry the key holds.
+        // The four a settled answer carries no value for are `Default` in the value
+        // built here, which is what the `insert` arm below stores whole, and are
+        // left where they lie by [`ProfileCache::settle_in_place`], which copies
+        // only these five over an entry that already holds.
+        let value = ProfileCacheEntry {
+            props: settled.props,
+            born: settled.born,
+            membership_type: settled.membership_type,
+            flags: settled.flags,
+            avatar_groups: settled.avatar_groups,
+            ..ProfileCacheEntry::default()
+        };
         if self.entries.contains_key(&avatar) {
             self.settle_in_place(&avatar, value, now);
         } else {

@@ -740,12 +740,11 @@ async fn npc_presence(
     target: Uuid,
 ) -> Option<ferroan_scene::npc::NpcAvatarProfile> {
     let pending = frame.avatar_properties(target).ok()?;
-    match pending.wait().await {
-        Ok(profile) => profile,
-        // A stopped frame or a full queue answers no presence, which is the pin's
-        // null at 1648: the (169) goes on to the cache and the fetch.
-        Err(_) => None,
-    }
+    // A stopped frame or a full queue answers no presence, which is the pin's null
+    // at 1648: the (169) goes on to the cache and the fetch. The awaited value is
+    // an `Option` already, so the `Err` arm's null is `Option`'s own `Default` and
+    // nothing else, which is what `unwrap_or_default` writes here.
+    pending.wait().await.unwrap_or_default()
 }
 
 /// 1966-1984's `IsFriendOnline`, in the pin's three legs and in its order.

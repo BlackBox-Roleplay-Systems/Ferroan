@@ -220,12 +220,9 @@ pub(super) fn classifieds_request(
     // sends `uce.classifiedsLists` here and the copy it just built into
     // `classifieds` is the same object, so the two are one list.
     if let Some(rows) = locked(&cache, |cache| {
-        let Some(list) = cache
+        let list = cache
             .get(target, Instant::now())
-            .and_then(|entry| entry.classifieds_lists)
-        else {
-            return None;
-        };
+            .and_then(|entry| entry.classifieds_lists)?;
         // 533-542, inside the cache's own lock section and in a second one of its
         // own, per row: every classified the reply is about is noted against the
         // avatar it was listed for, so a (43) that follows finds its owner.
