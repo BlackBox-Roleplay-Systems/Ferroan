@@ -355,7 +355,7 @@ impl Scene {
             if self
                 .objects
                 .part_item_grant(local_id, *item)
-                .map_or(true, |(granter, _)| granter != agent)
+                .is_none_or(|(granter, _)| granter != agent)
             {
                 continue;
             }
