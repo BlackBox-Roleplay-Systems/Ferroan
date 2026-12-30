@@ -416,12 +416,15 @@ fn byte_of_uint(value: Option<&Llsd>) -> u8 {
 /// here and `-11999` in the asset bytes.
 ///
 /// The cast is checked by neither language, and the two saturate the same way.
-/// Measured on .NET 10 — the framework the pinned tree declares in its
-/// `Directory.Build.props` — `(int)(10000f * x)` answers `int.MaxValue` for
-/// `1e30f` and for positive infinity, `int.MinValue` for `-1e30f` and for
-/// negative infinity, and `0` for NaN, in both the truncating and the rounding
-/// form; each is what Rust's `as` answers, and
-/// `an_out_of_range_float_saturates_alike` holds it there.
+/// What the pin answers is recorded and not transcribed: the materials-cap
+/// oracle's `casts` group takes eleven inputs through `float.Parse` on .NET 10 —
+/// the framework the pinned tree declares in its `Directory.Build.props` — and
+/// reads each one's two answers back out of the `OSDMap` `toOSD` built and the
+/// document `toLLSDxml` wrote. `an_out_of_range_float_saturates_alike` parses
+/// that group out of `fixtures/materials-cap/cases.json` and asserts Rust's
+/// saturating `as` answers all eleven, which is `int.MaxValue` above the range,
+/// `int.MinValue` below it and `0` for NaN, in both the truncating and the
+/// rounding form.
 ///
 /// The reach is real: a field need not have come off a wire map.
 /// `MaterialsStore::decode_asset` (`materials_store.rs` 311-342) parses an
@@ -783,24 +786,74 @@ mod tests {
         assert_eq!(asset.get("NormOffsetX").as_i32(), -11999);
     }
 
-    /// The two casts' agreement over the range, measured on .NET 10 rather than
-    /// assumed: each row below is the value a C# `(int)(10000f * x)` and
-    /// `(int)(10000f * x + 0.5f)` answer, taken from a run whose inputs arrived
-    /// through `float.Parse` so that nothing was folded at compile time. Rust's
-    /// saturating `as` answers all ten the same, which is what lets a `<real>`
-    /// key in a grid-supplied asset reach [`wire_int`] without the two caps
-    /// parting company.
+    /// The `casts` group of the materials-cap recording, embedded so that a
+    /// fixture which moved fails the build and not a path at run time, as
+    /// `sound.rs`'s `recorded()` does for its own.
+    fn cast_rows() -> Vec<serde_json::Value> {
+        let text = include_str!("../../../fixtures/materials-cap/cases.json");
+        let document: serde_json::Value =
+            serde_json::from_str(text).expect("the materials-cap fixture parses");
+        document["casts"]
+            .as_array()
+            .cloned()
+            .expect("the recording carries a casts group")
+    }
+
+    /// One recorded answer, read back as the integer it is: the pin's
+    /// `SerializeLLSDXmlString` of the `OSDMap` value `toOSD` stored, or of the
+    /// element `toLLSDxml` wrote.
+    fn recorded_integer(row: &serde_json::Value, field: &str) -> i32 {
+        let xml = row[field]
+            .as_str()
+            .unwrap_or_else(|| panic!("{field} is not a string"));
+        ferroan_llsd::from_xml(xml.as_bytes())
+            .unwrap_or_else(|error| panic!("{xml}: {error}"))
+            .as_i32()
+    }
+
+    /// Both casts over the range, and the numbers come out of the recording
+    /// rather than out of a comment: each row is an input the oracle took through
+    /// `float.Parse` — so nothing folded at compile time — set on a fresh
+    /// `FaceMaterial`, and `to_osd` and `asset` are what `(int)(10000f * x)` and
+    /// `(int)(10000f * x + 0.5f)` answered on .NET 10, the framework the pinned
+    /// tree declares. This drives the same two encodings the oracle drove rather
+    /// than [`wire_int`] alone, so a cast that stopped being reached by either
+    /// encoding reddens here too.
+    ///
+    /// Rust's saturating `as` answers all eleven the same — `i32::MAX` above the
+    /// range, `i32::MIN` below it, `0` for NaN — which is what lets a `<real>` key
+    /// in a grid-supplied asset reach [`wire_int`] without the two caps parting
+    /// company. The rows separate the three ways the range is exceeded: a finite
+    /// product past the `int` range (`1e6`, `1e30`), a product that overflowed the
+    /// float into an infinity before the cast saw it (`1e35`) and an input that
+    /// was already an infinity. `-1.2` is the one row that does not saturate and
+    /// the one where the two encodings disagree with each other.
     #[test]
     fn an_out_of_range_float_saturates_alike() {
-        for (value, expected) in [
-            (1e30f32, i32::MAX),
-            (f32::INFINITY, i32::MAX),
-            (-1e30f32, i32::MIN),
-            (f32::NEG_INFINITY, i32::MIN),
-            (f32::NAN, 0),
-        ] {
-            assert_eq!(wire_int(value, false), expected, "{value}");
-            assert_eq!(wire_int(value, true), expected, "{value}");
+        let rows = cast_rows();
+        // A group that lost its rows would iterate over nothing and pass.
+        assert_eq!(rows.len(), 11, "the recording's casts group moved");
+        for row in &rows {
+            let input = row["input"].as_str().expect("an input");
+            assert_eq!(row["field"].as_str(), Some("NormOffsetX"), "{input}");
+            let value: f32 = input
+                .parse()
+                .unwrap_or_else(|error| panic!("the recorded input {input:?}: {error}"));
+            let face = FaceMaterial {
+                normal_offset_x: value,
+                ..FaceMaterial::default()
+            };
+            let wire = face.to_osd().get("NormOffsetX").as_i32();
+            assert_eq!(wire, recorded_integer(row, "to_osd"), "toOSD on {input}");
+            let asset = ferroan_llsd::from_xml(&face.to_llsd_xml())
+                .expect("the asset parses")
+                .get("NormOffsetX")
+                .as_i32();
+            assert_eq!(
+                asset,
+                recorded_integer(row, "asset"),
+                "toLLSDxml on {input}"
+            );
         }
     }
 

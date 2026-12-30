@@ -745,6 +745,96 @@
       ]
     }
   ],
+  "casts": [
+    {
+      "input": "1.2",
+      "field": "NormOffsetX",
+      "parsed": "1.2",
+      "product": "12000",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E12000\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E12000\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "-1.2",
+      "field": "NormOffsetX",
+      "parsed": "-1.2",
+      "product": "-12000",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E-12000\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E-11999\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "1e6",
+      "field": "NormOffsetX",
+      "parsed": "1000000",
+      "product": "1E\u002B10",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "-1e6",
+      "field": "NormOffsetX",
+      "parsed": "-1000000",
+      "product": "-1E\u002B10",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "1e30",
+      "field": "NormOffsetX",
+      "parsed": "1E\u002B30",
+      "product": "1.00000004E\u002B34",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "-1e30",
+      "field": "NormOffsetX",
+      "parsed": "-1E\u002B30",
+      "product": "-1.00000004E\u002B34",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "1e35",
+      "field": "NormOffsetX",
+      "parsed": "1E\u002B35",
+      "product": "Infinity",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "-1e35",
+      "field": "NormOffsetX",
+      "parsed": "-1E\u002B35",
+      "product": "-Infinity",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "Infinity",
+      "field": "NormOffsetX",
+      "parsed": "Infinity",
+      "product": "Infinity",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E2147483647\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "-Infinity",
+      "field": "NormOffsetX",
+      "parsed": "-Infinity",
+      "product": "-Infinity",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E-2147483648\u003C/integer\u003E\u003C/llsd\u003E"
+    },
+    {
+      "input": "NaN",
+      "field": "NormOffsetX",
+      "parsed": "NaN",
+      "product": "NaN",
+      "to_osd": "\u003Cllsd\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/llsd\u003E",
+      "asset": "\u003Cllsd\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/llsd\u003E"
+    }
+  ],
   "zipped_element": [
     {
       "type": "integer",

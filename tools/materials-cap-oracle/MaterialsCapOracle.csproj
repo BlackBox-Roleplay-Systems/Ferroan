@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.MaterialsCapOracle</RootNamespace>
     <AssemblyName>MaterialsCapOracle</AssemblyName>
-    <Description>RenderMaterials cap observations from the pinned materials module: the verbs preprocess answers, the two reply encoders, the zip helpers and the face material's two float encodings.</Description>
+    <Description>RenderMaterials cap observations from the pinned materials module: the verbs preprocess answers, the two reply encoders, the zip helpers, the face material's two float encodings and the range their casts saturate over.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

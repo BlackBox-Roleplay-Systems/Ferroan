@@ -22,7 +22,8 @@ namespace Ferroan.MaterialsCapOracle;
 /// the two reply encodings (<c>SerializeLLSDXmlToBytes</c> at 778 and
 /// <c>SerializeLLSDXmlString</c> at 546), the thirty-second GET cache (746-782),
 /// the zip pair (796-813) and <c>FaceMaterial</c>'s two float encodings
-/// (<c>SOPMaterial.cs</c> 254-285 and 287-333).
+/// (<c>SOPMaterial.cs</c> 254-285 and 287-333), with the range those two
+/// encodings' casts saturate over (260-271 and 300-311).
 /// </summary>
 /// <remarks>
 /// The program runs the pin's own module over no scene at all.
@@ -111,6 +112,7 @@ public static class Program
             ["cache"] = CacheRows(faces),
             ["zip"] = ZipRows(faces),
             ["encodings"] = EncodingRows(faces),
+            ["casts"] = CastRows(),
             ["zipped_element"] = ZippedElementRows(),
         };
 
@@ -128,6 +130,7 @@ public static class Program
                 + $"{document["verbs"]!.AsArray().Count} verbs, "
                 + $"{document["handler_status"]!.AsArray().Count} handler statuses, "
                 + $"{document["zip"]!.AsArray().Count} zip rows, "
+                + $"{document["casts"]!.AsArray().Count} cast rows, "
                 + $"{document["zipped_element"]!.AsArray().Count} zipped elements, digest {digest}");
             return 0;
         }
@@ -535,6 +538,89 @@ public static class Program
         }
         return rows;
     }
+
+    // -------------------------------------------------------------------- casts
+
+    /// <summary>
+    /// The scale both encodings multiply by: <c>float scale = 10000f</c> at 257 in
+    /// <c>toOSD</c> and <c>const float scale = 10000f</c> at 289 in
+    /// <c>toLLSDxml</c>. Two declarations of the same number, and the only
+    /// difference between the two encodings is the <c>+ 0.5f</c> the second adds.
+    /// </summary>
+    const float CastScale = 10000f;
+
+    /// <summary>
+    /// What the two casts answer when the float they are given is outside the
+    /// range an <c>int</c> holds: <c>(int)(scale * value)</c> at 260-271 and
+    /// <c>(int)(scale * value + 0.5f)</c> at 300-311.
+    ///
+    /// Every input arrives through <c>float.Parse</c> and not as a literal, so
+    /// that nothing is folded at compile time and the row records what the
+    /// runtime's cast answers. Both answers are then read back out of the pin's
+    /// own encoding — the <c>OSDMap</c> <c>toOSD</c> built and the document
+    /// <c>toLLSDxml</c> wrote — and not recomputed here, so what is recorded is
+    /// the value the pin stores and a viewer or an asset carries.
+    ///
+    /// The reach is a stored asset and not a wire map. The pin's own
+    /// <c>FaceMaterial(OSDMap)</c> (165-193) reads a float field as
+    /// <c>LOAD_SCALE * (float)value.AsReal()</c> (171-182, the scale at 169), and
+    /// <c>AsReal</c> of a <c>&lt;real&gt;</c> is that real, so an
+    /// <c>osmaterial</c> a grid wrote can carry a float of any size into the
+    /// field and the field can then be written back out by either encoding.
+    ///
+    /// The inputs separate the three ways the range is exceeded, and the
+    /// <c>product</c> field is what tells them apart. <c>1e6</c> and <c>1e30</c>
+    /// have a product that is a finite float and simply too large for an
+    /// <c>int</c> — <c>1E+10</c> and <c>1.00000004E+34</c>, the second already
+    /// carrying the float's own rounding. <c>1e35</c> is finite and representable
+    /// while its product is past the largest float, so the multiplication becomes
+    /// an infinity before the cast ever sees it. <c>Infinity</c> starts as an
+    /// infinity and stays one. <c>NaN</c> is not an overflow at all: its product is
+    /// NaN and both casts answer 0.
+    ///
+    /// Rust's <c>as i32</c> saturates the same way — <c>i32::MAX</c> above the
+    /// range, <c>i32::MIN</c> below it and 0 for NaN — which is what
+    /// <c>an_out_of_range_float_saturates_alike</c> in
+    /// <c>crates/ferroan-scene/src/materials.rs</c> reads out of the fixture and
+    /// asserts of every row below. Before this section existed those expectations
+    /// were transcribed from a probe run by hand, and a pin bump could have moved
+    /// them with nothing reddening.
+    /// </summary>
+    static JsonArray CastRows()
+    {
+        var rows = new JsonArray();
+        foreach (string input in new[]
+        {
+            "1.2", "-1.2", "1e6", "-1e6", "1e30", "-1e30", "1e35", "-1e35", "Infinity",
+            "-Infinity", "NaN",
+        })
+        {
+            float value = float.Parse(input, System.Globalization.CultureInfo.InvariantCulture);
+            var face = new FaceMaterial { NormalOffsetX = value };
+            OSDMap osd = face.toOSD();
+            OSDMap fromAsset = (OSDMap)OSDParser.DeserializeLLSDXml(face.toLLSDxml());
+            rows.Add(new JsonObject
+            {
+                ["input"] = input,
+                ["field"] = "NormOffsetX",
+                ["parsed"] = Shown(value),
+                ["product"] = Shown(CastScale * value),
+                ["to_osd"] = Text(osd["NormOffsetX"]),
+                ["asset"] = Text(fromAsset["NormOffsetX"]),
+            });
+        }
+        return rows;
+    }
+
+    /// <summary>
+    /// A float as a string that does not move with the host, for the two fields
+    /// of every row that record the input and its product rather than an answer.
+    /// <c>R</c> is the round-trip format, so <c>1e30</c> reads back as
+    /// <c>1E+30</c>, its product as <c>1.00000004E+34</c> and the infinities and
+    /// the NaN as themselves.
+    /// </summary>
+    static string Shown(float value) =>
+        value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
 
     // ------------------------------------------------------------------- cache
 
