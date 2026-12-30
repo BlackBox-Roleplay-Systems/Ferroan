@@ -1629,6 +1629,24 @@ fn each_position_component_is_written_as_the_pinned_overload_writes_it() {
     );
     assert_eq!(position_real_text(128.0), "128");
     assert_eq!(position_real_text(20.0), "20");
+    // The two sides of the tie rule, both measured through the rig above. The
+    // fixture's `128.01562` component is bits `0x43000400`, exactly
+    // 128.015625: the decimal midpoint between the two equally short spellings
+    // `128.01562` and `128.01563`, which the assembly keeps on the even digit.
+    // The second is bits `0x43000003`, exactly 128.0000457763671875, whose two
+    // equally short spellings `128.00004` and `128.00005` both read back as it
+    // and which sits nearer the second by 1.55e-6 — not a midpoint, so the
+    // assembly keeps the nearer spelling and no digit moves.
+    assert_eq!(
+        position_real_text(128.015625),
+        "128.01562",
+        "the exact decimal midpoint keeps the even-digit spelling"
+    );
+    assert_eq!(
+        position_real_text(f32::from_bits(0x4300_0003)),
+        "128.00005",
+        "128.0000457763671875 is not a midpoint and keeps the nearer spelling"
+    );
     // The overload's zero rule, which the widening does not reach: the assembly
     // answers `0` for `-0f` and `format_real` answers `-0` for the `-0.0` that
     // `f64::from` makes of it.
