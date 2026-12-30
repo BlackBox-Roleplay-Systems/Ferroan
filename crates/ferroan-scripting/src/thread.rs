@@ -561,8 +561,19 @@ pub struct SavedScript {
 /// a reset clears it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedLifecycle {
-    /// The owner's Running flag the session was held with,
-    /// [`RegionHeld::general_enable`], `RuntimeState.GeneralEnable`.
+    /// The owner's Running flag the row is saved with, read off
+    /// [`RegionHeld::saved_lifecycle`], `RuntimeState.GeneralEnable`
+    /// (`SerializedRuntimeState.cs` 224).
+    ///
+    /// Q509a's review FIX: the figure a row is written with is
+    /// [`RegionHeld::running`]'s and not the applied flag's on its own — a start
+    /// or stop asked for and not yet applied answers first, the pin's own order
+    /// at `PhloxExecutionScheduler.cs` 931-937 — so a stop the channel carried
+    /// ahead of this row is in it and the restore's gate on the figure does not
+    /// run a script the owner stopped. A terminated session keeps the applied
+    /// flag, the pin's answer to an enable on a crashed script being a reset that
+    /// deletes the row (850) rather than an enable saved beside a reason.
+    /// [`RegionHeld::saved_lifecycle`] is the read and holds both halves.
     pub general_enable: bool,
     /// The engine's reason the session was held under,
     /// [`RegionHeld::terminated`], `RuntimeState.TerminatedReason`. The
@@ -2265,6 +2276,56 @@ impl RegionHeld {
     fn running(&self) -> bool {
         self.pending_enable
             .map_or(self.general_enable, |(enable, _)| enable)
+    }
+
+    /// The two lifecycle figures the pin writes into a script's saved state
+    /// (`SerializedRuntimeState.cs` 224-225, `serState.Enabled =
+    /// state.GeneralEnable;` beside `serState.TerminatedReason`), read the way a
+    /// row that has to survive the restart it is written for has to be read
+    /// (Q509a's review FIX).
+    ///
+    /// The enable is [`Self::running`]'s figure and not [`Self::general_enable`]'s,
+    /// because a save is answered inside the command loop's window and the window
+    /// holds the pass that applies a batch off (`PhloxExecutionScheduler.cs` 1363
+    /// before 1370 is the order the window stands in for). A stop the owner asked
+    /// for and the channel carried ahead of the save is therefore not in the
+    /// applied flag yet, and a row written from the flag alone saves the script as
+    /// enabled and the restore's own gate on `lifecycle.general_enable` runs it
+    /// again after the restart: the owner's stop is lost. The pin cannot meet that
+    /// reading, because its stop clears the flag and asks for the save in one arm
+    /// — `GeneralEnable = false` at 2064 and `StateManager?.ScriptChanged(script)`
+    /// at 2072, whose own comment is "a stopped script never runs again to get
+    /// itself saved" — so the row its final flush writes (`StateManager.cs`
+    /// 250-258, `StopExcept` capturing the dirty set) always carries the cleared
+    /// flag. [`Self::running`] is the figure the owner's stop is visible in until
+    /// the apply reaches it, the pin's `GetScriptRunning` order of 931-937
+    /// ("a start or stop asked for and not yet applied answers first"), and it is
+    /// the one the row takes.
+    ///
+    /// A terminated session is the one exception and keeps the applied flag. The
+    /// pin's answer to an enable on a script the engine ended is `ResetNow`
+    /// (2043-2046 into 841-867), which clears the reason and **deletes** the saved
+    /// state (850) rather than saving an enable beside it, so a row carrying a
+    /// reason is never a row carrying an enable and the pending start is not this
+    /// row's state change. Ferroan's save has no door of its own to delete through,
+    /// so the row keeps the stopped pair [`close_faulted`] writes together (4814
+    /// and 4815) and the owner's next tick is the reset the pin's apply would have
+    /// run. Without the exception a pending start of a crashed script — the
+    /// viewer's checkbox reaches `ChangeEnabledStatus` (774-783) with no terminated
+    /// gate, `LSLSystemAPI.cs` 2951-2953 gating only `llSetScriptState`'s — would
+    /// write the one combination the pin never writes and restore a session the
+    /// drive's own head guard (4138) would skip while the published figure said
+    /// running.
+    fn saved_lifecycle(&self) -> SavedLifecycle {
+        let terminated = self.terminated.is_some();
+        SavedLifecycle {
+            general_enable: if terminated {
+                self.general_enable
+            } else {
+                self.running()
+            },
+            terminated: self.terminated.clone(),
+        }
     }
 }
 
@@ -10271,10 +10332,15 @@ fn script_main(
                             // restart reads them back rather than running
                             // `state_entry` again (3457-3469). Both figures
                             // ride here, the payload holding neither.
-                            lifecycle: SavedLifecycle {
-                                general_enable: held.general_enable,
-                                terminated: held.terminated.clone(),
-                            },
+                            //
+                            // Q509a's review FIX: the pair is read off
+                            // [`RegionHeld::saved_lifecycle`], which takes the
+                            // enable the owner asked for over the one the batch
+                            // has applied, because this save is answered inside
+                            // the window and a stop queued ahead of it is not in
+                            // the flag yet. Reading the flag alone wrote the row
+                            // with the owner's stop missing from it.
+                            lifecycle: held.saved_lifecycle(),
                             sleep_rest_ms,
                         }),
                         Err(error) => {
@@ -19276,69 +19342,85 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// `GetScriptRunning`'s own order (924-939), held where the command loop's
-    /// serialisation cannot reach it: a start or stop asked for and not yet
-    /// applied answers first, over the flag's own value, which is the pin's
-    /// "A start or stop asked for and not yet applied answers first".
-    ///
-    /// The window is closed from outside a drive — the loop takes one command
-    /// per pass and [`process_enable_disable`] applies a request before it drops
-    /// the entry — so a read taken through [`ScriptThread::region_lifecycle`]
-    /// always sees the applied flag and no test that drives a thread can see
-    /// anything else. The pin's harness reaches the window by stopping its
-    /// scheduler and pumping `DoWork` by hand
-    /// (`Tests/InWorldz.Phlox.Tests/SchedulerHarness`), which is the same place
-    /// this test reaches it. Each of the four arms below fails on an
-    /// implementation that reads the flag alone, that reads the pending entry
-    /// alone, or that reads neither.
-    #[test]
-    fn a_pending_enable_answers_before_the_flags_own_value() {
+    /// A held session the command loop cannot be driven into showing, built by hand
+    /// for the two reads of one session's lifecycle and for the row a save writes
+    /// from them (Q509a's review FIX). The session is a driven fresh start and not
+    /// a held one: `true` is `run` and the `false` after it is `held_fresh` (Q878).
+    fn probe_held(
+        general_enable: bool,
+        pending: Option<(bool, u64)>,
+        terminated: Option<&str>,
+    ) -> RegionHeld {
         let account = ScriptAccount::new();
         let clock = RegionClock {
             sim_fps: account.region_fps(),
             time_dilation: account.region_time_dilation(),
         };
+        let (session, state, _drive) = executor::region_open(
+            b"default { state_entry() { llSay(0, \"up\"); } }",
+            executor::CHANGED_REGION_START,
+            false,
+            0,
+            true,
+            false,
+            clock,
+            None,
+            None,
+        )
+        .unwrap();
+        RegionHeld {
+            session,
+            held_id: 1,
+            paused: false,
+            general_enable,
+            held_fresh: false,
+            terminated: terminated.map(str::to_owned),
+            pending_enable: pending,
+            enable_seq: 0,
+            asset: asset(1),
+            owner: None,
+            local: None,
+            sink: Box::new(|_note| {}),
+            state,
+            facts: None,
+            posted: PostedQueue::new(),
+            timer: TimerState::default(),
+            stopped: None,
+            delay: DelayState::new(),
+            wake_delivery: false,
+            touch: TouchState::default(),
+            posted_log: PostedLog::default(),
+            pending_post: None,
+            pending_damage: None,
+            throttle: ResetThrottle::default(),
+        }
+    }
+
+    /// `GetScriptRunning`'s own order (924-939), held where the command loop's
+    /// serialisation cannot reach it: a start or stop asked for and not yet
+    /// applied answers first, over the flag's own value, which is the pin's
+    /// "A start or stop asked for and not yet applied answers first".
+    ///
+    /// The window is not closed from outside a drive, and the claim this paragraph
+    /// used to make — that no test driving a thread can see anything else — was
+    /// wrong once the batch window landed (Q509a's review FIX 1). The window holds
+    /// the pass off while a batch stands and takes the channel's own commands in
+    /// the channel's own order, so a command taken inside it reads the request the
+    /// apply has not reached: a [`ScriptThread::region_lifecycle`] read answers
+    /// [`RegionHeld::running`]'s figure, and the save
+    /// [`a_shutdown_behind_an_accepted_save_still_lands_it`] writes is answered in
+    /// its place and was the review's case. What this table still cannot do is
+    /// reach every arm by driving one, because the loop's own routes from outside
+    /// a window close the gap on the apply, so it reaches the window the way the
+    /// pin's harness does — by building the session's figures by hand rather than
+    /// waiting for a thread to show them
+    /// (`Tests/InWorldz.Phlox.Tests/SchedulerHarness`). Each of the four arms
+    /// below fails on an implementation that reads the flag alone, that reads the
+    /// pending entry alone, or that reads neither.
+    #[test]
+    fn a_pending_enable_answers_before_the_flags_own_value() {
         let held = |general_enable: bool, pending: Option<(bool, u64)>| {
-            // A driven fresh start, not a held one: `true` is `run` and the
-            // `false` after it is `held_fresh` (Q878).
-            let (session, state, _drive) = executor::region_open(
-                b"default { state_entry() { llSay(0, \"up\"); } }",
-                executor::CHANGED_REGION_START,
-                false,
-                0,
-                true,
-                false,
-                clock,
-                None,
-                None,
-            )
-            .unwrap();
-            RegionHeld {
-                session,
-                held_id: 1,
-                paused: false,
-                general_enable,
-                held_fresh: false,
-                terminated: None,
-                pending_enable: pending,
-                enable_seq: 0,
-                asset: asset(1),
-                owner: None,
-                local: None,
-                sink: Box::new(|_note| {}),
-                state,
-                facts: None,
-                posted: PostedQueue::new(),
-                timer: TimerState::default(),
-                stopped: None,
-                delay: DelayState::new(),
-                wake_delivery: false,
-                touch: TouchState::default(),
-                posted_log: PostedLog::default(),
-                pending_post: None,
-                pending_damage: None,
-                throttle: ResetThrottle::default(),
-            }
+            probe_held(general_enable, pending, None)
         };
 
         // The flag on and a stop asked for: the read answers the request.
@@ -19356,6 +19438,76 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(
             !held(false, None).running(),
             "a stopped flag read as running"
+        );
+    }
+
+    /// The two figures a saved row carries, read where the window the review's
+    /// case needs cannot be driven into showing them (Q509a's review FIX).
+    ///
+    /// [`a_shutdown_behind_an_accepted_save_still_lands_it`] is the witness that
+    /// the production save takes the row from here: it queues the stop, the save
+    /// and the shutdown behind a parked loop and reads the figure back out of the
+    /// writer's own payloads. This table is the other half: the arms the loop
+    /// cannot be driven into showing, because the apply closes the window on every
+    /// route it takes from outside, and the one session whose row is not the
+    /// applied flag's.
+    ///
+    /// The expected figures are the pin's and not this code's. A stop clears
+    /// `GeneralEnable` and asks for the save in the same arm
+    /// (`PhloxExecutionScheduler.cs` 2064 and 2072), so the row the pin's final
+    /// flush writes (`StateManager.cs` 250-258) carries the cleared flag; the
+    /// figure the owner's stop is visible in until the apply reaches it is
+    /// `GetScriptRunning`'s, 931-937. A crashed session's row is the stopped pair
+    /// `TerminateWithError` writes together (3460-3461 and 3469), and the pin's
+    /// answer to an enable on one is `ResetNow`, which deletes the saved state
+    /// (850) instead of saving an enable beside a reason — so no arm here pairs a
+    /// reason with an enable, which is the combination the exception exists to
+    /// keep out of the row.
+    #[test]
+    fn the_saved_row_carries_the_state_change_before_it() {
+        // A stop asked for and not applied, ahead of a save the window answers in
+        // its place: the row carries the stop. Reading the applied flag alone is
+        // the implementation the review found, and it saves the script as enabled.
+        let stopped = probe_held(true, Some((false, 7)), None).saved_lifecycle();
+        assert!(
+            !stopped.general_enable,
+            "the row saved a script the owner had stopped as enabled"
+        );
+        assert_eq!(stopped.terminated, None, "a stop wrote a reason");
+
+        // A start asked for and not applied over a stopped flag: the row carries
+        // the start, the same order the read answers in.
+        assert!(
+            probe_held(false, Some((true, 8)), None)
+                .saved_lifecycle()
+                .general_enable,
+            "the row saved a script the owner had started as stopped"
+        );
+
+        // No request outstanding: the row is the flag, both ways.
+        assert!(
+            probe_held(true, None, None)
+                .saved_lifecycle()
+                .general_enable,
+            "a running session saved as stopped"
+        );
+        assert!(
+            !probe_held(false, None, None)
+                .saved_lifecycle()
+                .general_enable,
+            "a stopped session saved as running"
+        );
+
+        // A crashed session keeps the stopped pair whatever is asked of it.
+        let crashed = probe_held(false, Some((true, 9)), Some("boom")).saved_lifecycle();
+        assert!(
+            !crashed.general_enable,
+            "a pending start of a crashed script wrote an enable beside the reason"
+        );
+        assert_eq!(
+            crashed.terminated.as_deref(),
+            Some("boom"),
+            "a pending start of a crashed script dropped the reason"
         );
     }
 
@@ -19718,6 +19870,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert_eq!(entries.len(), 1, "the save wrote {} rows", entries.len());
         assert_eq!(entries[0].item, item(72));
         assert_eq!(entries[0].asset, asset(72));
+        assert!(
+            !entries[0].lifecycle.general_enable,
+            "the row the accepted save wrote carries the stop queued ahead of it as \
+             enabled, so the owner's stop is lost across the restart"
+        );
         thread.stop().unwrap();
     }
 
