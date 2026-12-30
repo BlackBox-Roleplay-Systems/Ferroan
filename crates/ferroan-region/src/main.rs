@@ -21084,10 +21084,14 @@ mod tests {
     ///
     /// Two rows go into the part and the part is owned by the seated agent, so
     /// the gate's owner arm answers both and no group powers are read. Each row
-    /// is moved twice. The locked row leaves on the first move (2069 into
-    /// 2028-2047, whose 2036 Copy test fails), so the second finds nothing at
-    /// 2098-2106 and the worker owes no second add. The copyable row stays —
-    /// 2036's Copy test holds — so the second move spends a second `ADDITEM`.
+    /// is moved twice. The locked row's add is the one the stub refuses, and the
+    /// row leaves anyway (2069 into 2028-2047, whose 2036 Copy test fails), so the
+    /// second finds nothing at 2098-2106 and the worker owes no second add: 714's
+    /// reply and 2069's removal both run whatever 2067 answered, and a worker
+    /// reading either as conditional on the add fails here. The copyable row
+    /// stays — 2036's Copy test holds — so the second move spends a second
+    /// `ADDITEM`, and that one is accepted, which keeps the folder assertion below
+    /// read over an add the service took as well as one it refused.
     ///
     /// What the two (267)s carry is the builder's direct branch (1997-1998),
     /// which runs because the part's owner is the mover and so 1989's fold gate
@@ -21159,26 +21163,53 @@ mod tests {
             .inventory_op_inbox()
             .expect("a fresh frame holds the inventory worker's receiver");
 
-        // The inventory service the worker posts to. It records every body and
-        // answers the `RESULT True` the pin's own recording fake answers, so the
-        // add is not stopped and what the witness reads is the pin's order and
-        // not a refusal's.
+        // The inventory service the worker posts to. It answers the `RESULT True`
+        // the pin's own recording fake answers to every request except one add:
+        // the locked row's, which it recognises by name and answers
+        // `<RESULT>False</RESULT>` to, the refusal `InventoryService.AddItem`
+        // answers at `Scene.Inventory.cs` 616. That one refusal is the leg which
+        // reddens a reply conditioned on the add, and 711-715 conditions nothing:
+        // 713 spends the `bool` and 714 sends the (267) whatever it answered, and
+        // 2069's removal runs for the same reason.
+        //
+        // `recorded` holds the adds and nothing else. A refused add sends the
+        // worker down 626-652's fallback, which reads a folder of the type and
+        // then the root folder; neither is an add, no assertion here counts them,
+        // and recording them would make every count below a race against the
+        // fallback's own two requests. `refusals` is what keeps the leg from
+        // passing vacuously.
         let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let refusals: Arc<Mutex<usize>> = Arc::default();
         let service = axum::Router::new().route(
             "/xinventory",
             axum::routing::post({
                 let recorded = Arc::clone(&recorded);
+                let refusals = Arc::clone(&refusals);
                 move |body: String| {
                     let recorded = Arc::clone(&recorded);
+                    let refusals = Arc::clone(&refusals);
                     async move {
-                        recorded
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .push(body);
+                        let add = body.contains("METHOD=ADDITEM");
+                        let refused = add && move_task_field(&body, "Name") == "locked card";
+                        if add {
+                            recorded
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .push(body);
+                        }
+                        if refused {
+                            *refusals.lock().unwrap_or_else(|poison| poison.into_inner()) += 1;
+                        }
+                        let answer = if refused {
+                            "<RESULT>False</RESULT>"
+                        } else {
+                            "<RESULT>True</RESULT>"
+                        };
                         (
                             axum::http::StatusCode::OK,
-                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
-                                .to_owned(),
+                            format!(
+                                "<?xml version=\"1.0\"?><ServerResponse>{answer}</ServerResponse>"
+                            ),
                         )
                     }
                 }
@@ -21258,6 +21289,16 @@ mod tests {
             reply.inventory_data[0].item_id.to_string(),
             "the (267) names the row the service was asked to store"
         );
+        // The add above was refused, so this (267) arrived over a refusal and not
+        // over an add that happened to succeed: 713 spends the service's `bool`
+        // and 714 sends the reply whatever it answered. The counter is what keeps
+        // the leg from passing vacuously if the stub's name test ever stopped
+        // matching.
+        assert_eq!(
+            *refusals.lock().unwrap_or_else(|poison| poison.into_inner()),
+            1,
+            "the stub refused the one add it was told to refuse"
+        );
         assert_eq!(reply.agent_data.agent_id, expect.agent_id);
         assert!(
             reply.agent_data.sim_approved,
@@ -21272,7 +21313,11 @@ mod tests {
         assert_eq!(reply.omitted_trailing_blocks, 0);
         let item = &reply.inventory_data[0];
         assert_eq!(ferroan_protocol::field_str(&item.name), "locked card");
-        assert_eq!(item.folder_id, folder, "2066's folder, and no fallback");
+        assert_eq!(
+            item.folder_id, folder,
+            "2066's folder: the refused add's fallback found neither a folder of \
+             the type nor a root in this stub, so nothing was rewritten"
+        );
         assert_eq!(item.owner_id, seated, "1975: the owner is the mover");
         assert_eq!(item.asset_id, asset_id);
         assert_ne!(item.item_id, Uuid::nil(), "1972: a random id");
@@ -21286,8 +21331,11 @@ mod tests {
         assert!(!item.group_owned);
         assert!(item.creation_date > 0, "the initializer's wall clock");
 
-        // The same packet again. The row is gone, so 2098-2106 finds nothing,
-        // the frame owes the worker no job and the wire carries nothing.
+        // The same packet again. The row is gone although 2067's add was refused,
+        // so 2098-2106 finds nothing, the frame owes the worker no job and the
+        // wire carries nothing. The row's absence is what witnesses 2069 running
+        // over a refusal: a worker that skipped the removal when the add was
+        // refused would find the row on this second move and spend a second add.
         send(&socket, &packet, 4).await;
         let (creates, alerts) = move_task_wire_answers(&socket, Duration::from_secs(2)).await;
         assert!(
@@ -21315,6 +21363,11 @@ mod tests {
         assert_eq!(
             reply.inventory_data[0].owner_mask, copyable_masks,
             "the copyable row's own mask"
+        );
+        assert_eq!(
+            reply.inventory_data[0].folder_id, folder,
+            "2066's folder over an add the service accepted, so the folder is \
+             not kept by the refusal alone"
         );
         send(&socket, &packet, 6).await;
         let reply = one_move_reply(&socket, &recorded).await;
