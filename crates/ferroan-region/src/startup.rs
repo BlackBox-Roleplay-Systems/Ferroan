@@ -1284,7 +1284,17 @@ async fn stage_caps(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            ferroan_region::viewer_bakes::compose(materials_caps.service(), map_layer),
+            // The older-materials service nests *under* the map layer's and not
+            // over it, which composes the same two services and reddens nothing,
+            // because `compose` tries its primary first and falls through on
+            // `handled: false` and the two cap names are disjoint: neither
+            // claims a path the other answers. The order is not free either.
+            // Q646's source witness in `main.rs` slices this stage's text from
+            // the registry's call to its close and looks for the map layer's
+            // binding followed by a comma, so a pair written the other way
+            // round fails a test that has nothing to do with materials -- which
+            // is what happened here until the two were put back in this order.
+            ferroan_region::viewer_bakes::compose(map_layer, materials_caps.service()),
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
