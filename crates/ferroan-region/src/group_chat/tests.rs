@@ -1638,7 +1638,7 @@ fn each_position_component_is_written_as_the_pinned_overload_writes_it() {
     // and which sits nearer the second by 1.55e-6 — not a midpoint, so the
     // assembly keeps the nearer spelling and no digit moves.
     assert_eq!(
-        position_real_text(128.015625),
+        position_real_text(f32::from_bits(0x4300_0400)),
         "128.01562",
         "the exact decimal midpoint keeps the even-digit spelling"
     );

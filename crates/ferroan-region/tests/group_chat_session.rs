@@ -476,7 +476,7 @@ fn a_nonfinite_position_component_arrives_off_the_wire() {
     message.message_block.position.z = f32::NAN;
 
     let mut wire = Vec::new();
-    build_packet(&message, 7, true, false, &[], &mut wire);
+    build_packet(&message, 7, true, false, &[], &mut wire).expect("the datagram builds");
     let parsed = parse_packet(&wire).expect("the datagram parses");
     let back = parsed
         .decode::<ImprovedInstantMessage>()
