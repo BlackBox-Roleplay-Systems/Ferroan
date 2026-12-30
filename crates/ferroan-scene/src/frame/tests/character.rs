@@ -37,8 +37,8 @@ use crate::motion::{CONTROL_AT_POS, CONTROL_FAST_AT, CONTROL_FLY, MotionUpdate};
 use ferroan_config::Config;
 use ferroan_physics::{
     AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
-    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, StepRecord,
-    desired_velocity, stand_half_for,
+    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, StepRecord, desired_velocity,
+    stand_half_for,
 };
 
 /// The frame clock the answers in this module that set no delayed stop hand to
@@ -3962,4 +3962,73 @@ fn scene_open_installs_the_record_flag_the_door_resolved_and_nothing_else() {
         "the read at {read_at} does not precede the install at {install_at}, so \
          the scene cannot carry what the door decided"
     );
+}
+
+/// Q909's second FIX, and the one hop of it that had no witness until this test.
+/// `work_for`'s `work.record = scene.physics_step_log;` is the only production
+/// path that turns the region's resolved flag into the request the physics worker
+/// captures mid-step records for, and nothing else in the tree reads the field on
+/// the way out: the byte test below sets `physics_step_log` by hand on a `Scene`
+/// and drives `apply`, which reads the field itself and never touches `work.record`,
+/// and the worker half in `ferroan-physics`'s own thread tests builds a
+/// `CharacterWork` by hand. Deleting the line therefore left every suite green
+/// while a course run kept the drain's one line per heartbeat and silently lost
+/// every mid-step line — which is FIX 2's whole subject, and a regression of it is
+/// invisible to a record whose only witness is a live run.
+///
+/// **The expectation is the field's own contract**, which `CharacterWork::record`'s
+/// doc states: the frame sets it from the region's own `[Startup] PhysicsStepLog`
+/// key, the same key that decides whether the record is written at all, so a region
+/// that writes no line pays no capture and a region that writes one gets a line per
+/// step and not one per heartbeat. It is not a capture and not a fixture, because
+/// the field is Ferroan's own and the pin has no counterpart to it.
+///
+/// **Which half of the pair is the witness is stated rather than left to be
+/// found.** `CharacterWork::default()` leaves `record` false, so the false state
+/// below would pass with the line deleted and **the true state is the one that
+/// reddens**; the false half is asserted anyway because it is the half that stops a
+/// run which never asked for the record paying for a capture it will not read.
+/// Both posts are read, the create and the one after the worker answers, because a
+/// request that rode only the first would be one the ordinary frame never sends.
+#[test]
+fn the_workers_record_request_follows_the_regions_resolved_flag_on_both_posts() {
+    for wanted in [true, false] {
+        let agent = Uuid::from_u128(9100);
+        let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+        scene.physics_step_log = wanted;
+        walk(&mut scene, agent);
+
+        let asked = work_for(tuning(), &mut scene, None);
+        assert_eq!(asked.create.len(), 1, "one arriving presence, one create");
+        assert!(
+            !work_is_idle(&asked),
+            "an idle post would make the assertion below vacuous"
+        );
+        assert_eq!(
+            asked.record, wanted,
+            "the create post does not carry the region's resolved record flag, so \
+             the worker would capture {} and the record would not",
+            wanted
+        );
+
+        let local_id = scene.characters[&agent].local_id;
+        answer_created(&mut scene, agent, local_id, 7);
+
+        let next = work_for(tuning(), &mut scene, None);
+        assert!(next.create.is_empty(), "one presence, one create");
+        assert_eq!(
+            next.movement.len(),
+            1,
+            "the placed seat takes its own push from the next post, so this is a \
+             post the frame really sends and not an idle one"
+        );
+        assert!(
+            !work_is_idle(&next),
+            "a steady post that carries no work would make the assertion below vacuous"
+        );
+        assert_eq!(
+            next.record, wanted,
+            "the steady post does not carry the region's resolved record flag"
+        );
+    }
 }
