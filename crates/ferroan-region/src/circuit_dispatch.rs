@@ -199,9 +199,11 @@ pub(super) async fn dispatch_circuits(
     // dispatch context further down.
     //
     // `Friendships::new` takes the region's user-account reach for
-    // `GetFriendshipRequesterName` (`FriendsModule.cs` 728-732) and
-    // `LLClientView.Name` (451), which the same reach already serves the frame
-    // at `startup.rs` 2067; both are one configured URI and a clone.
+    // `GetFriendshipRequesterName` (`FriendsModule.cs` 728-732), which is the
+    // offer's name and the offer's alone: the accept and the decline read
+    // `LLClientView.Name` (451) off the client `serve_agent` hands the module at
+    // `OnNewClient`, and the same reach already serves the frame at
+    // `startup.rs` 2067. All of it is one configured URI and a clone.
     let friendships = Arc::new(ferroan_region::friends::Friendships::new(
         config.friends.clone(),
         Arc::new(std::sync::Mutex::new(
@@ -1276,7 +1278,19 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // before it and returns at 356-357 for an `INPC`, so a non-client agent is
         // not cached here either; `cache_friends` runs for every arrival and the
         // door's own `registered()` test is the gate the pin's module loader is.
-        ctx.friendships.cache_friends(expect.agent_id).await;
+        //
+        // The two names go in beside the fill because the pin's `OnNewClient` is
+        // handed the `IClientAPI` and reads `client.Name` (`LLClientView.cs` 451)
+        // off it whenever a door asks — `AddFriendship` (755) and
+        // `OnDenyFriendRequest` (786) both do — and Ferroan's doors are reached
+        // from a closure the region gives the agent and not the circuit. The same
+        // two parts are the ones `Scene.CacheUserName` caches above and
+        // `attach_chat` joins below, and `Friendships` spends them at
+        // `client_closed`, so the module holds the client for as long as the
+        // region does.
+        ctx.friendships
+            .cache_friends(expect.agent_id, &agent.first_name, &agent.last_name)
+            .await;
         circuit.attach_chat(
             expect.agent_id,
             format!("{} {}", agent.first_name, agent.last_name),
@@ -2070,7 +2084,7 @@ mod tests {
     ///
     /// What is read is the module's cache at the two moments the pin has. The
     /// first wait is the arrival fill: deleting `serve_agent`'s
-    /// `ctx.friendships.cache_friends(expect.agent_id)` reddens it, because
+    /// `ctx.friendships.cache_friends(expect.agent_id, first, last)` reddens it, because
     /// nothing else enters an agent — `begin` is `CacheFriends`'s own first half
     /// and no door calls it. The absence after the serve ends is the departure
     /// release: deleting `serve_agent`'s
@@ -2145,6 +2159,18 @@ mod tests {
             .expect("the captured agent id");
         let region = Uuid::parse_str(captured["destination_uuid"].as_str().expect("a region id"))
             .expect("the captured region id");
+        // The name the arrival below hands the module, read off the same capture
+        // the region reads it from: `serve_agent` passes `agent.first_name` and
+        // `agent.last_name` to `cache_friends`, and these are the two cells of
+        // the login that become them.
+        let served_first = captured["first_name"]
+            .as_str()
+            .expect("a first name")
+            .to_owned();
+        let served_last = captured["last_name"]
+            .as_str()
+            .expect("a last name")
+            .to_owned();
         let first = Uuid::from_u128(0x914_0201);
         let second = Uuid::from_u128(0x914_0202);
         let third = Uuid::from_u128(0x914_0203);
@@ -2157,7 +2183,7 @@ mod tests {
             .expect("a loopback port");
         let base = format!("http://{}", grid.local_addr().expect("the bound address"));
         let server = ferroan_config::Config::parse(&format!(
-            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[FriendsService]\nFriendsServerURI={service_uri}\n"
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[Modules]\nFriendsModule=FriendsModule\n[Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n[FriendsService]\nFriendsServerURI={service_uri}\n"
         ))
         .expect("the server section");
         let regions = ferroan_config::Config::parse(&format!(
@@ -2236,8 +2262,8 @@ mod tests {
         ));
         assert!(
             friendships.registered(),
-            "the region's own `[FriendsService]` opened the connector, which is \
-             the gate `OnNewClient` is only reached through"
+            "the region's own `[Modules]`, `[Friends]` and `[FriendsService]` opened \
+             the connector, which is the gate `OnNewClient` is only reached through"
         );
         let staff = ferroan_region::staff::StaffGate::from_config(&config);
         let (stop_sender, stop) = watch::channel(false);
@@ -2322,7 +2348,9 @@ mod tests {
             "the store changed while the serve was over and the cache stayed empty"
         );
         assert!(
-            friendships.cache_friends(served).await,
+            friendships
+                .cache_friends(served, &served_first, &served_last)
+                .await,
             "the next arrival fetched again, which `begin` answers `true` for only \
              when the entry is not held"
         );

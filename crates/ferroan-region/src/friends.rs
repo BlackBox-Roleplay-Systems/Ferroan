@@ -250,13 +250,13 @@ fn parse_flags(info: &FieldMap, key: &str) -> i32 {
 ///
 /// The pin's connector **throws** when the section is absent (65-69) or its URI
 /// is empty (74-78), and `InitModule` (168-192) turns that into a `Connector
-/// load error` that stops the region. Ferroan answers the same two shapes with
-/// a connector that is off, which is the shape [`crate::profiles::ProfilesClient`]
-/// already takes for `[UserProfiles]` and the only one that leaves a region
-/// whose ini names no friends service starting. Every door below tests
-/// [`FriendsClient::registered`] and answers the pin's null service on it:
-/// nothing is stored, nothing is sent and the caller hears nothing. That
-/// narrowing is recorded in `docs/found/Q914.md`.
+/// load error` that stops the region; [`FriendsClient::from_config`] returns the
+/// same two as a configuration error, which stops a Ferroan region the same way.
+/// A region that names no friends service at all is the other case: no
+/// `[Modules]` section, or one whose key names another class, leaves the module
+/// off with no error, as the pin's `Initialise` (152-166) does. Every door below
+/// tests [`FriendsClient::registered`] and answers the pin's null service on it:
+/// nothing is stored, nothing is sent and the caller hears nothing.
 #[derive(Clone, Default)]
 pub struct FriendsClient {
     source: Option<Source>,
@@ -273,43 +273,102 @@ struct Source {
 }
 
 impl FriendsClient {
-    /// The module's two gates, in the order the pin meets them.
+    /// The pin's three gates, in the order it meets them, and the two answers
+    /// each one has: a module that is **off**, and a region that **does not
+    /// start**.
     ///
-    /// `[Modules] FriendsModule` (152-166): `Initialise` reads the key with
-    /// `"FriendsModule"` as its default and loads the module only when the text
-    /// equals `Name`, which is that same word (228-231). So an absent key loads
-    /// the module and a key naming anything else — including the empty string,
-    /// which `GetString` answers as itself — does not. This is a different rule
-    /// from the one `RegionConfig::presence_module` carries, whose key is
-    /// `Setup_PresenceModule` and whose three branches
+    /// `[Modules]` (152-166): `Initialise` reads `config.Configs["Modules"]` and
+    /// gates on that section being present, so an ini with no `[Modules]` section
+    /// at all never reaches the key and the module stays off with no error. That
+    /// is the shape [`crate::map_upload::MapImageService::from_config`] reads at
+    /// 412 and the one `MapImageServiceModule.Initialise` (71-77) has. Inside a
+    /// present section the key defaults to `"FriendsModule"` and the module loads
+    /// only when the text equals `Name`, which is that same word (228-231): an
+    /// absent key loads the module and a key naming anything else — including the
+    /// empty string, which `GetString` answers as itself — does not. This is a
+    /// different rule from the one `RegionConfig::presence_module` carries, whose
+    /// key is `Setup_PresenceModule` and whose three branches
     /// [`crate::config::setup_module_enabled`] reads; the pin's two modules are
     /// gated by two different keys with two different defaults.
     ///
-    /// `[FriendsService] FriendsServerURI` (62-81), and the two shapes are not
-    /// one. **No section, and an empty URI, leave the connector off** — which is
-    /// Ferroan's answer to the pin's two throws at 65-69 and 74-78, and the
-    /// narrowing this file documents. **A URI that is present and will not parse
-    /// is a config error** and stops the region, through `check_uri` and
-    /// `reqwest::Url::parse` as [`crate::profiles::ProfilesClient`] does for the
-    /// same key shape; that is the pin's own outcome, since `InitModule` (168-192)
-    /// turns the connector's throw into a `Connector load error` and the region
-    /// does not start.
+    /// `[Friends] Connector` (168-192): `InitModule` reads the key with an
+    /// empty-string default and hands the text to
+    /// `ServerUtils.LoadPlugin<IFriendsService>` (186-224), which splits it on
+    /// `:` and takes the class from the second field, or from the third for the
+    /// `assembly:framework:class` form at 195-205. An absent section, an absent
+    /// or blank key, and a class that resolves to no constructible
+    /// `IFriendsService` all leave `m_FriendsService` null — the last two through
+    /// `LoadPlugin`'s own `return null` at 279 and its catches at 260-271 — and
+    /// 187-190 turns that into a `Connector load error` and a region that does
+    /// not start. All three are errors here. Ferroan loads no assembly, so the
+    /// one connector it can name is the pin's remote one, and a text naming the
+    /// local `OpenSim.Services.FriendsService.dll` a standalone ini ships
+    /// (`Standalone.ini` 94-95) is the same null and the same error; that
+    /// divergence is recorded in `docs/found/Q914.md`.
+    ///
+    /// `[FriendsService] FriendsServerURI` (62-81): the connector's two throws,
+    /// no section at 65-69 and an empty URI at 74-78, are caught by
+    /// `LoadPlugin`'s handler and leave the service null, so `InitModule` throws
+    /// and the region does not start. Both are errors here, and so is a URI that
+    /// is present and will not parse, through `check_uri` and `reqwest::Url::parse`
+    /// as [`crate::profiles::ProfilesClient`] takes the same key shape.
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
-        if !config
+        // 152-166: no `[Modules]` section, no module, and no error. The section
+        // test is what tells an absent section apart from a present one with an
+        // absent key, the distinction `Config::get` cannot make on its own.
+        if !config.section_names().any(|name| name == "Modules") {
+            return Ok(Self::default());
+        }
+        if config
             .get("Modules", "FriendsModule")
-            .is_none_or(|name| name == "FriendsModule")
+            .unwrap_or("FriendsModule")
+            != "FriendsModule"
         {
             return Ok(Self::default());
         }
+        // 168-192 and 186-224: the connector `[Friends]` names, and the class
+        // `LoadPlugin` resolves it to.
+        let connector = config.get("Friends", "Connector").unwrap_or("");
+        if connector.trim().is_empty() {
+            return Err(value(
+                "Friends",
+                "Connector",
+                "no connector is named, and the module cannot load one",
+            ));
+        }
+        let fields: Vec<&str> = connector.split(':').collect();
+        let class = if fields.len() < 3 {
+            fields.get(1).copied().unwrap_or("")
+        } else {
+            fields.get(2).copied().unwrap_or("")
+        };
+        if class.trim() != "FriendsServicesConnector" {
+            return Err(value(
+                "Friends",
+                "Connector",
+                "Ferroan loads no assembly; name \
+                 OpenSim.Services.Connectors.dll:FriendsServicesConnector",
+            ));
+        }
+        // 62-81: the section the connector itself reads, whose two throws 187-190
+        // turns into the same `Connector load error`.
         if !config.section_names().any(|name| name == "FriendsService") {
-            return Ok(Self::default());
+            return Err(value(
+                "FriendsService",
+                "FriendsServerURI",
+                "the connector's section is absent",
+            ));
         }
         let uri = config
             .get("FriendsService", "FriendsServerURI")
             .unwrap_or("")
             .trim();
         if uri.is_empty() {
-            return Ok(Self::default());
+            return Err(value(
+                "FriendsService",
+                "FriendsServerURI",
+                "no server URI is named in the section",
+            ));
         }
         check_uri(uri).map_err(|why| value("FriendsService", "FriendsServerURI", why))?;
         let parsed = reqwest::Url::parse(uri).map_err(|_| {
@@ -328,9 +387,11 @@ impl FriendsClient {
 
     /// The module's own gate, which `OnNewClient` (352-373) is only reached
     /// through: `FriendsModule.Initialise` (152-166) loads the module when
-    /// `[Modules] FriendsModule` names it and `InitModule` (168-192) then
-    /// requires the connector. A region that names no friends service has the
-    /// module's throw and no doors at all.
+    /// `[Modules]` names it and `InitModule` (168-192) then requires the
+    /// connector. So this is false for a module that is **off** and nothing
+    /// else: a connector that was selected and could not initialize makes
+    /// [`FriendsClient::from_config`] fail, and a region that failed to start has
+    /// no doors to answer through it.
     pub fn registered(&self) -> bool {
         self.source.is_some()
     }
@@ -490,16 +551,18 @@ struct UserFriendData {
 ///
 /// The pin holds one `lock (m_Friends)` over the whole dictionary and calls the
 /// service inside it (1123), which blocks every other thread for the length of
-/// an HTTP call. This holds the lock only over the dictionary: the fetch runs
-/// between two holds, because a `std::sync::Mutex` guard cannot cross an
-/// `await` and a tokio task that blocked one would stall the region's runtime.
-/// The window it opens is a second caller for an agent the dictionary does not
-/// yet hold: the first inserts and fetches, the second finds the entry, raises
-/// the refcount and answers `false` without fetching, and reads a still empty
-/// list where the pin's second caller waits on the lock and then sees the filled
-/// one. [`FriendsCache::begin`] keeps that shape because it is `CacheFriends`'
-/// own (383-406) and a child agent's arrival needs it; the fill at arrival in
-/// `serve_agent` is what keeps the window shut in practice.
+/// an HTTP call. This holds the dictionary's lock only over the dictionary — a
+/// `std::sync::Mutex` guard cannot cross an `await`, and a tokio task blocked on
+/// one would stall the region's runtime — and [`Friendships::fill_order`] is the
+/// other half of the pin's lock: one async lock held across the fetch, so the
+/// window the two holds around it opened is closed and not merely rare.
+///
+/// What the split keeps is [`FriendsCache::begin`]'s shape, because that is
+/// `CacheFriends`' own (383-406) and a child agent's arrival needs it: an agent
+/// already held has its refcount raised and is not fetched again. Inside the
+/// lock that is a hit and not a race, since an entry that is there has its list
+/// in — which is what lets the offer's duplicate test (678-687) fire on a second
+/// arrival for an agent whose first fill has not answered yet.
 #[derive(Default)]
 pub struct FriendsCache {
     users: HashMap<Uuid, UserFriendData>,
@@ -616,6 +679,49 @@ pub enum Outcome {
 pub struct Friendships {
     client: FriendsClient,
     cache: Arc<Mutex<FriendsCache>>,
+    /// The login names of the clients the module is serving, by agent: the two
+    /// parts `LLClientView` holds as `m_firstName` and `m_lastName` and joins at
+    /// `Name` (451), which `AddFriendship` (755) and `OnDenyFriendRequest` (786)
+    /// read off the packet's own `IClientAPI`.
+    ///
+    /// The pin needs no registry because the client is an argument; Ferroan's
+    /// three doors are reached from the region's login-scene closure, which is
+    /// given the agent and not the circuit, so the module holds the name for the
+    /// session instead. [`Friendships::cache_friends`] is `OnNewClient`
+    /// (352-373) and writes the entry, [`Friendships::client_closed`] is
+    /// `OnClientClosed` (408-427) and spends it, and the lifetime is the client's
+    /// either way. It is an `Arc` because [`Friendships`] is `Clone` and the
+    /// dispatch holds two handles to one module.
+    names: Arc<Mutex<HashMap<Uuid, (String, String)>>>,
+    /// One ordered worker for the fills and the refreshes, standing in for the
+    /// pin's `lock (m_Friends)` (86), which [`FriendsModule`] holds over the
+    /// **whole dictionary** and across `GetFriendsFromService` (1123).
+    ///
+    /// It is one lock and not a lock per agent because that is the reference's:
+    /// the pin's dictionary lock is the module's, so a fill for one agent holds
+    /// out a fill for another, and per-agent ordering here would let two of them
+    /// interleave where the pin serialises them. It is an async lock and not the
+    /// pin's monitor because a `std::sync::Mutex` guard cannot cross an `await`
+    /// and blocking a tokio task on one would stall the region's runtime; a
+    /// `tokio::sync::Mutex` parks the caller instead, which is the same ordering
+    /// with none of the thread held.
+    ///
+    /// What it buys is the whole of [`Self::cache_friends`]'s contract: the pin's
+    /// `CacheFriends` (383-406) fills the list **inside** the lock, so a second
+    /// caller for an agent the first is still filling waits and then reads the
+    /// filled one. Two holds around the fetch — which is what this had before —
+    /// let the second caller find the entry, raise the refcount, return `false`
+    /// and read a list still empty, and the offer's duplicate test (678-687) is
+    /// the door that reads it.
+    ///
+    /// Nothing here is a new bound. The lock queues one waiter per fill or
+    /// refresh asked for and not yet answered, and its callers are
+    /// [`crate::circuit_dispatch`]'s arrival fill — one per admission, awaited
+    /// before `serve_agent` attaches the viewer — and the three doors, whose
+    /// concurrency `client.generic-requests` already caps on the one engine the
+    /// pin's three handlers share. The pin's monitor queues its threads the same
+    /// way and publishes nothing for it.
+    fill_order: Arc<tokio::sync::Mutex<()>>,
     accounts: crate::grid::LaneAccountNames,
     region_id: Uuid,
     parent_estate_id: u32,
@@ -639,6 +745,10 @@ impl Friendships {
         Self {
             client,
             cache,
+            // Empty until the first `OnNewClient`; see the field.
+            names: Arc::new(Mutex::new(HashMap::new())),
+            // Unheld until the first fill or refresh; see the field.
+            fill_order: Arc::new(tokio::sync::Mutex::new(())),
             accounts,
             region_id,
             // `scene.RegionInfo.EstateSettings.ParentEstateID`
@@ -655,18 +765,46 @@ impl Friendships {
         self.client.registered()
     }
 
-    /// `CacheFriends` (383-406) whole: the refcount half from
-    /// [`FriendsCache::begin`] and the fetch from
-    /// [`FriendsClient::get_friends`], which the pin runs inside the lock at
-    /// 398 and this runs between two holds.
+    /// `OnNewClient` (352-373) whole: the name the module keeps for the session
+    /// and `CacheFriends` (383-406), which is the refcount half from
+    /// [`FriendsCache::begin`] and the fetch from [`FriendsClient::get_friends`].
+    /// The pin runs both halves inside one `lock (m_Friends)` at 398; so does
+    /// this, on [`Self::fill_order`], the async stand-in for it.
     ///
-    /// `OnNewClient` (372) calls this for every client that is not an `INPC`,
-    /// and the pin's comment at 365-371 says it must not be async: code after
-    /// it can outrun it and read a still-empty list. A Ferroan login is already
-    /// async and the doors read the cache through this same mutex, so the
-    /// ordering the comment wants is the one a caller gets by awaiting this
-    /// before it admits the circuit.
-    pub async fn cache_friends(&self, agent: Uuid) -> bool {
+    /// `first` and `last` are the two the login carried, which
+    /// [`Self::client_name`] joins as `LLClientView.Name` (451) does; the pin has
+    /// no equivalent line because `OnNewClient` is handed the `IClientAPI` and
+    /// reads `.Name` off it whenever a door asks. A re-entry overwrites, as a
+    /// second `OnNewClient` for one agent would hand the module a second client.
+    ///
+    /// `OnNewClient` (372) calls the cache half for every client that is not an
+    /// `INPC`, and the pin's comment at 365-371 says it must not be async: code
+    /// after it can outrun it and read a still-empty list. A Ferroan login is
+    /// already async, so that ordering comes from two places and this method owes
+    /// both — the caller awaits it before it attaches the viewer, and the lock
+    /// holds a second arrival for an agent this one is still filling until the
+    /// list is in. The name is written before the refcount gate, so an agent the
+    /// cache already holds is still named.
+    ///
+    /// The `false` answered for an agent the cache already holds is
+    /// `CacheFriends`' own (383-406) and not a miss: with the fetch inside the
+    /// lock, an entry that is there is an entry whose list is in, so the caller
+    /// reads a filled one and the offer's duplicate test (678-687) fires. The two
+    /// holds this used to run the fetch between published the entry and then
+    /// answered, so a second arrival could read the empty list the first had not
+    /// yet replaced.
+    pub async fn cache_friends(&self, agent: Uuid, first: &str, last: &str) -> bool {
+        {
+            let mut names = self
+                .names
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            names.insert(agent, (first.to_owned(), last.to_owned()));
+        }
+        // The pin's dictionary lock, held across the fetch as 398 holds it. A
+        // second arrival for an agent this one is filling waits here and then
+        // finds the list in.
+        let _order = self.fill_order.lock().await;
         let fetched = {
             let mut cache = self.cache.lock_for_read();
             cache.begin(agent)
@@ -691,10 +829,16 @@ impl Friendships {
         self.cache.lock_for_read().get_friends(agent)
     }
 
-    /// `OnClientClosed`'s dictionary half (418-424). `m_OnlineFriendsCache`'s
-    /// removal at 419 belongs with `StatusChange`, which is not ported.
+    /// `OnClientClosed`'s dictionary half (418-424), and the name half the pin
+    /// needs no line for because the client it read `.Name` off is the one being
+    /// closed. `m_OnlineFriendsCache`'s removal at 419 belongs with `StatusChange`,
+    /// which is not ported.
     pub fn client_closed(&self, agent: Uuid) {
         self.cache.lock_for_write().release(agent);
+        self.names
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&agent);
     }
 
     /// **The offer.** `FriendsModule.OnInstantMessage` (667-696), which is
@@ -858,7 +1002,7 @@ impl Friendships {
         // 755: LocalFriendshipApproved(agentID, client.Name, friendID), which is
         // 973-994 — the message to the friend, the friend's own calling card,
         // and the friend's list re-read.
-        let name = self.client_name(agent).await;
+        let name = self.client_name(agent);
         let message =
             self.response_message(agent, &name, friend, DIALOG_FRIENDSHIP_ACCEPTED, &stamp);
         let delivered = self.deliver_message(frame, friend, &message).await;
@@ -921,7 +1065,7 @@ impl Friendships {
         // 779: DeleteFriendship(agentID, friendID).
         self.delete_friendship(agent, friend).await;
         // 786: LocalFriendshipDenied(agentID, client.Name, friendID).
-        let name = self.client_name(agent).await;
+        let name = self.client_name(agent);
         let message =
             self.response_message(agent, &name, friend, DIALOG_FRIENDSHIP_DECLINED, &stamp);
         if self.deliver_message(frame, friend, &message).await {
@@ -956,8 +1100,19 @@ impl Friendships {
 
     /// `RecacheFriends` (1116-1125): re-read the list for one agent, and write
     /// it only if the cache holds them. An agent it does not hold is left alone,
-    /// which is the pin's `TryGetValue` guard.
+    /// which is the pin's `TryGetValue` guard at 1121-1124.
+    ///
+    /// On the same lock as the fill and for the same reason: the pin's one call
+    /// site is `AddFriendship` (748) inside the module's thread, so two refreshes
+    /// for one agent cannot overlap there, and here they can — a second viewer
+    /// accepting for an agent the first one's accept is still refreshing would
+    /// otherwise install whichever service call answered last and not the one
+    /// asked for last. The check is taken **inside** the lock, so a departure
+    /// between it and the install cannot leave it answering for an entry that has
+    /// since gone; [`FriendsCache::install`] would have refused that write anyway,
+    /// and the guard is the pin's.
     async fn recache(&self, agent: Uuid) {
+        let _order = self.fill_order.lock().await;
         if !self.cache.lock_for_read().is_cached(agent) {
             return;
         }
@@ -976,17 +1131,42 @@ impl Friendships {
     /// `AddFriendship` (755) and `OnDenyFriendRequest` (786) pass as the
     /// message's `fromAgentName`.
     ///
-    /// The pin reads this off the client, whose two names came from the same
-    /// account at login, and this asks the account. The two disagree for a
-    /// viewer whose account the service cannot answer while their circuit is
-    /// open: the pin still has their login name and this answers
-    /// [`NAME_UNKNOWN`]. `docs/found/Q914.md` records the narrowing.
-    async fn client_name(&self, agent: Uuid) -> String {
-        self.joined_name(agent).await
+    /// The two parts are the ones **that login** carried, held by
+    /// [`Self::cache_friends`] for the session and spent by [`Self::client_closed`].
+    /// They are not a second read of the account: `GetFriendshipRequesterName`
+    /// (728-732) is the only reader of the account on any of the three doors, and
+    /// it serves the offer alone. The two disagree for a viewer whose account the
+    /// service cannot answer while their circuit is open, and there the pin still
+    /// names them by their login and so does this.
+    ///
+    /// An agent the module never saw `OnNewClient` for has no entry, and the pin
+    /// has no case of it: its `client` is the packet's own and cannot be null.
+    /// The region's dispatch cannot produce one either — `serve_agent` writes the
+    /// entry before it admits the circuit and the three doors are reached only
+    /// from a served circuit — so a miss is logged and answers the empty join, as
+    /// [`ferroan_scene`]'s own `presence_name` answers a presence carrying
+    /// neither look, rather than borrowing [`NAME_UNKNOWN`], which 731 reserves
+    /// for a null account.
+    fn client_name(&self, agent: Uuid) -> String {
+        match self
+            .names
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+        {
+            Some((first, last)) => format!("{first} {last}"),
+            None => {
+                tracing::debug!(
+                    "ferroan-region: a friendship door named an agent the module serves no client for, so its message carries no name: {agent}"
+                );
+                String::new()
+            }
+        }
     }
 
-    /// `account.FirstName + " " + LastName` (731), the one join both names above
-    /// come to, and [`NAME_UNKNOWN`] for the account the service did not answer.
+    /// `account.FirstName + " " + LastName` (731), the offer's name and the only
+    /// one of the three doors that reads the account, and [`NAME_UNKNOWN`] for
+    /// the account the service did not answer.
     async fn joined_name(&self, agent: Uuid) -> String {
         match self.account_name(agent).await {
             Some((first, last)) => format!("{first} {last}"),
@@ -1040,14 +1220,17 @@ impl Friendships {
     }
 
     /// `LocalFriendshipOffered`'s gate (961-963) and the send at 966: the
-    /// friend holds a presence here and the message goes to them.
+    /// friend holds a **root** presence here and the message goes to them.
     ///
-    /// [`TerrainFrame::seated`] is `LocateClientObject`'s presence half (580)
-    /// and [`TerrainFrame::send_instant_message`] is `SendInstantMessage`
-    /// (1167-1256) onto that agent's circuit, the pair
-    /// [`crate::instant_message_door`] already runs for `llInstantMessage`. A
-    /// seat that cannot be read is the pin's exception and answers false, so
-    /// the offer is `NotHere` and nothing is sent.
+    /// [`TerrainFrame::seated`] is `LocateClientObject`'s presence half, the map
+    /// hit and the `!IsChildAgent` flag at 580-581 read in one answer, and
+    /// [`TerrainFrame::send_instant_message`] is `SendInstantMessage` (1167-1256)
+    /// onto that agent's circuit, the pair [`crate::instant_message_door`]
+    /// already runs for `llInstantMessage`. A seat that cannot be read is the
+    /// pin's exception and answers false, and so does a seat that is a child:
+    /// 581's flag is the whole of the gate for all three doors, because the
+    /// offer's `NotHere`, the accept's missing (322) and the decline's silence
+    /// are all this one answer.
     async fn deliver_message(
         &self,
         frame: &TerrainFrame,
@@ -1063,9 +1246,20 @@ impl Friendships {
         // `crates/ferroan-region/src/instant_message_door.rs` 292-294 blocks the
         // same read from its own worker thread; the two answer the same question
         // and only one of them is allowed to stop a thread.
-        let Ok(Some(_)) = seat.wait().await else {
+        let Ok(Some(seat)) = seat.wait().await else {
             return false;
         };
+        // 581: `!presence.IsChildAgent`, and the pin's own comment on each of the
+        // three callers says "as root agent" (965, 979, 1002). A view child holds
+        // a viewer feed of its own here, so without this test the message goes to
+        // a presence the pin's `LocateClientObject` answers `null` for — and the
+        // door answers `DeliveredLocally` on it. `IsDeleted` has no counterpart:
+        // a presence the frame has deleted has left its map, as
+        // `TerrainFrame`'s own root walks record, so an entry in the map is a live
+        // one.
+        if seat.child {
+            return false;
+        }
         frame
             .send_instant_message(to, Box::new(message.clone()), None)
             .is_ok()
@@ -1242,6 +1436,7 @@ impl CacheLock for Arc<Mutex<FriendsCache>> {
 mod tests {
     use super::*;
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use ferroan_scene::region_info::{EstateInfo, RegionInfoModel};
@@ -1336,111 +1531,437 @@ mod tests {
         );
     }
 
-    /// **The six shapes the connector reads, and the two producers of its one
-    /// error.** `[Modules] FriendsModule` (152-166) loads the module when the
-    /// key is absent or names `FriendsModule`, and not otherwise;
-    /// `FriendsServicesConnector.Initialise` (62-81) throws at 65-69 with no
-    /// `[FriendsService]` section and at 74-78 with an empty URI, and
-    /// `InitModule` (168-192) turns either throw into a region that does not
-    /// start. Ferroan's answer to both is an off connector, which is the
-    /// narrowing this file's header records, and a URI that is present and will
-    /// not parse is the one shape that stops the region here too. `tests/friendships.rs`
+    /// **The pin's three gates, and the two answers each has.**
+    /// `[Modules]` (152-166) gates on the section being present and then on the
+    /// key inside it, so an ini with no `[Modules]` section never reaches the key
+    /// and the module is off with no error; a present section with no key reads
+    /// the default and loads. `[Friends] Connector` (168-192) is read with an
+    /// empty-string default and handed to `LoadPlugin` (186-224), which resolves
+    /// the class from the second `:` field or the third for the
+    /// `assembly:framework:class` form (195-205) and returns null when nothing
+    /// constructible is found (279, and its catches at 260-271); 187-190 turns
+    /// that null into a `Connector load error`. `[FriendsService]
+    /// FriendsServerURI` (62-81) throws at 65-69 with no section and at 74-78
+    /// with an empty one, and the same 187-190 catches it. So the shapes below
+    /// divide in two: the two that leave the module off, and the seven a selected
+    /// connector fails on — every one of them a region that does not start, which
+    /// is the outcome the pin reaches by throwing. `tests/friendships.rs`
     /// witnesses the open shape against a real service and the off shape through
-    /// all three doors; the gate itself is what these six assert. The last of
-    /// the six is not the pin's. `check_uri` and the `Url::parse` behind it are
-    /// two producers of the same `Value`, a URI that will not parse reaches both
-    /// and they answer it with the same text, so only a URI that parses and is
-    /// still refused tells the two lines apart.
+    /// all three doors. The last of the seven is not the pin's: `check_uri` and
+    /// the `Url::parse` behind it are two producers of the same `Value`, a URI
+    /// that will not parse reaches both and they answer it with the same text, so
+    /// only a URI that parses and is still refused tells the two lines apart.
     #[test]
-    fn the_connector_opens_for_a_service_uri_and_for_nothing_else() {
+    fn the_module_gate_offs_the_connector_and_a_named_one_that_cannot_load_fails() {
         /// A URI the pin's own two guards would pass.
         const SERVICE: &str = "http://127.0.0.1:914/";
 
-        /// Whether `config` opens the connector. [`FriendsClient`] is not
-        /// `Debug`, so the four shapes below go through here rather than through
-        /// an `expect` that would have to print one, and the fifth and sixth
-        /// assert the error itself.
+        /// The connector `[Friends]` names in the grid's own ini
+        /// (`Grid.ini` 60-61), the one Ferroan can load.
+        const CONNECTOR: &str = "OpenSim.Services.Connectors.dll:FriendsServicesConnector";
+
+        /// A fully selected connector over `uri`: the module section that reaches
+        /// `InitModule`, the connector it names, and the section the connector
+        /// itself reads.
+        fn selected(uri: &str) -> Config {
+            ini(&format!(
+                "[Modules]\nFriendsModule = FriendsModule\n\
+                 [Friends]\nConnector = {CONNECTOR}\n\
+                 [FriendsService]\nFriendsServerURI = {uri}\n"
+            ))
+        }
+
+        /// An ini text, which is the only way to build a config with one of the
+        /// three sections missing: `Config` has no `remove`.
+        fn ini(text: &str) -> Config {
+            Config::parse(text).expect("the test's own ini")
+        }
+
+        /// Whether `config` opens the connector, through the two answers that are
+        /// not an error.
         fn opens(config: &Config) -> bool {
             match FriendsClient::from_config(config) {
                 Ok(client) => client.registered(),
-                Err(why) => {
-                    panic!("only an unparseable URI is an error, and this is not one: {why}")
-                }
+                Err(why) => panic!(
+                    "only a selected connector that cannot initialize is an error, and \
+                     this is not one: {why}"
+                ),
             }
         }
 
-        let mut config = Config::default();
-        config.set("FriendsService", "FriendsServerURI", SERVICE);
+        /// The `Value` a shape that must stop the region gives, with its section
+        /// and key checked and its reason returned for the case that has a reason
+        /// of its own.
+        fn refuses(config: &Config, section: &str, key: &str) -> String {
+            match FriendsClient::from_config(config) {
+                Err(RegionConfigError::Value {
+                    section: named,
+                    key: named_key,
+                    reason,
+                }) => {
+                    assert_eq!(named, section, "the section the error names");
+                    assert_eq!(named_key, key, "and the key inside it");
+                    reason.to_owned()
+                }
+                Err(why) => {
+                    panic!("the shape is a config error, but not one naming {section}.{key}: {why}")
+                }
+                Ok(client) => panic!(
+                    "a connector the module selected and that cannot initialize stops the \
+                     region, as InitModule (187-190) does on the pin's null service, but \
+                     this answered registered={}",
+                    client.registered()
+                ),
+            }
+        }
+
+        // --- the two shapes that leave the module off ---
+
         assert!(
-            opens(&config),
-            "a section and a URI are the whole of 65-69 and 74-78, so the connector opens"
+            !opens(&ini(&format!(
+                "[Friends]\nConnector = {CONNECTOR}\n\
+                 [FriendsService]\nFriendsServerURI = {SERVICE}\n"
+            ))),
+            "152-166 gates on `config.Configs[\"Modules\"]` being present, so a \
+             connector and a URI with no `[Modules]` section leave the module off and \
+             the region starting"
         );
 
-        let mut names_another = Config::default();
+        let mut names_another = selected(SERVICE);
         names_another.set(
             "Modules",
             "FriendsModule",
             "OpenSim.Region.CoreModules.Avatar.Friends.OtherModule",
         );
-        names_another.set("FriendsService", "FriendsServerURI", SERVICE);
         assert!(
             !opens(&names_another),
             "152-166 loads the module only when the key names it, so a key naming \
-             another class leaves the connector off with a section present"
+             another class leaves the connector off with every other key present"
         );
 
-        let mut no_section = Config::default();
-        no_section.set("Modules", "FriendsModule", "FriendsModule");
+        // --- the seven a selected connector fails on ---
+
+        refuses(
+            &ini(&format!(
+                "[Modules]\nFriendsModule = FriendsModule\n\
+                 [FriendsService]\nFriendsServerURI = {SERVICE}\n"
+            )),
+            "Friends",
+            "Connector",
+        );
+
+        let mut blank_connector = selected(SERVICE);
+        blank_connector.set("Friends", "Connector", "   ");
+        refuses(&blank_connector, "Friends", "Connector");
+
+        let mut local_assembly = selected(SERVICE);
+        local_assembly.set(
+            "Friends",
+            "Connector",
+            "OpenSim.Services.FriendsService.dll",
+        );
+        let reason = refuses(&local_assembly, "Friends", "Connector");
         assert!(
-            !opens(&no_section),
-            "an absent section is the pin's throw at 65-69 and an off connector here"
+            reason.contains("FriendsServicesConnector"),
+            "the standalone ini's bare assembly (Standalone.ini 94-95) resolves to no \
+             class, so the error has to name the one Ferroan can load; got {reason:?}"
         );
 
-        let mut blank_uri = Config::default();
+        let mut wrong_class = selected(SERVICE);
+        wrong_class.set(
+            "Friends",
+            "Connector",
+            "OpenSim.Services.Connectors.dll:SomeOtherConnector",
+        );
+        refuses(&wrong_class, "Friends", "Connector");
+
+        refuses(
+            &ini(&format!(
+                "[Modules]\nFriendsModule = FriendsModule\n\
+                 [Friends]\nConnector = {CONNECTOR}\n"
+            )),
+            "FriendsService",
+            "FriendsServerURI",
+        );
+
+        let mut blank_uri = selected(SERVICE);
         blank_uri.set("FriendsService", "FriendsServerURI", "   ");
-        assert!(
-            !opens(&blank_uri),
-            "a blank URI trims to empty, which is the pin's throw at 74-78 and an \
-             off connector here"
-        );
+        refuses(&blank_uri, "FriendsService", "FriendsServerURI");
 
-        let mut unparseable = Config::default();
+        let mut unparseable = selected(SERVICE);
         unparseable.set("FriendsService", "FriendsServerURI", "not a uri");
-        match FriendsClient::from_config(&unparseable) {
-            Err(RegionConfigError::Value { section, key, .. }) => {
-                assert_eq!(section, "FriendsService", "the section it names");
-                assert_eq!(key, "FriendsServerURI", "and the key inside it");
-            }
-            Err(why) => panic!(
-                "a present URI that will not parse is a config error, but not the \
-                 one that names the key it refused: {why}"
-            ),
-            Ok(_) => panic!(
-                "a URI that is present and will not parse stops the region, as \
-                 InitModule (168-192) does on the pin's throw, so no connector opens"
-            ),
-        }
+        refuses(&unparseable, "FriendsService", "FriendsServerURI");
 
-        // The sixth shape, and the only one that is not the pin's: a URI that
-        // parses and is still refused. `check_uri` and the parse below it are
-        // two producers of the same error and answer a URI that will not parse
-        // with the same text, so this is the shape that tells them apart.
-        let mut with_query = Config::default();
+        // The seventh shape, and the only one that is not the pin's: a URI that
+        // parses and is still refused. `check_uri` and the parse below it are two
+        // producers of the same error and answer a URI that will not parse with
+        // the same text, so this is the shape that tells them apart.
+        let mut with_query = selected(SERVICE);
         with_query.set(
             "FriendsService",
             "FriendsServerURI",
             "http://127.0.0.1:914/?x=1",
         );
-        match FriendsClient::from_config(&with_query) {
-            Err(RegionConfigError::Value { reason, .. }) => assert_eq!(
-                reason, "expected an HTTP service URI without credentials, query or fragment",
-                "`Url::parse` accepts a query, so this is the reason only `check_uri` gives"
-            ),
-            Err(why) => panic!("a URI that parses but is refused is still a config error: {why}"),
-            Ok(_) => panic!(
-                "`check_uri` refuses a query before `Url::parse` gets its turn, so no \
-                 connector opens"
-            ),
+        assert_eq!(
+            refuses(&with_query, "FriendsService", "FriendsServerURI"),
+            "expected an HTTP service URI without credentials, query or fragment",
+            "`Url::parse` accepts a query, so this is the reason only `check_uri` gives"
+        );
+
+        // --- and the shape that opens ---
+
+        assert!(
+            opens(&selected(SERVICE)),
+            "a module that names itself, a connector Ferroan can load and a URI the \
+             connector's two guards pass are the whole of it"
+        );
+
+        let mut three_fields = selected(SERVICE);
+        three_fields.set(
+            "Friends",
+            "Connector",
+            "OpenSim.Services.Connectors.dll:net45:FriendsServicesConnector",
+        );
+        assert!(
+            opens(&three_fields),
+            "LoadPlugin (195-205) takes the class from the third field once the text \
+             has three, so the framework field is not the class"
+        );
+    }
+
+    /// A friends endpoint that answers `getfriends` after a delay and counts the
+    /// calls, so a case can tell a caller that is **inside** a fetch from one
+    /// merely on its way to it.
+    ///
+    /// The reply is `PackageFriends`' own shape — one `friend<i>` map per row over
+    /// [`ferroan_http::build_xml_response`], the same helper
+    /// `crates/ferroan-services/src/friends/http.rs` 206-221 builds it with — and
+    /// the row's `Friend` is the call's own number as text. Two calls therefore
+    /// answer two lists a reader can tell apart, and which of them a cache holds
+    /// says which call landed last.
+    ///
+    /// Nothing is stored and no door is reached here: this is a clock and a
+    /// counter, and the store the three doors write is the real one
+    /// `tests/friendships.rs` serves.
+    struct SlowFriends {
+        calls: Arc<AtomicUsize>,
+        uri: String,
+        serving: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    impl SlowFriends {
+        /// A listener on a loopback port answering every call after `first` for the
+        /// first one and after `later` for the ones behind it.
+        async fn start(first: Duration, later: Duration) -> Self {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let listener =
+                tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .await
+                    .expect("a loopback port");
+            let uri = format!(
+                "http://{}",
+                listener.local_addr().expect("the bound address")
+            );
+            let counter = Arc::clone(&calls);
+            let router = axum::Router::new().route(
+                "/friends",
+                axum::routing::post(move || {
+                    let counter = Arc::clone(&counter);
+                    async move { slow_reply(counter, first, later).await }
+                }),
+            );
+            let serving = tokio::spawn(async move {
+                axum::serve(listener, router)
+                    .await
+                    .expect("the slow friends service served")
+            });
+            Self {
+                calls,
+                uri,
+                serving: Some(serving),
+            }
         }
+
+        /// The URI the connector is pointed at.
+        fn uri(&self) -> &str {
+            &self.uri
+        }
+
+        /// Waits until `n` calls have arrived, or fails after twenty seconds.
+        ///
+        /// A call is counted **before** its delay, so this returning means the
+        /// caller is inside the fetch and holding [`Friendships::fill_order`] —
+        /// which is the whole of what the two cases below turn on.
+        async fn wait_for_calls(&self, n: usize) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while self.calls.load(Ordering::SeqCst) < n {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "only {} of {n} calls arrived",
+                    self.calls.load(Ordering::SeqCst)
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        /// Aborts the listener and joins it, so nothing is still answering while
+        /// the case unwinds.
+        async fn stop(mut self) {
+            if let Some(handle) = self.serving.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// One `getfriends` reply: the call's own number as the row's `Friend`.
+    async fn slow_reply(calls: Arc<AtomicUsize>, first: Duration, later: Duration) -> String {
+        let number = calls.fetch_add(1, Ordering::SeqCst) + 1;
+        tokio::time::sleep(if number == 1 { first } else { later }).await;
+        let mut row = FieldMap::new();
+        row.insert(
+            "PrincipalID".to_owned(),
+            Field::Str(Uuid::from_u128(0x914_0500).to_string()),
+        );
+        row.insert("Friend".to_owned(), Field::Str(number.to_string()));
+        row.insert("MyFlags".to_owned(), Field::Str("1".to_owned()));
+        row.insert("TheirFlags".to_owned(), Field::Str("-1".to_owned()));
+        let mut reply = FieldMap::new();
+        reply.insert("friend0".to_owned(), Field::Map(row));
+        ferroan_http::build_xml_response(&reply)
+            .unwrap_or_else(|error| panic!("the stub's reply did not build: {error}"))
+    }
+
+    /// A module over a connector registered against `uri`, and the dictionary it
+    /// holds.
+    ///
+    /// The three keys [`FriendsClient::from_config`] requires are here in full, as
+    /// they are in `tests/friendships.rs`'s `module`: `[Modules]` selects the
+    /// module, `[Friends]` names the connector and `[FriendsService]` the URI. The
+    /// dictionary comes back beside the module because the refresh case below
+    /// publishes an entry itself, which is the state `CacheFriends` leaves and the
+    /// fetch has not yet answered.
+    fn module_over(uri: &str) -> (Friendships, Arc<Mutex<FriendsCache>>) {
+        let mut config = Config::default();
+        config.set("Modules", "FriendsModule", "FriendsModule");
+        config.set(
+            "Friends",
+            "Connector",
+            "OpenSim.Services.Connectors.dll:FriendsServicesConnector",
+        );
+        config.set("FriendsService", "FriendsServerURI", uri);
+        let cache = Arc::new(Mutex::new(FriendsCache::default()));
+        (
+            Friendships::new(
+                FriendsClient::from_config(&config).expect("the connector opens"),
+                Arc::clone(&cache),
+                crate::grid::LaneAccountNames::new(""),
+                REGION,
+            ),
+            cache,
+        )
+    }
+
+    /// The `Friend` text of every row the dictionary holds for `agent`, in order —
+    /// which for [`SlowFriends`] is the call that installed them.
+    fn held_rows(module: &Friendships, agent: Uuid) -> Vec<String> {
+        module
+            .cached_friends(agent)
+            .into_iter()
+            .map(|row| row.friend)
+            .collect()
+    }
+
+    /// **The second arrival waits for the first's fill and reads the list in.**
+    ///
+    /// `CacheFriends` (383-406) fills the list **inside** the pin's
+    /// `lock (m_Friends)` at 398, so a second caller for an agent the first is
+    /// still filling waits on that lock and then reads the filled one. Two holds
+    /// around the fetch published the entry and then fetched, and the second
+    /// caller found the entry, raised the refcount, answered `false` at once and
+    /// read a list still empty — which is the window the offer's duplicate test
+    /// (678-687) reads, and the reason the pin's comment at 365-371 says the fill
+    /// must not be async.
+    ///
+    /// The delay is what makes the window observable rather than a race: the first
+    /// caller is inside its fetch when the second is asked, so code without the
+    /// lock answers here every time and code with it waits every time.
+    #[tokio::test]
+    async fn a_second_arrival_waits_for_the_fill_and_reads_the_list() {
+        let slow = SlowFriends::start(Duration::from_millis(400), Duration::ZERO).await;
+        let (module, _cache) = module_over(slow.uri());
+        let agent = Uuid::from_u128(0x914_0501);
+
+        let filling = tokio::spawn({
+            let module = module.clone();
+            async move { module.cache_friends(agent, "Oliver", "Viewer").await }
+        });
+        slow.wait_for_calls(1).await;
+
+        let second = module.cache_friends(agent, "Oliver", "Viewer").await;
+        assert!(
+            !second,
+            "the entry is there, so `CacheFriends` raises its refcount and fetches \
+             nothing again"
+        );
+        assert_eq!(
+            held_rows(&module, agent),
+            vec!["1".to_owned()],
+            "and the list is the first caller's, so the second waited for the fetch \
+             instead of answering at the empty entry it found"
+        );
+        assert!(
+            filling.await.expect("the first fill did not panic"),
+            "the caller that published the entry is the one that fetched"
+        );
+
+        slow.stop().await;
+    }
+
+    /// **Two refreshes for one agent land in the order they were asked for.**
+    ///
+    /// `RecacheFriends` (1116-1125) runs on the pin's module thread under the same
+    /// dictionary lock, so two of them cannot overlap there and the list a reader
+    /// gets is the later read. Here they can — a second accept for an agent the
+    /// first one's accept is still refreshing — and without the lock the list is
+    /// whichever service call **answered** last and not the one **asked for** last.
+    ///
+    /// The first call is the slow one, which is the asymmetry the case turns on: a
+    /// refresh answering behind the first would install at once and be overwritten
+    /// by the slow one landing after it.
+    #[tokio::test]
+    async fn two_refreshes_for_one_agent_land_in_the_order_they_were_asked() {
+        let slow = SlowFriends::start(Duration::from_millis(400), Duration::ZERO).await;
+        let (module, cache) = module_over(slow.uri());
+        let agent = Uuid::from_u128(0x914_0502);
+        // The entry `CacheFriends` publishes and whose fetch has not answered: the
+        // guard at 1121-1124 is open on it and its list is empty, so whatever
+        // lands below is the refresh's and nothing else.
+        assert!(
+            cache.lock().expect("the cache lock").begin(agent),
+            "the entry is new, so the refresh below is the module's first read of it"
+        );
+
+        let first = tokio::spawn({
+            let module = module.clone();
+            async move { module.recache(agent).await }
+        });
+        slow.wait_for_calls(1).await;
+        let second = tokio::spawn({
+            let module = module.clone();
+            async move { module.recache(agent).await }
+        });
+        first.await.expect("the first refresh did not panic");
+        second.await.expect("the second refresh did not panic");
+
+        assert_eq!(
+            held_rows(&module, agent),
+            vec!["2".to_owned()],
+            "the list is the second refresh's read: the first held the lock across \
+             its fetch and installed before the second started, so the later ask is \
+             the later install"
+        );
+
+        slow.stop().await;
     }
 }

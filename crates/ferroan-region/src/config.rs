@@ -185,17 +185,23 @@ pub struct RegionConfig {
     /// snapshot and nothing on this path fetches one, so it is not read here.
     pub profiles: crate::profiles::ProfilesClient,
     /// The region's friends connector (Q914): `FriendsModule`'s
-    /// `m_FriendsService`, read from `[Modules] FriendsModule` and
-    /// `[FriendsService] FriendsServerURI` by
-    /// [`FriendsClient::from_config`](crate::friends::FriendsClient::from_config),
-    /// which leaves the connector off when the module's key names another class
-    /// or the section names no URI — the pin's two throws at
-    /// `FriendsServicesConnector.cs` 65-69 and 74-78, which `InitModule`
-    /// (168-192) turns into a `Connector load error` that stops the region. A
-    /// Ferroan region with neither starts and answers the pin's null service on
-    /// every door, which
-    /// [`registered`](crate::friends::FriendsClient::registered) is; the
-    /// narrowing is recorded in `docs/found/Q914.md`.
+    /// `m_FriendsService`, read from the three keys `[Modules] FriendsModule`,
+    /// `[Friends] Connector` and `[FriendsService] FriendsServerURI` by
+    /// [`FriendsClient::from_config`](crate::friends::FriendsClient::from_config).
+    /// The module is off, with no error, when no `[Modules]` section is present or
+    /// its key names another class (`FriendsModule.cs` 152-166). A connector that
+    /// *was* selected and cannot initialize — no `[Friends] Connector`, one whose
+    /// class `ServerUtils.LoadPlugin` (186-224) cannot resolve to something
+    /// Ferroan loads, no `[FriendsService]` section, or an empty URI in it — is a
+    /// configuration error and stops the region, which is the pin's `Connector
+    /// load error` at 187-190 reached after `FriendsServicesConnector.Initialise`
+    /// throws (65-69 and 74-78) or `LoadPlugin` returns null. A Ferroan region
+    /// with the module off starts and answers the pin's null service on every
+    /// door, which
+    /// [`registered`](crate::friends::FriendsClient::registered) is; the one shape
+    /// the pin starts and this build cannot is a standalone ini's local
+    /// `OpenSim.Services.FriendsService.dll` (`Standalone.ini` 94-95), and
+    /// `docs/found/Q914.md` records it.
     pub friends: crate::friends::FriendsClient,
     /// `Scene.m_generateMaptiles` (P5.59, Q675): `[Map]` then `[Startup]`
     /// `GenerateMaptiles`, `Scene.cs` 1085–1089, default true, and the
@@ -4433,12 +4439,39 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
+    /// The region's server ini, with the two sections the friends module reads
+    /// and no `[Modules]` section of its own.
+    ///
+    /// `[Friends] Connector` and `[FriendsService] FriendsServerURI` are here
+    /// because `FriendsModule.Initialise` (152-166) enables the module on the
+    /// `[Modules]` section's presence and the key inside it, and `InitModule`
+    /// (168-192) throws when the connector it names cannot load — so a case that
+    /// merges a `[Modules]` fragment onto this ini is a region that selected the
+    /// module and has to name what it loaded, exactly as `Standalone.ini` 7, 91
+    /// and 94-95 do together. Nothing connects: the connector stores its endpoint
+    /// and the doors are the only readers, and no case below opens one. A case
+    /// that merges no `[Modules]` leaves the module off with these two sections
+    /// unread, as the pin's `Initialise` leaves it.
     fn server() -> Config {
-        Config::parse("[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n").unwrap()
+        Config::parse("[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n[Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n[FriendsService]\nFriendsServerURI=http://127.0.0.1:8003\n").unwrap()
     }
 
     fn regions() -> Config {
         Config::parse("[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n").unwrap()
+    }
+
+    /// [`server`] with `extra` merged over it, which is how the module-gate cases
+    /// below put a `[Modules]`, `[Dwell]`, `[Messaging]` or `[Startup]` fragment
+    /// onto a region ini that already names the friends connector that fragment's
+    /// `[Modules]` section selects. An empty `extra` leaves [`server`] alone.
+    fn server_with(extra: &str) -> Config {
+        let mut config = server();
+        if !extra.is_empty() {
+            config
+                .merge(&Config::parse(extra).unwrap())
+                .unwrap_or_else(|error| panic!("the fragment did not parse: {error}"));
+        }
+        config
     }
 
     /// A server ini carrying `[Map] GenerateMaptiles=false` and whatever the
@@ -5408,15 +5441,7 @@ mod tests {
     #[test]
     fn the_dwell_module_follows_the_dwell_section() {
         let read = |text: &str| {
-            let server = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n{text}"
-            ))
-            .unwrap();
-            RegionConfig::from_configs(&server, &regions())
+            RegionConfig::from_configs(&server_with(text), &regions())
                 .unwrap()
                 .dwell_module
         };
@@ -5451,15 +5476,7 @@ mod tests {
     #[test]
     fn the_lure_module_follows_the_messaging_section() {
         let read = |text: &str| {
-            let server = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n{text}"
-            ))
-            .unwrap();
-            RegionConfig::from_configs(&server, &regions())
+            RegionConfig::from_configs(&server_with(text), &regions())
                 .unwrap()
                 .lure_module
         };
@@ -5529,17 +5546,7 @@ mod tests {
     /// [`StaffPermissions::read`] (2859-2861) already walks for the same name.
     #[test]
     fn the_prim_limits_module_follows_the_permission_modules_key() {
-        let load = |text: &str| {
-            let server = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n{text}"
-            ))
-            .unwrap();
-            RegionConfig::from_configs(&server, &regions())
-        };
+        let load = |text: &str| RegionConfig::from_configs(&server_with(text), &regions());
         let read = |text: &str| load(text).unwrap().prim_limits_module;
         // No key at all: the `GetString` default, which names no PrimLimitsModule.
         assert!(!read(""));

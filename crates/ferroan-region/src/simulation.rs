@@ -8283,7 +8283,12 @@ mod tests {
     // ---- the login fill (Q644) ----
 
     /// [`test_config`] with the `[Experience]` gate on and the remote
-    /// connector pointed at `base`, as the shipped includes select it.
+    /// connector pointed at `base`, as the shipped includes select it — and with
+    /// the friends connector beside it, because `[Modules] ExperienceServices`
+    /// is a `[Modules]` section and `FriendsModule.Initialise` (152-166) enables
+    /// the friends module on that section's presence, so `InitModule` (168-192)
+    /// has a connector to load or the region does not start. Nothing here opens
+    /// one: no case below reaches a friendship door.
     fn experience_test_config(base: &str, region: Uuid) -> RegionConfig {
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
@@ -8291,7 +8296,9 @@ mod tests {
              [GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n\
              [Experience]\nEnabled = true\n\
              [Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
-             [ExperienceService]\nExperienceServerURI={base}\n"
+             [ExperienceService]\nExperienceServerURI={base}\n\
+             [Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n\
+             [FriendsService]\nFriendsServerURI={base}\n"
         ))
         .unwrap();
         let regions = ferroan_config::Config::parse(&format!(

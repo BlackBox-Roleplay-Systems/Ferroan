@@ -29,7 +29,10 @@
 //! the grid needs `GridService.GetRegionByUUID` and a connector that posts to
 //! that region's server URI, and Q914's brief makes both avatars in one region
 //! the first part. `a_friend_who_is_not_here_is_counted_and_nothing_is_sent`
-//! records what the region does instead.
+//! records what the region does instead, and
+//! `a_friend_who_is_only_a_child_is_counted_and_hears_nothing` records the same
+//! for a friend the region holds only as a view child, which
+//! `LocateClientObject`'s `!IsChildAgent` (581) refuses.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -107,17 +110,35 @@ const OFFER_OFFLINE_SENT: u8 = 1;
 const OFFER_POSITION: [f32; 3] = [128.5, 96.25, 20.0];
 /// The offer's `MessageBlock.BinaryBucket` (9145).
 const OFFER_BUCKET: [u8; 5] = [1, 2, 3, 254, 255];
-/// `account.FirstName + " " + account.LastName` (731), the string every one of
-/// the three delivered messages must carry. [`Accounts`] seeds the store with
-/// the two halves of it and splits this one literal to do so, because 731
-/// concatenates them and a case holding `"Olive"` and `"Smith"` beside the
-/// joined string it asserts could let the three drift.
+/// `account.FirstName + " " + account.LastName` (731), the name the **offer**
+/// alone carries: 703 rewrites the packet's own `FromAgentName` with
+/// `GetFriendshipRequesterName(agentID)` (728-732), and that reach is the only
+/// account read on any of the three doors. [`Accounts`] seeds the store with the
+/// two halves of this literal and splits it to do so, because 731 concatenates
+/// them and a case holding `"Olive"` and `"Smith"` beside the joined string it
+/// asserts could let the three drift.
 ///
-/// **Neither half is a name this file puts anywhere else**: the offer packet's
-/// own `FromAgentName` is `Oliver Viewer` and the seated viewer's look carries
-/// `Oliver`, so a message reading this came off the account and not off either
-/// of the two the pin also has to hand.
+/// **Neither half is a name any other door puts on a message.** The accept and
+/// the decline carry [`OFFERER_LOGIN_NAME`] instead — `LLClientView.Name` (451),
+/// read off the `IClientAPI` the packet arrived on — and the two names are
+/// different strings on purpose, so a door that reads the account where the pin
+/// reads the client is caught rather than answered with the same name twice.
 const ACCOUNT_NAME: &str = "Olive Smith";
+/// The last name every viewer [`seat`] logs in carries, and the one half of
+/// [`OFFERER_LOGIN_NAME`] that is not the first name.
+const VIEWER_LAST: &str = "Viewer";
+/// The two halves [`seat`] logs the offerer in with — the same two every
+/// `cache_friends(OFFERER, ..)` call below stores — and the join of them, which
+/// is `FirstName + " " + LastName`, i.e. `LLClientView.Name` (`LLClientView.cs`
+/// 451) and what `AddFriendship` (755) and `OnDenyFriendRequest` (786) pass.
+///
+/// The join is written out and not derived, so that a reader sees the string a
+/// delivered message is compared with. Drift between the three reddens rather
+/// than passing quietly: the halves are what the module stores, so a first name
+/// that moved here and not there delivers a name no assertion expects.
+const OFFERER_FIRST: &str = "Oliver";
+const OFFERER_LAST: &str = VIEWER_LAST;
+const OFFERER_LOGIN_NAME: &str = "Oliver Viewer";
 /// An account URI nothing listens on. The connect is refused at once, which is
 /// the pin's null account at 731 and so [`NAME_UNKNOWN`]'s witness; the
 /// alternative — a service that answers with no `result` map — is the same
@@ -144,17 +165,14 @@ async fn region() -> Arc<TerrainFrame> {
     frame
 }
 
-/// Attach `agent` to `feed` and log them in, the way a viewer's login leaves
-/// them: a presence the frame's `seated` answers for and an open circuit whose
-/// feed the test reads. `first` and `last` are the names the frame carries and
-/// that `LLClientView.Name` (451) would show, though nothing on this path reads
-/// them — the region asks the account service instead, which is the narrowing
-/// `docs/found/Q914.md` records. The three message witnesses now say so rather
-/// than leave it to the comment: each compares the delivered `FromAgentName`
-/// with [`ACCOUNT_NAME`], which is the account's and neither this viewer's nor
-/// the offer packet's, and
-/// `an_account_the_service_cannot_answer_leaves_the_name_unknown` drives the
-/// other branch of the same read.
+/// Attach `agent` to `feed`, log them in **and land them**, the way a viewer's
+/// login leaves them: a presence the frame's `seated` answers for, an open
+/// circuit whose feed the test reads, and the child flag cleared by the arrival
+/// below. `first` is the first half of the look's name and `Viewer` the last, so
+/// the join of the two is what `LLClientView.Name` (451) shows for this viewer
+/// and what the accept and the decline put on their message; the offer carries
+/// [`ACCOUNT_NAME`] instead, which is the account service's and nothing to do
+/// with either half.
 async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, first: &str) {
     frame
         .attach(
@@ -165,7 +183,7 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, fi
                 circuit_open: Arc::new(AtomicBool::new(true)),
                 look: Arc::new(AvatarLook {
                     first_name: first.to_owned(),
-                    last_name: "Viewer".to_owned(),
+                    last_name: VIEWER_LAST.to_owned(),
                     title: String::new(),
                     visual_params: vec![1],
                     texture: vec![2],
@@ -182,21 +200,40 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, fi
         .await
         .unwrap();
     frame
-        .post_login(
-            agent,
-            Presence {
-                position: [96.0, 96.0, 20.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                velocity: [0.0, 0.0, 0.0],
-                control_flags: 0,
-                draw_distance: 255.0,
-            },
-            Uuid::nil(),
-        )
+        .post_login(agent, seated_pose(), Uuid::nil())
         .unwrap()
         .wait()
         .await
         .unwrap();
+    // The arrival, which is what makes this a viewer and not a login hold.
+    // `Request::Pose` writes the pin's constructor flag — `ScenePresence` sets
+    // `IsChildAgent = true` at 1185 — and nothing clears it until
+    // `MakeRootAgent` (1484), which every real login reaches through
+    // `Circuit::login_position`'s `SceneCall::Arrive` (`circuit.rs` 7651) and
+    // which lands here as `arrive_at_rest`. `LocateClientObject` (581) tests
+    // exactly that flag, so a seat that stops at the pose is a child to every
+    // door below and `a_friend_who_is_only_a_child_is_counted_and_hears_nothing`
+    // is the case that says so on purpose.
+    frame
+        .arrive(agent, seated_pose(), [1.0, 0.0, 0.0])
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+}
+
+/// The pose a login posts and a view child is re-seated at: one place for the
+/// two, so a case that turns a root into a child moves the flag and not the
+/// body. `draw_distance` is the frame's own 255 default and the rotation the
+/// identity quaternion.
+fn seated_pose() -> Presence {
+    Presence {
+        position: [96.0, 96.0, 20.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        velocity: [0.0, 0.0, 0.0],
+        control_flags: 0,
+        draw_distance: 255.0,
+    }
 }
 
 /// The task serving the friends listener, which a case stops through
@@ -315,18 +352,20 @@ impl Service {
     }
 }
 
-/// The account service the region asks for the names its messages carry, on a
-/// loopback port and over the pin's own schema, in the same shape [`Service`]
-/// gives the friends table.
+/// The account service the **offer** asks for its name, on a loopback port and
+/// over the pin's own schema, in the same shape [`Service`] gives the friends
+/// table.
 ///
-/// `GetFriendshipRequesterName` (728-732) reads `UserAccountService.GetUserAccount`
-/// and `AddFriendship` (755) and `OnDenyFriendRequest` (786) pass
-/// `client.Name` (`LLClientView.cs` 451); this port asks the account for all
-/// three, which is the narrowing `docs/found/Q914.md` records. So the name on a
-/// delivered message is a fact about the account service and about nothing else
-/// on the path, and [`Accounts`] is what makes it checkable: seeded with the
-/// two halves of [`ACCOUNT_NAME`], served for real, and answered with a name no
-/// other part of a case carries.
+/// `GetFriendshipRequesterName` (728-732) reads
+/// `UserAccountService.GetUserAccount`, and it is the only account read on the
+/// three-door path: `AddFriendship` (755) and `OnDenyFriendRequest` (786) pass
+/// `client.Name` (`LLClientView.cs` 451), which is the login name and never
+/// reaches this service. So the name on an offered message is a fact about the
+/// account service and about nothing else on the path, and [`Accounts`] is what
+/// makes it checkable: seeded with the two halves of [`ACCOUNT_NAME`], served
+/// for real, and answered with a name no other part of a case carries — which is
+/// what lets `the_null_account_names_the_offer_and_the_login_names_the_accept` hold
+/// the two doors apart on one unreachable service.
 ///
 /// `serving` is the first field for the reason [`Service`] gives, and the pool
 /// closes through [`AccountHttp::closer`] because the service moved into the
@@ -419,6 +458,14 @@ fn field_text(bytes: &[u8]) -> String {
 /// A friends connector over `service` and an account reach over `accounts_uri`,
 /// and the module built from the two.
 ///
+/// The three keys [`FriendsClient::from_config`] requires are here in full: the
+/// `[Modules]` section that reaches `InitModule` (`FriendsModule.cs` 152-166),
+/// the connector `[Friends]` names and that `LoadPlugin` resolves to the class
+/// Ferroan ships (186-224, `ServerUtils.cs`), and the section the connector
+/// itself reads (62-81). A config missing any of the last two is a region that
+/// does not start, which `src/friends.rs`'s own gate test witnesses shape by
+/// shape.
+///
 /// `accounts_uri` is a parameter and not a field of [`Service`] because the one
 /// case that wants the account service **unreachable** still wants a real
 /// friends service: [`NO_ACCOUNT_SERVICE`] against [`Service::start`] is the
@@ -426,11 +473,17 @@ fn field_text(bytes: &[u8]) -> String {
 /// which one service is up and the other is not answered.
 fn module(service: &Service, accounts_uri: &str) -> Arc<Friendships> {
     let mut config = Config::default();
+    config.set("Modules", "FriendsModule", "FriendsModule");
+    config.set(
+        "Friends",
+        "Connector",
+        "OpenSim.Services.Connectors.dll:FriendsServicesConnector",
+    );
     config.set("FriendsService", "FriendsServerURI", &service.uri);
     let client = FriendsClient::from_config(&config).unwrap();
     assert!(
         client.registered(),
-        "the connector opened from the test's section"
+        "the connector opened from the test's three keys"
     );
     Arc::new(Friendships::new(
         client,
@@ -466,6 +519,25 @@ async fn message(feed: &ViewerFeed, deadline: Instant) -> Option<ImprovedInstant
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     None
+}
+
+/// Drops what the **seats** put on `feeds`, so that an emptiness assertion below
+/// is a claim about a door and not about a login.
+///
+/// A seat is not silent at the pin either. `CompleteMovement` runs
+/// `SyncViewerState`, `SendLayerData` and `SendInitialAvatarDataToAllAgents`
+/// after `MakeRootAgent` (`ScenePresence.cs` 1484) clears `IsChildAgent`, and
+/// the frame's `announce` at the end of `Request::Arrive` puts the new avatar on
+/// every other seated viewer's feed — so the second `seat` seeds the first. A
+/// re-seat as a view child sends `SendInitialData` too, as `Request::ViewChild`'s
+/// own doc says. [`message`] already drops everything that is not an instant
+/// message for the same reason; the emptiness assertions cannot, because for them
+/// an empty feed *is* the finding, and the review's FIX 1 is precisely a case
+/// where the finding is that nothing arrived.
+fn drop_seeding(feeds: &[&ViewerFeed]) {
+    for feed in feeds {
+        feed.take_avatar_packets(usize::MAX);
+    }
 }
 
 /// A 297 datagram carrying `friend` in its transaction field, read back through
@@ -544,7 +616,7 @@ fn offer_datagram(to: Uuid) -> OfferPacket {
             dialog: DIALOG_FRIENDSHIP_OFFERED,
             id: Uuid::nil(),
             timestamp: 0,
-            from_agent_name: b"Oliver Viewer".to_vec(),
+            from_agent_name: OFFERER_LOGIN_NAME.as_bytes().to_vec(),
             message: OFFER_TEXT.as_bytes().to_vec(),
             binary_bucket: OFFER_BUCKET.to_vec(),
         },
@@ -588,14 +660,20 @@ async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
     let frame = region().await;
     let offerer_feed = frame.new_feed();
     let friend_feed = frame.new_feed();
-    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
     seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
 
     let module = module(&service, &accounts.uri);
     // `OnNewClient` (352-373) caches the list before any door can read it, and
     // the cache is what the offer's duplicate test reads.
-    assert!(module.cache_friends(OFFERER).await);
-    assert!(module.cache_friends(FRIEND).await);
+    assert!(
+        module
+            .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+            .await
+    );
+    assert!(module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await);
 
     let friend = accept_datagram(FRIEND);
     assert_eq!(friend, FRIEND, "the field the arm reads is the friend");
@@ -629,14 +707,15 @@ async fn the_accept_stores_both_directions_and_reaches_both_viewers() {
         OFFERER.to_string(),
         "980 passes userID.ToString() as the message"
     );
-    // 755 passes `client.Name` (451) and this port asks the account for it, so
-    // the name on the message is the account's answer and neither of the two
-    // names the case also holds: the seated viewer's look says `Oliver` and the
-    // offer packet this file builds says `Oliver Viewer`.
+    // 755 passes `client.Name` (451), the acceptor's own login name, and the
+    // account service above is **up and would answer** [`ACCOUNT_NAME`] — so this
+    // comparison is the one that separates the two reads. A door that went to the
+    // account here, which is what this port did before FIX 2, delivers `Olive
+    // Smith` and reddens.
     assert_eq!(
         field_text(&sent.message_block.from_agent_name),
-        ACCOUNT_NAME,
-        "755's client.Name, read off the account as 728-732 reads it"
+        OFFERER_LOGIN_NAME,
+        "755's client.Name, the seated viewer's login name and not the account's"
     );
     assert_eq!(
         sent.message_block.region_id, REGION,
@@ -688,12 +767,16 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
     let frame = region().await;
     let offerer_feed = frame.new_feed();
     let friend_feed = frame.new_feed();
-    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
     seat(&frame, FRIEND, &friend_feed, "Frida").await;
 
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
     let module = module(&service, &accounts.uri);
-    module.cache_friends(OFFERER).await;
-    module.cache_friends(FRIEND).await;
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
     // A friendship already stored, so the decline has something to delete. The
     // accept's own message is taken off the offerer's feed here, because the
     // decline's is the one this case reads.
@@ -740,10 +823,14 @@ async fn the_decline_deletes_both_directions_and_reaches_the_offerer() {
         OFFERER.to_string(),
         "1003 passes userID.ToString() as the message"
     );
+    // 786 is 755's expression on the other door: the decliner's own `client.Name`
+    // (451), which on this case is the seated offerer's login name. The account
+    // service is up and would answer [`ACCOUNT_NAME`], so this too separates the
+    // two reads.
     assert_eq!(
         field_text(&sent.message_block.from_agent_name),
-        ACCOUNT_NAME,
-        "786's client.Name, read off the account as 728-732 reads it"
+        OFFERER_LOGIN_NAME,
+        "786's client.Name, the decliner's login name and not the account's"
     );
     assert_eq!(
         sent.message_block.parent_estate_id, LIVE_ESTATE,
@@ -769,12 +856,16 @@ async fn the_offer_stores_the_backwards_half_and_reaches_the_friend() {
     let frame = region().await;
     let offerer_feed = frame.new_feed();
     let friend_feed = frame.new_feed();
-    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
     seat(&frame, FRIEND, &friend_feed, "Frida").await;
 
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
     let module = module(&service, &accounts.uri);
-    module.cache_friends(OFFERER).await;
-    module.cache_friends(FRIEND).await;
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
 
     let packet = offer_datagram(FRIEND);
     assert_eq!(packet.from_agent, OFFERER, "9136 reads AgentData.AgentID");
@@ -860,33 +951,37 @@ async fn the_offer_stores_the_backwards_half_and_reaches_the_friend() {
     service.stop().await;
 }
 
-/// **The name a null account leaves.** `GetFriendshipRequesterName` (728-732)
-/// answers `"Unknown"` for a null `UserAccountService.GetUserAccount`, and
-/// `AddFriendship` (755) passes `client.Name` (`LLClientView.cs` 451) where this
-/// port asks the same account, so all three doors come to one `joined_name` and
-/// its `None` arm is this case's subject. The account reach is
-/// [`NO_ACCOUNT_SERVICE`], which is refused at once: the pin's null account by
+/// **The two names an unreachable account leaves.** `GetFriendshipRequesterName`
+/// (728-732) answers `"Unknown"` for a null `UserAccountService.GetUserAccount`,
+/// and that is the account reach's whole contribution: the offer takes it, while
+/// the accept (755) and the decline (786) take `client.Name` (`LLClientView.cs`
+/// 451) off the circuit the packet arrived on and never ask. The account reach is
+/// [`NO_ACCOUNT_SERVICE`], which is refused at once — the pin's null account by
 /// the road its connector's catch takes.
 ///
-/// Two doors and not three, because the pin has two call sites and not three —
-/// 703's `im.fromAgentName = GetFriendshipRequesterName(agentID)` and 755's
-/// `client.Name`, the decline's 786 being that same expression. Each delivered
-/// message is compared with [`NAME_UNKNOWN`] and the case holds two other names
-/// for the same viewer at the same moment, the packet's own `Oliver Viewer` and
-/// the seated look's `Oliver`, so a message that echoed either is caught and not
-/// merely answered with something that is also not the account's.
+/// So one module and one dead service carry **two different names** on two
+/// messages, and the case is the review's FIX 2 in one place: before it, all
+/// three doors came to one `joined_name` and the accept delivered [`NAME_UNKNOWN`]
+/// off an account that had nothing to do with 755. The offer's assertion is still
+/// worth its keep on its own terms — the packet this file builds carries
+/// [`OFFERER_FIRST`]'s own name in `FromAgentName`, so an `Unknown` there is 731's
+/// branch and not an echo.
 #[tokio::test]
-async fn an_account_the_service_cannot_answer_leaves_the_name_unknown() {
+async fn the_null_account_names_the_offer_and_the_login_names_the_accept() {
     let service = Service::start().await;
     let frame = region().await;
     let offerer_feed = frame.new_feed();
     let friend_feed = frame.new_feed();
-    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
     seat(&frame, FRIEND, &friend_feed, "Frida").await;
 
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
     let module = module(&service, NO_ACCOUNT_SERVICE);
-    module.cache_friends(OFFERER).await;
-    module.cache_friends(FRIEND).await;
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
 
     // 694 → 703, the offer's own rewrite.
     let packet = offer_datagram(FRIEND);
@@ -901,7 +996,7 @@ async fn an_account_the_service_cannot_answer_leaves_the_name_unknown() {
     assert_eq!(
         field_text(&offered.message_block.from_agent_name),
         NAME_UNKNOWN,
-        "731's null-account branch, and not the packet's own `Oliver Viewer`"
+        "731's null-account branch, and not the packet's own {OFFERER_LOGIN_NAME}"
     );
 
     // 755, the accept's. The offer left the backwards half stored, so this is a
@@ -922,10 +1017,12 @@ async fn an_account_the_service_cannot_answer_leaves_the_name_unknown() {
         approved.message_block.dialog, DIALOG_FRIENDSHIP_ACCEPTED,
         "the second message is the accept's, so the first assertion above was about the offer's"
     );
+    // 755, which never asks: the same dead account that answered `Unknown` above
+    // is not on this road at all, and the name is the seated viewer's login name.
     assert_eq!(
         field_text(&approved.message_block.from_agent_name),
-        NAME_UNKNOWN,
-        "755's client.Name, read off the same null account"
+        OFFERER_LOGIN_NAME,
+        "755's client.Name, which the null account above never reaches"
     );
 
     service.stop().await;
@@ -939,12 +1036,16 @@ async fn a_friend_who_is_not_here_is_counted_and_nothing_is_sent() {
     let service = Service::start().await;
     let frame = region().await;
     let feed = frame.new_feed();
-    seat(&frame, OFFERER, &feed, "Oliver").await;
+    seat(&frame, OFFERER, &feed, OFFERER_FIRST).await;
+
+    drop_seeding(&[&feed]);
 
     // No account service: this case reads the outcome and the store, and the
     // name its accept looks up on the way to `NotHere` is asserted nowhere.
     let module = module(&service, NO_ACCOUNT_SERVICE);
-    module.cache_friends(OFFERER).await;
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
 
     let (outcome, notices) = module.accept(&frame, OFFERER, AWAY).await;
     assert_eq!(
@@ -966,31 +1067,135 @@ async fn a_friend_who_is_not_here_is_counted_and_nothing_is_sent() {
     service.stop().await;
 }
 
-/// **A connector that never opened.** `module` above is the file's only other
-/// builder and it opens a real service, so the narrowing this file's header and
-/// `docs/found/Q914.md` both record — the pin's two throws at 65-69 and 74-78
-/// become an off connector here, and a region that would not have started answers
-/// `Outcome::NoService` instead — had no witness until this case. Every door
-/// tests the gate first, so nothing below it runs: no row, no message and no
-/// packet, on the store and on the viewer's feed alike.
+/// **A friend who is here as a child only.** `LocateClientObject` (574-587)
+/// answers `null` for a presence that is a child agent — 581's `!IsChildAgent`,
+/// and the pin's own comment on all three callers says "as root agent" (965,
+/// 979, 1002) — so `LocalFriendshipOffered`, `LocalFriendshipApproved` and
+/// `LocalFriendshipDenied` each return false and each door takes its grid leg,
+/// which this port does not have. A view child keeps the viewer entry the root
+/// had, so its feed is live and the difference is observable in both
+/// directions: the feed stays empty and the outcome is the miss, where the root
+/// above gets the message and `DeliveredLocally`. The rows each door writes
+/// *before* the presence question still stand, which is what separates this
+/// case from one where the door never ran.
+#[tokio::test]
+async fn a_friend_who_is_only_a_child_is_counted_and_hears_nothing() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let child_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
+    seat(&frame, FRIEND, &child_feed, "Florence").await;
+    // The same agent, now a view child of the offerer's session: the flag is set,
+    // the actor is not, and the viewer entry the feed hangs off stays.
+    frame
+        .seat_view_child(FRIEND, seated_pose(), OFFERER)
+        .expect("the re-seat posts")
+        .wait()
+        .await
+        .expect("the re-seat answers");
+
+    drop_seeding(&[&offerer_feed, &child_feed]);
+
+    let module = module(&service, NO_ACCOUNT_SERVICE);
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+
+    // 694's forward, whose local leg is 961-963's gate.
+    assert_eq!(
+        module.offer(&frame, &offer_datagram(FRIEND)).await,
+        Outcome::NotHere,
+        "the gate refuses a child, so the offer takes the grid leg at 710-725"
+    );
+    assert_eq!(
+        service.rows().await.len(),
+        1,
+        "691's StoreBackwards ran before the presence question"
+    );
+
+    // 755's local leg, and 757's (322) inside it.
+    let (outcome, notices) = module.accept(&frame, OFFERER, FRIEND).await;
+    assert_eq!(outcome, Outcome::NotHere, "975's gate refuses the child");
+    assert!(
+        notices.online.is_empty() && notices.offline.is_empty(),
+        "757's send is inside the found branch, so the acceptor is told nothing"
+    );
+    assert_eq!(
+        service.rows().await.len(),
+        2,
+        "742's StoreFriendships wrote both directions, the offer's backwards row now with rights"
+    );
+
+    // 786's local leg, which answers no packet whatever.
+    let (outcome, notices) = module.decline(&frame, OFFERER, FRIEND).await;
+    assert_eq!(outcome, Outcome::NotHere, "998's gate refuses the child");
+    assert!(
+        notices.online.is_empty() && notices.offline.is_empty(),
+        "the decline sends nothing even when it delivers"
+    );
+    assert!(
+        service.rows().await.is_empty(),
+        "779's DeleteFriendship removed both directions"
+    );
+
+    assert!(
+        child_feed.take_avatar_packets(64).is_empty(),
+        "the child holds a live viewer feed, so a message that reached it would be here"
+    );
+    assert!(
+        offerer_feed.take_avatar_packets(64).is_empty(),
+        "and the offerer's own feed carries no alert: 678-687's duplicate test needs a \
+         row on the offerer's list, which the backwards write does not put there"
+    );
+
+    service.stop().await;
+}
+
+/// **A module the ini never selected.** `module` above is the file's only other
+/// builder and it selects the module, names the connector and reaches a real
+/// service, so the shape where none of that happened had no witness until this
+/// case: `FriendsModule.Initialise` (152-166) gates on the `[Modules]` section
+/// and on the key inside it, and a region whose ini selected no friends module
+/// answers `Outcome::NoService` at every door — nothing below the gate runs, so
+/// no row, no message and no packet, on the store and on the viewer's feed
+/// alike. The config below carries a connector and a live service URI, which is
+/// the shape that used to open the connector here and is why this case is worth
+/// having: the URI is not what selects the module. What a config that *did*
+/// select the module and then could not reach a service answers is not
+/// `NoService` but a configuration error, and such a region never starts;
+/// `src/friends.rs`'s gate test witnesses the seven shapes of that.
 #[tokio::test]
 async fn an_off_connector_answers_no_service_at_every_door() {
     let service = Service::start().await;
     let frame = region().await;
     let feed = frame.new_feed();
-    seat(&frame, OFFERER, &feed, "Oliver").await;
+    seat(&frame, OFFERER, &feed, OFFERER_FIRST).await;
 
-    let config = Config::default();
+    drop_seeding(&[&feed]);
+
+    let mut config = Config::default();
+    config.set(
+        "Modules",
+        "FriendsModule",
+        "OpenSim.Region.CoreModules.Avatar.Friends.OtherModule",
+    );
+    config.set(
+        "Friends",
+        "Connector",
+        "OpenSim.Services.Connectors.dll:FriendsServicesConnector",
+    );
+    config.set("FriendsService", "FriendsServerURI", &service.uri);
     let client = match FriendsClient::from_config(&config) {
         Ok(client) => client,
         Err(why) => panic!(
-            "an absent section is the pin's throw at 65-69 and an off connector \
-             here, never an error: {why}"
+            "a module that is off is never a config error, whatever the other two \
+             sections name: {why}"
         ),
     };
     assert!(
         !client.registered(),
-        "no `[FriendsService]` section, so the connector is off"
+        "152-166 loads the module only when `[Modules] FriendsModule` names it"
     );
     let module = Arc::new(Friendships::new(
         client,
@@ -1051,14 +1256,18 @@ async fn an_offer_to_someone_already_on_the_list_alerts_and_stores_nothing() {
     let frame = region().await;
     let offerer_feed = frame.new_feed();
     let friend_feed = frame.new_feed();
-    seat(&frame, OFFERER, &offerer_feed, "Oliver").await;
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
     seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
 
     // No account service, as in the case above: the accept here exists to put a
     // row on the offerer's list and its message is drained unread.
     let module = module(&service, NO_ACCOUNT_SERVICE);
-    module.cache_friends(OFFERER).await;
-    module.cache_friends(FRIEND).await;
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
     let accepted = accept_datagram(FRIEND);
     let (online, _) = notices(friendship_accept(
         module.clone(),

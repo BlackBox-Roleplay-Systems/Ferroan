@@ -8536,6 +8536,8 @@ mod tests {
                  [Estates]\nDefaultEstateOwnerUUID={estate}\n\
                  [Permissions]\nallow_grid_gods=true\n\
                  serverside_object_permissions={serverside}\n\
+                 [Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n\
+                 [FriendsService]\nFriendsServerURI=http://127.0.0.1:8003\n\
                  {module}",
                 estate = fixture.users.estate_owner,
                 serverside = !observed.bypass,
@@ -12110,11 +12112,17 @@ mod tests {
     /// real answer.
     #[tokio::test]
     async fn the_attachments_wiring_installs_the_section_and_gates_the_console() {
+        // The friends connector is in the base and not in `open`, whose
+        // `[Modules] InventoryAccessModule` is what selects `FriendsModule` with
+        // it (`FriendsModule.Initialise` 152-166) and leaves `InitModule`
+        // (168-192) no connector to load if the base did not name one.
         let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
              [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
+             [Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n\
+             [FriendsService]\nFriendsServerURI=http://127.0.0.1:8003\n\
              [DatabaseService]\n\
              ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n";
         let regions = ferroan_config::Config::parse(
@@ -13332,6 +13340,8 @@ mod tests {
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
              [Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n\
+             [FriendsService]\nFriendsServerURI=http://127.0.0.1:8003\n\
              [DatabaseService]\nStorageProvider=OpenSim.Data.MySQL.dll\n\
              ConnectionString=\"Data Source=127.0.0.1;Port=1;Database=ferroan;User ID=ferroan;Password=unused\"\n",
         )
@@ -17857,8 +17867,14 @@ mod tests {
                 Some(owner) => format!("[LandManagement]\nDefaultAdministratorOwnerUUID={owner}\n"),
                 None => String::new(),
             };
+            // The friends connector is in the fixed ini and not in
+            // `{god_settings}{land_settings}`, because a caller whose own keys
+            // carry a `[Modules]` section selects `FriendsModule` with them
+            // (`FriendsModule.Initialise` 152-166) and `InitModule` (168-192)
+            // then throws unless a connector loads. Nothing here opens one: no
+            // harness case reaches a friendship door, and the URI is only stored.
             let mut config = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}{land_settings}"
+                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n[Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n[FriendsService]\nFriendsServerURI={service}\n{god_settings}{land_settings}"
             )).unwrap();
             // The test's own keys are merged in and not appended as text. A
             // repeated ini section replaces the earlier one
