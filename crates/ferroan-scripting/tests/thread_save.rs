@@ -617,9 +617,11 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
 /// assertion below cannot pass on a source that declares nothing, and the live
 /// control cannot pass on a restore that publishes nothing at all.
 ///
-/// Both restores are routed, and they have to be. An unrouted restore seats no
-/// run-time mark and `publish_subscription` writes into no mark, so an
-/// unrouted pair would answer zero on both sides and prove nothing either way.
+/// Both restores are routed, and the routing is a constant between them and
+/// not the thing under test: the zero below is the row's own flag. An unrouted
+/// restore seats a run-time mark all the same (Q841's review FIX A), the
+/// session being held either way, so `publish_subscription` writes into it
+/// there too and an unrouted pair would answer the same two words.
 #[test]
 fn a_restored_row_publishes_the_subscription_its_own_enable_allows() {
     let src = b"default {\
@@ -2047,27 +2049,34 @@ fn an_async_restore_returns_while_the_command_loop_is_parked() {
 /// the mark by the accessor the frame's own run-time calls go through.
 ///
 /// The service bodies. `llGetNextEmail`'s body is registered
-/// unconditionally (`email_registrations`, `thread.rs` 6933-6935, boxing
-/// `None` when the session carries no ask), and the lane's no-body fault
-/// closes the session (`thread.rs` 6948-6949) — so with the seat call removed
-/// the script dies at the call, the session is retired, and the say after it
-/// never arrives; that is where `wait_finished` below surfaces it, as a held
-/// session that is no longer held. The thread boxes no service source here,
-/// so the body answers the pin's missing-module return and the session
-/// resumes: the same production path
+/// unconditionally (`seat_service_bodies` calls `email_registrations`, boxing
+/// `None` when the session carries no ask), and the lane's own note is that a
+/// function with no registration faults the session (`lane.rs`) — so with the
+/// seat call removed the script dies at the call, the session is retired, and
+/// the say after it never arrives; that is where `wait_finished` below
+/// surfaces it, as a held session that is no longer held. The thread boxes no
+/// service source here, so the body answers the pin's missing-module return
+/// and the session resumes: the same production path
 /// `a_no_source_start_resumes_without_posting_or_reporting` proves for a
 /// start, and the seat the restore owes is the one that start does not.
 ///
 /// The run-time mark. `SharedRuntime::runtime_s` answers `None` when no mark
-/// is held (`runtime.rs` 467-472), and the `Command::Restore` arm's only mark
-/// is the one inside the guard (`thread.rs` 8054) — the other two publish
-/// sites belong to `Command::RegionStart` and `Command::RegionStartDocument`
-/// (`thread.rs` 7215 and 7498). So a routed restore answers `Some` and an
-/// unrouted one `None`. That pair, and not a script's `llGetTime`, is the
-/// observation: the frame answers that call from the mark on its own thread
-/// (`bindings/get_time.cpp` 11-16), so a thread-level bridge that answers
-/// `SCENE_GET_TIME` itself would prove nothing about it.
-/// `docs/found/Q802.md` bullets 4 and 5 claim this arm's two effects.
+/// is held, so the mark and not a script's `llGetTime` is the observation: the
+/// frame answers that call from the mark on its own thread
+/// (`bindings/get_time.cpp` 11-16), and a thread-level bridge that answered
+/// `SCENE_GET_TIME` itself would prove nothing about it. `script_main`
+/// publishes one from three arms — `Command::RegionStart`,
+/// `Command::RegionStartDocument` and `Command::Restore` — and a poster
+/// records one ahead of the queue in `ScriptThread::post_admission`. The
+/// restore's sits outside the routing test that seats the bodies, so a restore
+/// answers `Some` with routing and `Some` without it (Q841's review FIX A):
+/// the session is held either way and the `llGetTime` family answers from the
+/// mark either way, so the admission record the frame's `let_go` reads to
+/// decide whether an item is admitted has to say so either way. The unrouted
+/// form is reached by tests only, the frame loop's one restore in
+/// `script_save.rs` always routing, so the record becoming complete is not a
+/// behaviour change on the grid. `docs/found/Q802.md` bullets 4 and 5 claim
+/// this arm's two effects.
 ///
 /// The script is the file's template with one call added between the sleep
 /// and the final say: the save captures it asleep, the restore resumes it
@@ -2138,8 +2147,15 @@ fn a_routed_restore_seats_the_service_body_and_publishes_a_fresh_mark() {
         "the routed restore published the run-time mark the guard carries"
     );
 
-    // The guard's other side: an unrouted restore of the same payload seats no
-    // body and publishes no mark, which is how it behaved before this arm.
+    // The arm's other side: an unrouted restore of the same payload still seats
+    // neither the service bodies nor an owner, its scene calls refused as they
+    // always were (Q432c), and it publishes the mark too (Q841's review FIX A).
+    // The session is held either way, so the admission record the frame's
+    // `let_go` reads to decide whether an item is admitted has to say so either
+    // way; a restore with no routing that published nothing would be let go
+    // with no record and then held with nothing owed to end it. The synchronous
+    // form waits for the completion, so the mark stands by the time this reads
+    // it and the assertion is not a race against the command loop.
     let item3 = Uuid::from_u128(0x28714);
     let (sink3, _notes3) = channel_sink();
     thread
@@ -2157,9 +2173,9 @@ fn a_routed_restore_seats_the_service_body_and_publishes_a_fresh_mark() {
     assert!(
         runtime
             .runtime_s(ferroan_scripting::SessionId::Item(item3))
-            .is_none(),
-        "an unrouted restore publishes no mark, so the mark comes from the \
-         guard and not from the restore arm as a whole"
+            .is_some(),
+        "an unrouted restore holds the session and publishes the mark too, so \
+         the frame can let the item go and be owed an end for it"
     );
 
     // The seat, observed where it shows: the restored session lives past the
