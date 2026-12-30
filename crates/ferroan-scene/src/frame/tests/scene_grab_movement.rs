@@ -1388,7 +1388,7 @@ fn move_two_seat(frame: &TerrainFrame, agent: Uuid, at: [f32; 3], god: bool) -> 
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: look_of(&agent.as_u128().to_string()),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: if god {
             crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)

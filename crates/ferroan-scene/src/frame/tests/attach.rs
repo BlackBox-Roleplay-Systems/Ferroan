@@ -171,7 +171,7 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     };
@@ -2561,7 +2561,8 @@ fn an_arrival_walk_for_a_viewer_that_never_rooted_answers_not_real_login() {
         .get_mut(&wearer())
         .expect("the viewer")
         .link
-        .teleport_flags = 0;
+        .teleport_flags
+        .store(0, Ordering::Release);
 
     assert_eq!(
         arrival_walk(&mut scene, wearer()),
@@ -2592,7 +2593,8 @@ fn an_arrival_walk_for_a_hypergrid_login_answers_not_real_login() {
         .get_mut(&wearer())
         .expect("the viewer")
         .link
-        .teleport_flags = (1 << 7) | (1 << 30);
+        .teleport_flags
+        .store((1 << 7) | (1 << 30), Ordering::Release);
 
     assert_eq!(
         arrival_walk(&mut scene, wearer()),

@@ -89,6 +89,8 @@
 //! and the caller's reply channel drops with the task instead of hanging it.
 
 use std::collections::BTreeMap;
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use ferroan_scene::inventory_rez::RezAsset;
@@ -840,7 +842,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
