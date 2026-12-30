@@ -24,8 +24,8 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs (HandleAvatarPickerRequest, 240-247; AddAdditionalUsers, 262-264; GetUserData, 276-323; the cache field, 65; the subscription, 133, and its handler, 190-195)
-//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/HGUserManagementModule.cs (AddAdditionalUsers override, 64-156)
+//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs (HandleAvatarPickerRequest, 240-247; AddAdditionalUsers, 262-264; GetUserData, 276-323; the cache field, 65; the module's selection, Initialise 95-104 against Name 111-114; the subscription, AddRegion 121-136 and its handler, 190-195)
+//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/HGUserManagementModule.cs (the module's selection, Initialise 46-55 against Name 57-60; AddAdditionalUsers override, 64-156)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -59,17 +59,20 @@
 //! Every item is `pub(super)`, which is the visibility a private item of the
 //! crate root had before the move: the whole binary, and no one outside it.
 //!
-//! Two of the pin's behaviours are **not** reproduced and both are recorded rather
-//! than carried, as
-//! [docs/found/Q920.md](../../../docs/found/Q920.md) says. The first is the
-//! cache's expiry: the pin's `ExpiringCacheOS.Values` answers every entry it
-//! holds and lets a timer remove the stale ones on a cycle of up to 120 seconds
-//! (`UserManagementModule.cs` 65), while this scan skips an expired entry, so a
-//! resident whose name entry lapsed a moment ago is shown by a C# region and is
-//! not by this one. The second is the row bound below, which the pin has no
-//! equivalent of: `GetUserData`'s two page arguments are never read by its own
-//! body, so the pin answers every match it found and this one answers at most
-//! [`MAX_PICKER_ROWS`].
+//! Two of the pin's behaviours were **not** reproduced when this bridge landed
+//! and one is now. The cache's expiry was the first: the pin's
+//! `ExpiringCacheOS.Values` answers every entry it holds and lets a timer remove
+//! the stale ones on a cycle of up to 120 seconds (`UserManagementModule.cs` 65),
+//! while the first pass of this item skipped an expired entry, so a resident
+//! whose name entry lapsed a moment ago was shown by a C# region and was not by
+//! this one. The review of 30 December asked for that interval back and it is
+//! kept — [`ferroan_client::RegionNames::cached_users`] tests no expiry and the
+//! cache sweeps on access under `region.name-cache-purge` — as
+//! [docs/found/Q920.md](../../../docs/found/Q920.md) records under "The expiry
+//! test, repaired". What is still not reproduced is the row bound below, which the
+//! pin has no equivalent of: `GetUserData`'s two page arguments are never read by
+//! its own body, so the pin answers every match it found and this one answers at
+//! most [`MAX_PICKER_ROWS`].
 
 use super::*;
 use ferroan_client::ScenePickerUser;
@@ -153,18 +156,19 @@ pub(super) const MAX_PICKER_ROWS: usize = 500;
 /// cache answers twice would answer twice there too.
 ///
 /// The third pass (321) is `AddAdditionalUsers`, whose base is an empty method
-/// (262-264). The one override in the tree is
+/// (262-264) and whose one override in the tree is
 /// `HGUserManagementModule.AddAdditionalUsers` (`HGUserManagementModule.cs`
-/// 64-156), which reads an `@` in the query as `first.last@foo.com`, scans the
-/// cache a third time for it — once on the domain alone (80-86) and once on both
-/// halves (95-105) — and, when neither matches and the first half holds a `.`,
-/// asks the other world through a `UserAgentServiceConnector` (108-154); Ferroan
-/// has no port of that module, no hypergrid picker and no such connector, so this
-/// is the empty base and the divergence is recorded here rather than carried.
+/// 64-156). Which of the two runs is a configuration question and not a code one:
+/// `[Modules] UserManagementModule` selects the module, and the hypergrid one is
+/// enabled only when the value names it (`HGUserManagementModule.cs` 46-60), so
+/// [`UserManagementModule::hypergrid`] decides and [`additional_users`] is the
+/// override's cache half. Its remote leg (108-154), which asks the other world
+/// through a `UserAgentServiceConnector` over `WebUtil.GlobalExpiringBadURLs`, is
+/// not here: this region has neither, and it is Q953's.
 ///
-/// The bound is applied once, over the assembled list and not inside either
-/// pass, so the readout's observed value is the rows the two passes wanted
-/// before the cut and not the bound plus one — the shape
+/// The bound is applied once, over the assembled list and not inside any pass, so
+/// the readout's observed value is the rows the passes wanted before the cut and
+/// not the bound plus one — the shape
 /// [`ferroan_region::region_info_write::cut_terrain_writes`] sets. `agent_id`
 /// stays `None` for the same reason `regions_by_name`'s does
 /// (`crates/ferroan-region/src/grid.rs` 1494-1503): the readout's route names the
@@ -176,6 +180,7 @@ pub(super) fn avatar_picker(
     scope: Uuid,
     names: ferroan_client::RegionNames,
     query: String,
+    module: ferroan_region::config::UserManagementModule,
 ) -> SceneAnswer {
     SceneAnswer::wait(async move {
         let mut users: Vec<ScenePickerUser> = Vec::new();
@@ -219,8 +224,16 @@ pub(super) fn avatar_picker(
             users.push(ScenePickerUser { id, first, last });
         }
 
-        // 321: `AddAdditionalUsers`, whose base (262-264) is empty and whose one
-        // override is the hypergrid module Ferroan has no port of.
+        // 321: `AddAdditionalUsers`, the virtual call. Which override runs is the
+        // module's name and not this function's business: the base (262-264) is
+        // empty, so the call adds nobody under the base module, and the one
+        // override in the tree is the hypergrid module's (HGUserManagementModule.cs
+        // 64-156), whose cache half is `additional_users` below. The region reaches
+        // here at all only when a module is enabled and has subscribed
+        // (`UserManagementModule.cs` 121-136, 190-195), which the dispatch decides.
+        if module.hypergrid() {
+            additional_users(&query, &mut users, &found, &names);
+        }
 
         if users.len() > MAX_PICKER_ROWS {
             hit(&Hit {
@@ -237,6 +250,108 @@ pub(super) fn avatar_picker(
         Ok(SceneReply::AvatarPicker(users))
     })
 }
+
+/// `HGUserManagementModule.AddAdditionalUsers` (64-156 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), the cache half of the pin's third
+/// pass, and the whole of it that needs no network (Q920's finding 4).
+///
+/// The override does nothing at all unless the query holds an `@` (66), tested on
+/// the **raw** query and not on the lower-cased one 310 built. What it does then
+/// depends on the half before the `@`:
+///
+/// * `query.Split('@')` must give exactly two parts, and anything else — `a@b@c`,
+///   or a query ending in `@` with a third empty part — is logged at Debug and
+///   returns having added nobody (68-73);
+/// * a blank first half, which is the query `@foo.com`, scans the cache for every
+///   entry whose **last** name starts with `"@" + the trimmed, lower-cased second
+///   half` (75-77, 80-86), adds every match, and returns (88-89). No early exit:
+///   every resident of that grid answers;
+/// * a first half that is not blank is `first.last@foo.com`, and the scan (95-105)
+///   adds the **first** entry whose last name equals the domain and whose first
+///   name equals the lower-cased first half, then returns from inside the loop
+///   (104, "It's cached. We're done."). Only one row can answer this way, however
+///   many entries match.
+///
+/// Both scans skip an id the account pass already put in `found` (82-83, 97-98)
+/// and neither adds to it, as the second pass does not (318).
+///
+/// **Three differences, recorded rather than carried.** The two scans have no
+/// `data.Id.IsZero() || data.IsUnknownUser` test of their own, which the second
+/// pass has at 315-316, and [`ferroan_client::RegionNames::cached_users`] applies
+/// that filter for every reader of it — so an unknown creator cached under a
+/// qualified name is answered by a C# region's `@foo.com` search and is not by
+/// this one. The pin's `ToLower()` at 76, 84, 92, 99 and 100 is the culture-aware
+/// one and this is Rust's, which is finding 5 and Q953's. And the pin's
+/// `m_userCacheByID.Values` is a dictionary's value order while this is a
+/// `HashMap`'s, so with two entries matching the exact form the pin answers the
+/// first it holds and this answers one of them; the row is the same shape either
+/// way and only which of two matches reaches the wire can differ.
+///
+/// The remote leg (108-154) is not here. It needs a `UserAgentServiceConnector`
+/// built from `"http://" + words[1]` and a `WebUtil.GlobalExpiringBadURLs` cache
+/// neither of which this region has, and the review split it to Q953. A search
+/// this function does not match therefore adds nobody and leaves the list as the
+/// first two passes left it.
+///
+/// No bound of its own: the scan is over a cache [`MAX_PICKER_ROWS`]'s doc
+/// already bounds at `region.name-cache`'s 8,192 entries, and every row it adds
+/// goes through the same cut at the end of [`avatar_picker`].
+fn additional_users(
+    query: &str,
+    users: &mut Vec<ScenePickerUser>,
+    found: &HashSet<Uuid>,
+    names: &ferroan_client::RegionNames,
+) {
+    // 66: the raw query, and no `@` means the override adds nobody.
+    if !query.contains('@') {
+        return;
+    }
+    // 68-73: two parts or nothing.
+    let words: Vec<&str> = query.split('@').collect();
+    let Ok([head, tail]) = <[&str; 2]>::try_from(words.as_slice()) else {
+        tracing::debug!(
+            "ferroan-region: the people search carried a malformed address, and the \
+             hypergrid pass added nobody"
+        );
+        return;
+    };
+    // 75-77: the first half is trimmed as it is, the second trimmed and
+    // lower-cased, and the domain carries the `@` the split removed.
+    let head = head.trim();
+    let tail = tail.trim().to_lowercase();
+    let domain = format!("@{tail}");
+    let cached = names.cached_users();
+    // 78-90: `@foo.com`, every resident of that grid, and then done.
+    // `IsNullOrWhiteSpace` is `Char.IsWhiteSpace` over the whole string, which
+    // `str::trim` agrees with.
+    if head.is_empty() {
+        for (id, first, last) in cached {
+            if found.contains(&id) {
+                continue;
+            }
+            if last.to_lowercase().starts_with(&domain) {
+                users.push(ScenePickerUser { id, first, last });
+            }
+        }
+        return;
+    }
+    // 92-106: `first.last@foo.com`, the first exact match and then done.
+    let first = head.to_lowercase();
+    for (id, first_name, last) in cached {
+        if found.contains(&id) {
+            continue;
+        }
+        if last.to_lowercase() == domain && first_name.to_lowercase() == first {
+            users.push(ScenePickerUser {
+                id,
+                first: first_name,
+                last,
+            });
+            return;
+        }
+    }
+    // 108-154: the remote leg, which is Q953's.
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +359,7 @@ mod tests {
     use axum::Router;
     use ferroan_client::{NameFuture, NameSource, RegionNames, UserName};
     use ferroan_http::{Field, FieldMap, build_xml_response};
+    use ferroan_region::config::UserManagementModule;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A name source that answers nothing. Every entry these tests' caches hold
@@ -350,20 +466,52 @@ mod tests {
     /// One (26) driven to its answer, which is the region's list and not the
     /// circuit's datagrams: the (28) is `send_avatar_picker_reply`'s and the
     /// client's own tests carry it against the recording.
+    ///
+    /// The module is [`UserManagementModule::Basic`], which is what a standalone
+    /// grid runs: `Standalone.ini`'s `[Modules]` section (7-33 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) carries no
+    /// `UserManagementModule` key, so `GetString("UserManagementModule", Name)`
+    /// at `UserManagementModule.cs` 97 answers the module's own `Name` (111-114),
+    /// the test at 98 passes and `m_Enabled` is true at 100. The tests below are
+    /// about the two passes that module has; the ones about the third pass carry
+    /// their own through [`search_module`].
     async fn search(
         uri: &str,
         scope: Uuid,
         names: RegionNames,
         query: &str,
     ) -> Vec<ScenePickerUser> {
-        let Ok(SceneReply::AvatarPicker(users)) =
-            avatar_picker(uri.to_owned(), scope, names, query.to_owned())
-                .reply()
-                .await
+        search_module(uri, scope, names, query, UserManagementModule::Basic).await
+    }
+
+    /// [`search`] with the module named, for the third pass and for the
+    /// configuration in which nothing is subscribed at all.
+    async fn search_module(
+        uri: &str,
+        scope: Uuid,
+        names: RegionNames,
+        query: &str,
+        module: UserManagementModule,
+    ) -> Vec<ScenePickerUser> {
+        let Ok(SceneReply::AvatarPicker(users)) = answer(uri, scope, names, query, module).await
         else {
             panic!("a people search is answered with a list and is never refused");
         };
         users
+    }
+
+    /// The [`SceneAnswer`] itself, for the two tests that assert what the module
+    /// gate answers instead of a list.
+    async fn answer(
+        uri: &str,
+        scope: Uuid,
+        names: RegionNames,
+        query: &str,
+        module: UserManagementModule,
+    ) -> ferroan_client::SceneResult {
+        avatar_picker(uri.to_owned(), scope, names, query.to_owned(), module)
+            .reply()
+            .await
     }
 
     /// The `query` term of a posted form body, in either of its two spellings.
@@ -651,5 +799,283 @@ mod tests {
             "the Err warns and continues, as the connector's catch does: {users:?}"
         );
         assert_eq!(users[0].id, id(1));
+    }
+
+    /// The cache the four hypergrid tests below share, rebuilt per test because
+    /// [`RegionNames`] is not `Clone`.
+    ///
+    /// Every shape in it is read off the pin. `Ada.Resident` of `grid.example` is
+    /// what a hypergrid arrival leaves behind: `Scene.cs` 3526 calls
+    /// `UserManagementModule.AddUser(agentID, first, last, homeURL)`, whose
+    /// non-local branch (`UserManagementModule.cs` 1204-1209) stores
+    /// `FirstName = first + "." + last` and `LastName = "@" + host.HostAndPort`, so
+    /// the resident of `grid.example` named Ada Resident sits in the cache as
+    /// `Ada.Resident` / `@grid.example`. (`Scene.cs` 3515-3523 splits the arrival's
+    /// own `firstname` on `.` when its `lastname` starts with `@`, and `AddUser`
+    /// joins the two halves back with a `.`, so the qualified form survives that
+    /// round trip.)
+    ///
+    /// [`RegionNames::add_arrival`] is the arrival path and stamps the entry
+    /// `ARRIVAL_FOR`, the pin's `HGEXPIRE` of 3,600,000 at :49; the pin marks such
+    /// an entry `IsLocal = false` and this does not, and nothing reads the flag:
+    /// neither the cache pass's skip rules (315-316) nor either of the override's
+    /// two scans (:82-83, :97-98) tests `IsLocal`.
+    fn foreign_grid_cache() -> RegionNames {
+        let cache = names();
+        cache.add_arrival(id(1), "Ada.Resident", "@grid.example");
+        cache.add_arrival(id(2), "Resident", "Example");
+        cache
+    }
+
+    /// Q920 finding 4, row P6.46, in the shape the review gave: a cached person of
+    /// another grid, found by the qualified form.
+    ///
+    /// The base module's own scan cannot find her, which is the whole reason the
+    /// override exists. 310 lower-cases the query to `ada.resident@grid.example` and
+    /// 317 asks whether either name *starts with* that: `"ada.resident"` is shorter
+    /// than the query and so is `"@grid.example"`, neither disjunct matches her, and
+    /// the local `Resident Example` matches neither either. Both passes together
+    /// would answer an empty list, against the one row the review's Pin10 probe saw.
+    /// The row can only come from `AddAdditionalUsers`'s exact scan,
+    /// `HGUserManagementModule.cs` 95-105, whose test at 99-100 is
+    /// `LastName.ToLower() == match1 && FirstName.ToLower() == match0` — equalities
+    /// and not prefixes, which is why a query longer than a name can still find her
+    /// there and nowhere else.
+    ///
+    /// The second half is the other half of finding 1: the same cache and the same
+    /// query under [`UserManagementModule::Basic`], which is what a standalone
+    /// grid runs, answer nothing, because the base module's `AddAdditionalUsers` is
+    /// the empty override at 262-264. The third pass is the hypergrid module's and
+    /// not the region's.
+    #[tokio::test]
+    async fn a_cached_person_of_another_grid_is_found_by_the_qualified_form() {
+        let service = service(&[]).await;
+        let query = "Ada.Resident@grid.example";
+        let users = search_module(
+            &service.base,
+            id(9),
+            foreign_grid_cache(),
+            query,
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert_eq!(
+            users.len(),
+            1,
+            ":95-105 matched the cached resident of the other grid and stopped: {users:?}"
+        );
+        assert_eq!(users[0].id, id(1));
+        assert_eq!(users[0].first, "Ada.Resident", "the cache's own spelling");
+        assert_eq!(users[0].last, "@grid.example");
+        assert_eq!(
+            service.call_count(),
+            1,
+            "the account pass ran first (285-307)"
+        );
+
+        let basic = search(&service.base, id(9), foreign_grid_cache(), query).await;
+        assert!(
+            basic.is_empty(),
+            "the base module's AddAdditionalUsers is empty (262-264), so a \
+             standalone grid does not answer her: {basic:?}"
+        );
+        service.serving.abort();
+    }
+
+    /// The override's first form, `@foo.com` (78-90): every cached resident of that
+    /// grid, and each of them **twice**.
+    ///
+    /// The duplicate is the pin's and not a slip in the port. For a bare domain the
+    /// two scans ask the same question with the same string: 310 lower-cases the
+    /// whole query to `@grid.example` and 317's second disjunct compares that
+    /// against `LastName.ToLower()`, while 76-77 build `match1` as `"@" + words[1]`
+    /// — the same `@grid.example` — and :84 compares it against
+    /// `LastName.ToLower()` too. Neither pass adds to `found` (318 adds to `users`
+    /// and nothing else, and :80-86 does the same), so the skip at 313-314 and the
+    /// one at :82-83 both miss and the same `UserData` is appended twice. The
+    /// domain-form leg is therefore redundant with the base scan as well as
+    /// duplicating it, which
+    /// [TB473](../../../docs/tranquillity-bugs/tb473-the-domain-form-of-the-people-search-lists-each-resident-twice.md)
+    /// records.
+    ///
+    /// 76 lower-cases the domain and 84 compares it against a lower-cased
+    /// `LastName`, so an entry whose host was cached in mixed case still matches —
+    /// `host.HostAndPort` at 1207 keeps the case the `HomeURI` carried. The local
+    /// entry is excluded by that comparison and not by a filter: all three entries
+    /// are in the cache and only two carry the domain.
+    #[tokio::test]
+    async fn the_domain_form_lists_each_resident_of_the_grid_twice() {
+        let service = service(&[]).await;
+        let cache = names();
+        cache.add_arrival(id(1), "Ada.Resident", "@grid.example");
+        cache.add_arrival(id(3), "Bea.Holiday", "@GRID.example");
+        cache.add_arrival(id(2), "Resident", "Example");
+        let users = search_module(
+            &service.base,
+            id(9),
+            cache,
+            "@grid.example",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        let mut ids: Vec<Uuid> = users.iter().map(|user| user.id).collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![id(1), id(1), id(3), id(3)],
+            "317's LastName disjunct and :84 both matched the two residents of the \
+             domain, the mixed-case one included, and neither recorded them in \
+             `found`: {users:?}"
+        );
+        service.serving.abort();
+    }
+
+    /// The exact scan's `return` at :104, which is the difference between its
+    /// domain-form sibling at :80-86 and itself: two entries match `first.last` and
+    /// the pin answers one.
+    ///
+    /// Two ids holding the same names is not a contrivance — the cache is keyed by
+    /// `UUID` and the pin's own `AddUser` at 1185-1189 returns early on a known
+    /// entry, so two grids can leave one person under two ids with one spelling.
+    /// Which of the two reaches the wire is not fixed: the pin walks a
+    /// `Dictionary`'s value order and this walks a `HashMap`'s, which is the
+    /// difference [`additional_users`]'s doc records and not something the row's
+    /// shape can hide.
+    #[tokio::test]
+    async fn the_qualified_form_answers_one_match_and_returns() {
+        let service = service(&[]).await;
+        let cache = names();
+        cache.add_arrival(id(1), "Ada.Resident", "@grid.example");
+        cache.add_arrival(id(2), "Ada.Resident", "@grid.example");
+        let users = search_module(
+            &service.base,
+            id(9),
+            cache,
+            "ada.resident@GRID.example",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert_eq!(
+            users.len(),
+            1,
+            ":104 returned after the first exact match, though two entries matched: \
+             {users:?}"
+        );
+        assert!(
+            users[0].id == id(1) || users[0].id == id(2),
+            "the one row is one of the two matches: {:?}",
+            users[0]
+        );
+        service.serving.abort();
+    }
+
+    /// 69-73: an address that does not split into exactly two parts is logged and
+    /// adds nobody, and the query still goes to the base module's scan.
+    ///
+    /// `"@y@z"` splits into three, so the pin refuses it and the one row below is
+    /// the base scan's: 317's second disjunct matches id(7)'s `LastName`, whose
+    /// cached host begins with the whole lower-cased query. That is what makes the
+    /// count a witness and not a formality — an implementation written as
+    /// `split_once('@')` instead of a length test would read the empty head as the
+    /// domain form, build `match1` as `@y@z`, hand :80-86 the same entry and answer
+    /// it a second time. The row's content is the same either way; two rows instead
+    /// of one is the difference.
+    #[tokio::test]
+    async fn an_address_that_is_not_two_parts_adds_nobody() {
+        let service = service(&[]).await;
+        let cache = names();
+        cache.add_arrival(id(7), "Whoever", "@y@z Nowhere");
+        let users = search_module(
+            &service.base,
+            id(9),
+            cache,
+            "@y@z",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert_eq!(
+            users.len(),
+            1,
+            "69-73 refused the malformed address and 317's LastName disjunct still \
+             matched the one entry in the cache: {users:?}"
+        );
+        assert_eq!(users[0].id, id(7));
+        service.serving.abort();
+    }
+
+    /// 66-67: no `@` in the query and the override adds nobody, so a plain name
+    /// search is answered by the account pass and the base scan alone.
+    ///
+    /// The foreign resident is in the cache and is the entry a search for `Resident`
+    /// must *not* reach: neither disjunct of 317 matches her — `"ada.resident"` does
+    /// not start with `"resident"`, and neither does `"@grid.example"` — and with no
+    /// `@` there is no third pass to reach her either.
+    #[tokio::test]
+    async fn a_query_with_no_at_sign_is_answered_by_the_cache_pass_alone() {
+        let service = service(&[]).await;
+        let users = search_module(
+            &service.base,
+            id(9),
+            foreign_grid_cache(),
+            "Resident",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert_eq!(
+            users.len(),
+            1,
+            "66 returned before the scan, and 317 matched only the local entry: {users:?}"
+        );
+        assert_eq!(users[0].id, id(2));
+        service.serving.abort();
+    }
+
+    /// The `found` skip at :97-98, over the same `HashSet<UUID>` the account pass
+    /// fills at 304 and the base scan reads at 313-314.
+    ///
+    /// The exact form is the one that can witness it. For a bare domain the two
+    /// scans ask the same question with the same string, so an id the base scan
+    /// answered is one the override answers again whatever this skip does and the
+    /// count cannot see it (the test above is that case); for `first.last@domain`
+    /// the base scan's prefix test at 317 cannot match at all, because no
+    /// `FirstName` starts with a string longer than itself and then `@domain`, so
+    /// every row here is the override's or there are none.
+    ///
+    /// The service answers id(3), which the cache holds under the qualified name,
+    /// and id(4) is a second resident of the same grid whose first name does not
+    /// match. With the skip the answer is the service's one row; without it :99-100
+    /// would match id(3) — its `LastName` is `match1` and its `FirstName` is
+    /// `match0` — and `return` at :104 would end the scan there, putting the same id
+    /// on the wire a second time under the cache's spelling. The loop's early return
+    /// is what makes the count independent of the order the `HashMap` answers in:
+    /// id(3) is the only entry that matches, so whichever way the walk runs it is
+    /// the one a missing skip would add.
+    #[tokio::test]
+    async fn the_hypergrid_pass_skips_an_id_the_account_pass_already_found() {
+        let service = service(&[(id(3), "Ada", "Resident")]).await;
+        let cache = names();
+        cache.add_arrival(id(3), "Ada.Resident", "@grid.example");
+        cache.add_arrival(id(4), "Bea.Holiday", "@grid.example");
+        let users = search_module(
+            &service.base,
+            id(9),
+            cache,
+            "ada.resident@grid.example",
+            UserManagementModule::Hypergrid,
+        )
+        .await;
+        assert_eq!(
+            users.len(),
+            1,
+            ":97-98 skipped the id the account pass had found, and :104's return was \
+             never reached because id(4) does not match: {users:?}"
+        );
+        assert_eq!(users[0].id, id(3), "285-307 answered it");
+        assert_eq!(
+            users[0].first, "Ada",
+            "the service's row and not the cache's qualified name"
+        );
+        assert_eq!(users[0].last, "Resident");
+        service.serving.abort();
     }
 }
