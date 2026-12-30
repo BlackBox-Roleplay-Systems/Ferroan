@@ -26,7 +26,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenCaps/SimulatorFeaturesModule.cs
 //     (`RegisterCaps` 232–246, `HandleSimulatorFeaturesRequest` 318–358,
-//      `Replace` 443–448)
+//      `Replace` 442–448)
 //   Source/OpenSim.Capabilities/Caps.cs (`CapsFlags.TPBR`)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -64,13 +64,13 @@
 //!   `SampleMoneyModule.cs` 183, takes the module's *store* and publishes
 //!   through `AddOpenSimExtraFeature`, which is
 //!   [`SimulatorFeatures::add_open_sim_extra_feature`] and not this hook.
-//! - `GetGridExtraFeatures` (378–441) fills `OpenSimExtras` from
+//! - `GetGridExtraFeatures` (378–440) fills `OpenSimExtras` from
 //!   `scene.GridService.GetExtraFeatures()` and writes `SceneGridInfo`;
 //!   Ferroan's region holds no `SceneGridInfo` and does not read a grid's extra
 //!   features (docs/found/Q709.md), and the phase 6 plan's P6.28 keeps
 //!   `search-server-url` on the scene's own grid info. So the grid's keys
 //!   reach the map only from a module that publishes them.
-//! - The script-syntax leg (`ReadScriptSyntax` 450–494, the `LSLSyntaxId`
+//! - The script-syntax leg (`ReadScriptSyntax` 450–493, the `LSLSyntaxId`
 //!   feature at 184–185 and the second cap at 241–245) is the phase 6 plan's
 //!   question 11 and waits for a later block.
 //!
@@ -89,8 +89,8 @@ use axum::http::StatusCode;
 use uuid::Uuid;
 
 use ferroan_client::{CapAnswer, CapExchange, CapService, CapsRegistry};
-use ferroan_llsd::{to_xml, Llsd, Map};
-use ferroan_scene::features::{SimulatorFeatures, OPEN_SIM_EXTRAS};
+use ferroan_llsd::{Llsd, Map, to_xml};
+use ferroan_scene::features::{OPEN_SIM_EXTRAS, SimulatorFeatures};
 
 /// `caps.RegisterSimpleHandler("SimulatorFeatures", ...)` (234), at the path
 /// `"/" + UUID.Random()` (235).
@@ -114,7 +114,7 @@ const PBR_TERRAIN_ENABLED: &str = "PBRTerrainEnabled";
 
 /// The extra feature the handler rewrites for the agent (339).
 const DESTINATION_GUIDE_URL: &str = "destination-guide-url";
-/// The token `Replace` (443–448) substitutes (341).
+/// The token `Replace` (442–448) substitutes (341).
 const USER_ID_PLACEHOLDER: &str = "[USERID]";
 
 /// The reply bound, in bytes of the serialised document.
@@ -229,15 +229,17 @@ impl SimulatorFeaturesCaps {
 /// `VETPBR` (`crates/ferroan-client/src/caps.rs`), and an agent the registry
 /// holds no flags for has the pin's false.
 fn terrain_pbr(registry: &CapsRegistry, agent: Uuid) -> bool {
-    registry
-        .seed_flags(agent)
-        .is_some_and(|flags| flags.supports_terrain_pbr.load(std::sync::atomic::Ordering::Acquire))
+    registry.seed_flags(agent).is_some_and(|flags| {
+        flags
+            .supports_terrain_pbr
+            .load(std::sync::atomic::Ordering::Acquire)
+    })
 }
 
 /// 337–343: `Replace(dgl.AsString(), "[USERID]", caps.AgentID.ToString())`,
 /// and nothing at all when the map holds no `OpenSimExtras`, holds no
 /// `destination-guide-url`, or holds a `destination-guide-url` that is not a
-/// string. `Replace` (443–448) is the pin's own helper: an empty URL or one
+/// string. `Replace` (442–448) is the pin's own helper: an empty URL or one
 /// that does not hold the token comes back unchanged, and otherwise every
 /// occurrence is replaced.
 fn replace_destination_guide_user(copy: &mut Map, agent: Uuid) {

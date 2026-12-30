@@ -42,16 +42,16 @@
 //! [`Llsd`], the workspace's own LLSD tree, so a value keeps the variant the
 //! pin's implicit conversions give it and [`ferroan_llsd::to_xml`] writes the
 //! document the capability answers. The lock the pin takes around `m_features`
-//! (174, 250, 256, 272, 277, 283, 293, 304) is the caller's: the region holds
+//! (174, 250, 256, 272, 278, 285, 294, 304) is the caller's: the region holds
 //! the whole store behind one `Mutex` on its simulation state.
 //!
 //! Three parts of the pin's module are not here. `RegisterCaps` (232–246) and
 //! `HandleSimulatorFeaturesRequest` (318–358) are the capability itself and
 //! live in `crates/ferroan-region/src/simulator_features.rs`. The script-syntax
-//! leg — `ReadScriptSyntax` (450–494), the `LSLSyntaxId` feature (184–185) and
+//! leg — `ReadScriptSyntax` (450–493), the `LSLSyntaxId` feature (184–185) and
 //! the `LSLSyntax` cap (241–245) — is the phase 6 plan's question 11 and waits
 //! for a later block, so `m_doScriptSyntax` is not read here and no key this
-//! module writes carries it. `GetGridExtraFeatures` (378–441) reads
+//! module writes carries it. `GetGridExtraFeatures` (378–440) reads
 //! `scene.GridService.GetExtraFeatures()` into `SceneGridInfo`; Ferroan's region
 //! holds no `SceneGridInfo` and does not read a grid's extra features
 //! (docs/found/Q709.md), so the grid's keys reach this map only through a
@@ -82,8 +82,8 @@ pub const OPEN_SIM_EXTRAS: &str = "OpenSimExtras";
 /// `[SimulatorFeatures]` as `Initialise` (78–89) reads it.
 ///
 /// The pin reads two keys and this carries the one whose value reaches the
-/// map: `ExportSupported` (82), whose field initialiser is `false` and whose
-/// only effect is the extra feature at 225–226. `ScriptSyntax` (83) belongs to
+/// map: `ExportSupported` (83), whose field initialiser is `false` and whose
+/// only effect is the extra feature at 225–226. `ScriptSyntax` (84) belongs to
 /// the script-syntax leg the module doc above names as another row's, so it is
 /// not read here and a region that sets it gets the same answer as one that
 /// does not.
@@ -94,7 +94,7 @@ pub const OPEN_SIM_EXTRAS: &str = "OpenSimExtras";
 /// stops startup rather than answering `false`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SimulatorFeaturesConfig {
-    /// `ExportSupported` (82), default `false`.
+    /// `ExportSupported` (83), default `false`.
     pub export_supported: bool,
 }
 
@@ -154,7 +154,7 @@ impl SimulatorFeatures {
     /// `crates/ferroan-scene/entries/features-simulator-features.md`.
     ///
     /// `LSLSyntaxId` (184–185) is not considered at all: it belongs to the
-    /// script-syntax leg — `ReadScriptSyntax` (450–494) and the `LSLSyntax` cap
+    /// script-syntax leg — `ReadScriptSyntax` (450–493) and the `LSLSyntax` cap
     /// (241–245) — which is the phase 6 plan's question 11, so `m_doScriptSyntax`
     /// is not read and the key never appears.
     pub fn add_default_features(&mut self, config: &SimulatorFeaturesConfig) {
@@ -196,8 +196,14 @@ impl SimulatorFeatures {
         // different constant.
 
         self.add_feature("MaxAgentGroups", Llsd::Integer(DEFAULT_MAX_AGENT_GROUPS));
-        self.add_feature("MaxAgentGroupsBasic", Llsd::Integer(DEFAULT_MAX_AGENT_GROUPS));
-        self.add_feature("MaxAgentGroupsPremium", Llsd::Integer(DEFAULT_MAX_AGENT_GROUPS));
+        self.add_feature(
+            "MaxAgentGroupsBasic",
+            Llsd::Integer(DEFAULT_MAX_AGENT_GROUPS),
+        );
+        self.add_feature(
+            "MaxAgentGroupsPremium",
+            Llsd::Integer(DEFAULT_MAX_AGENT_GROUPS),
+        );
         self.add_feature("MaxEstateAccessIds", count(ESTATE_ACCESS_LIMIT));
         self.add_feature("MaxEstateManagers", count(MAX_ESTATE_MANAGERS));
         // `MaxTextureResolution` (195), `Constants.MaxTextureResolution`
@@ -277,7 +283,7 @@ impl SimulatorFeatures {
         // 225–226, the one key the configuration decides, and the one whose
         // default keeps the document short: a region that does not set
         // `[SimulatorFeatures] ExportSupported` states nothing here, as the
-        // pin's `m_ExportSupported` field initialiser (67) does.
+        // pin's `m_ExportSupported` field initialiser (68) does.
         if config.export_supported {
             self.add_open_sim_extra_feature("ExportSupported", Llsd::Boolean(true));
         }
@@ -373,8 +379,9 @@ impl SimulatorFeatures {
     }
 
     /// `OpenSimExtraFeatureContains` (292–300): whether the key is there,
-    /// whatever its value. `Scene.AllModulesLoaded` guards eight of its writes
-    /// with this (1326–1378), so a key another writer published first survives.
+    /// whatever its value. `Scene.AllModulesLoaded` guards seven of its writes
+    /// with this (`Scene.cs` 1326–1374), so a key another writer published
+    /// first survives.
     #[must_use]
     pub fn open_sim_extra_feature_contains(&self, name: &str) -> bool {
         self.extras().is_some_and(|map| map.contains_key(name))
@@ -429,8 +436,7 @@ mod tests {
         features.add_open_sim_extra_feature("currency-base-uri", "http://host/");
         assert!(features.open_sim_extra_feature_contains("currency-base-uri"));
         assert_eq!(
-            text(features.try_get_open_sim_extra_feature("currency-base-uri"))
-                .expect("published"),
+            text(features.try_get_open_sim_extra_feature("currency-base-uri")).expect("published"),
             "http://host/"
         );
 
@@ -444,8 +450,7 @@ mod tests {
         // `OpenSimExtras` and not a one-key slot.
         features.add_open_sim_extra_feature("GridName", "a grid");
         assert_eq!(
-            text(features.try_get_open_sim_extra_feature("GridName"))
-                .expect("the other key"),
+            text(features.try_get_open_sim_extra_feature("GridName")).expect("the other key"),
             "a grid"
         );
         assert_eq!(
@@ -461,7 +466,10 @@ mod tests {
     fn a_missing_key_is_a_miss_and_an_empty_value_is_not() {
         let mut features = SimulatorFeatures::new();
         features.add_open_sim_extra_feature("empty", "");
-        assert_eq!(text(features.try_get_open_sim_extra_feature("empty")), Some(""));
+        assert_eq!(
+            text(features.try_get_open_sim_extra_feature("empty")),
+            Some("")
+        );
         assert!(features.open_sim_extra_feature_contains("empty"));
         assert!(features.try_get_open_sim_extra_feature("absent").is_none());
         assert!(!features.open_sim_extra_feature_contains("absent"));
@@ -474,7 +482,11 @@ mod tests {
     fn an_extras_entry_that_is_not_a_map_is_a_miss() {
         let mut features = SimulatorFeatures::new();
         features.add_feature(OPEN_SIM_EXTRAS, "not a map");
-        assert!(features.try_get_open_sim_extra_feature("anything").is_none());
+        assert!(
+            features
+                .try_get_open_sim_extra_feature("anything")
+                .is_none()
+        );
         assert!(!features.open_sim_extra_feature_contains("anything"));
         assert!(features.try_get_feature(OPEN_SIM_EXTRAS).is_some());
 
@@ -652,7 +664,7 @@ mod tests {
     }
 
     /// `ExportSupported` (225–226) is the one key the configuration moves, and
-    /// the shipped region — the field initialiser at 67, `false` — states
+    /// the shipped region — the field initialiser at 68, `false` — states
     /// nothing, so the document a default region answers is the one above.
     #[test]
     fn export_supported_is_the_only_key_the_configuration_moves() {
