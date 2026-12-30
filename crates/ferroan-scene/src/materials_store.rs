@@ -58,10 +58,13 @@
 //!   the second face leaves. [`MaterialsStore::remove`] and
 //!   [`MaterialsStore::remove_face`] keep that arithmetic, negative counts
 //!   included.
-//! * **A backup deletes at most five.** `EventManager_OnBackup` (138-159) takes
-//!   the idle branch when `m_changed` is empty, drains `delayedDelete` under
+//! * **A backup removes at most five.** `EventManager_OnBackup` (138-159) takes
+//!   the idle branch when `m_changed` is empty, scans `delayedDelete` under
 //!   `throttle < 5` (145-158) and returns at 159 before building a store list,
 //!   so an idle region garbage-collects five materials per backup and no more.
+//!   Five is the *removal* budget and not the number of ids looked at: `++throttle`
+//!   at 155 sits inside both `if`s, so an id that left the queue's front and came
+//!   back to life is dequeued and passed over for free and the scan goes on.
 //!   The store list is built only on the other branch (162-182), forced at
 //!   162-166 and aged by thirty seconds at 170 on the periodic path.
 //!   [`MaterialsStore::backup`] returns the ids to remove and the ids to write
@@ -125,8 +128,14 @@ pub const MAX_ZIPPED_BYTES: usize = 4 * 1024 * 1024;
 /// `now - CacheGetTime > 30` (756), in `Util.GetTimeStamp()` seconds.
 pub const GET_CACHE_SECONDS: f64 = 30.0;
 
-/// `EventManager_OnBackup`'s delete throttle on its idle branch (144-145):
-/// `throttle < 5`, and `++throttle` at 155 counts only a material it removed.
+/// `EventManager_OnBackup`'s delete throttle on its idle branch (144-158): the
+/// loop runs while `throttle < 5`, and `++throttle` at 155 sits inside both
+/// `if`s, so the counter rises only for a material the backup **removed**.
+///
+/// An id dequeued whose refcount rose again after it was queued, or that has
+/// already left the store, costs the pin none of the five and the loop goes on
+/// to the next. [`MaterialsStore::backup`] keeps that arithmetic, so one backup
+/// can walk a queue of stale entries and still remove its five.
 const BACKUP_DELETE_THROTTLE: usize = 5;
 
 /// What [`MaterialsStore::decode_asset`] answered for one face.
@@ -176,7 +185,7 @@ pub struct MaterialsStore {
     /// are never equal. The two keys select the same set, and the id key needs
     /// no unsafe hash.
     changed: BTreeMap<Uuid, f64>,
-    /// `delayedDelete` (65), drained five at a time by a backup.
+    /// `delayedDelete` (65), which a backup walks and removes at most five from.
     delayed_delete: VecDeque<Uuid>,
     /// `CacheGet`, `CacheGetLock` and `CacheGetTime` (746-748): the encoded GET
     /// reply and the
@@ -503,9 +512,13 @@ impl MaterialsStore {
     ///   thirty seconds (167-182, the stamp at 170), the settle window that keeps
     ///   a material from
     ///   being written while a viewer is still editing it.
-    /// * With nothing pending and not forced, the path deletes: it drains
-    ///   `delayedDelete` at most five at a time, and only an id still in the
-    ///   store whose refcount has reached zero or below (145-158).
+    /// * With nothing pending and not forced, the path deletes: it removes at
+    ///   most five ids, and only an id still in the store whose refcount has
+    ///   reached zero or below (145-158). The walk is not capped at five ids —
+    ///   `++throttle` (155) is inside both `if`s, so an id whose refcount rose
+    ///   again after it was queued is dequeued and passed over without costing
+    ///   any of the five, and one backup can walk the whole queue to find its
+    ///   removals. The queue only ever shrinks, so the walk ends.
     ///
     /// The pin's `m_storeBusy` guard (135) is not ported. It is a plain `bool`
     /// written without the lock at 187, cleared by an async callback at 206 and
@@ -521,13 +534,15 @@ impl MaterialsStore {
                 let Some(id) = self.delayed_delete.pop_front() else {
                     break;
                 };
-                throttle += 1;
                 let alive = self.refcounts.get(&id).is_some_and(|count| *count <= 0)
                     && self.materials.contains_key(&id);
                 if alive {
                     self.materials.remove(&id);
                     self.refcounts.remove(&id);
                     removed.push(id);
+                    // 155, inside both `if`s: only a removal spends the budget,
+                    // so an id dequeued after its refcount rose again is free.
+                    throttle += 1;
                 }
             }
             return Backup {
@@ -739,6 +754,51 @@ mod tests {
         let forced = store.backup(true, 9999.0);
         assert_eq!(forced.to_write, vec![fresh]);
         assert!(!pending.is_empty());
+    }
+
+    // `++throttle` (155) sits inside both `if`s (148-156), so an id dequeued
+    // after its refcount rose again costs the budget nothing and the walk goes
+    // on. Charging the dequeue instead would spend one of the five on the stale
+    // id and leave the sixth live material in the queue.
+    #[test]
+    fn a_queued_id_that_came_back_to_life_costs_no_throttle() {
+        let mut store = MaterialsStore::new();
+        let mut ids = Vec::new();
+        for byte in 1..=7u8 {
+            let mut face = material([byte; 16]);
+            ids.push(store.add_new(&mut face, 0.0));
+        }
+        // All seven reach zero, which empties the pending set and queues all
+        // seven: 862-868 enqueues only at zero, and the delete path needs an
+        // empty `m_changed` (138).
+        for id in &ids {
+            store.remove(*id);
+        }
+        assert!(store.changed.is_empty());
+
+        // The first id is now queued and stale: its refcount rises again through
+        // the content-hash collision path (841-842), which counts and does not
+        // re-stamp `m_changed`, so the delete path still runs.
+        let stale = ids[0];
+        let mut returned = material([1; 16]);
+        assert_eq!(store.add_new(&mut returned, 500.0), stale);
+        assert_eq!(store.refcount(stale), 1);
+
+        let first = store.backup(false, 1000.0);
+        assert_eq!(first.removed, ids[1..6].to_vec(), "the stale id is free");
+        assert_eq!(store.len(), 2, "the stale record and the one left queued");
+        assert_eq!(store.refcount(stale), 1, "passed over, not removed");
+        assert!(store.get(stale).is_some());
+
+        // The queue held the stale id and the seventh. The stale one is gone and
+        // the seventh goes next, so the walk really did pass over it.
+        assert_eq!(store.backup(false, 1000.0).removed, vec![ids[6]]);
+        assert_eq!(store.len(), 1);
+        assert!(
+            store.backup(false, 1000.0).removed.is_empty(),
+            "queue drained"
+        );
+        assert_eq!(store.refcount(stale), 1);
     }
 
     #[test]
