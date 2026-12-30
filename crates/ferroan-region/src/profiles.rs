@@ -537,6 +537,10 @@ impl ProfileCache {
 pub struct ProfilesClient {
     source: Option<Source>,
     cache: Arc<Mutex<ProfileCache>>,
+    /// [`user_management_seeded`] for the config this client was built from, read
+    /// once here because [`UserProfileModule.RegionLoaded`] reads it once too
+    /// (`UserProfileModule.cs` 370). [`Self::subscribed`] is the pair.
+    user_management: bool,
 }
 
 #[derive(Clone)]
@@ -550,6 +554,59 @@ struct Source {
     /// resolver for.
     host: String,
     http: reqwest::Client,
+}
+
+/// The two shared user-management classes the pin's loader can seed, and the
+/// `[Modules]` key value each of them enables on.
+const USER_MANAGEMENT_BASIC: &str = "BasicUserManagementModule";
+const USER_MANAGEMENT_HG: &str = "HGUserManagementModule";
+
+/// Whether `RegionLoaded` finds an `IUserManagement` to hold, which is the half of
+/// its 370-376 disable that is not the profile section's own.
+///
+/// `UserProfileModule.RegionLoaded` (363-380) asks
+/// `Scene.RequestModuleInterface<IUserManagement>()` and, on `null`, logs "User
+/// Management Module not loaded. Profiles Disabled", sets `Enabled = false` and
+/// returns **before** 378 subscribes `OnNewClient` — so the four registrations at
+/// 433, 439, 440 and 445 never happen, `OnUserInfoRequest` stays null and
+/// `HandleUserInfoRequest` (9546-9553) takes its `else` and sends the fixed
+/// `(false, true, "")` at 9552 without contacting a service.
+///
+/// Who answers that interface is decided by two `Initialise` guards, one per
+/// class, and both read the same `[Modules] UserManagementModule` key
+/// (`RegionModulesControllerPlugin.cs` 149-184 instantiates every shared module it
+/// discovers and skips one whose `Setup_<ID>` reads `disabled` at 157-158; the two
+/// ids are `OpenSim.Region.CoreModules.addin.xml` 56-57):
+///
+/// - `UserManagementModule.Initialise` (95-104) reads the key with **its own
+///   `Name` as the default** and enables when the text equals that `Name`, which
+///   is `"BasicUserManagementModule"` (111-114). An absent key therefore enables
+///   it and a present one has to match.
+/// - `HGUserManagementModule.Initialise` (46-55) reads the key with a **`null`
+///   default** and compares against its own `Name`, `"HGUserManagementModule"`
+///   (57-59), so only that value enables it. Both shipped configs that set the key
+///   set that string (`GridHypergrid.ini` 32, `StandaloneHypergrid.ini` 28).
+///
+/// Exactly one of the two can seed, since one key cannot equal two names, and a
+/// third name seeds neither. The rule and its two shipped configs are already
+/// written out at `owner_name_drive.rs` 155-175 for the same two ids; this is the
+/// first code that reads the key, and the reason is the profiles module's rather
+/// than the name seams'.
+fn user_management_seeded(config: &Config) -> bool {
+    let named = config.get("Modules", "UserManagementModule");
+    // 157-158: a node the loader skips is never instantiated, so its `Initialise`
+    // never runs and the class it would have seeded is not held.
+    let skipped = |id: &str| {
+        config
+            .get("Modules", &format!("Setup_{id}"))
+            .is_some_and(|text| text == "disabled")
+    };
+    // The basic class's default is its own `Name`, so an absent key enables it;
+    // the hypergrid class's default is `null`, so only that value enables it.
+    let basic =
+        matches!(named, None | Some(USER_MANAGEMENT_BASIC)) && !skipped("UserManagementModule");
+    let hypergrid = named == Some(USER_MANAGEMENT_HG) && !skipped("HGUserManagementModule");
+    basic || hypergrid
 }
 
 impl ProfilesClient {
@@ -589,15 +646,24 @@ impl ProfilesClient {
     /// The body of [`Self::from_config`], with the trust anchors [`profile_client`]
     /// is given.
     fn build(config: &Config, roots: &[reqwest::Certificate]) -> Result<Self, RegionConfigError> {
+        // Read before the two early returns below, which leave the module off and
+        // so leave [`Self::subscribed`] false whatever this says.
+        let user_management = user_management_seeded(config);
         if !config.section_names().any(|name| name == "UserProfiles") {
-            return Ok(Self::default());
+            return Ok(Self {
+                user_management,
+                ..Self::default()
+            });
         }
         let uri = config
             .get("UserProfiles", "ProfileServiceURL")
             .unwrap_or("")
             .trim();
         if uri.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self {
+                user_management,
+                ..Self::default()
+            });
         }
         check_uri(uri).map_err(|why| value("UserProfiles", "ProfileServiceURL", why))?;
         // 302-304: the pin replaces the configured text with `tmp.URI`, the
@@ -636,6 +702,7 @@ impl ProfilesClient {
                 http,
             }),
             cache: Arc::new(Mutex::new(ProfileCache::default())),
+            user_management,
         })
     }
 
@@ -698,6 +765,28 @@ impl ProfilesClient {
     /// only while `Initialise` set `Enabled`.
     pub fn registered(&self) -> bool {
         self.source.is_some()
+    }
+
+    /// `Enabled` **after** `RegionLoaded`'s third disable (363-380), which is the
+    /// state the (399) and the (169) arms test and not [`Self::registered`].
+    ///
+    /// [`Self::registered`] is `Initialise`'s half alone — the `[UserProfiles]`
+    /// section and its `ProfileServiceURL` — and is what Q860's four reads and
+    /// Q861's four writes gate on, because each of those eight reaches the service
+    /// through `PostToService` and the pin's own guard for them is the registration
+    /// in `OnNewClient` (433-445), which 378 only reaches when `Enabled` is still
+    /// true. This method is the pair the pin actually tests before answering a
+    /// profile request: `Enabled` **and** a held `IUserManagement`. A configured
+    /// URL with no user-management module is the case 370-376 exists for, and the
+    /// one Q921's FIX names — the region answers the fixed `(false, true, "")` at
+    /// `LLClientView.cs` 9552 and posts nothing.
+    ///
+    /// The divergence between the two is deliberate and recorded: widening the
+    /// other eight to this method would change what Q860 and Q861 answer on a
+    /// region that configures a service and names no user-management module, which
+    /// is not this row's to change. `docs/found/Q921.md` names it.
+    pub fn subscribed(&self) -> bool {
+        self.source.is_some() && self.user_management
     }
 
     /// `GetUserProfileServerURI`'s local half (1928-1933): the configured

@@ -749,6 +749,26 @@ mod tests {
         ProfilesClient::from_config(&config).expect("the connector")
     }
 
+    /// [`registered`] with a `[Modules]` section whose `UserManagementModule` key
+    /// names neither user-management class, so `Initialise`'s two returns leave the
+    /// module on and `RegionLoaded`'s third disable (370-376) is the one that
+    /// binds. `UserManagementModule.cs` 97-98 compares the key against the class's
+    /// own `Name` — `"BasicUserManagementModule"` (111-114) — with the `GetString`
+    /// default set to that same `Name`, so an absent key enables it and a present
+    /// one has to match; `HGUserManagementModule.cs` 46-48 reads the key with a
+    /// `null` default and 57-59 names it `"HGUserManagementModule"`, so only that
+    /// value seeds the second. A third name seeds neither, the loader's
+    /// `Setup_<id>` skip (`RegionModulesControllerPlugin.cs` 154-158, the two ids
+    /// `OpenSim.Region.CoreModules.addin.xml` 56-57) never coming into it.
+    fn registered_without_user_management(addr: std::net::SocketAddr) -> ProfilesClient {
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+             [Modules]\nUserManagementModule=SomeOtherUserManagementModule\n"
+        ))
+        .expect("the ini");
+        ProfilesClient::from_config(&config).expect("the connector")
+    }
+
     /// The account service's answer for an id no account holds. The live
     /// owner-lookups run records it (`fixtures/owner-lookups/README.md`: "An
     /// unknown id is `result` `null`"), and `grid.rs` 820-823 reads that as the
@@ -2343,6 +2363,78 @@ mod tests {
             (false, true, String::new()),
             "`scene_call.rs`'s exhaustive-match arm gives the pair this module \
              writes, because the frame holds no connector to ask"
+        );
+    }
+
+    /// `RegionLoaded`'s third disable (370-376), and the one the (399)'s own
+    /// comment used to predict away: a region with a valid `ProfileServiceURL` and
+    /// **no** user-management module holds no `IUserManagement`, so 373 logs
+    /// "UserManagementModule not loaded. Profiles Disabled", 374 sets `Enabled =
+    /// false` and 375 returns before 378 subscribes `OnNewClient`. 449 therefore
+    /// never runs, `OnUserInfoRequest` stays null, and `HandleUserInfoRequest`
+    /// (9546-9553) takes its `else` and sends `SendUserInfoReply(false, true, "")`
+    /// at 9552 — a packet, and **no service call**, 1516's
+    /// `GetUserProfileServerURI` never having run.
+    ///
+    /// The reply the stub answers with carries an `EMail`, so the fixed triple and
+    /// the account's own preferences cannot be mistaken for one another: an
+    /// implementation that reaches 1524 answers `"Someone@Example.invalid"` and is
+    /// caught here on the text, and one that reaches it and fails answers
+    /// `Missing` and is caught on the shape.
+    #[tokio::test]
+    async fn a_configured_url_with_no_user_management_answers_the_fixed_preferences() {
+        let (addr, calls, _server) = stub(
+            r#"{"id":"1","jsonrpc":"2.0","result":{"UserId":"11111111-1111-4111-8111-111111111111","Visible":true,"EMail":"Someone@Example.invalid"}}"#,
+        )
+        .await;
+        let services = services(registered_without_user_management(addr));
+        assert!(
+            services.profiles().registered(),
+            "the connector is the registered half: 284 and 293 both passed, and \
+             only 370-376's disable is left to test"
+        );
+        let answer = user_preferences_request(services, Uuid::from_u128(0x921a_0003));
+        assert!(
+            matches!(answer, SceneAnswer::Ready(_)),
+            "9552 answers at once, so there is no future to await and 1516 never \
+             ran; a `wait` here means the request went past 370-376"
+        );
+        assert_eq!(
+            preferences(answer).await,
+            (false, true, String::new()),
+            "9552's fixed reply, and not the account's own `EMail` 1530 would have \
+             carried back"
+        );
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "no subscriber means no call: 1524's post was never made, so the \
+             profiles stub saw nothing at all"
+        );
+    }
+
+    /// The same two sections with the key **absent**, which is the shipped case and
+    /// the one the test above must not be vacuous against: `GetString`'s default is
+    /// the class's own `Name`, so 97-98 passes, `IUserManagement` is held, 378
+    /// subscribes and the (399) reaches 1524 as before. Without this leg the test
+    /// above would pass on an implementation that simply never calls the service.
+    #[tokio::test]
+    async fn an_absent_user_management_key_still_reaches_the_profile_service() {
+        let (addr, calls, _server) = stub(SUCCESS).await;
+        let services = services(registered(addr));
+        assert_eq!(
+            preferences(user_preferences_request(
+                services,
+                Uuid::from_u128(0x921a_0004)
+            ))
+            .await,
+            (false, false, String::new()),
+            "an empty `result` map leaves the three at the defaults 1522 built"
+        );
+        assert_eq!(
+            calls.lock().expect("the calls").len(),
+            1,
+            "1524's call was made, so the gate above is the module's and not a \
+             refusal to call the service at all"
         );
     }
 

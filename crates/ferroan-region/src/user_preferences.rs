@@ -84,23 +84,30 @@ pub(super) fn no_subscriber() -> SceneReply {
 /// ids, and the same-agent check `GenericMessage`'s `valid_packet_ids` runs for
 /// the (261) reads has nothing to compare on this packet.
 ///
-/// Divergence, recorded rather than left to the reader: [`Services::profiles`]'s
-/// `registered()` is the module's two `Initialise` returns and not
-/// `RegionLoaded`'s third disable, the missing `IUserManagement` connector, so a
-/// region that got that far with no user-management service answers the
-/// `(false, true, "")` of 9549-9553 here where the pin would have had no
-/// subscriber either and answered the same — the two agree on the answer and
-/// differ on which test produced it. This is the gap
-/// `docs/found/Q885.md` records for the (169) and it is not this row's to close.
+/// The gate is [`ProfilesClient::subscribed`], the module's `Enabled` **after**
+/// `RegionLoaded`'s third disable (363-380), and not its `registered()` — the
+/// `Initialise` half alone. This used to read `registered()` and a comment here
+/// argued the two agreed on the answer; they do not, and the review of 30
+/// December is right that the argument was wrong. With a valid
+/// `[UserProfiles] ProfileServiceURL` and no `[Modules] UserManagementModule`
+/// class seeded, 373 logs "UserManagementModule not loaded. Profiles Disabled",
+/// 374 clears `Enabled` and 375 returns before 378 subscribes `OnNewClient`, so
+/// `OnUserInfoRequest` is never registered, `HandleUserInfoRequest` finds it null
+/// and takes its `else` at 9551-9552: the fixed `(false, true, "")` goes out and
+/// `GetUserProfileServerURI` (1516) never runs. A `registered()` gate let the
+/// request past to 1524 and answered the account's own `EMail` — or nothing at all
+/// when the service refused. `docs/found/Q921.md` records the divergence and why
+/// the other eight handlers still read `registered()`.
 pub(super) fn user_preferences_request(services: Services, agent: Uuid) -> SceneAnswer {
     // 9546-9548 and 9549-9553: with no subscriber the pin still answers, and
     // what it answers is a fixed pair — `IMViaEMail` false, `DirectoryVisibility`
     // the literal `"default"`, which `SendUserInfoReply` (4461) derives from
     // `visible` true, and an `EMail` the one-argument `Utils.StringToBytes` turns
-    // into no bytes at all. A region with no `[UserProfiles] ProfileServiceURL`
-    // therefore answers the viewer's profile window with three empty preferences
-    // rather than with nothing.
-    if !services.profiles().registered() {
+    // into no bytes at all. A region with no `[UserProfiles] ProfileServiceURL`,
+    // or one with a URL and no user-management module, therefore answers the
+    // viewer's profile window with three empty preferences rather than with
+    // nothing.
+    if !services.profiles().subscribed() {
         return SceneAnswer::Ready(Ok(no_subscriber()));
     }
     SceneAnswer::wait(async move {
