@@ -238,6 +238,66 @@ pub enum OpJob {
     /// `RemoveInventoryObjects` (284) (Q855): the service half deletes and
     /// answers nothing.
     Remove(RemoveJob),
+    /// A `MoveTaskInventory` (288, Q915): the copy
+    /// `Scene.CreateAgentInventoryItemFromTask` (`Scene.Inventory.cs`
+    /// 1950-2023) built for the mover goes to the inventory service and the
+    /// `UpdateCreateInventoryItem` reply rides whatever it answered. The prim
+    /// half of the pin's `MoveTaskInventoryItem` (2056-2073) — the row leaving
+    /// the part when it cannot be copied — runs on the frame after this job's
+    /// completion, as 2069 runs it after 2067's add and not before.
+    MoveTaskItem(MoveTaskItemJob),
+}
+
+/// One item a viewer dragged out of an object's contents into their own
+/// inventory (Q915, P5.117). The pin raises this from
+/// `LLClientView.HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650),
+/// which reads `AgentData.FolderID`, `InventoryData.LocalID` and
+/// `InventoryData.ItemID` and invokes `OnMoveTaskItem`;
+/// `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs` 2082-2114) gates it
+/// and calls `MoveTaskInventoryItem` (2056-2073).
+///
+/// The frame has already run every step that reads the scene: the zero-item
+/// refusal, the two lookups, `CanCopyObjectInventory` (2273-2309) and
+/// `CreateAgentInventoryItemFromTask`, whose answer is the [`AgentTaskItem`]
+/// here. What is left is the one service call and the reply, and the frame
+/// thread does no I/O (D39), so the add rides the region's inventory worker
+/// beside Q854's moves and Q855's removals and under the same bound.
+#[derive(Debug)]
+pub struct MoveTaskItemJob {
+    /// The mover: the circuit's authenticated agent, which is the
+    /// `remoteClient.AgentId` the pin gives to `CreateAgentInventoryItemFromTask`
+    /// at 2062 as `destAgent` and to `AddInventoryItem` at 2067 as the
+    /// recipient of the reply. Never an id the packet carries.
+    pub actor: Uuid,
+    /// The part the item is leaving, by local id. The frame needs it after the
+    /// add to run `RemoveNonCopyTaskItemFromPrim` (2028-2047) on the part the
+    /// packet named, which is a linkset member in its own right and not
+    /// necessarily the group's root.
+    pub local_id: u32,
+    /// The task item leaving the part, `InventoryData.ItemID`.
+    pub item_id: Uuid,
+    /// The copy the frame built, as `MoveTaskInventoryItem` (2062) holds it
+    /// after `CreateAgentInventoryItemFromTask` and before `agentItem.Folder`
+    /// is set at 2066: the folder is the packet's and travels beside it.
+    pub item: crate::buy::AgentTaskItem,
+    /// `AgentData.FolderID` (10647), the folder the item is copied into. A nil
+    /// folder is the service's to refuse and `Scene.AddInventoryItem`'s fallback
+    /// (628-650) to answer, as it is for Q212's take and Q683's buy.
+    pub folder: Uuid,
+    /// Whether the part loses the item once the add is answered, decided on
+    /// the frame thread from the row the gate ran on:
+    /// `Scene.MoveTaskInventoryItem` 2069 calls
+    /// `RemoveNonCopyTaskItemFromPrim` (2028-2047), whose own guard at
+    /// 2034-2036 is `!Permissions.BypassPermissions()` and
+    /// `(taskItem.CurrentPermissions & (uint)PermissionMask.Copy) == 0` — the
+    /// same `PERM_COPY` bit `buy::removes_from_prim` reads, over the same row,
+    /// and the same bypass flag `CanCopyObjectInventory`'s 2276 spends. A
+    /// copyable item stays in the part and the flag is false.
+    pub drop_from_prim: bool,
+    /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    /// admission and freed when the frame applies the completion
+    /// ([`MoveSlot`]). Not `Clone`.
+    pub slot: MoveSlot,
 }
 
 /// One admitted operation's place in the bound `region.inventory-op-jobs`
@@ -308,5 +368,55 @@ impl std::fmt::Debug for MoveSlot {
             .debug_tuple("MoveSlot")
             .field(&self.0.is_some())
             .finish()
+    }
+}
+
+/// Hand one admitted operation to the region's inventory worker.
+///
+/// The full arm is the transport's and not the bound's:
+/// [`MoveSlot::take`] has already counted this job against [`INVENTORY_OP_JOBS`],
+/// and a job counted is a job in the channel, so a channel of the same capacity
+/// cannot be full here. The arm stays as the shape the other workers' sends
+/// carry, and reports nothing, because the bound's one readout is the slot's.
+///
+/// A closed queue, with no worker, drops the job with a log line; either way
+/// nothing moves, is copied or is deleted and nobody is told, and the job's
+/// place in the bound goes with it. The pin has no queue to fill or close, and
+/// a move the inventory service refuses still answers with its read-backs
+/// (1691-1692).
+///
+/// Two callers, because the admission runs on two sides of the frame: Q854's
+/// moves and Q855's removals are admitted by `TerrainFrame` itself, which holds
+/// the sender and the counter, while Q915's task moves are admitted by the
+/// scene once its gate has run — the gate reads the viewer's own rights and the
+/// parcel's administrator rule, and both live on the scene — so the scene holds
+/// a sender and a counter of its own, as it does for the take, buy, set-home and
+/// notecard queues.
+pub(crate) fn dispatch(job: OpJob, tx: &tokio::sync::mpsc::Sender<OpJob>) {
+    // Read off before the send moves the job. A removal is counted in the
+    // ids it carries and not in the one job it is, which is what the two
+    // lines have always counted for a move. A task move carries one item and
+    // is counted as one.
+    let (actor, verb, ids) = match &job {
+        OpJob::Move(move_job) => (move_job.actor, "moves", move_job.items.len()),
+        OpJob::Remove(remove_job) => (
+            remove_job.actor,
+            "removals",
+            remove_job.folders.len() + remove_job.items.len(),
+        ),
+        OpJob::MoveTaskItem(move_job) => (move_job.actor, "task moves", 1),
+    };
+    match tx.try_send(job) {
+        Ok(()) => {}
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            tracing::warn!(
+                "ferroan-scene: the inventory queue is full past its bound; the {ids} inventory {verb} of {actor} were not made"
+            );
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-scene: no inventory worker; the {ids} inventory {verb} of {actor} were not made"
+            );
+        }
     }
 }

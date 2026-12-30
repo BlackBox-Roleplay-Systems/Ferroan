@@ -1169,6 +1169,23 @@ pub(super) struct Scene {
     /// before the frame queues the job; [`NotecardInbox`] frees one as the
     /// worker takes it.
     pub(super) notecard_waiting: Arc<AtomicUsize>,
+    /// Inventory operations the scene has admitted and the region's inventory
+    /// worker has not taken yet, bounded by
+    /// [`INVENTORY_OP_JOBS`](crate::frame::INVENTORY_OP_JOBS) (Q854, Q855 and
+    /// Q915). Q854's moves and Q855's removals are admitted by
+    /// [`TerrainFrame`](crate::TerrainFrame) itself, which holds the sender and
+    /// the counter; Q915's task moves are admitted by the scene once its gate
+    /// has run, because the gate reads the viewer's own login groups and the
+    /// parcel's administrator rule and both live here. The sender and the
+    /// counter live on `Scene` for the reason the take, buy, set-home and
+    /// notecard senders do: the admit runs on the frame thread.
+    pub(super) inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
+    /// Operations accepted and not yet answered — the `region.inventory-op-jobs`
+    /// count, the same [`Arc`] the frame's own copy counts. A
+    /// [`MoveSlot`](crate::inventory_ops::MoveSlot) is reserved before the job
+    /// is built and freed when the frame applies the job's last delivery, or by
+    /// the worker itself where the job answers nothing.
+    pub(super) inventory_op_waiting: Arc<AtomicUsize>,
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     pub(super) notecard_cfg: NotecardConfig,

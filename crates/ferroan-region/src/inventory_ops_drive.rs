@@ -30,7 +30,13 @@
 //      with the null skip 1696-1698 this worker runs; and Q855's
 //      RemoveInventoryItem 1855-1863 and RemoveInventoryFolder 1871-1875, the
 //      one DeleteItems or DeleteFolders call each with the circuit's agent as
-//      its principal, which perform_remove runs)
+//      its principal, which perform_remove runs; and Q915's
+//      MoveTaskInventoryItem 2056-2073 — the 2067 AddInventoryItem this
+//      worker's move_task_item_job runs, and the 2069
+//      RemoveNonCopyTaskItemFromPrim it posts back for the frame to apply —
+//      with AddInventoryItem 711-715, the reply that rides whatever the add
+//      answered, and AddInventoryItem 614-672 with its type-folder and root
+//      fallbacks, which crate::take_drive::add_inventory_item already carries)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleMoveInventoryItem 10525-10545, which raises the event the scene's
 //      method answers, and SendBulkUpdateInventory 2843-2853 with
@@ -39,7 +45,9 @@
 //      HandleRemoveInventoryFolder 10561-10573 and
 //      HandleRemoveInventoryObjects 10575-10590, the three that raise the
 //      removal events, the last of them raising both folders first and items
-//      after and reusing one list between the two)
+//      after and reusing one list between the two; and Q915's
+//      HandleMoveTaskInventory 10643-10650, which raises OnMoveTaskItem with
+//      the packet's folder, local id and item id and nothing else)
 //   Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs
 //     (MoveItems 487-514 and GetItem 536-561 — the two calls, the two parallel
 //      lists MoveItems sends, and the null an outage answers with; and Q855's
@@ -59,9 +67,11 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's inventory-operations worker for the viewer's own inventory
-//! moves and removals (Q854, P5.101, and Q855, P5.102): one task drains the
-//! queue the frame's [`TerrainFrame::inventory_move_items`] and
-//! [`TerrainFrame::inventory_remove_items`] admit onto, because the frame thread
+//! moves and removals (Q854, P5.101, and Q855, P5.102) and for the items a
+//! viewer drags out of an object's contents (Q915, P5.117): one task drains the
+//! queue the frame's [`TerrainFrame::inventory_move_items`],
+//! [`TerrainFrame::inventory_remove_items`] and
+//! [`TerrainFrame::move_task_inventory`] admit onto, because the frame thread
 //! does no I/O (D39) and a move is two service calls per block.
 //!
 //! The order and the calls are `Scene.MoveInventoryItem`
@@ -150,15 +160,40 @@
 //!   175-178 and returns `FailureResult()` at 180, which is `BoolResult(false)`
 //!   at 202-205. That is the refusal arm and not the failure one, so the job
 //!   carries on to the items.
+//!
+//! The task-inventory move is a third job on the same queue and a shorter one.
+//! `Scene.MoveTaskInventoryItem` (`Source/OpenSim.Region.Framework/Scenes/Scene.
+//! Inventory.cs` 2056-2073) runs after `Scene.ClientMoveTaskInventoryItem`
+//! (2082-2114) has resolved the part, found the row, put `CanCopyObjectInventory`
+//! (`Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs`
+//! 2273-2309) over it and built the copy with `CreateAgentInventoryItemFromTask`
+//! (1950-2023) — all of it store reads, all of it on the frame thread, in
+//! `ferroan_scene`'s `frame/scene_task_inventory_move.rs` — and what is left for
+//! this worker is 2067's `AddInventoryItem` and nothing else, because 2069's
+//! `RemoveNonCopyTaskItemFromPrim` (2028-2047) writes the store and the store's
+//! lock is not the worker's. The reply is 711-715's: `AddInventoryItem(item)`
+//! and then `SendInventoryItemCreateUpdate(item, 0)`, the `bool` 614-672 answers
+//! discarded, so the mover hears about the item whatever the service said, and
+//! the frame's completion — and with it the prim-side removal — is posted
+//! unconditionally too, after the reply on the same channel so the frame
+//! applies them in the pin's order. The service call itself is
+//! `crate::take_drive::add_inventory_item`, Q212's and Q683's port of 614-672
+//! with its type-folder and root fallbacks, and the reply's payload is
+//! `crate::buy_drive::create_update_item`, Q683's over the row the add placed.
+//! One divergence, inherited and not added: 661's `ChangePlacement` (674-688)
+//! has no Ferroan path, so an item the service places in a folder other than the
+//! one the packet named is logged by that port and not announced.
 
 use std::sync::Arc;
 
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::inventory_ops::{MoveJob, OpJob, RemoveJob};
+use ferroan_scene::inventory_ops::{MoveJob, MoveTaskItemJob, OpJob, RemoveJob};
 use ferroan_scene::inventory_transfer::GiveCopy;
 use uuid::Uuid;
 
+use crate::buy_drive::{create_update_item, moved_item};
 use crate::inventory::{InvItem, InventoryClient};
+use crate::take_drive::add_inventory_item;
 
 /// Spawn the one inventory-operations worker. The inbox comes from
 /// [`TerrainFrame::inventory_op_inbox`]. Shutdown cancels the task and joins it
@@ -184,6 +219,7 @@ async fn run(
         match job {
             OpJob::Move(job) => move_job(job, &frame, &inventory).await,
             OpJob::Remove(job) => remove_job(job, &inventory).await,
+            OpJob::MoveTaskItem(job) => move_task_item_job(job, &frame, &inventory).await,
         }
     }
 }
@@ -448,6 +484,62 @@ async fn perform_remove(job: &RemoveJob, inventory: &InventoryClient) {
                 );
             }
         }
+    }
+}
+
+/// One admitted task-inventory move (Q915, P5.117): the service add and the
+/// reply it owes, then the completion the frame applies the prim-side removal
+/// on. The gate, the lookup and the copy are all behind this job —
+/// `ferroan_scene`'s `frame/scene_task_inventory_move.rs` ran them on the frame
+/// thread — so what is left is `Scene.MoveTaskInventoryItem`'s 2067 and nothing
+/// of its 2069, which writes the store.
+async fn move_task_item_job(
+    job: MoveTaskItemJob,
+    frame: &TerrainFrame,
+    inventory: &InventoryClient,
+) {
+    // `Scene.MoveTaskInventoryItem` 2062-2066: the copy the frame built out of
+    // `CreateAgentInventoryItemFromTask` (1950-2023), in the folder the packet
+    // named and owned by the mover. `moved_item` is Q683's row builder over the
+    // same C# method, so both callers fill one shape: a fresh id, the task
+    // item's asset, description, name, type, inv type, flags, experience and
+    // creator pair, the mover as owner, and the nil group pair and zero sale
+    // fields the C# initializer (1970-1983) names no field for.
+    let mut item = moved_item(&job.item, job.folder, job.actor);
+    // 2067 → `AddInventoryItem(remoteClient, agentItem)` 711-715, whose first
+    // statement is the 614-672 add with its type-folder (628-635) and root
+    // (639-643) fallbacks. The answer is spent here exactly as 713 spends it,
+    // so a service that refuses still owes the mover the reply below.
+    add_inventory_item(inventory, &mut item).await;
+    // 714: `remoteClient.SendInventoryItemCreateUpdate(item, 0)`, unconditional
+    // and over the row as the add finally placed it — the folder a fallback
+    // chose when the packet's was refused, as 635 and 642 write into `item.Folder`
+    // — so the reply names the folder the item really is in. The frame resolves
+    // the recipient off the row: the mover is its owner, 2062 having handed
+    // `CreateAgentInventoryItemFromTask` the mover as `destAgent`, so the mover
+    // hears it, as the pin's 714 does through `remoteClient`.
+    if let Err(error) = frame.inventory_create_update(job.actor, create_update_item(&item)) {
+        tracing::error!(
+            "ferroan-region: the create-update reply for task item {} moved for {} was not posted: {error}; the mover is not told where the item landed",
+            item.id,
+            job.actor
+        );
+    }
+    // 2069, posted after the reply on the same channel so the frame applies the
+    // two in the pin's order and not the other way about. The row leaves the
+    // part when 2034-2036 says it does, which the frame decided at admission and
+    // this job carries; `drop_from_prim` false is 2069's own no-op. The
+    // completion is also the job's place in `region.inventory-op-jobs` given
+    // back, as [`move_job`] gives its own back through `move_job_done`.
+    if let Err(error) =
+        frame.move_task_item_done(job.local_id, job.item_id, job.drop_from_prim, job.slot)
+    {
+        tracing::error!(
+            "ferroan-region: the completion of the move of task item {} out of prim {} for {} was not posted to the frame: {error}; the item stays in the part",
+            job.item_id,
+            job.local_id,
+            job.actor
+        );
     }
 }
 

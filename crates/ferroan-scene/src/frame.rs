@@ -333,6 +333,15 @@ mod scene_terrain_upload;
 // carries. The push wrapper is below and the `Inbound` post and its apply arm
 // are in `inbound.rs`.
 mod scene_task_inventory_file;
+// Q915's (P5.117) task-inventory move: the `MoveTaskInventory` (288) gate, the
+// copy `CreateAgentInventoryItemFromTask` builds and the job it admits, and the
+// completion that takes a non-copy row back out of the prim, in their own file
+// while this file is being split, as the split's busy-file rule carries. This
+// file carries only this `mod` line, the `TerrainFrame::move_task_inventory`
+// push wrapper and the `TerrainFrame::move_task_item_done` post below, the
+// `Request::MoveTaskItemDone` variant and its arm, and the `Inbound` post and
+// its apply arm in `inbound.rs`.
+mod scene_task_inventory_move;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -4394,6 +4403,20 @@ pub(crate) enum Request {
     /// bound counts moves the region has admitted and not yet answered. It
     /// carries no row and seats nothing.
     MoveJobDone {
+        slot: crate::inventory_ops::MoveSlot,
+    },
+    /// One admitted `MoveTaskInventory` (288, Q915) finished its service half:
+    /// the copy is with the inventory service, its `UpdateCreateInventoryItem`
+    /// is queued, and the row the pin's `RemoveNonCopyTaskItemFromPrim`
+    /// (`Scene.Inventory.cs` 2028-2047) may take back out of the prim leaves
+    /// here. `drop_from_prim` is 2036's own test, read when the job was
+    /// admitted and carried in it. The frame applies it and frees the job's
+    /// place in [`INVENTORY_OP_JOBS`], so the bound counts task moves the
+    /// region has admitted and not yet answered.
+    MoveTaskItemDone {
+        local_id: u32,
+        item_id: Uuid,
+        drop_from_prim: bool,
         slot: crate::inventory_ops::MoveSlot,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
@@ -8584,6 +8607,30 @@ impl TerrainFrame {
         self.push(Inbound::RequestTaskInventory { agent, local_id })
     }
 
+    /// [`Inbound::MoveTaskInventory`] (Q915, P5.117): the viewer dragged one
+    /// item out of one prim's contents into the folder the packet named.
+    /// `LLClientView.HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650)
+    /// invokes `OnMoveTaskItem`, `Scene.cs` 3689 wires that to
+    /// `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs` 2082-2114) and
+    /// the gate, the copy and the job are `scene_task_inventory_move`'s. The
+    /// answer is the worker's `UpdateCreateInventoryItem` and not anything
+    /// posted here, so this is a post with no reply, as Q854's moves and
+    /// Q855's removals are.
+    pub fn move_task_inventory(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        folder_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::MoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            folder_id,
+        })
+    }
+
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
     /// the module forward by `ms`, so a stalled transfer's resend fires on the
     /// very next frame instead of after the wall clock's waits — the pin's 30 s
@@ -9106,32 +9153,10 @@ impl TerrainFrame {
     /// arm stays as the shape the other workers' sends carry, and reports
     /// nothing, because the bound's one readout is the slot's.
     fn enqueue_inventory_op(&self, job: crate::inventory_ops::OpJob) {
-        // Read off before the send moves the job. A removal is counted in the
-        // ids it carries and not in the one job it is, which is what the two
-        // lines have always counted for a move.
-        let (actor, verb, ids) = match &job {
-            crate::inventory_ops::OpJob::Move(move_job) => {
-                (move_job.actor, "moves", move_job.items.len())
-            }
-            crate::inventory_ops::OpJob::Remove(remove_job) => (
-                remove_job.actor,
-                "removals",
-                remove_job.folders.len() + remove_job.items.len(),
-            ),
-        };
-        match self.inventory_op_tx.try_send(job) {
-            Ok(()) => {}
-            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                tracing::warn!(
-                    "ferroan-scene: the inventory queue is full past its bound; the {ids} inventory {verb} of {actor} were not made"
-                );
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                tracing::warn!(
-                    "ferroan-scene: no inventory worker; the {ids} inventory {verb} of {actor} were not made"
-                );
-            }
-        }
+        // The counting, the send and the two refusals live in
+        // [`dispatch`](crate::inventory_ops::dispatch), which the scene's own
+        // admission of a Q915 task move calls with the sender it holds.
+        crate::inventory_ops::dispatch(job, &self.inventory_op_tx);
     }
 
     /// The region's inventory worker takes this once.
@@ -9170,6 +9195,30 @@ impl TerrainFrame {
     /// frame refuses the post and the slot frees with it.
     pub fn move_job_done(&self, slot: crate::inventory_ops::MoveSlot) -> Result<(), TerrainError> {
         self.request(Request::MoveJobDone { slot })
+    }
+
+    /// One admitted `MoveTaskInventory` (288, Q915)'s service half done, posted
+    /// by the region's inventory worker once it has added the copy and queued
+    /// its reply. The frame runs `RemoveNonCopyTaskItemFromPrim`
+    /// (`Scene.Inventory.cs` 2028-2047, called from 2069) and frees the job's place in
+    /// [`INVENTORY_OP_JOBS`], which is what lets the worker take the next
+    /// packet: a frame that falls behind holds capacity instead of the
+    /// completions piling up behind it (Q854's independent review, as Q855's
+    /// removals and Q683's buys follow). A stopped frame refuses the post and
+    /// the slot frees with it.
+    pub fn move_task_item_done(
+        &self,
+        local_id: u32,
+        item_id: Uuid,
+        drop_from_prim: bool,
+        slot: crate::inventory_ops::MoveSlot,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::MoveTaskItemDone {
+            local_id,
+            item_id,
+            drop_from_prim,
+            slot,
+        })
     }
 
     /// The region's user-account reach (Q484b), installed before the region's
@@ -14653,6 +14702,19 @@ fn answer(
         // capacity, so a frame that falls behind holds it (Q854's review). The
         // slot carries no row and seats nothing.
         Request::MoveJobDone { slot: _slot } => {}
+        // Q915's task move's completion: the pin's
+        // `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047),
+        // which 2076 runs after the add and not before it. The slot is bound
+        // rather than dropped here so its place in the bound is freed once the
+        // removal and its offer are queued, as a move's is.
+        Request::MoveTaskItemDone {
+            local_id,
+            item_id,
+            drop_from_prim,
+            slot: _slot,
+        } => {
+            scene.apply_move_task_item_done(local_id, item_id, drop_from_prim);
+        }
         Request::MoveToTarget {
             agent,
             pos,
@@ -43076,6 +43138,11 @@ mod tests {
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
         // so a completion posted here goes nowhere, as the queues above do.
+        // Q915's inventory-operation queue, built and left unowned as the
+        // scene's other worker queues are: a scene built by hand admits no task
+        // move unless a test gives it an inbox, and the sender is held for its
+        // drop so the channel stays open rather than closing under it.
+        let (inventory_op_tx, _inventory_op_hold) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
         let (frame_tx, _frame_hold) = mpsc::channel::<Request>();
         Scene {
             presences: HashMap::new(),
@@ -43270,6 +43337,8 @@ mod tests {
             landmark_tx,
             _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
+            inventory_op_tx,
+            inventory_op_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             chat_throttle: true,
             notecard_cache: NotecardCache::new(),
@@ -68435,6 +68504,11 @@ mod tests {
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
         // so a completion posted here goes nowhere, as the queues above do.
+        // Q915's inventory-operation queue, built and left unowned as the
+        // scene's other worker queues are: a scene built by hand admits no task
+        // move unless a test gives it an inbox, and the sender is held for its
+        // drop so the channel stays open rather than closing under it.
+        let (inventory_op_tx, _inventory_op_hold) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
         let (frame_tx, _frame_hold) = mpsc::channel::<Request>();
         Scene {
             presences: HashMap::new(),
@@ -68636,6 +68710,8 @@ mod tests {
             landmark_tx,
             _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
+            inventory_op_tx,
+            inventory_op_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             chat_throttle: true,
             notecard_cache: NotecardCache::new(),
@@ -100063,8 +100139,8 @@ mod tests {
         }
     }
 
-    /// The Q711 buy fixture: 32 buy cases replayed against the rebuilt
-    /// world. The 33rd entry carries the crc probes, which
+    /// The Q711 buy fixture: 32 buy cases and 11 Q915 move cases replayed
+    /// against the rebuilt world. The 44th entry carries the crc probes, which
     /// [`crate::descendents`]'s tests own.
     #[test]
     fn the_buy_fixture_matches_pin10() {
@@ -100077,22 +100153,27 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the buy fixture parses");
         let cases = cases.as_array().expect("the buy fixture is an array");
-        assert_eq!(cases.len(), 33, "the buy fixture case count");
+        assert_eq!(cases.len(), 44, "the buy fixture case count");
         let mut buys = 0;
+        let mut moves = 0;
         for case in cases {
             if case.get("probes").is_some() {
                 continue;
             }
-            assert_eq!(
-                case["input"]["op"].as_str().expect("an op"),
-                "buy",
-                "{}: the op",
-                case["name"].as_str().unwrap_or("?")
-            );
-            buys += 1;
-            replay_buy_case(case);
+            match case["input"]["op"].as_str().expect("an op") {
+                "buy" => {
+                    buys += 1;
+                    replay_buy_case(case);
+                }
+                "move-task" => {
+                    moves += 1;
+                    replay_move_task_case(case);
+                }
+                other => panic!("{}: the op {other}", case["name"].as_str().unwrap_or("?")),
+            }
         }
         assert_eq!(buys, 32, "the buy case count");
+        assert_eq!(moves, 11, "the Q915 move case count");
     }
 
     /// One case: the world rebuild under the case's money state and
@@ -100628,6 +100709,354 @@ mod tests {
             locals.sort_unstable();
             assert_eq!(locals, expected_fulls, "{name}: the queued fulls");
         }
+    }
+
+    /// Whether the recorded scene still holds a row. That is
+    /// `RemoveNonCopyTaskItemFromPrim`'s answer (2028-2047) read off the
+    /// recording instead of recomputed from a mask, so the replay compares the
+    /// job's `drop_from_prim` against what the pin stored rather than against
+    /// ferroan's own reading of 2036.
+    fn recorded_scene_keeps(case: &serde_json::Value, item_id: Uuid) -> bool {
+        case["scene"]["groups"]
+            .as_array()
+            .expect("scene groups")
+            .iter()
+            .flat_map(|group| group["members"].as_array().into_iter().flatten())
+            .flat_map(|member| member["items"].as_array().into_iter().flatten())
+            .any(|item| fx_uuid(&item["item_id"]) == item_id)
+    }
+
+    /// One Q915 case: the world rebuild, the move out of the named part, and
+    /// then the three things the recording carries — the job the frame owes the
+    /// worker, the alerts the mover hears, and the stored scene after.
+    ///
+    /// The gate's arms are the reason this replay exists. The region's live
+    /// test seats the owner of its own prim, so it reaches 2286-2287 alone; the
+    /// stranger, the deeded group with no membership and the three
+    /// nothing-stored returns are reached only here, over a world rebuilt from
+    /// the recording's own spec.
+    ///
+    /// No worker runs, as for the buy's copy and contents jobs: the job ends at
+    /// the inbox and the removal is driven by hand the way `replay_buy_case`
+    /// drives the contents move's. What the worker would post — the service row
+    /// and the (267) over it — is compared against the recorded payload here and
+    /// against the recorded wire in the region's live test.
+    fn replay_move_task_case(case: &serde_json::Value) {
+        let name = case["name"].as_str().unwrap_or("?").to_owned();
+        let world = &case["world"];
+        let mut agents: HashMap<String, Uuid> = HashMap::new();
+        for key in ["owner", "stranger", "deed", "region"] {
+            agents.insert(key.to_owned(), fx_uuid(&world["agents"][key]));
+        }
+        let owner = agents["owner"];
+        let stranger = agents["stranger"];
+
+        let mut groups = Vec::new();
+        let mut part_names: Vec<(String, Uuid)> = Vec::new();
+        for spec in world["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: world groups"))
+        {
+            let parts = spec["parts"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: group parts"));
+            let root_position = link_fixture_vec(&parts[0]["position"]);
+            let mut built = Vec::new();
+            for (index, part) in parts.iter().enumerate() {
+                let part =
+                    buy_fixture_part(part, root_position, &agents, world, index, parts.len());
+                part_names.push((part.name.clone(), part.uuid));
+                built.push(part);
+            }
+            groups.push(crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: built,
+            });
+        }
+        let frame = link_test_frame(estate(owner), groups);
+        // The oracle's permissions module reads `serverside_object_permissions`
+        // true (`PermissionsModule.cs` 158), so bypass is off and
+        // `CanCopyObjectInventory` runs its own arms rather than 2276's; and
+        // propagation is the world's own flag, which is what 1989 reads.
+        frame.set_propagate_permissions(world["propagate"].as_bool().expect("a propagate flag"));
+        frame.set_bypass_permissions(false);
+
+        let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
+        login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+        frame
+            .arrive(owner, pose_at([132.0, 64.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .arrive(stranger, pose_at([136.0, 64.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let _ = owner_feed.drain_properties(10_000);
+        let _ = stranger_feed.drain_properties(10_000);
+        let _ = agent_alert_texts(&owner_feed);
+        let _ = agent_alert_texts(&stranger_feed);
+
+        let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                build_local_of.insert(part.uuid, part.local_id);
+            }
+        }
+        let name_local: HashMap<&str, u32> = part_names
+            .iter()
+            .map(|(part_name, part_uuid)| {
+                (
+                    part_name.as_str(),
+                    *build_local_of
+                        .get(part_uuid)
+                        .unwrap_or_else(|| panic!("{name}: {part_name} was not admitted")),
+                )
+            })
+            .collect();
+        let mut ticks_before: HashMap<u32, i64> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                ticks_before.insert(
+                    part.local_id,
+                    frame.objects.changed_ticks_for_test(part.local_id),
+                );
+            }
+        }
+
+        // The recorded starting state doubles as the rebuild's proof, as it does
+        // for the buy cases.
+        assert_buy_groups(
+            &name,
+            "before",
+            &case["before"]["groups"],
+            &frame,
+            &build_local_of,
+            &ticks_before,
+        );
+
+        let input = &case["input"];
+        let agent = *agents
+            .get(
+                input["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: agent")),
+            )
+            .unwrap_or_else(|| panic!("{name}: an unknown agent"));
+        let feed = if agent == owner {
+            &owner_feed
+        } else {
+            &stranger_feed
+        };
+        let other = if agent == owner {
+            &stranger_feed
+        } else {
+            &owner_feed
+        };
+
+        // The part: a name the world gave it, or a local id of its own, which is
+        // what the missing-part case spends.
+        let local_id = match input["part"].as_str() {
+            Some(part_name) => *name_local
+                .get(part_name)
+                .unwrap_or_else(|| panic!("{name}: part {part_name}")),
+            None => input["part"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: a part name or a local id"))
+                as u32,
+        };
+        // The item: `nil` is 2085-2086's zero uuid, `missing` a valid uuid no
+        // part holds — 2098-2106's row — and a name the uuid the world gave that
+        // task item as it built it, which is what `BuildItem` records beside it.
+        let item_id = match input["item"].as_str().expect("an item") {
+            "nil" => Uuid::nil(),
+            "missing" => Uuid::parse_str("71110000-0000-4000-8000-0000000004ff")
+                .expect("the fixture's missing item"),
+            item_name => {
+                let mut found = None;
+                for spec in world["groups"].as_array().expect("world groups") {
+                    for part in spec["parts"].as_array().expect("group parts") {
+                        for row in part["items"].as_array().into_iter().flatten() {
+                            if row["name"].as_str() == Some(item_name) {
+                                found = Some(fx_uuid(&row["uuid"]));
+                            }
+                        }
+                    }
+                }
+                found.unwrap_or_else(|| panic!("{name}: the world names no item {item_name}"))
+            }
+        };
+        // The destination folder: one of the fixture's three, or the zero uuid a
+        // 288 can carry, which is what sends 616's `item.Folder.IsNotZero()`
+        // false and runs the 626-652 fallback the worker answers.
+        let folder = match input["folder"].as_str().expect("a folder") {
+            "objects" => fx_uuid(&world["objects_folder"]),
+            "owner_root" => fx_uuid(&world["root_folder_owner"]),
+            "stranger_root" => fx_uuid(&world["root_folder_stranger"]),
+            "zero" => Uuid::nil(),
+            other => {
+                Uuid::parse_str(other).unwrap_or_else(|error| panic!("{name}: a folder {error}"))
+            }
+        };
+
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .expect("{name}: the inventory op inbox");
+        frame
+            .move_task_inventory(agent, local_id, item_id, folder)
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let mut jobs = Vec::new();
+        loop {
+            match inbox.try_recv() {
+                Ok(job) => jobs.push(job),
+                Err(error) => {
+                    assert!(
+                        matches!(error, tokio::sync::mpsc::error::TryRecvError::Empty),
+                        "{name}: the inbox: {error}"
+                    );
+                    break;
+                }
+            }
+        }
+
+        // No job for a refusal and no job for a row that was not there: the
+        // recording's service rows are the whole of what the worker would do.
+        let recorded_items = case["scene"]["services"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            jobs.len(),
+            recorded_items.len(),
+            "{name}: the frame owed the worker one job per recorded add"
+        );
+        for job in jobs {
+            let crate::inventory_ops::OpJob::MoveTaskItem(job) = job else {
+                panic!("{name}: a move packet queues a move-task job");
+            };
+            assert_eq!(
+                job.actor, agent,
+                "{name}: the circuit's authenticated agent"
+            );
+            assert_eq!(job.local_id, local_id, "{name}: the part the packet named");
+            assert_eq!(job.item_id, item_id, "{name}: the row the packet named");
+            assert_eq!(
+                job.folder, folder,
+                "{name}: 10647's folder, and the fallback is the worker's"
+            );
+            let recorded = recorded_items
+                .iter()
+                .find(|row| row["name"].as_str() == Some(job.item.name.as_str()))
+                .unwrap_or_else(|| {
+                    panic!("{name}: the recording has no added item {}", job.item.name)
+                });
+            let word = |field: &str| {
+                recorded[field]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: a {field}")) as u32
+            };
+            assert_eq!(
+                job.item.owner_id,
+                fx_uuid(&recorded["owner"]),
+                "{name}: 1975's owner"
+            );
+            assert_eq!(
+                job.item.asset_id,
+                fx_uuid(&recorded["asset_id"]),
+                "{name}: the asset"
+            );
+            assert_eq!(
+                job.item.asset_type,
+                recorded["asset_type"].as_i64().expect("a type") as i32,
+                "{name}: 1979's asset type"
+            );
+            assert_eq!(
+                job.item.inv_type,
+                recorded["inv_type"].as_i64().expect("an inv type") as i32,
+                "{name}: the inventory type"
+            );
+            assert_eq!(job.item.base_mask, word("base"), "{name}: the base mask");
+            assert_eq!(
+                job.item.current_mask,
+                word("current"),
+                "{name}: the current mask"
+            );
+            assert_eq!(
+                job.item.next_owner_mask,
+                word("next"),
+                "{name}: the next mask"
+            );
+            assert_eq!(
+                job.item.everyone_mask,
+                word("everyone"),
+                "{name}: the everyone mask"
+            );
+            assert_eq!(job.item.group_mask, word("group"), "{name}: the group mask");
+            assert_eq!(job.item.flags, word("flags"), "{name}: the flags");
+            assert_eq!(
+                job.drop_from_prim,
+                !recorded_scene_keeps(case, item_id),
+                "{name}: 2034-2036's answer, over the recorded scene"
+            );
+            // The worker posts the completion whatever the copy test said and
+            // the frame frees the job's place either way, so the replay posts it
+            // too and lets the frame decide.
+            frame
+                .move_task_item_done(job.local_id, job.item_id, job.drop_from_prim, job.slot)
+                .unwrap();
+        }
+        wait_frames(&frame, 3);
+
+        // The alerts. The pin's text is bare at 1966 and 2113; the "/" on the
+        // recording's wire is the one `SendAgentAlertMessage` prepends at
+        // `LLClientView.cs` 3237-3238 to a message that is not modal and not one
+        // of its four exemptions, and ferroan's feed adds it at the packet, so
+        // the comparison is over the bare text.
+        let recorded_alerts: Vec<String> = case["wire"]["clients"]
+            .as_array()
+            .expect("wire clients")
+            .iter()
+            .flat_map(|client| client["packets"].as_array().into_iter().flatten())
+            .filter(|packet| packet["kind"].as_str() == Some("agent_alert"))
+            .map(|packet| {
+                assert!(
+                    !packet["modal"].as_bool().expect("a modal flag"),
+                    "{name}: 2113 sends it non-modally"
+                );
+                let message = packet["message"].as_str().expect("a message");
+                message.strip_prefix('/').unwrap_or(message).to_owned()
+            })
+            .collect();
+        assert_eq!(
+            agent_alert_texts(feed),
+            recorded_alerts,
+            "{name}: the alerts"
+        );
+        assert!(
+            agent_alert_texts(other).is_empty(),
+            "{name}: the other viewer hears nothing"
+        );
+
+        // The scene after: every group's stamp and every member in full, which
+        // is where the row that left and the row that stayed are read. The pin's
+        // scheduling state is not compared (docs/found/Q710.md).
+        assert_buy_groups(
+            &name,
+            "scene",
+            &case["scene"]["groups"],
+            &frame,
+            &build_local_of,
+            &ticks_before,
+        );
     }
 
     /// The buy fixture's part: the link fixture's part plus what the buy path

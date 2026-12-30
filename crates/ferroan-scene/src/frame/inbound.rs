@@ -837,6 +837,26 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_id: u32,
     },
+    /// The viewer's `MoveTaskInventory` (288, Q915): one item out of one prim's
+    /// contents into the folder the packet named.
+    /// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) reads
+    /// `AgentData.FolderID` — 288 carries it inside `AgentData` and not in
+    /// `InventoryData`, unlike the 286 and 287 blocks beside it —
+    /// `InventoryData.LocalID` and `InventoryData.ItemID`, and invokes
+    /// `OnMoveTaskItem`; `Scene.cs` 3689 wires that to
+    /// `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs` 2082-2114).
+    /// One post, and the answer is the inventory worker's
+    /// `UpdateCreateInventoryItem` rather than anything posted here; the only
+    /// direct reply a viewer can get is the alert 2113 sends on a refused
+    /// build. `agent` is the client the packet arrived on and the one the gate
+    /// reads its rights from and the one every service call carries, as the
+    /// pin's `remoteClient.AgentId` is.
+    MoveTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        folder_id: Uuid,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -1824,6 +1844,14 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::RequestTaskInventory { agent, local_id } => {
             scene.apply_request_task_inventory(agent, local_id)
         }
+        // Q915's task-inventory move: the viewer dragged one item out of one
+        // prim's contents.
+        Inbound::MoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            folder_id,
+        } => scene.apply_move_task_inventory(agent, local_id, item_id, folder_id),
         Inbound::TerrainDecoded {
             agent,
             name,

@@ -20920,6 +20920,443 @@ mod tests {
         );
     }
 
+    /// One task row in a Q915 fixture part: the fields the gate at
+    /// `Scene.Inventory.cs` 2108, the builder at 1950-2023 and the removal at
+    /// 2028-2047 each read, and nothing else. `owner` is the mover, so 1964's
+    /// transfer test — which runs only when the mover does not own the row —
+    /// is not reached, and 1989's fold gate reads the *part's* owner and not
+    /// this one.
+    fn q915_task_row(
+        item_id: Uuid,
+        name: &str,
+        asset_id: Uuid,
+        owner: Uuid,
+        masks: u32,
+    ) -> ferroan_scene::InventoryItem {
+        let mut item = ferroan_scene::blank_item(0);
+        item.item_id = item_id;
+        item.asset_id = asset_id;
+        item.name = name.to_owned();
+        item.asset_type = 3;
+        item.inv_type = 7;
+        item.owner_id = owner;
+        item.base_permissions = masks;
+        item.current_permissions = masks;
+        item.next_permissions = masks;
+        item.everyone_permissions = masks;
+        item.group_permissions = masks;
+        item
+    }
+
+    /// One drain of a viewer's socket, split into the two answers a (288) owes:
+    /// the (267) `Scene.AddInventoryItem`'s client overload (`Scene.Inventory.cs`
+    /// 711-715) writes over `SendInventoryItemCreateUpdate`
+    /// (`LLClientView.cs` 2867-2918), and any alert `SendAgentAlertMessage`
+    /// sends. Reliable packets are acknowledged as `god_wire_answers`
+    /// acknowledges them, so the circuit's own reordering cannot read one ack as
+    /// another's resend.
+    async fn move_task_wire_answers(
+        socket: &tokio::net::UdpSocket,
+        window: Duration,
+    ) -> (
+        Vec<ferroan_protocol::msgs::UpdateCreateInventoryItem>,
+        Vec<ferroan_protocol::msgs::AgentAlertMessage>,
+    ) {
+        use ferroan_protocol::msgs::{
+            AgentAlertMessage, PacketAck, UpdateCreateInventoryItem, packet_ack,
+        };
+        let mut creates = Vec::new();
+        let mut alerts = Vec::new();
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 4096];
+        // The ack's own sequence, kept clear of the three this test's viewer
+        // spends on the circuit code, the movement and the request, as
+        // `god_wire_answers` keeps its own clear.
+        let mut sequence = 200;
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.reliable() && packet.sequence != 0 {
+                        sequence += 1;
+                        let ack = PacketAck {
+                            omitted_trailing_blocks: 0,
+                            packets: vec![packet_ack::Packets {
+                                id: packet.sequence,
+                            }],
+                        };
+                        send(socket, &ack, sequence).await;
+                    }
+                    if packet.id == UpdateCreateInventoryItem::ID {
+                        creates.push(packet.decode::<UpdateCreateInventoryItem>().unwrap());
+                    } else if packet.id == AgentAlertMessage::ID {
+                        alerts.push(packet.decode::<AgentAlertMessage>().unwrap());
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        (creates, alerts)
+    }
+
+    /// The one (267) a move owes, waited for on a deadline rather than on a
+    /// sleep: the worker is a real thread and the add is a real request. An
+    /// alert on the way is a failure and not a slower answer — the owner arm of
+    /// `CanCopyObjectInventory` (2286-2287) sends nothing — so this reads them
+    /// too and says which one arrived. The recorded bodies ride into the timeout
+    /// because the two halves of the door fail differently: a body present with
+    /// no packet lost the reply on its way back, and no body at all means the
+    /// admission or the worker never ran.
+    async fn one_move_reply(
+        socket: &tokio::net::UdpSocket,
+        recorded: &Arc<Mutex<Vec<String>>>,
+    ) -> ferroan_protocol::msgs::UpdateCreateInventoryItem {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !left.is_zero(),
+                "no (267) came for the move inside 20 s; the service received {:?}",
+                move_task_bodies(recorded)
+            );
+            let (mut creates, alerts) =
+                move_task_wire_answers(socket, left.min(Duration::from_millis(250))).await;
+            assert!(
+                alerts.is_empty(),
+                "the owner arm of 2286-2287 answers no alert, and {} arrived",
+                alerts.len()
+            );
+            if let Some(create) = creates.drain(..).next() {
+                return create;
+            }
+        }
+    }
+
+    /// The bodies the service received, in arrival order.
+    fn move_task_bodies(recorded: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// One term of a query body, decoded. The body is what
+    /// `ferroan_http::build_query_string` wrote over the row's fields, and its
+    /// `url_encode` (`crates/ferroan-http/src/query.rs` 55–70) writes a space as
+    /// `+` and every other unsafe byte as three lowercase hex digits, so the
+    /// name comes back through the same crate's `url_decode` (109–146) rather
+    /// than being compared in the encoder's own spelling. A uuid's hex and
+    /// hyphens and a mask's digits encode to themselves, so the term is the one
+    /// the encoder wrote for every field but the name.
+    fn move_task_field(body: &str, key: &str) -> String {
+        body.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| ferroan_http::url_decode(value))
+            .unwrap_or_else(|| panic!("the body carries no {key}: {body}"))
+    }
+
+    /// Q915's door in the running region, walked end to end: a real
+    /// `MoveTaskInventory` (288) datagram over a real circuit, through the
+    /// dispatch `circuit_dispatch` installs, the production `scene_call` arm,
+    /// the frame's admission and a **running** inventory worker, answered by the
+    /// `ADDITEM` the service receives and by the `UpdateCreateInventoryItem`
+    /// (267) the add's reply carries — and then read back with a second (288)
+    /// over the same circuit, which is the only witness Ferroan has of what the
+    /// part holds afterwards. `ReplyTaskInventory` (290) names no row and
+    /// `Offer::Full` rides the entity feed, so nothing else on the wire says
+    /// whether the item left the prim.
+    ///
+    /// The rig is Q854's — the stub inventory service, the worker
+    /// `inventory_ops_drive::spawn` runs, `seated_viewer` — with Q856's prim,
+    /// admitted through `with_objects` and found by its uuid rather than by a
+    /// guessed local id. One setting is the point and is not a default: the
+    /// stored scene starts on bypass (`stored_scene.rs` 3353, the reading
+    /// `Scene.Permissions.BypassPermissions` answers with no module at all), and
+    /// both of the pin's two gates read it — `CanCopyObjectInventory`'s 2276
+    /// returns true at once, and `RemoveNonCopyTaskItemFromPrim`'s 2034-2036
+    /// keeps the row. On the default flag, then, every move would succeed and no
+    /// row would ever leave, which is exactly the pair of facts this test has to
+    /// tell apart. `main.rs` 948 sets the flag from the region's own config at
+    /// startup; here the test sets it the way that line does, before the viewer
+    /// seats.
+    ///
+    /// Two rows go into the part and the part is owned by the seated agent, so
+    /// the gate's owner arm answers both and no group powers are read. Each row
+    /// is moved twice. The locked row leaves on the first move (2069 into
+    /// 2028-2047, whose 2036 Copy test fails), so the second finds nothing at
+    /// 2098-2106 and the worker owes no second add. The copyable row stays —
+    /// 2036's Copy test holds — so the second move spends a second `ADDITEM`.
+    ///
+    /// What the two (267)s carry is the builder's direct branch (1997-1998),
+    /// which runs because the part's owner is the mover and so 1989's fold gate
+    /// is closed: the five masks are the row's own and the owner is 1975's
+    /// `destAgent`. The reply's item id is the add's, which is what ties the
+    /// (267) to the row the service was asked to store rather than to a Ferroan
+    /// round trip of it.
+    #[tokio::test]
+    async fn a_packet_288_over_a_real_circuit_is_answered_and_taken_out_of_the_prim() {
+        // The login fixture's own agent, read out of the fixture rather than
+        // written here, because it is the agent `seated_viewer` admits and the
+        // part is owned by it so the gate's owner arm (2286-2287) answers. The
+        // assertion below then holds the harness to the same figure.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .expect("the login fixture parses");
+        let seated: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent is a uuid");
+        let part_uuid = Uuid::from_u128(0x915_0001);
+        let locked_item = Uuid::from_u128(0x915_0010);
+        let copyable_item = Uuid::from_u128(0x915_0011);
+        let asset_id = Uuid::from_u128(0x915_0020);
+        let folder = Uuid::from_u128(0x915_0030);
+        // `PermissionMask.Move | PermissionMask.Transfer` and the same with
+        // `PermissionMask.Copy`, the two masks the fixture's own
+        // `MoveTransfer`/`MoveTransferCopy` spell (object-buy oracle).
+        let locked_masks = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        let copyable_masks = locked_masks | ferroan_types::PERM_COPY;
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "q915 box".to_owned();
+        root.owner_id = seated;
+        root.inventory_serial = Some(1);
+        root.items = vec![
+            q915_task_row(locked_item, "locked card", asset_id, seated, locked_masks),
+            q915_task_row(
+                copyable_item,
+                "copyable card",
+                asset_id,
+                seated,
+                copyable_masks,
+            ),
+        ];
+
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                }]),
+                None,
+            )
+            .expect("the fixture prim admits"),
+        );
+        // `main.rs` 948's line over the flag the store starts on, and
+        // propagation on, which is `PermissionsModule.cs` 159's own default and
+        // what 1989 reads. Neither is a request: both write the store's flags
+        // where the frame can read them.
+        frame.set_bypass_permissions(false);
+        frame.set_propagate_permissions(true);
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the `RESULT True` the pin's own recording fake answers, so the
+        // add is not stopped and what the witness reads is the pin's order and
+        // not a refusal's.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body);
+                        (
+                            axum::http::StatusCode::OK,
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned(),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        assert_eq!(
+            expect.agent_id, seated,
+            "the seat is the fixture's own agent, which is the part's owner"
+        );
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the admitted prim is findable by its uuid");
+
+        let mut packet = ferroan_protocol::msgs::MoveTaskInventory::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.folder_id = folder;
+        packet.inventory_data.local_id = local_id;
+
+        // The locked row first: `Scene.Inventory.cs` 2069 into 2028-2047, whose
+        // 2036 Copy test fails, so the row leaves the part.
+        //
+        // Every send below spends a sequence number of its own, 3 to 6. The
+        // circuit keeps the reliable sequences it has handled and drops a repeat
+        // before it dispatches — `LLUDPServer.cs` 1406 over the 1024-deep
+        // `PacketArchive` of `LLUDPClient.cs` 95, which is
+        // `RecentSequences::note` at `crates/ferroan-protocol/src/
+        // reliability.rs` 88-110 — so a test that re-sent one number would be
+        // testing the dedupe and not the door, and its "nothing came back"
+        // assertion would pass on a packet that never arrived.
+        packet.inventory_data.item_id = locked_item;
+        send(&socket, &packet, 3).await;
+        let reply = one_move_reply(&socket, &recorded).await;
+        let bodies = move_task_bodies(&recorded);
+        assert_eq!(bodies.len(), 1, "one add for one move: {bodies:?}");
+        let body = &bodies[0];
+        assert_eq!(move_task_field(body, "METHOD"), "ADDITEM");
+        assert_eq!(move_task_field(body, "Name"), "locked card");
+        assert_eq!(move_task_field(body, "Owner"), seated.to_string());
+        assert_eq!(move_task_field(body, "Folder"), folder.to_string());
+        assert_eq!(move_task_field(body, "AssetID"), asset_id.to_string());
+        assert_eq!(
+            move_task_field(body, "CurrentPermissions")
+                .parse::<u32>()
+                .unwrap(),
+            locked_masks,
+            "the row's own mask, the direct branch 1997-1998"
+        );
+        // 2883 reads the reply off the row the add stored, so the two ids
+        // are one id and not two Ferroan computations of it.
+        assert_eq!(
+            move_task_field(body, "ID"),
+            reply.inventory_data[0].item_id.to_string(),
+            "the (267) names the row the service was asked to store"
+        );
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert!(
+            reply.agent_data.sim_approved,
+            "2877: the region approves its own add"
+        );
+        assert_eq!(
+            reply.agent_data.transaction_id,
+            Uuid::nil(),
+            "714's two-argument call passes no transaction"
+        );
+        assert_eq!(reply.inventory_data.len(), 1, "one block, as C# allocates");
+        assert_eq!(reply.omitted_trailing_blocks, 0);
+        let item = &reply.inventory_data[0];
+        assert_eq!(ferroan_protocol::field_str(&item.name), "locked card");
+        assert_eq!(item.folder_id, folder, "2066's folder, and no fallback");
+        assert_eq!(item.owner_id, seated, "1975: the owner is the mover");
+        assert_eq!(item.asset_id, asset_id);
+        assert_ne!(item.item_id, Uuid::nil(), "1972: a random id");
+        assert_eq!(
+            item.owner_mask, locked_masks,
+            "the wire `OwnerMask` is `CurrentPermissions`, unchanged"
+        );
+        assert_eq!(item.type_, 3);
+        assert_eq!(item.inv_type, 7);
+        assert_eq!(item.callback_id, 0, "714 passes none");
+        assert!(!item.group_owned);
+        assert!(item.creation_date > 0, "the initializer's wall clock");
+
+        // The same packet again. The row is gone, so 2098-2106 finds nothing,
+        // the frame owes the worker no job and the wire carries nothing.
+        send(&socket, &packet, 4).await;
+        let (creates, alerts) = move_task_wire_answers(&socket, Duration::from_secs(2)).await;
+        assert!(
+            creates.is_empty() && alerts.is_empty(),
+            "2098-2106: a moved-out row answers nothing, and {} replies and \
+             {} alerts came",
+            creates.len(),
+            alerts.len()
+        );
+        assert_eq!(
+            move_task_bodies(&recorded).len(),
+            1,
+            "and no second add was made"
+        );
+
+        // The copyable row, moved twice: 2036's Copy test holds, so the row
+        // stays and every move spends an add.
+        packet.inventory_data.item_id = copyable_item;
+        send(&socket, &packet, 5).await;
+        let reply = one_move_reply(&socket, &recorded).await;
+        assert_eq!(
+            ferroan_protocol::field_str(&reply.inventory_data[0].name),
+            "copyable card"
+        );
+        assert_eq!(
+            reply.inventory_data[0].owner_mask, copyable_masks,
+            "the copyable row's own mask"
+        );
+        send(&socket, &packet, 6).await;
+        let reply = one_move_reply(&socket, &recorded).await;
+        assert_eq!(
+            ferroan_protocol::field_str(&reply.inventory_data[0].name),
+            "copyable card",
+            "the row is still in the part, so the second move finds it"
+        );
+        let bodies = move_task_bodies(&recorded);
+        assert_eq!(
+            bodies.len(),
+            3,
+            "three adds for three moves that each found a row: {bodies:?}"
+        );
+        // The two adds of a copyable row are one request twice, but for the two
+        // fields the builder stamps per item and per run: 1972's random item id
+        // and the `InventoryItemBase` initializer's wall clock.
+        let normalised = |body: &str| -> Vec<String> {
+            body.split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some((key, _)) if key == "ID" || key == "CreationDate" => {
+                        format!("{key}=")
+                    }
+                    _ => pair.to_owned(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            normalised(&bodies[1]),
+            normalised(&bodies[2]),
+            "the second move of a copyable row is the first one again"
+        );
+        assert_ne!(
+            bodies[1], bodies[2],
+            "and the two ids really did differ, so the comparison above is not \
+             vacuous"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// One god-powers post through the region binary's own `scene_call`, and
     /// the frame's tick that carries the answer.
     async fn god_toggle(frame: &TerrainFrame, agent: Uuid, godlike: bool) {

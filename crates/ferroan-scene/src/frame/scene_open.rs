@@ -358,11 +358,18 @@ impl TerrainFrame {
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
-        // The `region.inventory-op-jobs` count (Q854, extended by Q855): moves
-        // and removals admitted and not yet answered, reserved by
-        // `inventory_move_items` and `inventory_remove_items` and freed when
-        // the frame applies a job's last delivery, or by the worker where the
-        // job has no delivery to apply.
+        // The `region.inventory-op-jobs` count (Q854, extended by Q855 and by
+        // Q915): moves and removals admitted and not yet answered, and the task
+        // items a viewer drags out of an object's contents. Q854's and Q855's
+        // two are reserved by `inventory_move_items` and
+        // `inventory_remove_items`; Q915's is reserved by
+        // `scene_task_inventory_move`, which runs on this same thread and holds
+        // the sender and the count on `Scene` beside the scene's other worker
+        // queues, so all three admissions count against one bound and one
+        // channel. A place is freed when the frame applies a job's last
+        // delivery, or by the worker where the job has no delivery to apply;
+        // Q915's job always has one, because 711-715's reply rides whatever the
+        // add answered.
         let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
@@ -603,6 +610,13 @@ impl TerrainFrame {
             notecard_tx: notecard_tx.clone(),
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
+            // Q915: the scene admits a `MoveTaskInventory` (288) once its gate
+            // has run, and the gate reads the viewer's login groups and the
+            // parcel's administrator rule, which live here and not on the
+            // frame. The sender and the counter are the frame's own, cloned as
+            // the take, buy, set-home and notecard ones above are.
+            inventory_op_tx: inventory_op_tx.clone(),
+            inventory_op_waiting: Arc::clone(&inventory_op_waiting),
             notecard_cfg,
             chat_throttle,
             notecard_cache: NotecardCache::new(),
