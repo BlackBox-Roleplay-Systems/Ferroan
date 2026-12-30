@@ -18202,6 +18202,152 @@ async fn the_arrival_posts_the_resolved_active_group_after_the_arrive() {
     }
 }
 
+/// A return whose crossing restored the session's cached active group posts no
+/// initialize over it, and one whose crossing carried none still does (Q762,
+/// FIX 2).
+///
+/// The pin resolves that word twice and in one order. The presence constructor
+/// runs `ControllingClient.RefreshGroupMembership` at `ScenePresence.cs` 1253,
+/// and `CopyFrom` writes the transferred group onto the presence *after* it at
+/// 5466-5472, under the `ActiveGroupTitle != null` gate at 5462 and the
+/// `IsGroupMember` test at 5466 — so of the two writes the later one wins, and
+/// where the gate never runs, which is every teleport (`DoTeleportInternal`
+/// copies with `CopyTo(agent, false)` at 1168 and 1397, and only
+/// `CrossAgentIntoNewRegionMain`'s `CopyTo(cAgent, true)` at 2032 fills the
+/// field), the constructor's word is all the presence has.
+///
+/// Ferroan's return lands the two in that same order: `finish_return` posts the
+/// `Complete` the frame's `Request::Complete` arm restores from, and the arrival
+/// that follows posts the initialize. So the arrival's post was the later of the
+/// two and overwrote the transferred group with the one this circuit sampled when
+/// it opened. `BunchOfCaps.GroupMemberData`'s zero-id fallback reads that cache
+/// with no service call at 2208-2213, so a member list came back answered from
+/// the stale group. The initialize belongs to the presence's creation and runs
+/// once there; the arrival posts it only where no crossing restored a group over
+/// it.
+///
+/// Both halves are recorded here as the posts the circuit makes, in order, on the
+/// `SceneCall` queue the region's own `scene_call.rs` maps onto the frame. The
+/// frame's side of each post is witnessed separately — by
+/// `a_crossing_restores_the_cached_group_and_a_teleport_leaves_it_alone` in
+/// `crates/ferroan-scene/src/frame.rs` for the restore and by
+/// `the_arrival_seats_the_groups_active_group_on_the_presence` in
+/// `crates/ferroan-region/src/main.rs` for the initialize reaching the seat the
+/// cap reads — and the defect is the second post's presence and not either write.
+/// The return slot is left unset: it carries the promotion handshake and nothing
+/// of the two writes.
+#[tokio::test]
+async fn a_return_whose_crossing_restored_a_group_posts_no_initialize_over_it() {
+    let transferred = Uuid::from_u128(0x0b);
+    let opened = Uuid::from_u128(0x0a);
+    for restored in [Some(transferred), None] {
+        let expect = identity(Uuid::from_u128(7));
+        let config = ArrivalConfig {
+            position: [10.0, 20.0, 30.0],
+            active_group: opened,
+            ..ArrivalConfig::default()
+        };
+        let mut state = State::new(captured_config(), config);
+        state.peer = Some(peer());
+        let io = Arc::new(FakeIo::default());
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&order);
+        state.login_scene = Some(Arc::new(move |_agent, call| {
+            seen.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call.clone());
+            match call {
+                SceneCall::Arrive(pose, _) => {
+                    let mut stored = pose;
+                    stored.position[2] = 41.5;
+                    Ok(SceneReply::Pose(stored)).into()
+                }
+                SceneCall::Complete(pose) => Ok(SceneReply::Pose(LoginPose {
+                    position: pose.position,
+                    rotation: LOGIN_ROTATION,
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: LOGIN_DRAW_DISTANCE,
+                }))
+                .into(),
+                SceneCall::InitialLand | SceneCall::ActiveGroup(_) => {
+                    Ok(SceneReply::Applied).into()
+                }
+                other => panic!("the return posted {other:#?}"),
+            }
+        }));
+        let pose = crate::return_hop::ReturnPose {
+            origin: Uuid::from_u128(0xfe),
+            active_group: restored,
+            ..Default::default()
+        };
+        state
+            .finish_return(expect.agent_id, pose)
+            .await
+            .unwrap();
+        state
+            .send_arrival(io.as_ref(), peer(), &expect)
+            .await
+            .unwrap();
+        release_throttled(&mut state, &io).await;
+        let calls = order.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(SceneCall::Complete(completed)) = calls.first() else {
+            panic!(
+                "the return opens with the crossing's own restore, got {:#?}",
+                calls.first()
+            );
+        };
+        assert_eq!(
+            completed.active_group, restored,
+            "the restore carries the group the departing region wrote"
+        );
+        assert!(
+            matches!(calls.get(1), Some(SceneCall::Arrive(..))),
+            "and the arrival's Arrive builds the presence it lands on, got {:#?}",
+            calls.get(1)
+        );
+        match restored {
+            Some(group) => {
+                assert!(
+                    !calls.iter().any(|call| matches!(call, SceneCall::ActiveGroup(_))),
+                    "a crossing that restored {group} leaves the initialize owed to \
+                     no one: the pin's CopyFrom at 5466-5472 runs after the \
+                     constructor's RefreshGroupMembership at 1253 and wins, so \
+                     re-posting the {opened} this circuit sampled when it opened \
+                     would overwrite the seat the cap's zero-id fallback reads at \
+                     BunchOfCaps.cs 2210 with a group the agent left behind: \
+                     {calls:#?}"
+                );
+                assert!(
+                    matches!(calls.get(2), Some(SceneCall::InitialLand)),
+                    "the parcel element follows the Arrive, got {:#?}",
+                    calls.get(2)
+                );
+            }
+            None => {
+                // 5462's gate never ran, so the constructor's word is all the
+                // presence has and the initialize is still owed.
+                let Some(SceneCall::ActiveGroup(cached)) = calls.get(2) else {
+                    panic!(
+                        "a hop that carried no group still owes the initialize, \
+                         got {:#?}",
+                        calls.get(2)
+                    );
+                };
+                assert_eq!(
+                    *cached, opened,
+                    "the group the region resolved when the circuit opened"
+                );
+                assert!(
+                    matches!(calls.get(3), Some(SceneCall::InitialLand)),
+                    "the parcel element follows the cache post, got {:#?}",
+                    calls.get(3)
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn login_arrival_reads_the_pose_back_from_the_scene() {
     let expect = identity(Uuid::from_u128(7));

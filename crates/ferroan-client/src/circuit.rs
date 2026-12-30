@@ -3255,6 +3255,24 @@ struct State {
     return_wait: bool,
     /// This demotion already started a promotion. Cleared once the agent is root.
     return_started: bool,
+    /// The return now running carries a crossing that restored the session's
+    /// cached active group onto the presence, so the arrival's initialize has
+    /// already run on the presence it lands on and must not post again.
+    ///
+    /// The pin resolves that word twice and in one order: the presence
+    /// constructor's `RefreshGroupMembership` (`ScenePresence.cs` 1253) at
+    /// creation, and `CopyFrom`'s transferred group (`ScenePresence.cs`
+    /// 5466-5472) afterward, the later of the two winning. Ferroan's
+    /// [`Self::finish_return`] lands the crossing's restore first and its
+    /// arrival second, so re-posting [`Self::arrival`]'s group — sampled when
+    /// the circuit opened — overwrote the transferred one with a stale group
+    /// the cap's zero-id fallback (`BunchOfCaps.cs` 2210) would then answer a
+    /// member list from (Q762). Set by [`Self::finish_return`] for a crossing
+    /// that carried a group and cleared by [`Self::send_arrival`], which is
+    /// the only reader; a return whose crossing carried none posts the
+    /// initialize as before, because the pin's `CopyFrom` gate at 5462 leaves
+    /// the constructor's word standing and this circuit has no other.
+    crossing_restored_group: bool,
     /// Scene parent plus this circuit's category buckets.
     throttle: ThrottleShare,
     throttle_clock: ThrottleClock,
@@ -3415,6 +3433,7 @@ impl State {
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
+            crossing_restored_group: false,
             throttle,
             throttle_clock,
             feed,
@@ -7775,10 +7794,23 @@ impl State {
         // after a crossing's restore (`SceneCall::Complete`) and take a group the
         // agent holds — the pin writes its zero at 13232–13237 only where the
         // constructor runs first and no restore follows (Q762).
+        //
+        // A return whose crossing restored a group posts nothing either, and for
+        // the same reason one step further on. The initialize belongs to the
+        // presence's creation and runs once there: `ScenePresence.cs` 1253 in the
+        // constructor, then `CopyFrom`'s transferred group at 5466-5472 after it,
+        // the later of the two winning. [`Self::finish_return`] lands that restore
+        // ahead of this arrival, so re-posting the group this circuit sampled when
+        // it opened would overwrite the transferred group with a stale one and
+        // leave the cap's zero-id fallback (`BunchOfCaps.cs` 2210) answering a
+        // member list from it (Q762). A crossing that carried no group leaves the
+        // initialize owed, because the pin's gate at 5462 then never runs and the
+        // constructor's word is all the presence has.
         let active_group = self.arrival.active_group;
-        if active_group != Uuid::nil() {
+        if active_group != Uuid::nil() && !self.crossing_restored_group {
             self.forward_active_group(expect.agent_id, active_group);
         }
+        self.crossing_restored_group = false;
         let look_at = self.arrival.look_at;
         reply.data.position = position.into();
         self.send_message(sock, to, &reply, true).await?;
@@ -9673,7 +9705,21 @@ impl State {
         // reads the frame. This token carries the position the frame stored,
         // or the mailbox position when the frame did not accept the post.
         let mailbox = pose.position;
-        let position = self.complete_scene(agent, pose).await.unwrap_or(mailbox);
+        // The crossing's own group restore, read before the pose moves into the
+        // post. `ScenePresence.cs` 5466-5472 writes the transferred group onto
+        // the presence when a crossing carried one and the client is a member of
+        // it, and the pin runs it *after* the constructor's
+        // `RefreshGroupMembership` (1253), so of the two writes the later wins.
+        // This circuit lands the restore first and the arrival second, so the
+        // arrival must not post the initialize it carries over the transferred
+        // group (Q762).
+        let restored = pose.active_group;
+        let completed = self.complete_scene(agent, pose).await;
+        // Assignment and not a sticky flag: a return whose post was refused
+        // restored nothing, leaves the presence's own word where it was and so
+        // still owes the initialize, and a later return re-reads this anyway.
+        self.crossing_restored_group = completed.is_ok() && restored.is_some();
+        let position = completed.unwrap_or(mailbox);
         self.arrival.position = position;
         let Some(slot) = self.return_slot.clone() else {
             self.return_started = false;
