@@ -3722,15 +3722,24 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
 /// at `scene_open.rs` 673 leaves all three green while switching the record off
 /// in every region that asked for it.
 ///
-/// The behavioural form the twelfth draw asked for is not reachable from a test,
-/// and the reason is the one `frame.rs` 6617 gives for the handle's copies: the
-/// scene moves to the frame thread and a test thread cannot borrow it. There is
-/// no `#[cfg(test)]` copy of this field the way [`PoseOwner`] has one at 6622,
-/// `Request` is `pub(crate)`, and no frame method takes a `CharacterAnswer`, so
-/// standing an avatar up in a live frame to drain it would mean adding
-/// production API surface for a diagnostic that is off by default. The
-/// repository's own answer for an install site no test reaches is Q849's pair in
-/// `frame.rs`, whose doc says the source carries the install.
+/// The behavioural form the twelfth draw asked for, and the fourteenth asked for
+/// again, is to drive the install for real: give the handle a `#[cfg(test)]` copy
+/// of the field the way [`PoseOwner`] has one at 6622 and Q849's period has one at
+/// 6632, open a frame through `TerrainFrame::with_region_ini` on a configured ini
+/// and read the copy back. Q849's own doc at 6626-6630 says exactly that a test
+/// can, so the form is reachable and this row does not take it, for a cost no
+/// single test can see: a copy has to be declared inside `struct TerrainFrame`,
+/// which ends at `frame.rs` 6633, and the tree cites that file by line number in
+/// more than two hundred files, `TASKS.md` with 12 citations at or past 6633 and
+/// `WORK_QUEUE.md` with 3 among them. One field here renumbers every one of them,
+/// and a record of what another row read is not this row's to renumber.
+///
+/// So the source witness below is what this row has, and what it proves is stated
+/// in its own words and not here: it pins that the install reads the door's local
+/// and that nothing else in the file writes the field, and it is not a witness
+/// that the flag the door resolved is the flag the `Scene` carries. The copy that
+/// would close that is named above with its cost rather than left to be found by
+/// the next row that opens a frame.
 ///
 /// So the expectation this test reads is the repository's own source text at
 /// `frame/scene_open.rs` and not a capture, which is the only source there is

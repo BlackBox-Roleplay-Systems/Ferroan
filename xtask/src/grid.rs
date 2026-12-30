@@ -1852,7 +1852,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         // into the home region and never into a region the scenario did not
         // ask for it.
         scripted: spec.scripted.clone(),
-        physics_course: scenario == "physics-course",
+        physics_course: scenario_is_the_physics_course(scenario),
         physics: spec.physics,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
@@ -5383,6 +5383,25 @@ fn request_count(path: &Path, passwords: &[String]) -> Result<usize, String> {
     count_http_requests(&bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Q909: the one scenario whose name turns the per-step physics record on, decided
+/// here once and called by the start that installs it. `run_linux` is the only
+/// caller and it is `#[cfg(target_os = "linux")]`, so the predicate is gated with
+/// it rather than left for a non-linux build to find dead. Its three neighbours in
+/// the same literal stay inline: they pick a probe, not a switch that changes what
+/// a run writes to disk.
+///
+/// It sits at the end of the production half and not beside its caller at 1855
+/// because the largest citation into that half is 5312, carried by
+/// `docs/found/Q153a.md` and `docs/found/Q482c.md`, neither of them a file this
+/// branch owns; 1855 itself is cited by nobody, so rewriting it moves nothing.
+/// Inserting above 5312 would renumber a record of what another row read, and the
+/// end of the half is the one window that moves no citation out of a file this
+/// branch does not own.
+#[cfg(target_os = "linux")]
+fn scenario_is_the_physics_course(scenario: &str) -> bool {
+    scenario == "physics-course"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5893,18 +5912,30 @@ mod tests {
         // region and a Ferroan one; nothing in the tree proved that a
         // physics-course start sets the field at all, so replacing
         // `spec.physics_course` at 4574 with a literal `false` left the suite
-        // green while the course stopped turning the record on, which is what the
-        // crate entry and entry 028 both claim that test holds.
+        // green while the course stopped turning the record on, which the crate
+        // entry attributes to this test.
         //
-        // The decision is made inside `start_region_with`, which is
-        // `#[cfg(target_os = "linux")]`, refuses to run before a binary is built
-        // and spawns a region process, so no test can call it. The repository's
-        // own answer for a site like that is the source-structure witness, in the
-        // shape `smtp.rs`'s queue-counting test uses and Q849's at `frame.rs`
-        // 80107 uses. Extracting the `RegionIni` literal into a pure function
-        // would witness the hop behaviourally and would move 4574 out from under
-        // the five citations `docs/found/Q153d.md` carries at 4555, 4631, 4637,
-        // 4653 and 4662, in a file this branch otherwise does not touch.
+        // The fourteenth draw reddened that claim and it is right: a count over
+        // the production half proves the source says what the test expects and
+        // not that anything runs it. The decision has since left the unreachable
+        // half. `run_linux` calls `scenario_is_the_physics_course` at 1855, a
+        // pure predicate the test below executes against every name the scenario
+        // registry carries, so which scenario turns the record on is a call a
+        // test makes and not a string this file greps for.
+        //
+        // What is left for this witness is the one hop no test can reach: that
+        // `start_region_with`, which is `#[cfg(target_os = "linux")]`, refuses to
+        // run before a binary is built and spawns a region process, reads the
+        // start's field into `step_log` at 4574 and not a literal. Extracting
+        // that hop would move 4574 out from under the five citations
+        // `docs/found/Q153d.md` carries at 4555, 4631, 4637, 4653 and 4662, in
+        // a file this branch otherwise does not touch, so it stays a text
+        // witness and the crate entry says so rather than claiming the switch
+        // is witnessed end to end.
+        //
+        // The repository's own answer for a site a test cannot reach is the
+        // source-structure witness, in the shape `smtp.rs`'s queue-counting
+        // test and Q849's at `frame.rs` 80107 both use.
         //
         // The file is split at its test module, so every count below is over the
         // production half and not over this module: `sample_region` sets
@@ -5964,7 +5995,7 @@ mod tests {
         // does. This is the hop above the one the first assertion witnesses.
         assert_eq!(
             squashed
-                .matches("physics_course:scenario==\"physics-course\",")
+                .matches("physics_course:scenario_is_the_physics_course(scenario),")
                 .count(),
             1,
             "the physics-course marker is no longer derived from the scenario's \
@@ -5990,6 +6021,50 @@ mod tests {
              does not read, so the key a course run carries comes from somewhere \
              else"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_course_is_the_one_scenario_the_record_switch_answers_true_to() {
+        // Q909: the decision the source witness above pins is executed here, and
+        // the expectation is the registry's own and not a list this test repeats.
+        // Every name `ferroan_bot::register::SCENARIOS` carries is asked of the
+        // predicate `run_linux` calls at 1855, and exactly one may answer `true`:
+        // one that answered `true` for a second name would put the record on a run
+        // that is not the course and pay the byte the crate entry counts, and one
+        // that answered `true` for none would leave the course silent and the
+        // comparator reading two empty logs. The five names in the loop are not in
+        // the registry, so they are the same claim from the other side: the name is
+        // compared and not matched on a separator, a casing, a prefix or a suffix.
+        let named: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .filter(|scenario| scenario_is_the_physics_course(scenario.name))
+            .map(|scenario| scenario.name)
+            .collect();
+        assert_eq!(
+            named,
+            ["physics-course"],
+            "the record's switch answers true for a scenario the registry does not \
+             name as the course, so a run other than the course may carry the key"
+        );
+        assert!(
+            scenario_is_the_physics_course("physics-course"),
+            "the one scenario the record is for answers false, so a course run \
+             starts with no key and the comparator has nothing on either side"
+        );
+        for near in [
+            "physics_course",
+            "Physics-course",
+            "physics-course-2",
+            "physics-courses",
+            "course",
+        ] {
+            assert!(
+                !scenario_is_the_physics_course(near),
+                "{near:?} is not the course and answers true, so the switch is \
+                 matched on something other than the scenario's own name"
+            );
+        }
     }
     #[test]
     fn generated_listeners_stay_inside_the_port_base() {
