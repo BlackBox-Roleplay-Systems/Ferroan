@@ -1908,6 +1908,29 @@ mod tests {
         // own readout the observable below and what the two refusals counted
         // there witness about the frame rather than about the worker.
         frame.stop();
+        // `stop` only queues the request: the run loop answers it by returning
+        // and the receiving end drops with it, so until that has happened a
+        // post succeeds and none of the refusals below has occurred yet.
+        // Waiting on the door the worker posts through is what makes those
+        // counts a witness rather than a race between the worker's speed and
+        // the frame thread's, which on a loaded host the worker used to win
+        // and the capture come back empty. The bound and the shape are the
+        // stopped-region test in `land_console.rs`'s. A verdict no call waits
+        // for is dropped, and the frame is on its way out, so the probes cost
+        // nothing and the subscriber below is not yet installed to catch them.
+        let mut refused = false;
+        for _ in 0..500 {
+            if frame.take_verdict(0, false).is_err() {
+                refused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+        assert!(
+            refused,
+            "the stopped frame went on accepting a post, so the refusals \
+             counted below would witness nothing"
+        );
         let lines = CapturedLines::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(lines.clone())
