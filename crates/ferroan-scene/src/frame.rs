@@ -11449,14 +11449,14 @@ impl TerrainFrame {
     }
 
     /// An arrival. An existing record keeps its x and y and gets a physics actor
-    /// at rest. With no record, `pose` is stored with an actor. Either way the
-    /// actor exists after this one call, and either way the record's own z ends
-    /// it as the arrival centre where the region lifts one -- or, where the
-    /// landing ray raised the newcomer onto something above that centre, at the
-    /// height the ray gave it, because `ArrivalCentreZ` answers the higher of the
-    /// two and never lowers one (`JoltScene.cs` 1216-1217 at Pin10, and
-    /// `character::arrival_seated`'s own doc). A region the stand-in owns lifts
-    /// neither, so there the record keeps the z it was seated with. Q910.
+    /// at rest; with no record, `pose` is stored with one. Either way the record's
+    /// own z ends it as the arrival centre where the region lifts one -- or, where
+    /// the landing ray raised the newcomer above that centre, at the height the
+    /// ray gave it, because `ArrivalCentreZ` answers the higher of the two and
+    /// never lowers one (`JoltScene.cs` 1216-1217 at Pin10, and
+    /// `character::arrival_seated`'s doc). Two cases keep the z they hold: the
+    /// stand-in's region lifts neither, and an already-root presence casts nothing
+    /// and creates no character, 1441 returning above the ground read. Q910.
     pub fn arrive(
         &self,
         agent: Uuid,
@@ -13540,7 +13540,7 @@ fn answer(
             // CompleteMovement call ... as they are already root" and returns
             // without seating, announcing or answering (2376-2381). There is no
             // incoming pose for the pin to take here, and `TerrainFrame::arrive`'s
-            // own doc keeps the record's x and y (11401-11404). The pose this arm
+            // own doc keeps the record's x and y (11451). The pose this arm
             // lifts is the record's, and Q910 puts the lift on it below. Q865's
             // `promoted` above is the same 1441 line read for the other half of
             // it, and the two do not contradict: Ferroan ports the camera the

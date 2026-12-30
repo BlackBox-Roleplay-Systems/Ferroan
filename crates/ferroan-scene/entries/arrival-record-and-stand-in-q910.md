@@ -317,12 +317,17 @@ as a child and arrives normally.
 **The two witnesses.** `two_arrivals_with_no_heartbeat_between_them_stack_the_second`
 (`tests/character.rs` 1331) is FIX 1's: two same-position arrivals at one seat,
 the second request raised immediately after the first reply and no frame between
-them. Both replies must read the captured centre from
-[fixtures/arrival-centre/exchanges.json](../../../fixtures/arrival-centre/README.md),
-the newcomer's record must sit within `2.0..=2.2` of the first -- the capsule's own
-height and not a literal decoded off the tree -- and after four frames the walker
-must have been pushed by no more than `Q910_STACK_PUSH` with the newcomer not
-fallen through it. `an_existing_root_re_arrival_keeps_the_position_it_holds` (1427)
+them. The **first** reply must read the captured centre from
+[fixtures/arrival-centre/exchanges.json](../../../fixtures/arrival-centre/README.md)
+and the newcomer's is asserted against that reply and not against the fixture: its
+x and y are the seat's own and its z within `2.0..=2.2` of the first's -- the
+capsule's own height and not a literal decoded off the tree -- and after four frames
+the walker must have been pushed by no more than `Q910_STACK_PUSH` with the
+newcomer not fallen through it. An earlier draft of this paragraph said "both
+replies must read the captured centre", which the witness does not check: only
+`first == centre` is read off the fixture, and the second reply's own numbers are
+bounded against the first.
+`an_existing_root_re_arrival_keeps_the_position_it_holds` (1427)
 is FIX 2's: a resident arrives, settles over four frames, and the same agent
 arrives again with the login flags still attached, so the second reply must equal
 the settled record exactly and the record must not move. The review measured that
@@ -330,11 +335,42 @@ rise at 2.09 m, `[128, 128, 28.142712]` over a resident at `[128, 128,
 26.050009]`, and both numbers are what the unfixed tree answers to the digit; the
 reproductions are in [docs/found/Q910.md](../../../docs/found/Q910.md).
 
+**This round's own self-review found two defects, one in this entry and one in
+`TerrainFrame::arrive`'s doc, and both are applied.** The first is the sentence
+above, corrected in place with the correction recorded there rather than made
+silently. The second is the one that matters. FIX 2 gated the cast and the create
+on `if !already_root`, so a re-arrival on an existing root writes no z at all and
+the arm's own comment says "The record keeps the position it holds" -- while
+`arrive`'s public doc still said "either way the record's own z ends it as the
+arrival centre where the region lifts one", naming only the stand-in as the case
+that does not. That is the same defect the previous self-review round fixed once,
+one case further out, and it is fixed the same way: the doc now names both.
+
+**The amendment is written to move no line.** It replaces eight lines with eight
+and the file is 105 858 lines before and after, because `frame.rs`'s comments cite
+its own line numbers from many rows and a documentation fix that added five lines
+would stale every citation below the doc to say one true sentence more -- a cost
+no merge on this branch has paid and none this round should pay on purpose. The
+rewrite drops a clause the two lines above it already say ("Either way the actor
+exists after this one call") and gains the already-root case, so nothing is lost:
+`git diff --numstat` on the file reads eight insertions and eight deletions in one
+hunk, and `pub fn arrive`, `promoted` at 13501, `already_root` at 13526, the cast
+gate at 13744, the create at 13814 and every number the paragraphs above give are
+the numbers they were at `3ba6baa6ff`.
+
+**One stale citation the finding did not name.** The arm's comment over `entry`
+gave `TerrainFrame::arrive`'s own doc as 11401-11404. That was right at the
+revision `docs/found/Q910.md`'s first bullet names and had been wrong since
+`21bc66e224` grew the doc; it reads 11451 now and the comment says so. It is
+corrected here because it is this row's own comment and because the round that
+wrote it is the round that is reading it.
+
 **What revision the line numbers in this entry are read at.** Every `frame.rs`,
 `frame/character.rs`, `walk.rs`, `frame/run.rs` and `circuit_dispatch.rs` number
 here is read at the tip of `fix/q910-arrival-with-physics` this entry lands on, and
 is re-read off the tree rather than carried. Five commits moved them and each move
-is recorded, because no number here survives the next commit.
+is recorded, because no number here survives the next commit. The sixth, this
+round's, moved none of them, and the paragraph above says why that was the point.
 
 The cast, `3b65a1c4087fd22935e30c6ca06342b73374eb54`, is what put the lift in the
 arm and is the reason `frame/character.rs` reads as it does: its sixty-odd lines of
