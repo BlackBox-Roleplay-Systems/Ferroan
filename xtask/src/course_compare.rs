@@ -2580,7 +2580,7 @@ impl Readings {
     /// [`STEP_RISE_METRES`], which is half the course's climbable step and far above
     /// the drift the ground itself shows - the largest per-sample change in the
     /// support elevation over the four recordings this row was built on is 1.4 mm up
-    /// and 35 mm down, an eightieth and a quarter of the threshold.
+    /// and 35 mm down, a ninetieth and a little over a quarter of the 125 mm.
     ///
     /// Nothing after the pair is read. The previous version also asked whether the
     /// avatar was *still* up, by taking the lowest flat support after the climb, and
