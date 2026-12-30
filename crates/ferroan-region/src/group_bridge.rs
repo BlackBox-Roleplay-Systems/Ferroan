@@ -732,7 +732,7 @@ mod tests {
                 height: 1.8,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: Default::default(),
             god: ferroan_scene::GodController::new(0, false, false).with_user_level(level),
         };
