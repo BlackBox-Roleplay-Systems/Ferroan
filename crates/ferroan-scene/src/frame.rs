@@ -920,6 +920,15 @@ pub use scene_grab::GrabSurface;
 // `docs/found/Q863.md` names what the row leaves out — `StartLure` (70),
 // `TeleportCancel` (72) and `TeleportProgress`.
 mod scene_lure;
+// Q930's small viewer signals (P5.112), not a Q795 move: the viewer's
+// "Release Keys" button, `ForceScriptControlRelease` (192). The pin's two
+// halves — `LLClientView.HandleForceScriptControlRelease` (9614-9617), which
+// ignores the packet, and `ScenePresence.HandleForceReleaseControls`
+// (6542-6576), its one subscriber — are in this file; `frame.rs` carries the
+// `mod` line, the [`Scene::force_script_control_release`] door and the
+// `Inbound` arm, per the busy-file rule. The row's other eight signals are
+// read and recorded in `docs/found/Q930.md`, seven of them building nothing.
+mod scene_force_release;
 // Q858's god row (P5.105), not a Q795 move: the viewer's own
 // `RequestGodlikePowers` and the (258) `GrantGodlikePowers` it answers. The
 // handler, the three gates the pin's method has and the two sends are in their
@@ -11851,6 +11860,16 @@ impl TerrainFrame {
             item_id,
             running,
         })
+    }
+
+    /// One `ForceScriptControlRelease` (Q930): the viewer's "Release Keys"
+    /// button. The pin's handler takes the packet as `_` and acts on its own
+    /// agent (`LLClientView.cs` 9614-9617), so the post carries the agent alone.
+    /// One inbound slot, no answer: the body is
+    /// [`Scene::force_script_control_release`] in `scene_force_release`, which
+    /// runs `ScenePresence.HandleForceReleaseControls` (6542-6576).
+    pub fn force_script_control_release(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ForceScriptControlRelease { agent })
     }
 
     /// One `ScriptReset` (Q846): the script editor's reset. The body is
@@ -43597,6 +43616,7 @@ mod tests {
     mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
+    mod force_release_stand_up;
     mod forced_link_refusals;
     mod forced_link_replay;
     mod forces;

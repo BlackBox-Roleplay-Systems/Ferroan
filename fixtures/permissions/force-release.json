@@ -1,0 +1,1513 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "input": {
+        "name": "release-no-registrations",
+        "action": "forceRelease"
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-one-grant-take-control",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 4
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-grant-to-another-agent",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "owner",
+            "permsMask": 4
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000002"
+            },
+            "after": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000002"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-grant-without-the-take-control-bit",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 16
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 16,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 16,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-grant-keeps-its-other-bits",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 20
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 16,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-two-objects",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "controls": 268435456,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 4
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "granter": "agent",
+            "permsMask": 4
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009",
+            "00000000-0000-4000-8000-00000000000a"
+          ],
+          "ignoredControls": 268435461
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009",
+              "00000000-0000-4000-8000-00000000000a"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-two-registrations-one-object",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          },
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "controls": 2,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 4
+          },
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "granter": "agent",
+            "permsMask": 4
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009",
+            "00000000-0000-4000-8000-00000000000a"
+          ],
+          "ignoredControls": 7
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          },
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009",
+              "00000000-0000-4000-8000-00000000000a"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          },
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-registration-with-pass-on",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": true
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 4
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 0
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-pass-on-only-registers-nothing",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": false,
+            "passOn": true
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 4
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-deleted-holder",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "controls": 2,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 4
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "granter": "agent",
+            "permsMask": 4
+          }
+        ],
+        "holderState": "deleted"
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009",
+            "00000000-0000-4000-8000-00000000000a"
+          ],
+          "ignoredControls": 7
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009",
+              "00000000-0000-4000-8000-00000000000a"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-unlinked-holder",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "controls": 2,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 4
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "granter": "agent",
+            "permsMask": 4
+          }
+        ],
+        "holderState": "unlinked"
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009",
+            "00000000-0000-4000-8000-00000000000a"
+          ],
+          "ignoredControls": 7
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          },
+          {
+            "objectName": "secondary",
+            "item": "00000000-0000-4000-8000-00000000000a",
+            "before": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009",
+              "00000000-0000-4000-8000-00000000000a"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 4
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "release-holder-without-scripts",
+        "action": "forceRelease",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          }
+        ]
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 2147483647,
+            "passToAgent": false,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "revoke-take-control-bit-only",
+        "action": "revokePermissions",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 20
+          }
+        ],
+        "revokeTarget": "object",
+        "permissions": 4
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "clientCalls": [],
+        "controlsAfter": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "revoke-trigger-animation-one-part",
+        "action": "revokePermissions",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 5,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 20
+          }
+        ],
+        "revokeTarget": "object",
+        "permissions": 16
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "clientCalls": [],
+        "controlsAfter": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 5
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 16
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "revoke-missing-part",
+        "action": "revokePermissions",
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 20
+          }
+        ],
+        "revokeTarget": "unknown",
+        "permissions": 16
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "clientCalls": [],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "revoke-grant-to-another-agent",
+        "action": "revokePermissions",
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "owner",
+            "permsMask": 20
+          }
+        ],
+        "revokeTarget": "object",
+        "permissions": 16
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "clientCalls": [],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000002"
+            },
+            "after": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000002"
+            }
+          }
+        ],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "revoke-override-animations-region",
+        "action": "revokePermissions",
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 32772
+          }
+        ],
+        "revokeTarget": "region",
+        "permissions": 32768
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "clientCalls": [],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 32772,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 32768
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "revoke-both-bits-one-part",
+        "action": "revokePermissions",
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 32788
+          }
+        ],
+        "revokeTarget": "object",
+        "permissions": 32784
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "clientCalls": [],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 32788,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 4,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        ],
+        "scriptControlsReleased": [],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 32784
+          }
+        ],
+        "isSatOnObject": false
+      }
+    },
+    {
+      "input": {
+        "name": "revoke-take-control-with-animation",
+        "action": "revokePermissions",
+        "registrations": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "controls": 20,
+            "accept": true,
+            "passOn": false
+          }
+        ],
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "agent",
+            "permsMask": 20
+          }
+        ],
+        "revokeTarget": "object",
+        "permissions": 20
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "controlsBefore": {
+          "keys": [
+            "00000000-0000-4000-8000-000000000009"
+          ],
+          "ignoredControls": 20
+        },
+        "clientCalls": [
+          {
+            "method": "SendTakeControls",
+            "controls": 20,
+            "passToAgent": false,
+            "takeControls": false
+          },
+          {
+            "method": "SendTakeControls",
+            "controls": 20,
+            "passToAgent": true,
+            "takeControls": false
+          }
+        ],
+        "controlsAfter": {
+          "keys": [],
+          "ignoredControls": 0
+        },
+        "items": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "before": {
+              "permsMask": 20,
+              "permsGranter": "00000000-0000-4000-8000-000000000001"
+            },
+            "after": {
+              "permsMask": 0,
+              "permsGranter": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        ],
+        "scriptControlsReleased": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "items": [
+              "00000000-0000-4000-8000-000000000009"
+            ]
+          }
+        ],
+        "scriptPermissionsRemoved": [
+          {
+            "objectName": "primary",
+            "item": "00000000-0000-4000-8000-000000000009",
+            "granter": "00000000-0000-4000-8000-000000000001",
+            "removed": 20
+          }
+        ],
+        "isSatOnObject": false
+      }
+    }
+  ]
+}
