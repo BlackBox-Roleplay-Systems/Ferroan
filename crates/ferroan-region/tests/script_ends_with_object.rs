@@ -247,6 +247,12 @@ fn lsl_row(item: u128, asset: u128, running: bool) -> InventoryItem {
         running,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        // Q897 (P5.103a) added the row to `InventoryItem` for the pin's
+        // `item.OwnerChanged` (`SceneObjectPartInventory.cs` 254), which a
+        // restore never carries and a resume clears. A row this test places has
+        // had no owner change, so it is `false` here as `blank_item` builds it,
+        // and the group-wide resume `RezNewScript` runs finds nothing owed.
+        owner_changed: false,
     }
 }
 
