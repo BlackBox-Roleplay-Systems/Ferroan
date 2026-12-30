@@ -250,7 +250,8 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
     // 286-290: every other verb the recording carries is the 404 with no body.
     // A verb an HTTP client cannot send — the empty one and the absent one — is
     // not driven here; `the_map_layer_cap_refuses_a_verb_a_client_cannot_send`
-    // covers the handler's comparison for both.
+    // covers the handler's comparison for both. So is OPTIONS, which is not an
+    // answer any HTTP request gets; the branch below says why.
     for row in verbs {
         // The recording's absent-verb row is a JSON null, which no request line
         // carries and which the test below drives through the handler instead.
@@ -262,6 +263,25 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
             continue;
         };
         if text.is_empty() || text == "POST" {
+            continue;
+        }
+        // OPTIONS is the one row the recording does not witness at this layer,
+        // so comparing it here would compare a server against a handler.
+        // `tools/world-map-oracle/LayerCases.cs` 83 builds every request through
+        // `Verb(WorldMapModule module, string verb, string note)` and hands it to
+        // the handler itself, so the row's 404 is `WorldMapModule.cs` 286-290's
+        // own `HttpMethod != "POST"` comparison. A real request never reaches
+        // that: `BaseHttpServer.cs` 622-637 answers every OPTIONS with 200 and
+        // the three CORS headers and returns at 636, ahead of the 704 trim and
+        // the 706 handler lookup, and 605 is the only declaration of
+        // `HandleRequest` in the pin — no class overrides it.
+        //
+        // `registered_caps` answers the preflight for the same reason, and
+        // `a_granted_path_answers_a_preflight_and_a_trailing_slash`
+        // (`tests/simulator_features.rs` 981) already witnesses the 200 and the
+        // three headers over a real listener on a granted cap URL, so the
+        // behavior is covered there rather than duplicated on a second cap.
+        if text == "OPTIONS" {
             continue;
         }
         let answered = http
