@@ -23,7 +23,30 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
+// The parcel rule and the may-run-here walk are ported from
+// Source/Phlox.ScriptEngine/PhloxEngine.cs and
+// Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs, both of which carry a
+// second notice:
+//
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+// Copyright (c) 2015, InWorldz Halcyon Developers
+//
+// under the same BSD-3-Clause terms (see licenses/Halcyon.txt and
+// licenses/OpenSimulator-BSD-3-Clause.txt).
+//
 // Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs
+//     (ParcelAllowsScripts 1487-1494 with the owner test at 1489, the
+//      AllowOtherScripts test at 1490 and the group clause at 1492-1493;
+//      ScriptMayRunHere 1510-1526 with GetLandObjectClippedXY at 1519 and the
+//      ParcelAllowsScripts call at 1520; HasOrIsLoading 2112-2113; the
+//      transient-suspend comment at 2247-2250; RequestResume 2275 inside
+//      ResumeScript 2273-2277)
+//   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
+//     (EvaluateParcelRule at 404 for an owner change and at 594 for every
+//      start, ArrivalChange 619-638 whose default answer is 0, the
+//      deleted-part early return at 2762-2763 and PauseForParcel 2778-2794)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
 //     (RezScript 2575-2585, RezNewScript 2655-2659 and 2667-2742)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
@@ -37,7 +60,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleRezScript 10652-10686 and its registration 8615)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The texts are licenses/OpenSimulator-BSD-3-Clause.txt.
+// The texts are licenses/OpenSimulator-BSD-3-Clause.txt and licenses/Halcyon.txt.
 //
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
