@@ -46,7 +46,18 @@ and the viewer waits. A 404 is the null `AssetReceived` answers with
 `SendAssetNotFound` (13339–13350), and a 500 is the transport failure
 `MakeGetRequest` collapses into that same null — which is why the
 worker returns `None` for both and the frame's one figure covers the
-two. The type code travels because `AssetReceived` tests it at
+two. A nil id takes that same road and earns that same answer, and the
+fetch is the one difference a viewer cannot see: the worker asks the
+service for it and the 404 is the null, while the pin never asks at all
+— `RegionAssetConnector.Get` (`RegionAssetConnectorModule.cs` 369–373),
+the connector all four shipped configs name, short-circuits a zero id
+to `callBack(id, sender, null)`, and the oracle scene's
+`LocalAssetServicesConnector.Get` (248–249) refuses it without calling
+the handler, so no recorded case can stage one. The request is the
+worker's and not the viewer's, and
+[`transfer.inflight`](../../../docs/limits/transfer.inflight.md)
+bounds how many reads one viewer may hold open. The type code travels
+because `AssetReceived` tests it at
 13364–13366 and refuses a direct `Asset`-source `LSLText` read before
 `SendAsset` is reached, which is the whole of `transfer_asset_script`
 and the reason the same asset is delivered through source 3.
