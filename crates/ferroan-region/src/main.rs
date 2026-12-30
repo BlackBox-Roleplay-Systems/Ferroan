@@ -27438,6 +27438,299 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         harness.finish().await.unwrap();
     }
 
+    // --- Q930: the viewer's "Release Keys" button over a real circuit ---------
+    //
+    // The three tests beside this one each stop short of the wire: the circuit's
+    // own case ends at a recording callback (`ferroan-client`'s
+    // `the_force_script_control_release_datagram_posts`, which proves the
+    // datagram posts and no more), the region's arm answers `Applied` for an
+    // agent the frame does not hold, and the fixture replay in
+    // `ferroan-scene` starts at the frame and reads the frame's own feed. All
+    // three pass if the region returns success without posting the release, and
+    // all three pass if the post lands and the effect never leaves the region.
+    //
+    // These two run the whole way: a real admitted circuit, the recorded
+    // datagram's shape on the socket, and the reply read back off that
+    // viewer's connection — and, for a seated press, the corrected avatar block
+    // `ScenePresence.cs` 3426 broadcasts read off a *second* viewer's
+    // connection.
+
+    /// The object the button is pressed over: one prim with an active sit
+    /// target a metre up and one running script row on it.
+    ///
+    /// The row's granter is the nil UUID, and that is a limit of what these two
+    /// cases can witness rather than an oversight. The frame is built before the
+    /// harness admits anyone, so there is no agent id to grant to; and a grant is
+    /// not wire-observable in any case — neither the strip at 6566-6567 nor the
+    /// stand's at 3352-3354 sends a packet, and the `EndPermissions` the engine
+    /// leg runs writes the item's two words without offering them to a viewer. So
+    /// what a circuit can carry is the two legs that do leave the region: 6562's
+    /// `ScriptControlChange` on the sender's own connection and 3426's corrected
+    /// avatar block on a second one. The strips are witnessed where they are
+    /// readable — `controls_state.rs` for 6566-6567 and the engine leg behind
+    /// 6569-6570, and `force_release_stand_up.rs` for 3352-3354.
+    const Q930_OBJECT: u128 = 0x930B_0001;
+    const Q930_SCRIPT: u128 = 0x930B_0002;
+
+    /// `SlConst.PERMISSION_TAKE_CONTROLS | PERMISSION_CONTROL_CAMERA |
+    /// PERMISSION_TRIGGER_ANIMATION` (`SlConst.cs` 218, 213 and 221): the word
+    /// `PermissionLifecycleTests.cs` 37-38's `SEAT_PERMS` arms, and the one a
+    /// seated press leaves at `PERMISSION_TRIGGER_ANIMATION` alone. It is the mask
+    /// the scene-side cases start from, not a grant these two circuits produce —
+    /// `Q930_OBJECT` above carries the reason.
+    const Q930_PERMS: i32 = 4 | 2048 | 16;
+
+    /// `AssetType.LSLText`, which `GetInventorySelf` (`LSLSystemAPI.cs`
+    /// 527-555) is the one asset type it admits. `ferroan-scene` keeps the
+    /// constant private beside the read that uses it; the value is the one
+    /// `fixtures/script-oracle/animation.txt`'s `atype lsltext 10` head line
+    /// records, and `ferroan-scene`'s own `ASSET_TYPE_LSL_TEXT`.
+    const Q930_ASSET_TYPE_LSL_TEXT: i32 = 10;
+
+    /// The frame the two cases press over.
+    fn q930_frame() -> Arc<TerrainFrame> {
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(Q930_OBJECT);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let mut script = ferroan_scene::blank_item(1);
+        script.item_id = Uuid::from_u128(Q930_SCRIPT);
+        script.inv_type = ferroan_scene::INV_TYPE_LSL;
+        script.asset_type = Q930_ASSET_TYPE_LSL_TEXT;
+        script.running = true;
+        script.perms_mask = Q930_PERMS;
+        part.items.push(script);
+        Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .expect("the frame starts"),
+        )
+    }
+
+    /// The seat group's root local id, read off the frame's stored groups: the
+    /// figure `AvatarFull.parent` carries while the viewer sits and the one
+    /// 3358 zeroes.
+    fn q930_seat_root(frame: &TerrainFrame) -> u32 {
+        frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.uuid == Uuid::from_u128(Q930_OBJECT))
+            .map(|part| part.local_id)
+            .expect("the seat is in the frame's stored groups")
+    }
+
+    /// The `ScriptControlChange` blocks a socket receives, in wire order, as
+    /// `(take_controls, controls, pass_to_agent)` — the pin's one DataBlock per
+    /// packet (`LLClientView.cs` 2951-2960). Every other packet an arrival, the
+    /// sim-stat reporter or the seat's broadcast leaves on the socket is read
+    /// and dropped, as `wait_packet` and `next_sim_stats` already do.
+    async fn q930_control_changes(socket: &tokio::net::UdpSocket) -> Vec<(bool, u32, bool)> {
+        use ferroan_protocol::msgs::ScriptControlChange;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut found = Vec::new();
+            let mut bytes = [0; 8192];
+            while found.is_empty() {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != ScriptControlChange::ID {
+                    continue;
+                }
+                let change = packet.decode::<ScriptControlChange>().unwrap();
+                for block in &change.data {
+                    found.push((block.take_controls, block.controls, block.pass_to_agent));
+                }
+            }
+            found
+        })
+        .await
+        .expect("the viewer is told the controls are released")
+    }
+
+    /// The `ParentID` of the first avatar block a socket receives for `agent`
+    /// whose `parent_id` `wanted` accepts, waiting for that block and not for
+    /// the packet: an arrival, the seat's broadcast and the stand's are all
+    /// `ObjectUpdate`s, and only one of them carries the figure. Reads are in
+    /// wire order, so a caller that waits for the seated block first and then
+    /// for the zeroed one is reading the stand and not a block the seat left
+    /// behind.
+    async fn q930_avatar_parent(
+        socket: &tokio::net::UdpSocket,
+        agent: Uuid,
+        wanted: impl Fn(u32) -> bool,
+        what: &str,
+    ) -> u32 {
+        use ferroan_protocol::msgs::ObjectUpdate;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 8192];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != ObjectUpdate::ID {
+                    continue;
+                }
+                let update = packet.decode::<ObjectUpdate>().unwrap();
+                if let Some(block) = update
+                    .object_data
+                    .iter()
+                    .find(|block| block.full_id == agent && wanted(block.parent_id))
+                {
+                    return block.parent_id;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no avatar block for {agent} that is {what}"))
+    }
+
+    /// One admitted circuit, the presser arrived, and the release datagram on
+    /// the socket. `6562`'s `SendTakeControls(int.MaxValue, false, false)` is
+    /// the reply, and it is the whole of what a standing press tells the sender:
+    /// the packet arrives on the connection that sent the datagram and on no
+    /// other, which is the claim the three narrower tests cannot make.
+    #[tokio::test]
+    async fn the_release_datagram_answers_the_viewer_that_sent_it_over_a_real_circuit() {
+        let frame = q930_frame();
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let presser = harness.admit(false, false).await;
+        let socket = open(&harness, presser).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, presser, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(
+            &frame,
+            |f| f.presence(presser.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+
+        let mut release = ferroan_protocol::msgs::ForceScriptControlRelease::default();
+        release.agent_data.agent_id = presser.agent_id;
+        release.agent_data.session_id = presser.session_id;
+        send(&socket, &release, 3).await;
+
+        assert_eq!(
+            q930_control_changes(&socket).await,
+            vec![(false, i32::MAX as u32, false)],
+            "6562: the viewer that pressed is told every control is released, \
+             with the pin's own three arguments"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The seated press over two admitted circuits. The sitter's own connection
+    /// carries 6562's reply as above, and the observer's carries the block
+    /// `StandUp` corrects: `parent_id` the seat group's root local id while the
+    /// viewer sits, and `0` once 6574-6575 has stood it up and 3358 has cleared
+    /// `ParentID`. The observer is the second viewer, so the assertion is that
+    /// the effect left the region and reached a circuit that did not send the
+    /// datagram — 3426's broadcast going to every presence and not to the one
+    /// stood up.
+    ///
+    /// The seat is placed through `TerrainFrame::sit_request`, the frame's own
+    /// public door and the one `scene_call.rs` 521-522 calls for the viewer's
+    /// `AgentRequestSit`; the wire sit is Q198a's row and its own tests. With
+    /// `sit_active_range` at `0.0` and the target active and unclaimed,
+    /// `send_sit_response`'s explicit branch seats without a range gate, so the
+    /// avatar's arrival position is not what the sit turns on.
+    #[tokio::test]
+    async fn a_seated_press_corrects_the_avatar_update_on_an_observers_circuit() {
+        let frame = q930_frame();
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let sitter = harness.admit(false, false).await;
+        let pressed = open(&harness, sitter).await;
+        wait_packet(&pressed, RegionHandshake::ID).await;
+        movement(&pressed, sitter, 2).await;
+        wait_arrival(&pressed).await;
+        let watcher = harness.admit_other().await;
+        let watching = open(&harness, watcher).await;
+        wait_packet(&watching, RegionHandshake::ID).await;
+        movement(&watching, watcher, 2).await;
+        wait_arrival(&watching).await;
+        for agent in [sitter.agent_id, watcher.agent_id] {
+            scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        }
+
+        // The seat, and the observer's copy of it: the block carries the seat
+        // group's root local id while the viewer sits (3426 over
+        // `CreateAvatarUpdateBlock` 7537-7541). Waiting for that figure is what
+        // says the sit landed, and it is read on the observer's connection and
+        // not the sitter's, so the second circuit is already carrying avatar
+        // blocks before the press.
+        frame
+            .sit_request(
+                sitter.agent_id,
+                Uuid::from_u128(Q930_OBJECT),
+                [0.0, 0.0, 0.0],
+            )
+            .expect("the frame is running");
+        let seated = q930_avatar_parent(
+            &watching,
+            sitter.agent_id,
+            |parent| parent != 0,
+            "the seated block",
+        )
+        .await;
+        assert_eq!(
+            seated,
+            q930_seat_root(&frame),
+            "the seated block names the seat group's root"
+        );
+
+        let mut release = ferroan_protocol::msgs::ForceScriptControlRelease::default();
+        release.agent_data.agent_id = sitter.agent_id;
+        release.agent_data.session_id = sitter.session_id;
+        send(&pressed, &release, 3).await;
+
+        assert_eq!(
+            q930_control_changes(&pressed).await,
+            vec![(false, i32::MAX as u32, false)],
+            "6562 ran, so the stand below is the guard's and not an early return"
+        );
+        assert_eq!(
+            q930_avatar_parent(
+                &watching,
+                sitter.agent_id,
+                |parent| parent == 0,
+                "the stood-up block"
+            )
+            .await,
+            0,
+            "3358's ParentID = 0, broadcast to every presence at 3426"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// One production mount over the fixture's region with `requests` posted to
     /// the listener the stage bound, in order, and the three stubs' recorded
     /// traffic beside the replies the mount answered. The stage and every stub
