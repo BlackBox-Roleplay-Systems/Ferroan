@@ -21,10 +21,12 @@
 //! prim`'s sibling in `crates/ferroan-region/src/main.rs`.
 
 use super::*;
+use crate::client_flags::OBJECT_MANIPULATE;
 use crate::objects::InventoryItem;
 use crate::terse::ViewerFeed;
 use ferroan_scripting::scene_ids::SCENE_SET_INVENTORY_PERM_MASK;
 use ferroan_scripting::{SceneArgs, SceneOwner, SessionId};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -40,6 +42,13 @@ const MOVE_OWNER: u128 = 0x915_0001;
 const MOVE_ROW_A: u128 = 0x915_0010;
 const MOVE_ASSET: u128 = 0x915_0020;
 const MOVE_FOLDER: u128 = 0x915_0030;
+/// The group the membership cases deed the part to: 2292-2293 answers only a
+/// group deeded to its own owner, so the part's owner and its group are this one
+/// uuid, and the stranger is a third party to both.
+const MOVE_GROUP: u128 = 0x915_0040;
+/// The viewer the membership cases drag as: neither the part's owner, nor an
+/// administrator, nor a member until a push names the group for them.
+const MOVE_STRANGER: u128 = 0x915_0050;
 
 /// 2034-2036's locked shape: Move and Transfer, no Copy. The completion's
 /// test reads exactly this bit, so the row's other words ride along with it
@@ -62,6 +71,14 @@ fn row_uuid() -> Uuid {
 
 fn folder_uuid() -> Uuid {
     Uuid::from_u128(MOVE_FOLDER)
+}
+
+fn group_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_GROUP)
+}
+
+fn stranger_uuid() -> Uuid {
+    Uuid::from_u128(MOVE_STRANGER)
 }
 
 /// One task-inventory row as the stored part carries it: `current` in the
@@ -264,6 +281,26 @@ fn move_mask_write(frame: &TerrainFrame, name: &str, index: i32, value: u32) {
     );
 }
 
+/// One (386)-shaped group-membership push over the production door — the
+/// `Request::GroupPowersUpdated` arm, the pin's cache `Put` over the viewer's
+/// copy — and the read-back that proves it landed. The frame's channel is FIFO,
+/// so a read posted after the push answers after it: the push is applied before
+/// the drag that follows reads the map through the gate.
+fn move_group_push(frame: &TerrainFrame, agent: Uuid, powers: BTreeMap<Uuid, u64>) {
+    frame
+        .group_powers_updated(agent, powers.clone())
+        .expect("the frame is running");
+    assert_eq!(
+        frame
+            .group_powers_seen(agent)
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the read-back answers"),
+        Some(powers),
+        "the push must land on the viewer's copy whole"
+    );
+}
+
 // ── The completion's decision: the row as it stands at 2069 ─────────────────
 
 /// The pin's `RemoveNonCopyTaskItemFromPrim` (2028-2047) reads the row, the
@@ -351,5 +388,110 @@ fn a_row_that_loses_copy_mid_flight_leaves_the_part() {
         "the row lost Copy mid-flight, so the completion must take it out of the \
          part: 2034-2036's test is the row's Copy bit as it stands at 2069, and \
          Ferroan kept a row the pin would have taken"
+    );
+}
+
+// ── The gate's membership read: the service's answer at check time ──────────
+
+/// `CanCopyObjectInventory`'s membership arm (2299-2300) is the group service's
+/// answer for this agent **at the moment of the read** — `GroupMemberPowers`
+/// (546-560) goes through `GroupsModule.GetMembershipData` (552) — but the
+/// handler read the viewer's frozen login-rights map, which a mid-session
+/// grant or revocation does not touch. Q876's facts door reads the viewer's
+/// pushed group membership instead: the same map the (386) push replaces whole,
+/// so a grant after login admits the stranger's drag.
+///
+/// The part is deeded to its own group (2292-2293's gate), the stranger is
+/// neither its owner nor an administrator, and the row carries no Copy bit, so
+/// the membership read is the only arm left between the drag and the job.
+///
+/// Red on the code before the finding: the grant admitted nothing — 0 jobs
+/// where the pin's service answer admits one.
+#[test]
+fn a_group_grant_after_login_admits_the_strangers_drag() {
+    let frame = move_frame(
+        vec![move_row(MOVE_ROW_A, "card", group_uuid(), LOCKED, LOCKED)],
+        group_uuid(),
+        group_uuid(),
+        false,
+    );
+    let stranger = stranger_uuid();
+    move_viewer(&frame, stranger, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row = row_uuid();
+
+    // Before any push names the group, no membership answers false as 546-560's
+    // null does and the drag is refused in silence — the refusal the replay's
+    // `move-task-stranger-refused-ungrouped` records. The attach stored an empty
+    // copy for the viewer, so this is the entry the push below replaces.
+    move_drag(&frame, stranger, row, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "with no membership the gate refuses, as 546-560's null answer does"
+    );
+
+    // The (386) push lands mid-session: the group gains the stranger with the
+    // manage power 2302-2303 reads.
+    move_group_push(
+        &frame,
+        stranger,
+        BTreeMap::from([(group_uuid(), OBJECT_MANIPULATE)]),
+    );
+
+    move_drag(&frame, stranger, row, folder_uuid());
+    let jobs = move_jobs(&mut inbox);
+    assert_eq!(
+        jobs.len(),
+        1,
+        "a grant after login must admit the stranger's drag: the pin consults \
+         the group service at 2299-2300, and Ferroan read the viewer's frozen \
+         login rights, which a mid-session grant does not touch"
+    );
+}
+
+/// The mirror: a revocation after login refuses again, because the push replaces
+/// the whole entry and the gate reads it at check time. The prerequisite
+/// assertion is part of the witness — on the code before the finding the grant
+/// itself admitted nothing, and a refusal that was always there would pass
+/// vacuously.
+///
+/// Red on the code before the finding: the grant admits the stranger's drag, as
+/// the case above requires.
+#[test]
+fn a_group_revocation_after_login_refuses_again() {
+    let frame = move_frame(
+        vec![move_row(MOVE_ROW_A, "card", group_uuid(), LOCKED, LOCKED)],
+        group_uuid(),
+        group_uuid(),
+        false,
+    );
+    let stranger = stranger_uuid();
+    move_viewer(&frame, stranger, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row = row_uuid();
+
+    move_group_push(
+        &frame,
+        stranger,
+        BTreeMap::from([(group_uuid(), OBJECT_MANIPULATE)]),
+    );
+    move_drag(&frame, stranger, row, folder_uuid());
+    let jobs = move_jobs(&mut inbox);
+    assert_eq!(
+        jobs.len(),
+        1,
+        "the grant admits the stranger's drag, as the case above requires"
+    );
+
+    // The revocation: the push replaces the entry whole with no membership for
+    // the group, as the pin's cache `Put` does when the service answers less.
+    move_group_push(&frame, stranger, BTreeMap::new());
+
+    move_drag(&frame, stranger, row, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "a revocation after login must refuse the stranger's drag again: the \
+         pin reads the service at check time, and Ferroan's frozen login rights \
+         would have kept the grant"
     );
 }

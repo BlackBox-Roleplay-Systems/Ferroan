@@ -98,6 +98,7 @@
 
 use super::*;
 
+use super::scene_permission_facts::PermissionFacts;
 use crate::client_flags::OBJECT_MANIPULATE;
 use crate::inventory_ops::{MoveSlot, MoveTaskItemJob, OpJob};
 use ferroan_types::PERM_COPY;
@@ -181,13 +182,17 @@ impl Scene {
             return;
         };
         // The four region-side facts the gate and the fold read, all taken before
-        // the walk below: each of them takes the store's lock, and a body handed
+        // the walk below: the first three take the store's lock, and a body handed
         // to `with_task_inventory_source` runs inside that lock and must be pure
-        // (`stored_scene.rs` 12642-12647).
+        // (`stored_scene.rs` 12729-12734). The fourth is the gate's membership
+        // read, and Q876's facts door is where it comes from: the pin asks the
+        // group service at check time (`GroupMemberPowers` 546-560, the answer
+        // 2299-2300 reads), so a grant or a revocation after login moves the
+        // answer, where the viewer's frozen login-rights map would not.
         let bypass = self.objects.bypass_permissions();
         let propagate = self.objects.propagate_permissions();
         let administrator = self.is_administrator(agent);
-        let groups = self.login_groups(agent);
+        let facts = self.permission_facts(agent);
         // 2098-2106, then the gate and the build, in one walk of the part's task
         // inventory. The pin resolves the part once (2087) and reads the row
         // through it (2098); `with_task_inventory_source` answers the same
@@ -210,7 +215,7 @@ impl Scene {
                     attachment,
                     administrator,
                     bypass,
-                    &groups,
+                    &facts,
                     task,
                 ) {
                     return MoveTaskOutcome::Refused;
@@ -385,12 +390,14 @@ impl Scene {
     /// 2299-2300 is `ulong powers = 0; if(GroupMemberPowers(sog.GroupID, userID,
     /// ref powers))` (546-560), whose `GroupsModule is null` and null-membership
     /// answers both read as `false` with `powers` left at zero; Ferroan's source
-    /// of powers is the viewer's own login-groups map, the pair Q856's gate and
-    /// Q876's door carry, so a member the region's group module would have known
-    /// and the viewer's rights do not name is refused here. `friend_grant` is
-    /// not consulted: 2273-2309 reads no friend rule, and the one place the pin's
-    /// permissions code does — `GetObjectPermissions` 969 — is behind
-    /// `CanEditObjectInventory` and not behind this.
+    /// of powers is Q876's facts door, which reads the viewer's pushed group
+    /// membership at check time exactly as the pin reads the service, so a grant
+    /// after login admits and a revocation refuses again — the frozen
+    /// login-rights map a mid-session change does not touch is not read here. A
+    /// viewer no push names answers `None`, the pin's own null at 549-550.
+    /// `friend_grant` is not consulted: 2273-2309 reads no friend rule, and the
+    /// one place the pin's permissions code does — `GetObjectPermissions` 969 —
+    /// is behind `CanEditObjectInventory` and not behind this.
     #[allow(clippy::too_many_arguments)]
     fn can_copy_object_inventory(
         agent: Uuid,
@@ -399,7 +406,7 @@ impl Scene {
         attachment: bool,
         administrator: bool,
         bypass: bool,
-        groups: &HashMap<Uuid, u64>,
+        facts: &PermissionFacts<'_>,
         item: &InventoryItem,
     ) -> bool {
         // 2276
@@ -424,7 +431,7 @@ impl Scene {
             return false;
         }
         // 2299-2306: the membership read, then the two powers that admit.
-        let Some(powers) = groups.get(&root_group).copied() else {
+        let Some(powers) = facts.group_powers(root_group) else {
             // 546-560: no membership data answers false and leaves powers zero.
             return false;
         };
