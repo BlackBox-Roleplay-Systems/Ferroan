@@ -673,8 +673,17 @@ pub fn xmlrpc_fields(im: &GridInstantMessage, message_key: &str) -> Result<XmlFi
 }
 
 /// .NET `float.ToString()` under en-US: shortest round-trip, scientific when
-/// the exponent is below -4 or at least 9.
+/// the exponent is below -4 or at least 9, then the tie rule below applied.
 pub fn format_single(value: f32) -> String {
+    apply_dotnet_tie_break(&shortest_round_trip(value), value)
+}
+
+/// The shortest round-tripping spelling before the tie rule: Rust's `Display`
+/// digits rebuilt in .NET's notation window, its upper-case exponent marker and
+/// its sign shape. At an exact decimal midpoint `Display` picks either of the
+/// two equally near spellings, and [`apply_dotnet_tie_break`] decides which one
+/// .NET keeps.
+fn shortest_round_trip(value: f32) -> String {
     if value.is_nan() {
         return "NaN".to_owned();
     }
@@ -731,6 +740,204 @@ pub fn format_single(value: f32) -> String {
         out.push_str(&digits);
     }
     out
+}
+
+/// Apply .NET's round-half-to-even tie-break, and only at an exact decimal
+/// midpoint.
+///
+/// .NET's `Single.ToString` writes the shortest decimal that reads back as the
+/// same single. Two equally short spellings identify one single only when the
+/// single sits exactly on their decimal midpoint, and .NET then keeps the one
+/// ending in the even digit. Everywhere else the single is strictly nearer one
+/// spelling, and .NET keeps that nearer one — which is the spelling Rust's
+/// `Display` already wrote, so no digit moves.
+///
+/// Decrementing an odd last digit whenever the decrement still round-trips is
+/// not that rule: it reaches the strictly-nearer case too and moves the text one
+/// digit away from the pin. For the single with bits `0x43000003`, exactly
+/// 128.0000457763671875, both `128.00004` and `128.00005` read back as it and
+/// the first is farther by 1.55e-6; the writer `EventQueueGetHandlers.cs` 183
+/// calls emits `<real>128.00005</real>`, and the older rule emitted
+/// `128.00004`. The recorded tie beside it, bits `0x43000400` exactly
+/// 128.015625, is a true midpoint and still moves to the even `128.01562`.
+/// `docs/found/Q754.md` carries the measurement of both through the assembly.
+///
+/// Extreme values keep their canonical spelling: the range guard below has
+/// already returned for `f32::MAX` and `f32::MIN` and everything past them.
+fn apply_dotnet_tie_break(formatted: &str, original: f32) -> String {
+    // Skip tie-breaking for extreme values where the representation is canonical
+    let abs_original = original.abs();
+    if abs_original >= 1e37 || abs_original <= 1e-37 {
+        return formatted.to_owned();
+    }
+
+    // Find the last digit in the mantissa (before any 'E' for scientific notation)
+    let mantissa_end = formatted.find('E').unwrap_or(formatted.len());
+    let mantissa = &formatted[..mantissa_end];
+
+    // Find the last digit character
+    let last_digit_pos = mantissa.chars().rev().position(|c| c.is_ascii_digit());
+    let Some(last_digit_pos) = last_digit_pos else {
+        return formatted.to_owned();
+    };
+    let byte_pos = mantissa.len() - 1 - last_digit_pos;
+
+    let last_digit = mantissa.as_bytes()[byte_pos] - b'0';
+
+    // Only adjust if the last digit is odd (1, 3, 5, 7, 9)
+    if last_digit.is_multiple_of(2) {
+        return formatted.to_owned();
+    }
+
+    // Decrement the last digit and build candidate string
+    let new_digit = last_digit - 1;
+    let mut candidate = String::with_capacity(formatted.len());
+    candidate.push_str(&mantissa[..byte_pos]);
+    candidate.push((b'0' + new_digit) as char);
+    candidate.push_str(&mantissa[byte_pos + 1..]);
+    // Append the exponent part if present
+    if mantissa_end < formatted.len() {
+        candidate.push_str(&formatted[mantissa_end..]);
+    }
+
+    // Both halves of the rule: the candidate has to read back as the same
+    // single, and the single has to sit exactly on the midpoint between the
+    // candidate and the spelling `formatted` carries.
+    let candidate_value: f32 = candidate.parse().unwrap_or(f32::NAN);
+    if candidate_value == original
+        && is_exact_decimal_midpoint(original, mantissa, &formatted[mantissa_end..])
+    {
+        candidate
+    } else {
+        formatted.to_owned()
+    }
+}
+
+/// Whether `original` sits exactly on the decimal midpoint between the two
+/// equally short spellings the tie-break weighs: `mantissa`'s digits read as the
+/// text carries them, and the same digits one less at the last place, under the
+/// notation `exponent` — `E±xx` for a scientific string, empty for a positional
+/// one.
+///
+/// With the single decomposed as `v = m · 2^e` from its bits and the two
+/// spellings sharing `d` decimal places and exponent `E`, the digits are `S` and
+/// the midpoint is `(2S - 1) · 10^(E - d) / 2`, so the question is the integer
+/// equation
+///
+/// ```text
+/// m · 2^(e + 1) == (2S - 1) · 10^(E - d)
+/// ```
+///
+/// with both sides brought to integers and compared in `u128`. An overflow
+/// answers "no": the side that passed `u128::MAX` is then larger than anything
+/// the other side can be, `2v` staying under 2e38 by the caller's range guard
+/// and `2S - 1` under 2^32 because a single's shortest spelling carries at most
+/// nine digits. A fractional side against an integer side is no tie either.
+fn is_exact_decimal_midpoint(original: f32, mantissa: &str, exponent: &str) -> bool {
+    // The notation's exponent: zero for a positional string, the E±xx value for
+    // a scientific one. format_single builds that suffix itself, so an
+    // unrecognisable one is not a structure this test reads.
+    let sci_exp: i64 = if exponent.is_empty() {
+        0
+    } else {
+        match exponent[1..].parse::<i64>() {
+            Ok(value) => value,
+            Err(_) => return false,
+        }
+    };
+
+    // The mantissa's digits with the point dropped, and how many places the
+    // point sits from the mantissa's end.
+    let mut digits = String::with_capacity(mantissa.len());
+    let mut places = 0usize;
+    for (index, ch) in mantissa.char_indices() {
+        if ch == '.' {
+            places = mantissa.len() - index - 1;
+        } else if ch.is_ascii_digit() {
+            digits.push(ch);
+        }
+    }
+    let Ok(s_int) = digits.parse::<u128>() else {
+        return false;
+    };
+    // The candidate is `s_int` one less at the last place, so the midpoint's odd
+    // factor is 2·s_int - 1.
+    let Some(doubled) = s_int.checked_mul(2) else {
+        return false;
+    };
+    let Some(q) = doubled.checked_sub(1) else {
+        return false;
+    };
+
+    // v = m · 2^e from the bits. The caller's range guard has already excluded
+    // zero, the subnormals and both ends of the range, so every value here is
+    // normal; the subnormal branch keeps the decomposition exact should that
+    // guard ever move.
+    let bits = original.abs().to_bits();
+    // Nine bits survive the shift — the sign and the eight of the exponent
+    // field — so the mask is 0xFF and not the 0x7F an unshifted word takes:
+    // masking 0x7F here drops the exponent's top bit and reads every value of
+    // two and more as 128 octaves lower.
+    let exp_field = i64::from((bits >> 23) & 0xFF);
+    let mant = bits & 0x7F_FFFF;
+    let (m, e): (u128, i64) = if exp_field == 0 {
+        (u128::from(mant), -149)
+    } else {
+        (u128::from(mant) | (1u128 << 23), exp_field - 150)
+    };
+    // 2v = m · 2^e2, and the tie is that against (2S - 1) · 10^t.
+    let e2 = e + 1;
+    let Some(t) = sci_exp.checked_sub(i64::try_from(places).unwrap_or(i64::MAX)) else {
+        return false;
+    };
+
+    // 10^t or 5^u as a u128, or nothing when the exponent is out of range.
+    fn power(exp: i64, base: u128) -> Option<u128> {
+        let exp = u32::try_from(exp).ok()?;
+        base.checked_pow(exp)
+    }
+
+    if t >= 0 {
+        // (2S - 1) · 10^t is an integer here, and so is m · 2^e2 unless e2 is
+        // negative — then the 2s have to cancel against m's trailing zeros.
+        let Some(pow10) = power(t, 10) else {
+            return false;
+        };
+        let Some(rhs) = q.checked_mul(pow10) else {
+            return false;
+        };
+        let lhs = if e2 >= 0 {
+            m.checked_shl(u32::try_from(e2).unwrap_or(u32::MAX))
+        } else if (-e2) <= i64::from(m.trailing_zeros()) {
+            m.checked_shr(u32::try_from(-e2).unwrap_or(u32::MAX))
+        } else {
+            None
+        };
+        return lhs == Some(rhs);
+    }
+
+    // t negative: multiply both sides by 10^-t, which leaves
+    // m · 5^u · 2^(e2 + u) against 2S - 1.
+    let u = -t;
+    let Some(pow5) = power(u, 5) else {
+        return false;
+    };
+    let Some(m5) = m.checked_mul(pow5) else {
+        return false;
+    };
+    let Some(f) = e2.checked_add(u) else {
+        return false;
+    };
+    if f >= 0 {
+        return m5.checked_shl(u32::try_from(f).unwrap_or(u32::MAX)) == Some(q);
+    }
+    let j = -f;
+    // 5^u is odd, so the left side is an integer only when m's trailing zeros
+    // reach as far as the divisor.
+    if j > i64::from(m.trailing_zeros()) {
+        return false;
+    }
+    m5.checked_shr(u32::try_from(j).unwrap_or(u32::MAX)) == Some(q)
 }
 
 fn significand_and_exp(text: &str) -> (String, i32) {

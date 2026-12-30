@@ -846,6 +846,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q571h | P2.13f1: the logout derez, the scene delete and the worn item back to the inventory | IN PROGRESS (feat/q571h-attachment-save) |
 | Q571i | P2.13f2: the copy at a crossing in both directions, and the bound `region.cross-attachments` | IN PROGRESS (feat/q571i-attachment-crossing) |
 | Q571g | P2.13g: the harness scenario and the capture compare | READY after Q571c, Q571d, Q571e, Q571h and Q571i |
+| Q887 | P2.13g1: a wear after a failed login read survives the relog | READY after Q571g |
 | Q572 | P5.82: Avatar health and damage | DONE (#631) |
 | Q573 | P3.86: Inertia overrides | DONE (#626) |
 | Q574 | P3.87: Avatar speed overrides | DONE (#663) |

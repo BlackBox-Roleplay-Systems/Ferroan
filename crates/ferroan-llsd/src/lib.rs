@@ -355,6 +355,28 @@ impl Llsd {
         Llsd::Array(Vec::new())
     }
 
+    /// A C# `uint`, written the way the pinned encoder writes one: four
+    /// big-endian bytes, base64-encoded inside a `<binary>` element.
+    ///
+    /// `LLSDxmlEncode2.AddElem(string, uint)` (LLSDxmlEncode.cs 535-538 at
+    /// UtopiaSkye.OpenMetaverse.StructuredData 1.2.9, the assembly the pin
+    /// references) writes no number. It calls `uintToByteArray` (961-969),
+    /// which splits the value into four bytes most significant first, and hands
+    /// those to the `byte[]` overload (484-498), which base64-encodes them
+    /// between `<binary>` and `</binary>`. Four bytes are never empty, so a
+    /// `uint` never takes that overload's empty branch.
+    ///
+    /// This is not the same reading as `From<u32>`, which makes an
+    /// `Llsd::Integer`: for `1234567890` the pin writes
+    /// `<binary>SZYC0g==</binary>` where an `Integer` writes
+    /// `<integer>1234567890</integer>`, and which of the two a queued element
+    /// carries is decided by the C# parameter's type at the call, not by the
+    /// value. The read side of this one is [`as_u32`](Self::as_u32), which
+    /// takes a binary's big-endian first four bytes.
+    pub fn uint(value: u32) -> Self {
+        Llsd::Binary(value.to_be_bytes().to_vec())
+    }
+
     pub fn is_undef(&self) -> bool {
         matches!(self, Llsd::Undef)
     }
