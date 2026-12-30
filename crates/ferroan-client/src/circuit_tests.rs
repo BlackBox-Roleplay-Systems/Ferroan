@@ -25488,9 +25488,11 @@ async fn a_private_message_naming_another_agent_posts_nothing() {
     handle_packet(&mut state, &io, &expect, &wire(&packet, sequence, &[])).await;
     sequence += 1;
 
-    // The same message with both AgentData ids somebody else's, and again with
-    // only the agent id wrong. Each is dropped by the template's check. Each
-    // carries its own sequence, for the reason the group chat test above gives.
+    // The same message twice over: once with the agent id somebody else's and
+    // the session this circuit's own, and once with this circuit's agent id and
+    // a session somebody else's. Each is dropped by the template's check, which
+    // wants both ids to be this circuit's. Each carries its own sequence, for
+    // the reason the group chat test above gives.
     for (agent, session) in [
         (Uuid::from_u128(0x943_0001), expect.session_id),
         (expect.agent_id, Uuid::from_u128(0x943_0009)),
