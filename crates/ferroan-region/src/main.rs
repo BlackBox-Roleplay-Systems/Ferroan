@@ -23860,6 +23860,325 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q915 FIX 4's door: the worker walked with the object-buy recording's own
+    /// zero-folder case, where the packet's folder is the zero uuid and the pin
+    /// resolved it to a folder of the type before storing. A (288) carries
+    /// `AgentData.FolderID` zero (10647), so `AddInventoryItem`'s
+    /// `!item.Folder.IsNotZero()` guard (626) is false and the add never runs
+    /// against the packet's folder: the worker asks `GetFolderForType` for the
+    /// row's type (628-635), gets the folder the recording names, writes it into
+    /// `item.Folder` at 635 and adds there. 714's reply then reads the row
+    /// *after* the add, so both destinations name the resolved folder.
+    ///
+    /// This is the comparison neither existing test makes. The scene replay
+    /// (`replay_move_task_case`) checks the *incoming* folder — `job.folder`, the
+    /// zero the packet carried — and selects only the recorded alerts, never the
+    /// (267); the fallback is the worker's and the replay does not run it. The
+    /// region test above sends an *explicit* folder, and because its stub answers
+    /// the type folder with nothing the fallback leaves an explicit folder where
+    /// it was, so its requested and resolved folders are one and a worker that
+    /// replied with the requested folder could not be told apart. The review's
+    /// own mutation — put the requested folder back onto the reply after storage —
+    /// fails the reply assertion here and still passes the test above.
+    ///
+    /// The recording is read rather than written, because FIX 4 is a comparison
+    /// against it: `fixtures/object-buy/cases.json`'s `move-task-zero-folder`
+    /// names the resolved folder twice, in the stored service item and in the
+    /// (267) it owes, and this holds the two together before driving the worker
+    /// with either.
+    #[tokio::test]
+    async fn a_zero_folder_move_stores_and_replies_the_resolved_folder() {
+        let recording: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/object-buy/cases.json"
+        ))
+        .expect("the object-buy recording parses");
+        let case = recording
+            .as_array()
+            .and_then(|cases| {
+                cases
+                    .iter()
+                    .find(|case| case["name"].as_str() == Some("move-task-zero-folder"))
+            })
+            .expect("the recording carries the zero-folder move-task case");
+        let stored_item = &case["scene"]["services"]["items"][0];
+        let resolved = stored_item["folder"]
+            .as_str()
+            .expect("the recording stores the resolved folder")
+            .parse::<Uuid>()
+            .expect("the recording's folder is a uuid");
+        // The reply folder is read off its own packet and held to the stored one,
+        // so the two recordings are compared apart and not assumed equal: the pin
+        // writes one folder in both, and a worker that resolved to a third would
+        // fail here before it ever reached the wire.
+        let reply_packet = case["wire"]["clients"][0]["packets"]
+            .as_array()
+            .expect("the recording's wire")
+            .iter()
+            .find(|packet| packet["kind"].as_str() == Some("create_update"))
+            .expect("the recording owes the owner a create_update");
+        assert_eq!(
+            reply_packet["item"]["folder"]
+                .as_str()
+                .expect("the recording names the reply's folder"),
+            stored_item["folder"]
+                .as_str()
+                .expect("the recording names the stored item's folder"),
+            "the recording stores and replies one folder, so one resolution is the answer"
+        );
+        let asset_type = stored_item["asset_type"].as_i64().expect("a type") as i32;
+        let inv_type = stored_item["inv_type"].as_i64().expect("an inv type") as i32;
+        let word = |field: &str| {
+            stored_item[field]
+                .as_u64()
+                .unwrap_or_else(|| panic!("a {field}"))
+                as u32
+        };
+        let current = word("current");
+        assert_eq!(
+            asset_type, 6,
+            "the recording's row is the object type 6, the one 628's \
+             `Enum.IsDefined(typeof(FolderType), (sbyte)AssetType)` answers for and \
+             so the one whose type folder the worker asks for"
+        );
+        assert_eq!(
+            current & ferroan_types::PERM_COPY,
+            0,
+            "the recording's row carries no Copy, which is why the part empties at \
+             2036 and why 532480 is the mask the reply must carry unchanged"
+        );
+
+        // The seated agent and the part it owns, the row built off the recording's
+        // own fields. The part is owned by the seated agent, so the gate's owner
+        // arm (2286-2287) answers and no group powers are read, as in the test
+        // above.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .expect("the login fixture parses");
+        let seated: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent is a uuid");
+        let part_uuid = Uuid::from_u128(0x915_0040);
+        let row_item = Uuid::from_u128(0x915_0041);
+        let asset_id = Uuid::from_u128(0x915_0042);
+
+        let mut row = ferroan_scene::blank_item(0);
+        row.item_id = row_item;
+        row.asset_id = asset_id;
+        row.name = "card-a".to_owned();
+        row.asset_type = asset_type;
+        row.inv_type = inv_type;
+        row.owner_id = seated;
+        row.base_permissions = word("base");
+        row.current_permissions = current;
+        row.next_permissions = word("next");
+        row.everyone_permissions = word("everyone");
+        row.group_permissions = word("group");
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "q915 zero box".to_owned();
+        root.owner_id = seated;
+        root.inventory_serial = Some(1);
+        root.items = vec![row];
+
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                }]),
+                None,
+            )
+            .expect("the fixture prim admits"),
+        );
+        // `main.rs` 948's line over the flag the store starts on, and propagation
+        // on, which is what 1989 reads; neither is a request, and the move's gate
+        // ran on the frame thread before the job was admitted.
+        frame.set_bypass_permissions(false);
+        frame.set_propagate_permissions(true);
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The stub answers the type folder with the folder the recording names and
+        // counts every lookup, so a worker that asked for the root instead — or
+        // that asked for no folder at all and left the item on zero — is caught by
+        // the counts and the folder below. The root answers nothing: 635 found a
+        // folder of the type, so 639's root leg has nothing to do, and a worker
+        // that reached it is counted and fails the zero-lookup assertion. The one
+        // add is accepted, as the recording's stored item shows, and its body is
+        // recorded for the folder it carries.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let typed_lookups: Arc<Mutex<usize>> = Arc::default();
+        let root_lookups: Arc<Mutex<usize>> = Arc::default();
+        let folder_answer = format!(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT>\
+             <folder type=\"List\"><ParentID>00000000-0000-0000-0000-000000000000</ParentID>\
+             <Type>6</Type><Version>1</Version><Name>Objects</Name>\
+             <Owner>{seated}</Owner><ID>{resolved}</ID></folder></ServerResponse>"
+        );
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let typed_lookups = Arc::clone(&typed_lookups);
+                let root_lookups = Arc::clone(&root_lookups);
+                let folder_answer = folder_answer.clone();
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let typed_lookups = Arc::clone(&typed_lookups);
+                    let root_lookups = Arc::clone(&root_lookups);
+                    let folder_answer = folder_answer.clone();
+                    async move {
+                        let answer = if body.contains("METHOD=GETFOLDERFORTYPE") {
+                            *typed_lookups.lock().unwrap_or_else(|poison| poison.into_inner()) += 1;
+                            folder_answer
+                        } else if body.contains("METHOD=GETROOTFOLDER") {
+                            *root_lookups.lock().unwrap_or_else(|poison| poison.into_inner()) += 1;
+                            "<?xml version=\"1.0\"?><ServerResponse />".to_owned()
+                        } else {
+                            if body.contains("METHOD=ADDITEM") {
+                                recorded
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push(body);
+                            }
+                            "<?xml version=\"1.0\"?><ServerResponse>\
+                             <RESULT>True</RESULT></ServerResponse>"
+                                .to_owned()
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        assert_eq!(
+            expect.agent_id, seated,
+            "the seat is the part's owner, which is the gate's owner arm"
+        );
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the admitted prim is findable by its uuid");
+
+        // The (288) with the zero folder the recording's packet carried, on a
+        // sequence of its own: the circuit drops a repeated reliable sequence
+        // before any arm runs, as the test above's note gives.
+        let mut packet = ferroan_protocol::msgs::MoveTaskInventory::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.folder_id = Uuid::nil();
+        packet.inventory_data.local_id = local_id;
+        packet.inventory_data.item_id = row_item;
+        send(&socket, &packet, 3).await;
+
+        let reply = one_move_reply(&socket, &recorded).await;
+        let bodies = move_task_bodies(&recorded);
+        assert_eq!(bodies.len(), 1, "one add for the one move: {bodies:?}");
+        let body = &bodies[0];
+        assert_eq!(move_task_field(body, "METHOD"), "ADDITEM");
+        assert_eq!(move_task_field(body, "Name"), "card-a");
+        // The stored destination: the folder the service was asked to put the row
+        // in is the recording's resolved folder, not the zero the packet carried.
+        assert_eq!(
+            move_task_field(body, "Folder"),
+            resolved.to_string(),
+            "626-635: the zero folder fell through to the type folder the recording \
+             names, and the add was made against that folder"
+        );
+        assert_eq!(
+            move_task_field(body, "Owner"),
+            seated.to_string(),
+            "1975: the owner is the mover"
+        );
+        assert_eq!(move_task_field(body, "AssetID"), asset_id.to_string());
+        // The type lookup ran once and the root never: 628-635 found a folder of
+        // the type, so 639's root leg had nothing to do, and a worker that asked
+        // for neither left the item on zero and failed the folder above.
+        assert_eq!(
+            *typed_lookups.lock().unwrap_or_else(|poison| poison.into_inner()),
+            1,
+            "the worker asked GetFolderForType once for the zero folder"
+        );
+        assert_eq!(
+            *root_lookups.lock().unwrap_or_else(|poison| poison.into_inner()),
+            0,
+            "639's root leg never ran: 635 found a folder of the type"
+        );
+        // The reply destination: the (267) names the folder the item really landed
+        // in, the resolved one and not the zero the packet carried. This is the
+        // half FIX 4 adds — the replay selects only alerts and the test above
+        // only an explicit folder, so neither reads the reply's folder against the
+        // recording, and the review's mutation passes both until this assertion.
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert!(
+            reply.agent_data.sim_approved,
+            "2877: the region approves its own add"
+        );
+        assert_eq!(
+            reply.agent_data.transaction_id,
+            Uuid::nil(),
+            "714's two-argument call passes no transaction"
+        );
+        assert_eq!(reply.inventory_data.len(), 1, "one block, as C# allocates");
+        let item = &reply.inventory_data[0];
+        assert_eq!(
+            item.folder_id, resolved,
+            "714 reads the row after the add, so the reply names the folder the \
+             item landed in — the recording's resolved folder and not the zero the \
+             packet carried"
+        );
+        assert_eq!(
+            item.item_id.to_string(),
+            move_task_field(body, "ID"),
+            "2883: the reply names the row the service was asked to store"
+        );
+        assert_eq!(
+            item.owner_mask, current,
+            "the wire OwnerMask is the row's CurrentPermissions, unchanged by the move"
+        );
+        assert_eq!(item.owner_id, seated, "1975: the owner is the mover");
+        assert_eq!(item.asset_id, asset_id);
+        assert_ne!(item.item_id, Uuid::nil(), "1972: a random id");
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// One god-powers post through the region binary's own `scene_call`, and
     /// the frame's tick that carries the answer.
     async fn god_toggle(frame: &TerrainFrame, agent: Uuid, godlike: bool) {
