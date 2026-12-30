@@ -56,6 +56,11 @@ ferroan-capture = { path = "../ferroan-capture" }
 # crate's tests and clippy and off for every ordinary consumer - the region
 # binary included. `ferroan-physics`'s own `[features]` note carries the reason.
 ferroan-physics = { path = "../ferroan-physics", features = ["test-support"] }
+# Q841: the worker-park hook `frame/tests/script_end_post_replay` holds the
+# script thread with, so the command queue can be filled and a refused post
+# driven through the real `ScriptThread::end_scripts` instead of a stand-in.
+# A dev-dependency feature and not a plain one, for the reason above.
+ferroan-scripting = { path = "../ferroan-scripting", features = ["test-hooks"] }
 ferroan-testkit = { path = "../ferroan-testkit" }
 tokio = { version = "1", features = ["macros", "rt"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }

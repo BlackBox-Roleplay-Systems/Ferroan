@@ -1,0 +1,11 @@
+## `src/frame/scene_rez_group.rs` (Q851)
+
+Q851 (P2.8h) added `src/frame/scene_rez_group.rs` beside them the same way, new code written into the child and not moved out of `src/frame.rs`: its `impl Scene` block holds `rez_linked_group`, the insert half of `InventoryAccessModule.RezObject`'s placement loop (944–1135 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) for a rez group of more than one part -- the two scale clamps `SceneGraph.AddSceneObject` runs over every part, `m_clampPrimSize`'s non-physical loop and `AttachToScene`'s `ClampScale` taken from the root's effective flags, the local ids `SceneObjectGroup.AttachToScene` allocates root-first in `PartsInLinkOrder`, the schedule `link::plan_arrival` takes, the commit, the `Rezzed` stamp, the owner's `CreateSelected` on the root alone and the selection that follow it, the `on_rez` seeds of every part's task inventory, the offer walked in that same link order, and the attachment branch, which takes no offer of its own -- with `src/frame.rs` carrying the `mod` declaration and the one branch inside `rez_inventory` that sends such a group there instead of refusing it, and the feature's own file [entries/rez-linked-objects-q851.md](rez-linked-objects-q851.md); its tests are `src/frame/tests/rez_linked.rs`, the `linked-single` recording replayed through the frame with every part's fields matched, the backup and the second region stood up from it, the seeds no recording carries, the object bound a multi-part group spends, and the seat an attachment takes, both parts reaching every open viewer.
+
+The review of that hand-off on 28 December 2026 found three gaps and a fourth the same reading found.
+
+The parcel's sim-wide capacity now reads the store's removed mark, so deleting an admitted object frees the capacity it held instead of holding it for the region's life, and the forced-selection walk over the same admitted snapshot reads that mark too -- 1205's `!sog.IsDeleted` is the clause it was missing.
+
+A full parcel answers the requesting viewer with the pin's own text on the `AgentAlert` channel `SendAlertToUser` uses, from `FrameRez::can_rez` and not from the plan, which does not know who asked.
+
+And the first wear is driven through the inventory request rather than through the clamp's own argument, so the `Some(...)` the seat passes is observed and not assumed.

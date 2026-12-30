@@ -149,3 +149,16 @@ fires and not when it is queued, which is the difference the three cases exist t
 hold. No mutation battery was run over either half in this round: Q512's entry
 names the two mutations its own witnesses kill, and the save-leg cases above are
 uncut, which is recorded here rather than left to be discovered.
+
+This entry is the whole of the record Q898 moved out of the crate README. That
+item replaced the README's long frame-modules paragraph with a pointer to
+[entries/frame-modules.md](frame-modules.md), and the one sentence this row had
+appended to that paragraph — the refused copy leaving the group worn under a nil
+`FromItemID` until the `113` door removed it, `update_user_inventory_with_attachment`
+answering `bool` and `attach_object_internal` returning before 728's seat on either
+refusal, the `PERM_COPY` gate the copy had inherited being closed by
+`src/take.rs`'s `DerezGate` with the packet's two callers keeping `Rights` and the
+wear leg taking `None` and reading no viewer link, and the fourth case in
+`src/frame/tests/attach_copy_handoff.rs` following a refused copy through a `113` —
+is the summary of the four paragraphs above and not a fact they do not carry, so it
+lands here and the README takes main's version whole.
