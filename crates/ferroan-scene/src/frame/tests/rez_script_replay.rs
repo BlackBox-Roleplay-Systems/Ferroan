@@ -1390,14 +1390,20 @@ fn an_agent_with_no_presence_is_refused_whatever_it_names() {
 /// refusal the second half records can only be 2463-2467's, and the row it puts in
 /// the region is the row the pin's module would have refused.
 ///
-/// What this test witnesses is the wiring and not the clause. `config.rs`'s
-/// `script_creators_admins_only` reads the key, `main.rs` hands the reading to the
-/// frame, `StoredScene` holds it and `apply_rez_new_script` passes it to the gate
-/// with the packet's own item type. A mutation that dropped the flag anywhere along
-/// that path leaves the act landing its row here, and the two tests that read the
+/// What this test witnesses is the stored scene's leg of the wiring and not the
+/// clause's whole path. `door_with` sets the flag on the stored scene itself, so
+/// what is driven here is `apply_rez_new_script`'s read of it and the gate's
+/// answer under it, with the packet's own item type: a mutation that dropped the
+/// flag between the stored scene and the gate leaves the act landing its row.
+/// The two legs ahead of that are witnessed elsewhere and neither is visible from
+/// here -- `config.rs` reads the key, compared against the pin's recording by
+/// `the_script_creators_key_matches_the_recorded_module`, and `main.rs`'s
+/// `load_terrain` hands the reading to the frame, pinned structurally by
+/// `load_terrain_installs_the_script_creators_key` in the region's own tests.
+/// Deleting either of those leaves this test green. The two tests that read the
 /// recording directly -- `the_new_script_gate_answers_the_recorded_module_case_by_case`
-/// and `the_script_creators_key_matches_the_recorded_module` -- cannot see it,
-/// because each drives the gate or the conversion and not the scene.
+/// and `the_script_creators_key_matches_the_recorded_module` -- cannot see the
+/// act either, because each drives the gate or the conversion and not the scene.
 #[test]
 fn the_region_creators_setting_refuses_the_new_script_the_recording_admits() {
     #[derive(serde::Deserialize)]
