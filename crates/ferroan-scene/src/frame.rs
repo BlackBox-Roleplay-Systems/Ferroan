@@ -91227,6 +91227,249 @@ mod tests {
         );
     }
 
+    /// Q911 finding 5: the create's two replies ride the circuit the 305 arrived
+    /// on, and a creator that reconnected while the add was outstanding is told
+    /// nothing on its new circuit.
+    ///
+    /// The reviewed shape (`33d3b6ebdf`) kept the agent UUID as the job's only
+    /// caller identity — `CreateJob` held `actor` and `slot` and nothing else —
+    /// and the worker answered with `frame.inventory_create_update(actor,
+    /// update)`, whose door resolves `Scene::viewers` when the packet leaves
+    /// (`deliver_create_update` into `Scene::send`). A reconnect while the add
+    /// was outstanding therefore handed the new session the old circuit's
+    /// callback id, and the viewer matched a reply to a request its own session
+    /// never made. The pin has no such moment: 1777's
+    /// `SendInventoryItemCreateUpdate` and 1781's `SendAlertToUser` are both
+    /// calls on the `remoteClient` the packet arrived on, and `OutPacket` hands
+    /// the packet to that client's own connection (`LLClientView.cs` 12928 and
+    /// 12970). Q912 FIX 6 gave the three edits the circuit and the delivery type;
+    /// the create joins them on the job the frame stamps at admission and the
+    /// worker clones into every post it makes.
+    ///
+    /// This is the test above with the create's own door in place of the copy's,
+    /// and the two are not the same witness. That one admits a copy and posts a
+    /// `CopyJob`'s answer; this one admits a create through
+    /// `TerrainFrame::inventory_create_item` — `Request::InventoryEdit`'s
+    /// `EditAdmission::Create` arm and the `CreateJob` that arm builds — and
+    /// asserts the admission stamped *that* job's circuit, which is the only
+    /// moment it can be read at all. The second half is the alert: 1781's reply
+    /// across a reconnect. Q912 FIX 5's test holds the alert's place but passes
+    /// `Some(&first)` by hand and attaches no second session, so neither of the
+    /// two replies this finding names had been witnessed over a reconnect.
+    ///
+    /// What reddens here is the frame's side of the binding. The worker's own
+    /// posting — `create_job`'s two `OpAnswer::sent` calls, each carrying
+    /// `job.circuit` — is `crates/ferroan-region/src/inventory_ops_drive.rs`'s
+    /// and is not exercised by a frame test; the chain over a real socket, with
+    /// no reconnect, is `main.rs`'s packet-305 test. An `OpAnswer` whose
+    /// `CreateUpdate` or `FailedToCreate` arm resolved the feed by `actor`, which
+    /// is the old shape, seats the packet on the replacement session and fails
+    /// both halves below.
+    #[test]
+    fn a_reconnect_during_a_pending_create_leaves_both_replies_with_the_old_circuit() {
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
+
+        let creator = Uuid::from_u128(0x911_0301);
+        let item = Uuid::from_u128(0x911_0310);
+        let folder = Uuid::from_u128(0x911_0311);
+        let asset = Uuid::from_u128(0x911_0312);
+        let frame = TerrainFrame::start_without_map().unwrap();
+        // The barrier the answer is read behind, for the reason the bound test's
+        // is: a request with an answer on the frame's own channel.
+        let settled = || {
+            frame
+                .stored_attachment_rows(creator)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+        };
+        // The create-update packets one feed holds, with the callback id and the
+        // agent id each carries, and the alerts the other holds.
+        let create_updates = |feed: &ViewerFeed| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::CreateUpdate(update) => Some((
+                        update.agent_data.agent_id,
+                        update.inventory_data[0].callback_id,
+                        update.inventory_data[0].item_id,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let alerts = |feed: &ViewerFeed| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlertModal(text, modal) => Some((text, modal)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // 305's one block, as `HandleCreateInventoryItem` (10411-10427) reads
+        // it: a notecard, whose branch stores no asset and so answers the
+        // create-update without an asset service.
+        let create = |callback_id: u32| crate::inventory_ops::CreateItem {
+            callback_id,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            next_owner_mask: 0x82_000,
+            asset_type: 7,
+            inv_type: 7,
+            sub_type: 0,
+            name: "Q911 Note".to_owned(),
+            description: "made-by-Q911".to_owned(),
+            creation_date: 1_600_000_000,
+        };
+        let made = crate::create_update::CreateUpdateItem {
+            item_id: item,
+            asset_id: asset,
+            folder,
+            creator_id: creator,
+            owner_id: creator,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            base_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            owner_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            group_mask: 0,
+            everyone_mask: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_owner_mask: 49_152,
+            asset_type: 6,
+            inv_type: 6,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: "Q911 Note".to_owned(),
+            description: "made-by-Q911".to_owned(),
+            creation_date: 1_600_000_000,
+        };
+
+        // The first session, attached before the create and gone during it.
+        let (_first_id, first, _first_seeds) = attach(&frame, creator);
+        frame.inventory_create_item(creator, create(53)).unwrap();
+        settled();
+        // The frame hands out its one receiver, so this handle is held across
+        // both halves below and dropped at the end: a second
+        // `inventory_op_inbox` after this one is dropped answers `None`, which
+        // is a test's own error and not a frame's.
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let job = match inbox.try_recv().expect("the create is admitted") {
+            crate::inventory_ops::OpJob::Create(job) => job,
+            other => panic!("a create packet queues a create job, not {other:?}"),
+        };
+        // The admission stamped the feed the packet arrived on, and it did so
+        // while that feed was the one the agent held.
+        let admitted = job.circuit.clone().expect("an attached viewer's feed");
+        assert!(
+            Arc::ptr_eq(&admitted, &first),
+            "the admission stamped the feed the packet arrived on and not some other"
+        );
+
+        // The reconnect: the first circuit leaves and a second one takes the
+        // agent's place before the worker answers. Both feeds are drained here,
+        // so what is read below is what the answer seated and nothing either
+        // session's own attach or leaving put there.
+        frame.remove(creator).unwrap().blocking_wait().unwrap();
+        let (_second_id, second, _second_seeds) = attach(&frame, creator);
+        settled();
+        let _ = first.take_avatar_packets(usize::MAX);
+        let _ = second.take_avatar_packets(usize::MAX);
+
+        // 1777's reply, posted exactly as `create_job` posts it: the payload on
+        // the circuit the job carries, then the job's place. The agent id is the
+        // same either way — a reconnect does not change it — and that is what
+        // made the old shape reach the wrong session.
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::sent(
+                creator,
+                job.circuit.as_ref(),
+                crate::inventory_ops::OpDelivery::CreateUpdate {
+                    callback_id: 53,
+                    item: made,
+                },
+                job.slot.clone(),
+            ))
+            .unwrap();
+        let slot = job.slot;
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::ended(
+                creator,
+                job.circuit.as_ref(),
+                slot,
+            ))
+            .unwrap();
+        settled();
+
+        let on_first = create_updates(&first);
+        assert_eq!(
+            on_first,
+            vec![(creator, 53, item)],
+            "the circuit that made the create is told about it, with the callback \
+             id its own packet carried and the item its own add made"
+        );
+        let on_second = create_updates(&second);
+        assert!(
+            on_second.is_empty(),
+            "the replacement session is handed nothing, so it never matches a \
+             callback id to a request it did not make: {on_second:?}"
+        );
+
+        // 1781's reply over the same road, on the second session's own
+        // reconnect: the refused add's alert rides the circuit its job was
+        // admitted with, and the session that took the agent's place afterwards
+        // is handed nothing either.
+        frame.inventory_create_item(creator, create(54)).unwrap();
+        settled();
+        let refused = match inbox.try_recv().expect("the second create is admitted") {
+            crate::inventory_ops::OpJob::Create(job) => job,
+            other => panic!("a create packet queues a create job, not {other:?}"),
+        };
+        let admitted = refused.circuit.clone().expect("an attached viewer's feed");
+        assert!(
+            Arc::ptr_eq(&admitted, &second),
+            "the second admission stamped the feed the second packet arrived on"
+        );
+        frame.remove(creator).unwrap().blocking_wait().unwrap();
+        let (_third_id, third, _third_seeds) = attach(&frame, creator);
+        settled();
+        let _ = second.take_avatar_packets(usize::MAX);
+        let _ = third.take_avatar_packets(usize::MAX);
+
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::sent(
+                creator,
+                refused.circuit.as_ref(),
+                crate::inventory_ops::OpDelivery::FailedToCreate,
+                refused.slot.clone(),
+            ))
+            .unwrap();
+        let slot = refused.slot;
+        frame
+            .op_answer(crate::inventory_ops::OpAnswer::ended(
+                creator,
+                refused.circuit.as_ref(),
+                slot,
+            ))
+            .unwrap();
+        settled();
+
+        let on_second = alerts(&second);
+        assert_eq!(
+            on_second,
+            vec![(crate::inventory_ops::CREATE_FAILED_ALERT.to_owned(), false)],
+            "1781's alert rides the circuit the refused create came in on, once \
+             and non-modally, as `SendAlertToUser` (`DialogModule.cs` 83-86) \
+             forwards it"
+        );
+        let on_third = alerts(&third);
+        assert!(
+            on_third.is_empty(),
+            "the replacement session is handed no alert for a create it did not \
+             make: {on_third:?}"
+        );
+    }
+
     /// Q626: the folder answer at the frame — the per-item refusal alerts the
     /// give raised inside `GiveInventoryFolder` (200) go to the sender first,
     /// then the walk's packets (213) and the rewritten message (257) to the

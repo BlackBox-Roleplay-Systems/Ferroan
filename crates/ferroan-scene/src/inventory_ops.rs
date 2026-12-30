@@ -105,6 +105,14 @@ pub struct MoveItems {
 }
 
 /// One admitted move, queued by the frame for the region's inventory worker.
+///
+/// No circuit, and the reason is the shape of its answer: a move replies with
+/// `BulkUpdateInventory` **event-queue elements** and not with a packet of the
+/// client's, so [`move_item_done`](crate::TerrainFrame::move_item_done) queues
+/// them through the region-installed sink and no viewer lookup is on that road
+/// for a reconnect to misdirect (Q911 finding 5, which is why this job and
+/// [`RemoveJob`] and [`FolderJob`] carry no circuit where [`CreateJob`],
+/// [`UpdateJob`], [`CopyJob`] and [`LinkJob`] do).
 #[derive(Debug)]
 pub struct MoveJob {
     /// The mover: the circuit's authenticated agent, which is the principal
@@ -424,6 +432,11 @@ pub enum FolderOp {
 /// nothing else the frame holds — and none answers the viewer: the pin's
 /// four scene methods send the creator no event, so the job's place in the
 /// bound is freed by the worker, as a removal's is.
+///
+/// The same sentence is the reason this job carries no circuit (Q911 finding 5):
+/// with no packet for the creator, there is no delivery for a reconnect to
+/// misdirect, and an unread field on an admitted job is a door the next change
+/// walks through.
 #[derive(Debug)]
 pub struct FolderJob {
     /// The actor: the circuit's authenticated agent, the principal all four
@@ -912,9 +925,41 @@ impl OpAnswer {
 
 /// One admitted viewer inventory operation, whichever of the region's packets
 /// raised it. The region holds one inventory worker and one bound
-/// (`region.inventory-op-jobs`), and the frame's one queue carries all four
-/// kinds, so a move, a removal, a create and a folder op compete for the same
-/// places and no worker can be starved by another's queue.
+/// (`region.inventory-op-jobs`), and the frame's one queue carries all seven
+/// kinds, so a move, a removal, a create, a folder op and the three edits
+/// compete for the same places and no worker can be starved by another's
+/// queue.
+///
+/// **Four of the seven carry the circuit their packet arrived on and three do
+/// not, and the difference is what each one sends back** (Q911 finding 5). A job
+/// whose answer is a packet of its own — [`CreateJob`], [`UpdateJob`],
+/// [`CopyJob`] and [`LinkJob`] — holds [`OpAnswer::circuit`], stamped by the
+/// frame's admission at the one moment it can be read (`Scene::viewers` is the
+/// frame thread's own state, D39) and cloned into every post the worker makes.
+/// The pin sends all four to the `remoteClient` the packet arrived on and
+/// re-resolves nothing, so a job that resolved its feed by agent id at delivery
+/// would hand a creator who reconnected during the write the old circuit's
+/// callback id — which is what Q912 FIX 6 closed for the three edits and what
+/// the create now shares.
+///
+/// A job that sends no packet of the client's holds no circuit, because there is
+/// no delivery for a reconnect to misdirect:
+///
+/// - [`MoveJob`] (Q854) answers with `BulkUpdateInventory` elements, which the
+///   pin hands to the agent's event queue module and not to a packet of the
+///   client's (`SendBulkUpdateInventoryItem`, `LLClientView.cs` 2855-2859), and
+///   Ferroan queues them through the region-installed sink at
+///   [`move_item_done`](crate::TerrainFrame::move_item_done) — a resolution path
+///   of its own with no viewer lookup in it, so there is no moment for a
+///   reconnect to slip between. Its completions do not ride [`OpAnswer`] at all.
+/// - [`RemoveJob`] (Q855) and [`FolderJob`] (Q911) answer nothing: the pin's three
+///   removal handlers and its four folder scene methods send the creator no event,
+///   and a refusal is a log line and not a packet
+///   (`Scene.PacketHandlers.cs` 639-735).
+///
+/// A circuit field on either of those last two would be unread, and an unread
+/// field on an admitted job is a door the next change walks through without
+/// noticing that nothing seats it.
 #[derive(Debug)]
 pub enum OpJob {
     /// A `MoveInventoryItem` (268, Q854): the service half posts a
