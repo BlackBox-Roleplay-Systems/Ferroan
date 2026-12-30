@@ -2888,6 +2888,13 @@ pub struct ViewerLink {
     pub god: GodController,
 }
 
+/// One agent's two god flags together with the account level its presence was
+/// constructed with, under a name because `clippy::type_complexity` counts the
+/// triple wherever it is written and the frame's map is already a map inside a
+/// mutex inside an `Arc`. The third element is not a flag: see the note on
+/// [`LiveGodFlags`] below.
+type LiveGodState = (bool, bool, i32);
+
 /// The live god flags the frame publishes for the region to read (Q858 FIX 3
 /// and FIX 4). The frame thread writes this at attach, toggle and departure;
 /// the region reads it for the god-mark pre-check and the group profile
@@ -2895,7 +2902,8 @@ pub struct ViewerLink {
 /// presence at the time of the check, not from the initial settings, so the
 /// region needs a window into the frame's live controller state.
 ///
-/// Q759's third FIX added the third element, `GodController.UserLevel`. That one
+/// Q759's third FIX added the third element of [`LiveGodState`],
+/// `GodController.UserLevel`. That one
 /// is not a flag and the toggle does not move it: it is the account level the
 /// presence was constructed with (`ScenePresence.cs` 1209-1213) and stays for
 /// the presence's life. It rides here because this is the frame's record of
@@ -2906,7 +2914,7 @@ pub struct ViewerLink {
 /// hour after login, because that cache purges on access.
 #[derive(Clone, Debug, Default)]
 pub struct LiveGodFlags {
-    flags: Arc<std::sync::Mutex<HashMap<Uuid, (bool, bool, i32)>>>,
+    flags: Arc<std::sync::Mutex<HashMap<Uuid, LiveGodState>>>,
 }
 
 impl LiveGodFlags {
