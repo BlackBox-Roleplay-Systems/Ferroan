@@ -637,18 +637,23 @@ pub(crate) fn arrival_seated(
 /// (`ScenePresence.cs` 1615 at Pin10) and calls `AddToPhysicalScene` in that
 /// same method -- 1628 on the `TeleportFlags.Default` branch and 1633 on the
 /// other -- and `AddToPhysicalScene` hands `PhysicsScene.AddAvatar` the position
-/// it just wrote and the appearance's box (5548-5552). `CreateAvatar` builds the
-/// `CharacterVirtual` from it, and the backend inserts the avatar's **query
-/// marker** with it: a kinematic body on the inert `AvatarQuery` layer whose own
+/// it just wrote and the appearance's box (5548-5552). `CreateAvatar`
+/// (`JoltScene.cs` 1164-1204) takes that position through `ArrivalCentreZ` (1189,
+/// defined 1214-1221) and the backend builds the `CharacterVirtual` from it
+/// (`JoltPhysicsBackend.cs` 3026), inserting the avatar's **query marker** with
+/// it: a kinematic body on the inert `AvatarQuery` layer whose own
 /// comment states the purpose, "so RayCast/Overlap/ShapeCast can find the
 /// avatar" (`JoltPhysicsBackend.cs` 3052-3064, `CreateAndAddBody` at 3063). All
 /// of it runs on the login thread, before the first reply and before any step,
 /// so the next arrival's cast meets it.
 ///
 /// Ferroan deferred the create to the next heartbeat's post, and the frame
-/// answers successive requests before that heartbeat runs: `frame/run.rs` 609
-/// and 661 both `drain_inbound` and neither heartbeats, the heartbeat sitting
-/// only in the `wait.is_zero()` branch at 623. So a second login arriving on the
+/// answers successive requests before that heartbeat runs: `frame/run.rs`
+/// drains inbound at 603 and again at 667 and neither drain heartbeats, the
+/// heartbeat sitting only in the `wait.is_zero()` branch at 627. The review
+/// names the two branches by the lines that open them, 609 and 661, which is
+/// where they are at the revision it read and this file has not moved. So a
+/// second login arriving on the
 /// first's reply cast its landing ray at a worker that did not yet know the
 /// first avatar was there, both answers read one centre, the two capsules
 /// started interpenetrating, and the first step resolved that by shoving them

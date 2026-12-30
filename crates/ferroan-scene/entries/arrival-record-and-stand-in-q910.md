@@ -14,14 +14,14 @@ window the second writer had.
 
 **The record carries the centre before the announcement.** `Request::Arrive`'s
 arm lifts the asked pose through `character::arrival_seated` and writes it onto
-the record (`frame.rs` 13709-13715) before it takes the pose it will reply with
-(13754), before `scene.announce(agent)` (13771) and before `reply.send(pose)`
-(13775). The order is the finding and not a detail: the
+the record (`frame.rs` 13745-13751) before it takes the pose it will reply with
+(13791), before `scene.announce(agent)` (13832) and before `reply.send(pose)`
+(13836). The order is the finding and not a detail: the
 neighbours' block is built out of the record and the reply out of the local the
 record was just written to, so neither can carry the seat while the other carries
-the centre. `full_of` (`frame.rs` 21041) is the bystander's read, and where the
+the centre. `full_of` (`frame.rs` 21102) is the bystander's read, and where the
 presence holds no seat it answers the record's own position and no velocity
-(21062-21064) -- the number an observer's full block is compared against. This is also
+(21123-21125) -- the number an observer's full block is compared against. This is also
 what reverses the Q829 clause [arrival-centre-q829.md](arrival-centre-q829.md) 7
 still carries, "The record keeps its own pose for that frame and, on the path
 that owns a character, the next drain writes the actor onto it": the drain still
@@ -33,19 +33,24 @@ the distance between the seat and the centre.
 it.** A seat is a record of what the worker was told and not of who owns the
 avatar: `character::work_for` creates one for each stepping presence that holds
 none on the next heartbeat, and a refused post drops the unplaced ones again so
-the reconcile asks (`frame.rs` 17527), so gating on the seat alone left the
+the reconcile asks (`frame.rs` 17557), so gating on the seat alone left the
 window between an arrival and its first heartbeat to the stand-in. On the
 standing branch `walk::integrate` then sets `position[2]` to the cell plus
 `AVATAR_SIZE_Z` (`walk.rs` 82 and 94) -- 27.1 over a 25.0 m cell against the
 26.06 the arrival had answered -- with nothing lowering it back, and the create
 loop re-derives its descriptor from the moved record
-(`frame/character.rs` 795-798), so the character was spawned a metre above the
-centre the region had announced. `step_avatars` (`frame.rs` 43129) now takes the
+(`frame/character.rs` 944-947), so the character was spawned a metre above the
+centre the region had announced. `step_avatars` (`frame.rs` 43190) now takes the
 pose owner as well as the seats and skips every presence it owns, seat or no
 seat; the seat check still does the work in a region the stand-in owns, where
 `heartbeat_work` answers default work without reconciling and `scene.characters`
 stays empty, so the owner half costs a hash lookup per avatar and buys the case
-where a test or a later row populates the map without the pose owner. The call in
+where a test or a later row populates the map without the pose owner. **Q910's
+review FIX 1 closed the arrival half of that window** -- `create_at_arrival` below
+inserts the seat inside the arrival itself, so a presence that arrived holds one
+from the frame it arrived on and the owner check is no longer the only thing
+between an arrival and the stand-in. What is left of the window is a create the
+worker refused, which leaves no seat, and a region nothing ever arrived into. The call in
 `frame/run.rs` 875 passes `scene.pose_owner` beside the seat map and the Q153c
 note above it (870-874) carries the account.
 
@@ -79,9 +84,10 @@ the hits past the skip gap (1576-1606) and raises the newcomer to
 that: the second bot arriving about two metres above the owner and pushing the
 owner 2 cm west.
 
-`frame::character::arrival_seated` (`frame/character.rs` 570-623) is that block
+`frame::character::arrival_seated` (`frame/character.rs` 578-631, its landing
+cast at 621) is that block
 followed by `arrival_centre_lifted`, in the pin's order, and
-`Request::Arrive` calls it (`frame.rs` 13709-13715). The policy had been ported
+`Request::Arrive` calls it (`frame.rs` 13745-13751). The policy had been ported
 for some time -- `crates/ferroan-physics/src/landing_ray.rs` and
 `Physics::arrival_ray` (`crates/ferroan-physics/src/thread.rs` 1172), compared hit
 for hit against the Pin9 recording at
@@ -206,10 +212,17 @@ the first full block the production `announce` inside `Request::Arrive`
 delivers, so a record write moved after the announcement reddens it with
 `[128.0, 128.0, 0.0]` against `[128.0, 128.0, 26.06]`.
 `the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary` ticks before the
-first heartbeat and asserts the record, the next creation's descriptor and an
+first heartbeat and asserts the record, the seat the arrival left and an
 observer's full block against the captured centre in
 [fixtures/arrival-centre/exchanges.json](../../../fixtures/arrival-centre/README.md),
-which is the Pin10 Jolt capture and not a literal. **That observer number is the
+which is the Pin10 Jolt capture and not a literal. **FIX 1 moved that test's
+second assertion and did not weaken it**: there is no next creation now, because
+the arrival made it, so the test reads the seat `create_at_arrival` left --
+present, `placed()` and `held` at the captured centre, re-derived from the record
+through `arrival_centre_for` exactly as the create loop re-derives it -- and
+requires `heartbeat_work` to post no create for it. The old assertion read the
+descriptor off the next heartbeat, which is the half the fix falsifies rather than
+moves. **That observer number is the
 one expectation in the file the review of 2026-12-30 asked to move, and it cannot
 be moved from anything committed**: the captured centre is the *arriving viewer's*
 `arrival_position` and not a bystander's block, and the cache paragraph above
@@ -246,10 +259,81 @@ unfixed tree and the numbers this entry names are in
 arithmetic itself is [arrival-centre-q829.md](arrival-centre-q829.md) and
 [arrival-terrain-blend-q833.md](arrival-terrain-blend-q833.md).
 
+**The review of 2026-12-30-0812 added two FIXes, and both are about this entry's
+own subject: the create moved into the arrival, and a re-arrival on an existing
+root casts nothing.** Its result line is `RESULT Q910
+fix/q910-arrival-with-physics 3c0fb8dc1783bed0c84ebb23df404e04a737fef0 FIX`; it
+closed the previous round's FIX 4, re-opened nothing else, and left the ten-login
+live comparison pending. Each FIX landed as one commit, `15736b1d46` and
+`61f1c83510`.
+
+**FIX 1: the arriving presence's character is created inside the arrival, so the
+next landing query can see it.** The arrival's ray and the create rode two
+different channels of one physics worker. `Physics` carries a priority
+`heartbeats` channel and a FIFO `requests` channel; `Job::ArrivalRay` rides
+`requests`, and the create rode `heartbeats` until the next heartbeat posted it,
+so a second arrival answered in the same frame cast at a worker that had not been
+told about the first avatar's character. `frame/run.rs` is where that happens: the
+loop drains inbound at 603 and again at 667 and heartbeats only in the
+`wait.is_zero()` branch at 627, so a request served in the second branch is served
+with no heartbeat between it and the one before. `create_at_arrival`
+(`frame/character.rs` 685-772) is the create `work_for` would have posted, moved
+earlier and not duplicated: the same `marker_descriptor` over the same
+`arrival_centre_for`, from the same tuning off the same worker, the intent pushed
+straight after it as `CreateCharacterInternal` does (`JoltCharacter.cs` 155-174),
+and a `CharacterSeat` inserted placed at the centre the descriptor carried. It is
+called from the arrival arm at `frame.rs` 13814, after the arm takes the pose it
+replies with (13791) and before the parcel stamp and the announcement (13832,
+13836). The pin's order is the same order: `MakeRootAgent` writes the lifted
+position over `m_pos` (`ScenePresence.cs` 1615) and calls `AddToPhysicalScene` in
+that same method -- 1628 on the `TeleportFlags.Default` branch and 1633 on the
+other -- which hands `PhysicsScene.AddAvatar` that position and the appearance's
+box (5548-5552), and `JoltPhysicsBackend.CreateCharacter` inserts the query marker
+there, a kinematic body on the inert `AvatarQuery` layer (3052-3064) created at
+3063 "so RayCast/Overlap/ShapeCast can find the avatar". Two blocking posts on the
+queue the arrival's own ray is already on and answered by one worker, so the marker
+is in the scene before the next ray is cast. Every refusal leaves no seat, so the
+reconcile asks again on the next heartbeat and the arrival is answered exactly as
+it is answered without the function. The module doc's "Why the work rides the
+heartbeat" counts posts per avatar per frame and now names this as its one
+exception: two posts on one login and not per avatar per frame, so what that
+paragraph constrains -- the frame thread's own wait -- is unchanged by it.
+
+**FIX 2: a re-arrival on a presence the region already holds as root casts nothing
+and writes nothing.** `MakeRootAgent` opens with `if (!IsChildAgent) return false;`
+(`ScenePresence.cs` 1441-1442), which sits *above* the ground read (1536), the
+first lift (1548-1550), the landing ray (1552-1613), `AbsolutePosition = pos`
+(1615) and `AddToPhysicalScene` (1628, 1633): for an existing root the pin runs no
+ray and writes no position, and `CompleteMovement` then logs "Aborting
+CompleteMovement call … as they are already root" and returns (2376-2381).
+Ferroan read the existing presence at `promoted` (13501) and then ran the cast
+unconditionally. The arm now computes `already_root` at 13526 --
+`presences.get(&agent).is_some_and(|avatar| !avatar.body.is_child())`, which is
+*not* `!promoted`, a brand-new presence holding neither -- and both the cast
+(13744) and the create (13813) sit under `if !already_root`. `Body::is_child()` is
+`child || !actor`, so a presence that has not been promoted and has no actor reads
+as a child and arrives normally.
+
+**The two witnesses.** `two_arrivals_with_no_heartbeat_between_them_stack_the_second`
+(`tests/character.rs` 1331) is FIX 1's: two same-position arrivals at one seat,
+the second request raised immediately after the first reply and no frame between
+them. Both replies must read the captured centre from
+[fixtures/arrival-centre/exchanges.json](../../../fixtures/arrival-centre/README.md),
+the newcomer's record must sit within `2.0..=2.2` of the first -- the capsule's own
+height and not a literal decoded off the tree -- and after four frames the walker
+must have been pushed by no more than `Q910_STACK_PUSH` with the newcomer not
+fallen through it. `an_existing_root_re_arrival_keeps_the_position_it_holds` (1427)
+is FIX 2's: a resident arrives, settles over four frames, and the same agent
+arrives again with the login flags still attached, so the second reply must equal
+the settled record exactly and the record must not move. The review measured that
+rise at 2.09 m, `[128, 128, 28.142712]` over a resident at `[128, 128,
+26.050009]`, and both numbers are what the unfixed tree answers to the digit; the
+reproductions are in [docs/found/Q910.md](../../../docs/found/Q910.md).
+
 **What revision the line numbers in this entry are read at.** Every `frame.rs`,
 `frame/character.rs`, `walk.rs`, `frame/run.rs` and `circuit_dispatch.rs` number
 here is read at the tip of `fix/q910-arrival-with-physics` this entry lands on, and
-is re-read off the tree rather than carried. Three commits moved them and each move
+is re-read off the tree rather than carried. Five commits moved them and each move
 is recorded, because no number here survives the next commit.
 
 The cast, `3b65a1c4087fd22935e30c6ca06342b73374eb54`, is what put the lift in the
@@ -279,11 +363,33 @@ added five lines to `TerrainFrame::arrive`'s doc and so moved every number below
 by five: the `arrival_seated` call to 13709-13715, the pose to 13754, `scene.announce`
 to 13771 and `reply.send` to 13775, the reconcile ask to 17527, `full_of` to 21041 and
 its seat match to 21062-21064, `step_avatars` to 43129 and `open_stored_viewer_with_flags`
-to 43775. Those are the numbers this entry now gives.
+to 43775. **Every one of those but the reconcile ask was right at `3c0fb8dc17`,
+and the reconcile ask was wrong there and at `21bc66e224` alike**:
+`character::heartbeat_work` reads 17496 in both, which is the number the review of
+2026-12-30-0812 gives at `crates/ferroan-scene/src/frame.rs:17496`. A number this
+entry carried instead of re-reading is the one it got wrong, which is the reason
+its own rule says re-read.
+
+Then the review's two FIXes, `15736b1d46` and `61f1c83510`, moved them again, and
+not by one amount in either file. In `frame.rs`: `already_root` new at 13526 under
+`promoted`, which never moved and still reads 13501; the `arrival_seated` call from
+13709-13715 to 13745-13751 and the pose from 13754 to 13791; `create_at_arrival`
+new at 13814; `scene.announce` to 13832 and `reply.send` to 13836; the reconcile
+ask to 17557; `full_of` and its seat match to 21102 and 21123-21125; `step_avatars`
+to 43190 and `open_stored_viewer_with_flags` to 43836. In `frame/character.rs`:
+`arrival_seated` from 570-623 to 578-631 with the landing cast at 621,
+`create_at_arrival` new at 685-772 with its doc above it from 633, and `work_for`
+and its descriptor from 728 and 795-798 to 877 and 944-947. **Those are the numbers
+this entry now gives.**
 
 `frame/run.rs` has not moved at any point, and its `Some(&physics)` reads 712 at
 `41b7bdc399` as it does here -- the 704 [docs/found/Q910.md](../../../docs/found/Q910.md)
-used to give was wrong at the revision that document's own note names.
+used to give was wrong at the revision that document's own note names. The two
+`frame/run.rs` numbers the review of 2026-12-30-0812 gives, 609 and 661, are the
+lines that *open* the loop's two inbound drains, `let wait = next…` and `let
+request = match rx.recv_timeout(wait)`; the drains themselves are at 603 and 667
+and the heartbeat at 627, inside the first branch only. Both readings describe the
+same file at the same revision, and FIX 1's account above cites the drains.
 Every `ScenePresence.cs`, `LandChannel.cs`,
 `LandManagementModule.cs` and `LLClientView.cs` number here is read at Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` in the clean read-only checkout

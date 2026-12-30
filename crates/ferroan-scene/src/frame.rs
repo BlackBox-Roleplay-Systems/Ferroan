@@ -13083,7 +13083,7 @@ impl Drop for TerrainFrame {
 /// Q876 deleted this helper: its twelve handlers went through
 /// [`Scene::permission_facts`], whose `friend_grant` reads
 /// `DeleteRights::friend_roots` — a set the region's attach leaves empty in
-/// production (`frame.rs` 2815 and 2879), so the answer is the same one today
+/// production (`frame.rs` 2868 and 2935), so the answer is the same one today
 /// and the door's is the one that will change when a friendship service is
 /// wired. `Scene::allows_script_reset` and `Scene::allows_script_edit` arrived
 /// on `main` after that deletion (Q846) and still construct their own actor, so
@@ -13672,7 +13672,7 @@ fn answer(
             // The lift is idempotent over its own answer — `arrival_centre` never
             // lowers, as `ArrivalCentreZ` does not (`JoltScene.cs` 1210,
             // 1218-1220) — so the create loop's re-derivation from the record
-            // (`frame/character.rs` 666) is the identity over a record no tick
+            // (`frame/character.rs` 944) is the identity over a record no tick
             // has moved, and the spawn is the centre on every order the loop can
             // reach.
             //
@@ -43163,14 +43163,14 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// steps, whether or not a seat exists yet, and that is what Q910's third FIX
 /// settles. A seat is a record of what the worker was told, not of who owns the
 /// avatar: [`character::work_for`] creates one for each stepping presence that
-/// holds none on the next heartbeat (`frame/character.rs` 646-686), and a
+/// holds none on the next heartbeat (`frame/character.rs` 924-964), and a
 /// refused post drops the unplaced ones again so the reconcile asks
-/// (`frame.rs` 17366, [`character::forget_unplaced`]). Gating on the seat alone
+/// (`frame.rs` 17588, [`character::forget_unplaced`]). Gating on the seat alone
 /// therefore left the window between an arrival and its first heartbeat to the
 /// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
 /// on its standing branch (`walk.rs` 82, 94) — 27.1 over a 25.0 m cell against the 26.06
 /// the arrival answered — with nothing lowering it back, so the create loop's
-/// re-derivation from the moved record (`frame/character.rs` 666) spawned a
+/// re-derivation from the moved record (`frame/character.rs` 944) spawned a
 /// character a metre above the centre the region had announced.
 ///
 /// The seat half still stands, and it is the one that does the work in a region
@@ -64912,7 +64912,7 @@ mod tests {
     /// map carries. The stand is also what makes the second sit land. Without
     /// it the second `SendSitResponse` still writes the new occupancy (3528,
     /// `AddSittingAvatar`) but `HandleAgentSit`'s own already-sitting gate
-    /// (3797–3801, which `frame.rs` 7335–7341 ports) returns before it moves
+    /// (3797–3801, which `frame.rs` 21448–21460 ports) returns before it moves
     /// the seat, so the presence stays on the first part and the map holds both
     /// entries. The other half of 3585–3600 — the same-part "already sitting
     /// here, ignore" return at 3586–3588 — is not observable in this port and
