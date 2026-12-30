@@ -269,6 +269,7 @@ fn smoke_linux() -> Result<String, String> {
         db: crate::live_args::Database::Sqlite,
         physics: crate::live_args::Physics::Shipped,
         hg: false,
+        scripted: None,
     })?;
     let ferrobot = crate::grid::run_docker(&crate::live_args::RunSpec {
         scenario: "ferrobot".to_string(),
@@ -278,6 +279,7 @@ fn smoke_linux() -> Result<String, String> {
         db: crate::live_args::Database::Sqlite,
         physics: crate::live_args::Physics::Shipped,
         hg: false,
+        scripted: None,
     })?;
     let elapsed = started.elapsed().as_secs();
     remove_built_images();

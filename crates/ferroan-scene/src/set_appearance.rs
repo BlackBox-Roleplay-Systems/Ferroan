@@ -237,12 +237,57 @@ pub fn apply_size(size: [f32; 3]) -> ([f32; 3], f32) {
     (clamped, clamped[2])
 }
 
+/// One worn attachment the presence carries when the save fires.
+///
+/// `IAvatarService.ToKeyValuePairs` groups the appearance's attachments by
+/// `AttachPoint` and writes one `_ap_<point>` row per point holding the
+/// comma-joined **item** ids
+/// (`Source/OpenSim.Services.Interfaces/IAvatarService.cs` 258–271 at Pin10
+/// `7dbaf74dd6`), so the asset is not part of the row and the reader answers it
+/// back as `UUID.Zero` (411). `point` is the raw map key:
+/// `AvatarAppearance.SetAttachment` strips the `0x80` append bit before it
+/// stores (`Source/OpenSim.Framework/AvatarAppearance.cs` 678–684), which is the
+/// bit the pin's own reader re-ORs (411).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WornAttachment {
+    pub point: i32,
+    pub item: Uuid,
+}
+
 /// A job the frame hands the region's save worker: `SaveAppearance` for one
 /// agent. The worker re-reads the stored row (`getavatar`), replaces its visual
-/// parameters and height with these — the look's values when the save is due,
-/// as C# resolves the presence when the timer fires — and writes it back
-/// through `setavatar`. The frame keeps no stored record, so a departure needs
-/// no cleanup job: the row outlives the presence and the worker reads it then.
+/// parameters, its height, its attachment rows and its wearable layers with
+/// these — the presence's own values when the save is due, as C# resolves the
+/// presence when the timer fires — and writes it back through `setavatar`. The
+/// frame keeps no stored record, so a departure needs no cleanup job: the row
+/// outlives the presence and the worker reads it then.
+///
+/// The attachments travel because the write **replaces** the stored rows rather
+/// than adding to them. `SaveAppearance` hands the service the presence's whole
+/// appearance (`AvatarFactoryModule.cs` 923 at Pin10), and
+/// `AvatarService.SetAvatar` deletes every appearance row the new one does not
+/// carry (`Source/OpenSim.Services.AvatarService/AvatarService.cs` 92, the
+/// delete at 112), because `ToAvatarAppearance` reads them additively. So a job
+/// that left the attachment rows out would delete the rows it did not know
+/// about, and a job that carried the stored ones back would keep an item the
+/// wearer has taken off worn at the next login.
+///
+/// `None` is the third answer, and it is not an empty list: the presence's rows
+/// were **never read**, because the region's login `getavatar` failed, so the
+/// frame knows nothing about what this avatar wears and the worker keeps the
+/// stored rows instead of replacing them. An empty list is the other thing —
+/// read, and nothing worn — and the two must not meet at the same write, or one
+/// transient service failure would take a resident's saved attachments off at
+/// the next save. The pin has no such write to make: its connector answers a
+/// failed call with `null` (`AvatarServicesConnector.cs` 99–137) and the
+/// appearance it would hand `SetAppearance` is never built, so the row is never
+/// rewritten from a lookup that failed. Ferroan seats the avatar anyway (D6 —
+/// the login must not be refused on a service hiccup), and this is the half of
+/// that divergence the save has to carry. The pin states the same rule for the
+/// wearable half of the very same save: an item this region cannot resolve "is a
+/// statement about the inventory lookup, not about what the avatar is wearing",
+/// and the slot keeps the wearable already in it (`AvatarFactoryModule.cs`
+/// 968–985, the rule at 979).
 ///
 /// `wearables` is the outfit the presence holds when the job was queued
 /// (Q917): the stored rows the region seeded, folded with every
@@ -257,6 +302,15 @@ pub struct AppearanceSave {
     pub agent: Uuid,
     pub visual_params: Vec<u8>,
     pub height: f32,
+    /// The attachments the presence wears, point by point in key order and
+    /// insertion order inside a point — `AvatarAppearance.GetAttachments`
+    /// (568–580) — which is the order the pin's grouped write emits them in, or
+    /// `None` when the presence never read them and the stored rows stand.
+    pub attachments: Option<Vec<WornAttachment>>,
+    /// The outfit the presence holds when the job was queued (Q917): the stored
+    /// rows the region seeded, folded with every `AgentIsNowWearing` the viewer
+    /// sent since, in layer order. An `AgentSetAppearance`-only change carries an
+    /// empty one, and the worker writes the stored rows back untouched.
     pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
 }
 

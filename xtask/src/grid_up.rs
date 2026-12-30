@@ -384,6 +384,9 @@ fn up_linux(bind: Ipv4Addr, rust_login: bool) -> Result<String, String> {
                 objects_culling: false,
                 probe_parts: false,
                 sit_store: false,
+                // `live up` refuses `--scripted` at parse time, so the
+                // persistent grid's region never carries a set (Q895).
+                scripted: None,
                 physics_course: false,
                 // `live up` rejects `--physics`, so the persistent region
                 // carries no selection (Q153a).

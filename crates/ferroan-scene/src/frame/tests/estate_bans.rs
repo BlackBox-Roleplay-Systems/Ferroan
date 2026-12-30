@@ -602,6 +602,13 @@ fn the_estate_ban_delta_answers_the_feed_and_sends_the_root_home() {
     let target = Uuid::from_u128(9);
     let (_, feed, _) = attach(&frame, requester);
     login(&frame, target, pose_at([128.0, 128.0, 25.0]));
+    // The target is the root the send-home leg reads. `post_login` is the stage
+    // before `CompleteMovement` (`SceneHelpers.cs` 546-560), where the
+    // constructor's `IsChildAgent` at `ScenePresence.cs` 1185 still stands and
+    // `MakeRootAgent` has not cleared it at 1484, so the flag has to be written
+    // and drained before the delta runs.
+    frame.set_child(target, false).unwrap();
+    wait_frames(&frame, 1);
     feed.take_avatar_packets(usize::MAX);
     let model = crate::region_info::RegionInfoModel {
         estate: EstateInfo {

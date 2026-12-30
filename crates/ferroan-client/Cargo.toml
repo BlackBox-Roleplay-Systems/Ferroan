@@ -28,6 +28,10 @@ uuid = { version = "1.27.0", features = ["v4"] }
 ferroan-bot = { path = "../../tools/bot" }
 ferroan-capture = { path = "../ferroan-capture" }
 ferroan-testkit = { path = "../ferroan-testkit" }
+# The avatar-properties recording's own shape (Q885, row P5.47d): the two replies
+# the pinned sender wrote, as hex. `serde` is already in the lock through
+# `serde_json`; this adds the edge and no package to the graph.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "test-util"] }

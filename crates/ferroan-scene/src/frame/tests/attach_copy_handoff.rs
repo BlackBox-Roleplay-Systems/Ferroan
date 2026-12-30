@@ -164,9 +164,15 @@ fn a_copy_the_queue_refused_publishes_no_id_and_one_it_admitted_publishes_its_ow
 
         attach_post(&mut scene, wearer(), asked_local, 1);
 
-        assert!(
+        // 728's seat runs on the arm whose copy rode and not on the arm whose
+        // copy was refused: the pin throws at 752–753 when the copy made no item,
+        // and the throw is past the seat as well as past 730–743, so the group is
+        // left on the ground unworn rather than worn with the zero it arrived
+        // with (Q571g).
+        assert_eq!(
             scene.objects.is_attachment(asked_local),
-            "the wear is admitted either way, {label}: 728's seat runs after 725–726"
+            expects_id,
+            "the wear seats only on the arm whose copy was admitted, {label}"
         );
 
         let jobs: Vec<crate::take::TakeJob> = {
@@ -293,13 +299,91 @@ fn a_hold_past_the_bound_admits_no_copy_and_reports() {
         "no job rode, so no id was published"
     );
     assert!(
-        scene.objects.is_attachment(local),
-        "the wear is seated either way, as 728's placement puts it"
+        !scene.objects.is_attachment(local),
+        "the wear is refused, so 728's seat does not run: a group worn with the nil \
+         item id this refusal leaves would be read as temporary by 930–932 and \
+         removed on the next detach (Q571g)"
     );
     assert_eq!(
         scene.attach_copy_waits.len(),
         ATTACH_COPY_WAITS,
         "the refusal added no entry of its own"
+    );
+}
+
+/// Q571g's review: a refused copy must not leave a **worn** group behind with the
+/// nil item id it arrived with, because 113 reads that nil as temporary and
+/// removes the group.
+///
+/// 930–932 inside `DetachSingleAttachmentToInv` (916) is the pin's own
+/// "If this didn't come from inventory, it also shouldn't go there on detach.
+/// It's likely a temp attachment.", and `src/frame/scene_attachment_save.rs`
+/// 432–464 ports it: the nil branch lifts the presence's list, kills the group
+/// and removes it from the scene. So a wear whose copy was refused and which was
+/// seated anyway hands 113 a group the resident cannot get back — the copy the
+/// wear needed is the one that was refused, and the object that would have been
+/// rezzed on the ground by the non-nil branch is deleted instead.
+///
+/// The pin does not seat it: 725–726 runs `UpdateUserInventoryWithAttachment`,
+/// whose 752–753 takes the id out of `AddSceneObjectAsNewAttachmentInInv`'s
+/// return, and a copy that made no item throws there — `null` dereferenced at
+/// 1191–1192 or `[0]` of an empty list at 1201 — so 728's `AttachToAgent` never
+/// runs and the group stays on the ground unworn. This case drives the queue's
+/// refusal through the same door and then 113 on it, and requires the group to
+/// survive.
+#[test]
+fn a_refused_copy_leaves_the_group_on_the_ground_so_113_removes_nothing() {
+    let _limits = crate::parcels::limits_lock();
+    let filler = uuid_of(0x51);
+    let asked = uuid_of(0x52);
+    let (mut scene, feed, _save) = attach_scene(vec![
+        copyable_group(filler.as_u128(), Uuid::nil()),
+        copyable_group(asked.as_u128(), Uuid::nil()),
+    ]);
+    let filler_local = root_of_uuid(&scene, filler);
+    let asked_local = root_of_uuid(&scene, asked);
+    let _ = feed.take_avatar_packets(usize::MAX);
+
+    for _ in 0..TAKE_JOBS {
+        apply(
+            Inbound::DeRezTake {
+                agent: wearer(),
+                take_copy: true,
+                destination_id: Uuid::nil(),
+                local_ids: vec![filler_local],
+            },
+            &mut scene,
+        );
+    }
+    assert_eq!(
+        scene
+            .take_waiting
+            .load(std::sync::atomic::Ordering::Acquire),
+        TAKE_JOBS,
+        "the sixteen reservations hold the queue"
+    );
+
+    attach_post(&mut scene, wearer(), asked_local, 1);
+    let _ = feed.take_avatar_packets(usize::MAX);
+
+    // 113 on the group the refused copy left behind.
+    apply(
+        Inbound::ObjectDetach {
+            agent: wearer(),
+            local_id: asked_local,
+        },
+        &mut scene,
+    );
+
+    assert!(
+        scene.objects.group_parts(asked_local).is_some(),
+        "the group the resident owns is still in the scene: a wear whose copy was \
+         refused never wore, so 918's holds is false and 113 returns without \
+         touching it"
+    );
+    assert!(
+        !scene.objects.is_attachment(asked_local),
+        "and it is not worn, which is the state the pin's throw at 753 leaves it in"
     );
 }
 
