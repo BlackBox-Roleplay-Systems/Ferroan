@@ -204,6 +204,56 @@ fn pick_name_width(npicks: usize) -> usize {
     ((MTU - 128) / npicks - 1).min(PICK_NAME_CAP)
 }
 
+/// The content of one uncapped profile field: the text up to its first U+0000,
+/// cut to [`PROFILE_TEXT_MAX`] less one on a character boundary, and the flag
+/// saying whether either of those happened.
+///
+/// The NUL the pin's one-argument overload leaves on the end is appended by each
+/// caller and not here, because [`profile_bytes`]'s field arrives with one already
+/// on it and reading it back off would report a cut that never happened.
+fn cut_profile_content(text: &str) -> (Vec<u8>, bool) {
+    let room = PROFILE_TEXT_MAX - 1;
+    let mut out = Vec::new();
+    let mut changed = false;
+    for ch in text.chars() {
+        if ch == '\0' {
+            changed = true;
+            break;
+        }
+        let mut buf = [0_u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            changed = true;
+            break;
+        }
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    (out, changed)
+}
+
+/// The cut's one readout, shared by the two fields' doors so that a limit id has
+/// one shape and one route whatever wrote through it.
+fn report_profile_text(observed: usize) {
+    ferroan_diag::hit(&ferroan_diag::Hit {
+        id: ferroan_diag::CLIENT_PROFILE_TEXT_BYTES,
+        kind: ferroan_diag::Kind::Hard,
+        configured: PROFILE_TEXT_MAX as u64,
+        observed: u64::try_from(observed).unwrap_or(u64::MAX),
+        action: ferroan_diag::Action::Truncate,
+        route: "profiles",
+        agent_id: None,
+    });
+}
+
+/// The NUL the pin's one-argument overload leaves on the end of every field it
+/// writes, and no NUL on an empty one.
+fn terminated(mut out: Vec<u8>) -> Vec<u8> {
+    if !out.is_empty() {
+        out.push(0);
+    }
+    out
+}
+
 /// The (42) `Name` (4430) and the (184) `SimName` (4537): the one-argument
 /// `Utils.StringToBytes(str)`, which has no cap, cut to the field's own width and
 /// reported.
@@ -211,43 +261,48 @@ fn pick_name_width(npicks: usize) -> usize {
 /// A field that holds no U+0000 and no more than 254 bytes of UTF-8 encodes
 /// exactly as the pin does; a longer one loses its tail on a character boundary,
 /// and a NUL ends the text where the pin's `CleanString` would end it.
-fn profile_text(text: &str) -> Vec<u8> {
+///
+/// The (172)'s three texts (`WantToText` 13430, `SkillsText` 13432 and
+/// `LanguagesText` 13433) and the (171)'s `CharterMember` (3389) go through the
+/// same overload and are written through [`profile_bytes`] and
+/// [`super::circuit_avatar_properties`], which is why this is `pub(super)`.
+pub(super) fn profile_text(text: &str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
-    let room = PROFILE_TEXT_MAX - 1;
-    let mut out = Vec::new();
-    let mut cut = false;
-    let mut stopped_at_nul = false;
-    for ch in text.chars() {
-        if ch == '\0' {
-            stopped_at_nul = true;
-            break;
-        }
-        let mut buf = [0_u8; 4];
-        let encoded = ch.encode_utf8(&mut buf);
-        if out.len() + encoded.len() > room {
-            cut = true;
-            break;
-        }
-        out.extend_from_slice(encoded.as_bytes());
+    let (out, cut) = cut_profile_content(text);
+    if cut {
+        report_profile_text(text.len());
     }
-    if cut || stopped_at_nul {
-        ferroan_diag::hit(&ferroan_diag::Hit {
-            id: ferroan_diag::CLIENT_PROFILE_TEXT_BYTES,
-            kind: ferroan_diag::Kind::Hard,
-            configured: PROFILE_TEXT_MAX as u64,
-            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
-            action: ferroan_diag::Action::Truncate,
-            route: "profiles",
-            agent_id: None,
-        });
+    terminated(out)
+}
+
+/// `SendAvatarProperties`'s `CharterMember` (3389): the one field of the two
+/// profile replies the pin hands on as a `Byte[]` and not a string, built by its
+/// caller through the uncapped one-argument overload — `UserProfileModule.cs` 130
+/// from the account service's `UserTitle`, and 1651 from the NPC arm's literal —
+/// and so cut by nothing there either.
+///
+/// The array already carries the terminator the overload appended, so this reads
+/// the content off its end, cuts it to the width [`profile_text`] cuts to and puts
+/// the terminator back. An array of [`PROFILE_TEXT_MAX`] bytes or fewer — 254 of
+/// text and the NUL, which is every title the account service holds in practice —
+/// goes through byte for byte, which is what Q885's bot's 26-byte literal is and
+/// why that recording is unchanged by the bound.
+///
+/// A NUL anywhere in the content ends the text where the pin's `CleanString`
+/// would end it, and the lossy read is the no-panic form of the fact that the
+/// content came out of a `&str`; it changes nothing while that holds.
+pub(super) fn profile_bytes(bytes: &[u8]) -> Vec<u8> {
+    let content = match bytes.last() {
+        Some(&0) => &bytes[..bytes.len() - 1],
+        _ => bytes,
+    };
+    if content.len() < PROFILE_TEXT_MAX {
+        return bytes.to_vec();
     }
-    if out.is_empty() {
-        return Vec::new();
-    }
-    out.push(0);
-    out
+    report_profile_text(bytes.len());
+    terminated(cut_profile_content(&String::from_utf8_lossy(content)).0)
 }
 
 impl State {

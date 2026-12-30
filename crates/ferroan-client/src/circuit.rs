@@ -1912,6 +1912,15 @@ pub struct SceneAgentData {
 /// fields of the packet's `GroupData` block, plus `ListInProfile`, which the
 /// event's `NewGroupData` list carries beside them
 /// (`EventQueueGetHandlers.cs` 307-349) and the UDP packet does not.
+///
+/// `group_title` is the seventh field and the one Q921 adds: the (173)
+/// `AvatarGroupsReply` event writes it as `GroupTitle`
+/// (`LLClientView.cs` 4201), the 389 and the `AgentGroupDataUpdate` event have no
+/// element for it, and the connector's own row already carries it
+/// (`MembershipRecord.group_title`, empty when the selected role is not among the
+/// group's roles). It rides the row rather than a type of its own because the
+/// (169) resident answer carries the whole list and a second list type would be a
+/// second thing to keep in step.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneGroupMembership {
     pub group_id: Uuid,
@@ -1921,6 +1930,7 @@ pub struct SceneGroupMembership {
     pub group_insignia_id: Uuid,
     pub contribution: i32,
     pub list_in_profile: bool,
+    pub group_title: String,
 }
 
 /// One row of `GroupsModule.GroupTitlesRequest`'s answer (804-826): the title
@@ -2038,6 +2048,51 @@ pub struct SceneAvatarNotes {
 pub struct SceneUserInfo {
     pub im_via_email: bool,
     pub visible: bool,
+}
+
+/// One resident's profile as `UserProfileModule.ProcessRequest` (104-220) assembles
+/// it and the three senders take it (Q921).
+///
+/// The twenty fields are the whole of what `ProcessRequest` hands on: the ten of
+/// `LLClientView.SendAvatarProperties` (3380-3397) less the two ids the circuit
+/// writes itself, the five of `SendAvatarInterestsReply` (13422-13436) less its
+/// `avatarID`, and the membership list `SendAvatarGroupsReply` (4176-4214) takes.
+/// `agent` is the asked-about avatar and is carried because the three writers put
+/// it in the reply's own `AgentData.AvatarID` rather than echoing the requester's,
+/// for the reason [`SceneReply::NpcProfile`]'s `target` is carried.
+///
+/// Every string here is outside input — the profile service's row and the account
+/// service's — and the four the pin's own sender does not cut are cut and reported
+/// by the circuit that writes them, under `client.profile-text-bytes`
+/// ([docs/limits/client.profile-text-bytes.md](../../../docs/limits/client.profile-text-bytes.md)).
+/// The other four go through the two `StringToBytes` widths the pin passes and the
+/// cut is the pin's. `membership_type` is the one field that reaches the packet as
+/// a byte array rather than a text (`SendAvatarProperties`'s `Byte[] membershipType`,
+/// 3380): `ProcessRequest` 122-138 builds it from the account's `UserTitle` through
+/// the uncapped one-argument `Utils.StringToBytes`, or from a single flag byte when
+/// the title is empty, and the pin cuts neither.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneAvatarProfile {
+    pub agent: Uuid,
+    pub about: String,
+    pub born: String,
+    pub membership_type: Vec<u8>,
+    pub first_life_text: String,
+    pub flags: u32,
+    pub first_life_image: Uuid,
+    pub image: Uuid,
+    pub profile_url: String,
+    pub partner_id: Uuid,
+    pub want_to_mask: u32,
+    pub want_to_text: String,
+    pub skills_mask: u32,
+    pub skills_text: String,
+    pub language: String,
+    /// `ProcessRequest` 152-155's `agentGroups`, and null on the wire's terms
+    /// whenever the groups module is not held or the profile call did not answer:
+    /// `None` sends no (173) at all (186, 198, 210 and 1679), and an empty list
+    /// sends one with an empty `GroupData` array (4192-4193).
+    pub groups: Option<Vec<SceneGroupMembership>>,
 }
 
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
@@ -2167,6 +2222,22 @@ pub enum SceneReply {
         born: String,
         image: Uuid,
     },
+    /// `UserProfileModule.RequestAvatarProperties`'s resident route (1657-1740)
+    /// answered (Q921): the cache miss the worker filled, and the three sends it
+    /// raises in the pin's order with the list the (173) event carries.
+    ///
+    /// This is the arm the pin reaches past 1655 — a real user, a child presence,
+    /// or an id this region holds no NPC for. `ProcessRequest` writes them to the
+    /// asker and to every other client waiting on the same avatar (183-215); the
+    /// asker's three come back here, and the others' go out through the region's
+    /// own door, which `docs/found/Q921.md` records.
+    ///
+    /// Boxed because this variant is 296 bytes and [`SceneAnswer::Ready`] carries
+    /// it whole: unboxed it made the largest variant 280 bytes past the second's,
+    /// which is `clippy::large_enum_variant`'s complaint and a real cost, since
+    /// every `SceneResult` the frame builds pays for the widest arm and most arms
+    /// are not this one.
+    AvatarProfile(Box<SceneAvatarProfile>),
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -2294,16 +2365,17 @@ struct AvatarPropertiesBridges {
 /// hold the packet it was asked from by the time the frame answers.
 #[derive(Clone, Debug)]
 enum AvatarPropertiesAnswer {
-    /// `UserProfileModule.RequestAvatarProperties`'s NPC arm (1647-1655)
-    /// answered: the three `INPC` fields the arm reads and the id they belong to.
-    /// The arm's six fixed literals are not here, because they are not the bot's;
-    /// they are with the two packets in `circuit_avatar_properties`.
-    NpcProfile {
-        target: Uuid,
-        about: String,
-        born: String,
-        image: Uuid,
-    },
+    /// One finished (169), as the whole of what the pin's two arms hand to
+    /// `SendAvatarProperties` and `SendAvatarInterestsReply`.
+    ///
+    /// Q885's NPC arm (1647-1655) and Q921's resident route (1657-1740) are one
+    /// variant and not two, because at the pin they are one pair of senders: both
+    /// call `SendAvatarProperties` (3380-3397) and `SendAvatarInterestsReply`
+    /// (13422-13436), and the NPC arm's six fixed arguments are the same two
+    /// packets' fields with literals in them. A variant per arm would have been
+    /// two doors onto one builder, and the resident route needs the (173) beside
+    /// them where the NPC arm sends none (`groups: None`).
+    Profile(SceneAvatarProfile),
 }
 
 /// One circuit's `m_asyncPacketProcess` engine (Q862's bridge, Q860's fix): the
@@ -11522,23 +11594,20 @@ async fn serve_socket_reporting(
                 }
             }, if avatar_properties_rx.is_some() => {
                 match avatar_properties_answer {
-                    Some(AvatarPropertiesAnswer::NpcProfile {
-                        target,
-                        about,
-                        born,
-                        image,
-                    }) => {
+                    Some(AvatarPropertiesAnswer::Profile(profile)) => {
                         // `UserProfileModule.cs` 1650-1654 sends the (171) and
-                        // then the (172), in that order, and both go to
-                        // `remoteClient` — the circuit this channel belongs to,
-                        // which is the only place that knows the viewer that asked.
-                        // The (169) that arrived on another circuit is never
-                        // answered from here. One door for the pair, because the
-                        // outbound room for both has to be measured before the
-                        // first append: `send_npc_avatar_profile` reserves it and
-                        // drops the pair under `client.avatar-properties-outbound`
-                        // when the reliable window cannot carry it.
-                        state.send_npc_avatar_profile(&expect, target, about, born, image)?;
+                        // then the (172) for the NPC arm, and 186-190 sends those
+                        // two and then the (173) event for the resident route, in
+                        // that order; both go to `remoteClient` — the circuit this
+                        // channel belongs to, which is the only place that knows the
+                        // viewer that asked. The (169) that arrived on another
+                        // circuit is never answered from here. One door for the
+                        // pair, because the outbound room for both has to be
+                        // measured before the first append: `send_avatar_profile`
+                        // reserves it and drops the pair under
+                        // `client.avatar-properties-outbound` when the reliable
+                        // window cannot carry it.
+                        state.send_avatar_profile(&expect, &profile)?;
                     }
                     None => avatar_properties_rx = None,
                 }
@@ -12984,6 +13053,7 @@ mod tests {
                             group_insignia_id: Uuid::from_u128(0xbb),
                             contribution: 7,
                             list_in_profile: true,
+                            group_title: "Member".to_string(),
                         }],
                     }))
                 }
@@ -13118,6 +13188,7 @@ mod tests {
                             group_insignia_id: Uuid::nil(),
                             contribution: 0,
                             list_in_profile: true,
+                            group_title: "Member".to_string(),
                         }],
                     }))
                 }
@@ -13547,6 +13618,7 @@ mod tests {
                 group_insignia_id: Uuid::from_u128(0xbb),
                 contribution: 7,
                 list_in_profile: true,
+                group_title: "Member".to_string(),
             }],
         }
     }

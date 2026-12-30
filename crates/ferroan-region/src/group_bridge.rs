@@ -108,6 +108,10 @@ pub(super) fn group_activate(
                     group_insignia_id: row.group_picture,
                     contribution: row.contribution,
                     list_in_profile: row.list_in_profile,
+                    // The (173) `AvatarGroupsReply` event's `GroupTitle`
+                    // (`LLClientView.cs` 4198), which the 389 and the
+                    // `AgentGroupDataUpdate` event both leave out.
+                    group_title: row.group_title,
                 })
                 .collect(),
         }))
