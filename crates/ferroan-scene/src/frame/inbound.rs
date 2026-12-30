@@ -892,6 +892,17 @@ pub(super) enum Inbound {
         position: [f32; 3],
         look_at: [f32; 3],
     },
+    /// `ViewerEffect` (packet 17, Q865): one viewer's effect blocks, and the
+    /// frame walks the presences to decide who sees them.
+    /// `Scene.ProcessViewerEffect` (`Scene.PacketHandlers.cs` 493-529) is the
+    /// pin's walk and `frame/scene_viewer_effect.rs` is the port;
+    /// the sender is excluded and a discardable packet is limited to the
+    /// viewers whose camera is near the sender's body. One post, no answer, as
+    /// `LLClientView.HandleViewerEffect` (9026-9048) returns void.
+    ViewerEffect {
+        agent: Uuid,
+        effects: Vec<crate::viewer_effect::Block>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1253,6 +1264,15 @@ pub(super) struct Avatar {
     /// detach's `DetachAttachment` (`AttachmentsModule.cs` 859).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
+    /// Whether this presence's stored `_ap_` rows were never read (Q571g). The
+    /// region posts them between the attach and the arrival
+    /// (`TerrainFrame::stored_attachments`), and a login `getavatar` that failed
+    /// posts nothing at all rather than an empty list: the rows are unknown, and
+    /// [`TerrainFrame::queue_save`] then sends the save with `None` so the
+    /// worker keeps the stored rows instead of replacing them with a list this
+    /// presence never saw. A successful post clears it, so a re-arrival that
+    /// reads the rows wears them and saves them.
+    pub(super) attachments_unread: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -1473,13 +1493,15 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // (`CreateItemForObject` 881), as it does for every admission but
             // the attachment copy. Nothing waits on a reply for an id the frame
             // never named, so the answer is discarded here and read only by
-            // `scene_attachments.rs` (Q512).
+            // `scene_attachments.rs` (Q512). The gate is the packet's own: 2960
+            // tests `CanDeleteObject` on every group before the enqueue.
             let _ = scene.derez_objects(
                 agent,
                 crate::take::DerezAction::Delete,
                 destination_id,
                 &local_ids,
                 None,
+                crate::take::DerezGate::Rights,
             );
         }
         Inbound::DeRezTake {
@@ -1494,8 +1516,17 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 crate::take::DerezAction::Take
             };
             // As the delete arm above: no named item, so no one reads the
-            // answer (Q512).
-            let _ = scene.derez_objects(agent, action, destination_id, &local_ids, None);
+            // answer (Q512), and the packet's gate — `CanTakeCopyObject` at 2937
+            // on the TakeCopy arm and `CanTakeObject` at 2946 on the Take one
+            // (Q571g).
+            let _ = scene.derez_objects(
+                agent,
+                action,
+                destination_id,
+                &local_ids,
+                None,
+                crate::take::DerezGate::Rights,
+            );
         }
         Inbound::DeleteRights { agent, rights } => {
             // Q876: this push carries the group service's answer for the
@@ -1674,6 +1705,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::EstateCovenantRequest { agent } => scene.estate_covenant_request(agent),
         Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
+        Inbound::ViewerEffect { agent, effects } => scene.process_viewer_effect(agent, &effects),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -1928,6 +1960,7 @@ impl Avatar {
             seat: None,
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
+            attachments_unread: false,
             got_attachments_data: false,
             viewer_address: None,
         }
