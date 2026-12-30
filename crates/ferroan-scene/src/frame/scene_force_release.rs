@@ -69,6 +69,10 @@
 //!   is the pin's own third clause (3624-3626) and so answers `false` for every
 //!   sitter here, leaving the guard as the pin's first term alone.
 //!
+//! One leg that *does* have a counterpart is nonetheless untested: the stand-up
+//! at 6574-6575. No case seats a presence, and the entry file beside this one
+//! carries why the oracle cannot.
+//!
 //! `TakeAllScriptControls` (6623-6634) is [`ControlState::take_all`] and sends
 //! nothing itself; the one packet the path emits is `SendTakeControls` at 6562,
 //! and the `UnRegisterControlEventsToScript` legs the permission clear spends
@@ -97,7 +101,9 @@ impl Scene {
     /// goes to zero and the dictionary empties (6559-6560); the viewer is told
     /// every control is released (6562); each holder's script items lose the
     /// take-control bit, but only the ones this presence granted
-    /// (6566-6567); and a sitter stands up (6574-6575).
+    /// (6566-6567); and an avatar sitting on an object stands up (6574-6575), a
+    /// ground sitter keeping its seat, the guard being `IsSatOnObject` (1019)
+    /// and not `IsSitting` (1020).
     ///
     /// A presence the frame does not hold returns without doing anything. The
     /// pin's handler is a method on the presence, so it cannot be reached for one
@@ -162,14 +168,17 @@ impl Scene {
             }
         }
         // 6569-6570: `TriggerScriptControlsReleased` has no counterpart (Q475).
-        // 6574-6575: `IsSatOnObject && !ExperienceHoldsSeat()`. Ferroan holds no
-        // experience module, which is the pin's own false at 3624-3626, so the
-        // second term is always true here and the guard is the sitting one.
-        let sitting = self
+        // 6574-6575: `IsSatOnObject && !ExperienceHoldsSeat()`, and the first
+        // term is `IsSatOnObject` (1019, `ParentID != 0`) and **not** `IsSitting`
+        // (1020), which also takes a ground sitter: a presence sitting on the
+        // ground keeps its seat through this button. Ferroan holds no
+        // `ExperienceModule`, which is the pin's own false at 3624-3626, so the
+        // second term is always true here and the guard is the first alone.
+        let seated = self
             .presences
             .get(&agent)
-            .is_some_and(|avatar| avatar.body.is_sitting());
-        if sitting {
+            .is_some_and(|avatar| avatar.body.sitting_on().is_some());
+        if seated {
             self.stand_up_presence(agent);
         }
     }

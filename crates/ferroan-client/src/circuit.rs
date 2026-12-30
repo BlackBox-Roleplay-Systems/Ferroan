@@ -1615,8 +1615,10 @@ pub enum SceneCall {
     /// `ScenePresence.HandleForceReleaseControls` (6542-6576) — every
     /// registration dropped, one `ScriptControlChange` of `int.MaxValue` back to
     /// the viewer, the take-control bit off this presence's own script grants,
-    /// and a sitter stood up. A refused post waits on the circuit like the
-    /// others, because the button is the viewer's only way to ask.
+    /// and an avatar holding an object seat stood up — `IsSatOnObject` (1019)
+    /// and not `IsSitting` (1020), so a ground sitter keeps its seat. A refused
+    /// post waits on the circuit like the others, because the button is the
+    /// viewer's only way to ask.
     ForceScriptControlRelease,
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
