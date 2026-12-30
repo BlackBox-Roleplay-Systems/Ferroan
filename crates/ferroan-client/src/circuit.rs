@@ -327,10 +327,12 @@ const MAX_GROUP_REQUESTS: usize = 8;
 ///
 /// The number is a property of the pin's method and not of anything a viewer
 /// sends, so it bounds the channel the region's driver pushes its parts onto and
-/// no packet. It is published under `client.group-answer-parts`
-/// ([docs/limits/client.group-answer-parts.md](../../../docs/limits/client.group-answer-parts.md))
-/// because the region is where the channel is made and a part that finds it
-/// full is dropped with a readout, as every other bound on this path is.
+/// no packet. It gets no limit id and no readout of its own, and the region's
+/// entry for this row says so: three is the most parts one create raises, so the
+/// driver cannot find the channel full, the bound can never be hit, and a
+/// readout that can never fire reports nothing. What can be hit is the queue in
+/// front of it — `MAX_GROUP_REQUESTS` under `client.group-requests`, recorded at
+/// `docs/limits/client.group-requests.md` — and that bound is reported.
 pub const GROUP_ANSWER_PARTS: usize = 3;
 /// The viewer's (169) bridges one circuit may have in flight (Q885, row P5.47d).
 /// C# registers `PacketType.AvatarPropertiesRequest` async
@@ -2451,8 +2453,9 @@ enum GroupRequest {
 }
 
 /// One circuit's avatar-properties bridges (Q885, row P5.47d): the viewer's
-/// (169) for a bot, on the slot-and-task shape of [`GroupRequests`] and counting
-/// against [`MAX_AVATAR_PROPERTIES`] rather than [`MAX_GROUP_REQUESTS`].
+/// (169) for a bot, on a slot-and-task shape of its own — [`GroupRequests`]
+/// became slot-and-worker with Q759's first FIX — and counting against
+/// [`MAX_AVATAR_PROPERTIES`] rather than [`MAX_GROUP_REQUESTS`].
 ///
 /// It is its own queue and not the [`AsyncEngine`] below, and the difference is
 /// where the answer comes from. `AsyncEngine` exists because the pin runs the

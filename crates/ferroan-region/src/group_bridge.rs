@@ -647,8 +647,9 @@ pub(super) fn group_update(
 /// stored through `UpdateMembership` (`GroupsService.cs` 865-882) and **no
 /// packet**. The module sends nothing, so the answer is the pin's own silence
 /// and the circuit queues nothing for it; the bridge exists so the store runs on
-/// a spawned task, as the registration at 8688 does, and so a failed store is
-/// logged rather than swallowed.
+/// the circuit's one group worker rather than on a task of its own, as the
+/// registration at 8688 puts the pin's on its `m_asyncPacketProcess` engine
+/// (Q759 FIX 1), and so a failed store is logged rather than swallowed.
 ///
 /// Both the requester and the target are the agent itself (965), which is what
 /// the `SameAgent` test guarding `UpdateMembership` at 868 is for: a viewer can

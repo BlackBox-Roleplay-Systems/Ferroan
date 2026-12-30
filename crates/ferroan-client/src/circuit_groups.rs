@@ -3,15 +3,19 @@
 
 //! The circuit's groups bridge (Q758, row P5.24a): the four group requests a
 //! viewer posts — the (368) activate, the (237) names, the (375) titles and the
-//! (351) profile — each one spawned off the circuit's own loop and answered on a
-//! bounded channel the serve loop reads, the packets those answers turn into,
-//! and the one caps event the (368)'s membership rows leave as while the viewing
-//! agent's event queue is open. C# registers all four async (`LLClientView.cs`
-//! 8534 and 8680-8683) and runs them on the client's `m_asyncPacketProcess` job
-//! queue, so the loop keeps answering pings, resends, ACKs and `AgentUpdate`s
-//! while the group service is asked; this file is that half of the shape, and
-//! [`super::State::request_agent_data_update`] — Q745's (386) bridge — is the
-//! one it copies.
+//! (351) profile — each one handed off the circuit's own loop to the one worker
+//! `spawn_group_requests` runs for it, Q759's first FIX having moved all seven
+//! group requests onto that worker and none of them onto a task of its own, and
+//! answered on a bounded channel the serve loop reads, the packets those answers
+//! turn into, and the one caps event the (368)'s membership rows leave as while
+//! the viewing agent's event queue is open. C# registers all four async
+//! (`LLClientView.cs` 8534 and 8680-8683) and runs them on the client's
+//! `m_asyncPacketProcess` job queue, so the loop keeps answering pings, resends,
+//! ACKs and `AgentUpdate`s while the group service is asked; this file is that
+//! half of the shape. The model it copies is [`super::GroupRequests`] and not
+//! [`super::State::request_agent_data_update`], Q745's (386) bridge, which still
+//! starts a task per request: Q759's first FIX gave the seven group requests the
+//! pin's own one engine and left the 386 as Q745 wrote it.
 //!
 //! Q758 moved these out of `circuit.rs` and edited no body, so a feature that
 //! adds one of them lands here and not in `circuit.rs`, which is busy: the
@@ -87,10 +91,12 @@ pub(super) fn agent_group_data_update_event(agent: Uuid, rows: &[SceneGroupMembe
 }
 
 impl State {
-    /// One group request bridge (Q758), the [`Self::request_agent_data_update`]
-    /// shape for the 368, 237, 375 and 351: a spawned task that never touches
-    /// this circuit's loop, the in-flight count against [`MAX_GROUP_REQUESTS`],
-    /// and the finished answer back on the bounded channel the serve loop reads.
+    /// One group request (Q758), and since Q759's first FIX one job on the
+    /// circuit's single queue rather than a task of its own: the worker
+    /// `spawn_group_requests` runs takes it without ever touching this
+    /// circuit's loop, the count of requests admitted and not finished is held
+    /// against [`MAX_GROUP_REQUESTS`], and the finished answer comes back on the
+    /// bounded channel the serve loop reads.
     /// C# registers all four async (`LLClientView.cs` 8534 and 8680-8683) and
     /// runs them on the client's `m_asyncPacketProcess` job queue, so the loop
     /// keeps answering pings, resends, ACKs and `AgentUpdate`s while the group
@@ -257,7 +263,7 @@ impl State {
 
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
     /// ten-second rule is this circuit's own state, read and written here
-    /// before the bridge is spawned, as the pin reads and writes it in its
+    /// before the request is queued, as the pin reads and writes it in its
     /// handler. The two writes sit together with no await between them, so
     /// unlike the pin's job queue — which can run two of a client's handlers on
     /// two threads — a second request for the same group inside the window is
