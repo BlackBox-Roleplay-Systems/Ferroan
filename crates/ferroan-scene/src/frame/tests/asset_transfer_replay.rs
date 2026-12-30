@@ -732,7 +732,7 @@ impl Rig {
     /// `seat` ties it to: `Request::Attach` writes the seat and this id with it
     /// (`frame.rs` 13871) and `Request::Remove` takes the two together (15550),
     /// and `LocalIds::allocate` is a monotonic counter that never answers the same
-    /// id twice (18047-18053), so a viewer who leaves and comes back carries a
+    /// id twice (18212-18218), so a viewer who leaves and comes back carries a
     /// different one.
     fn seat(&self) -> Option<u32> {
         self.scene

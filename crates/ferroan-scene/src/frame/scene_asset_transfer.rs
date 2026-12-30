@@ -754,7 +754,7 @@ impl Scene {
         // stamps and which attach writes and departure takes with the seat, so the
         // two can never part company: `LocalIds::allocate` is a monotonic counter
         // that skips zero and never answers the same id twice (`frame.rs`
-        // 18047-18053), a re-arrival draws a fresh one, and a claim with no
+        // 18212-18218), a re-arrival draws a fresh one, and a claim with no
         // generation at all — a request the frame held no seat for — matches
         // nothing. The drop runs ahead of both figures and of the match, so a
         // stale answer releases no slot, is charged nothing and sends nothing.

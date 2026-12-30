@@ -270,7 +270,7 @@ pub struct TransferClaim {
     /// the seat the scene held for `agent` when the claim was built, or `None`
     /// when it held none. `Request::Attach` writes the seat and
     /// `Request::Remove` takes it, and `LocalIds::allocate` (`frame.rs`
-    /// 18047-18053) is a monotonic counter that skips zero and never answers the
+    /// 18212-18218) is a monotonic counter that skips zero and never answers the
     /// same id twice, so a viewer who leaves and comes back carries a different
     /// one.
     ///
