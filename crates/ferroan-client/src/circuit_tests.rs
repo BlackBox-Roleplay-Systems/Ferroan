@@ -1344,6 +1344,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::GetScriptRunning { .. }
             | SceneCall::SetScriptRunning { .. }
             | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
+            // Q885's (169) is the frame's and this stub holds poses and no
+            // presences, so it answers the way a region whose scene holds no such
+            // bot answers: nothing, and no packet.
+            SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
         };
         result.into()
     })

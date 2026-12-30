@@ -1081,16 +1081,25 @@ impl ListenManager {
     /// the call that hit it (`refuse`/`drop_bound` above), so there is no run to
     /// retire and no line to write here.
     ///
-    /// **No production caller yet.** Ferroan holds no path that unloads a held
-    /// session: a derez command touches the rez counts and nothing else
-    /// (`thread.rs`'s `Command::Derez`), and the four session-close paths are
-    /// kills and faults, which the pin does not release on either —
-    /// `TerminateWithError` and `OnScriptStopped` release nothing
-    /// (`docs/found/Q372.md` records the same shape for the HTTP door, whose
-    /// `forget` stayed "the seam the wiring row reaches"). This is that seam
-    /// for listens: the unload row reaches it, and until then the rate record
-    /// of a script that never unloads is the only thing this manager keeps
-    /// past a reset. `docs/found/Q366.md` carries the observation.
+    /// **One production caller, and it is the departure's** (Q841): the frame's
+    /// drain runs this for every end the store recorded, through
+    /// `Scene::scene_listen_release` with `forget` set
+    /// (`crates/ferroan-scene/src/frame/script_ends.rs`), which is the pin's own
+    /// order at `ReleaseScriptResources` (`LSLSystemAPI.cs` 807–839 at Pin10
+    /// `7dbaf74dd6`), where the item's listens go first of all. The drive's two
+    /// arms still ask for [`Self::remove_all`]: a reset and a state change each
+    /// post `ferroan_scene_release_listens(0)`, the executor's `llResetScript`
+    /// arm and its `HandlerRunStatus::StateChange` arm, because the script goes
+    /// on living and its rate record must not go with the registrations a fresh
+    /// `state_entry` re-arms.
+    ///
+    /// What still has no caller is a path that unloads a held session: a derez
+    /// command touches the rez counts and nothing else (`thread.rs`'s
+    /// `Command::Derez`), and the four session-close paths are kills and
+    /// faults, which the pin does not release on either — `TerminateWithError`
+    /// and `OnScriptStopped` release nothing (`docs/found/Q372.md` records the
+    /// same shape for the HTTP door, whose `forget` stayed "the seam the wiring
+    /// row reaches"). `docs/found/Q366.md` carries the observation.
     pub fn forget(&mut self, item: Uuid) {
         self.remove_all(item);
         self.rate_tracker.remove(&item);

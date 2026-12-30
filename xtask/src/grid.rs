@@ -147,6 +147,8 @@ mod rez_prim;
 mod rez_ray;
 #[path = "set_appearance_capture.rs"]
 mod set_appearance_capture;
+#[path = "temp_objects.rs"]
+mod temp_objects;
 #[cfg(target_os = "linux")]
 use parcel_capture::Seed as ParcelSeed;
 
@@ -1378,6 +1380,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         } else {
             None
         };
+        // Q895: the set's source is in the file before `ferroan-robust` opens
+        // it further below, so the home region's first fetch of a script asset
+        // cannot beat the insert.
+        if rust_assets && let Some(name) = spec.scripted.as_deref() {
+            install_scripted_assets(&root, true, name)?;
+        }
         let account_database = if rust_accounts {
             let fixture = crate::repo_root().join("fixtures/db/sqlite/UserAccount.db");
             if !fixture.is_file() {
@@ -1634,6 +1642,13 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         (true, Some(uri)) => format!("{uri}/"),
         _ => format!("http://{ADVERTISED}:{public_proxy}/"),
     };
+    // Q895: without `--rust assets` the C# Robust serves assets from its own
+    // SQLite store, which it creates when it starts here; the set's rows are in
+    // that file first. With the flag the Rust service already has them from
+    // above and Robust's `[AssetService]` section is only a URI rewrite.
+    if !rust_assets && let Some(name) = spec.scripted.as_deref() {
+        install_scripted_assets(&root, false, name)?;
+    }
     grid.robust = Some(start_robust(
         &root,
         robust_public,
@@ -1811,6 +1826,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         viewer_cache: row.viewer_cache,
         probe_parts: scenario == "prim-probes",
         sit_store: scenario == "seeded-sit",
+        // Q895: the one start that carries a set. The neighbour, the second
+        // grid's region, the memory run's regions and the persistent grid all
+        // build their `RegionStart` with `None`, so a set is installed once
+        // into the home region and never into a region the scenario did not
+        // ask for it.
+        scripted: spec.scripted.clone(),
         physics_course: scenario == "physics-course",
         physics: spec.physics,
         groups_uri: groups_uri.clone(),
@@ -1890,6 +1911,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             viewer_cache: false,
             probe_parts: false,
             sit_store: false,
+            scripted: None,
             physics_course: false,
             parcel_seed: None,
             groups_uri: None,
@@ -2071,6 +2093,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Some(meter.after_login()),
         stored_appearance.as_deref(),
         console,
+        spec.scripted.as_deref(),
     ).and_then(|mut report| {
         if row.login_probe {
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()
@@ -2094,7 +2117,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 // online file alone: its proxy carries no private capture to cut,
                 // which is why the C# arm's `snapshot_first_login` is not used.
                 login_capture::snapshot_online_leg(&root, "first")?;
-                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console, spec.scripted.as_deref())?;
                 login_capture::snapshot_online_leg(&root, "second")?;
                 report.http.extend(second.http);
                 // Q833: the second leg's own arrival line is what witnesses that
@@ -2123,7 +2146,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                         .map_err(|_| "estate owner id is not a uuid".to_string())?;
                     avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
                 }
-                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console, spec.scripted.as_deref())?;
                 report.http.extend(second.http);
                 login_capture::snapshot_second_login(&root)?;
                 report.lines.push_str("\nsecond login: pass");
@@ -2358,6 +2381,24 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else if compare == ferroan_bot::register::Compare::PrimCompressed {
         let fixture = prim_compressed::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::TempObjects {
+        // Q892. The C# run judges its own recording and writes the judgement;
+        // the Ferroan run judges its own and requires the two to agree. The
+        // comparator reads the capture for the order of the flag and the kill
+        // and for a second reading of the window, and the judgement is on disk
+        // before `finish_capture` runs — the C# arm writes it into the run
+        // directory and the Ferroan arm writes its own beside the diff on a
+        // mismatch — so a run that fails here still leaves both documents to
+        // compare, and the capture's check, redaction and replay are the last
+        // thing this arm reports rather than a reason the judgement was never
+        // written.
+        let fixture = temp_objects::extract(&root, &home_log, ferroan)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!("{}\n{fixture}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectProperties {
         let fixture = object_properties::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
@@ -2933,6 +2974,9 @@ fn run_bot(
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
     stored_visual_params: Option<&[u8]>,
     console: Option<(&str, &str, &str)>,
+    // The scripted-object set `--scripted` named (Q895, row P4.20d3c), whose
+    // scripts' fixed lines the bot waits for before the scenario runs.
+    scripted: Option<&str>,
 ) -> Result<BotReport, String> {
     let (private_uri, griduser_uri, directory, ferroan, leg, physics) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
@@ -2945,6 +2989,13 @@ fn run_bot(
         chat,
         region_log,
     )?;
+    // Q895: the set's witness entries — line, the object that owes it, and where
+    // that object stands — which the witness below waits for before any scenario
+    // runs, so an object whose script never started is reported as a failure of
+    // the set-up and never as a result of the test.
+    if let Some(name) = scripted {
+        harness.scripted_witnesses = crate::scripted_objects::load(name)?.witnesses();
+    }
     harness.require_logout_reply = strict_logout;
     harness.after_login = after_login;
     harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
@@ -2987,6 +3038,45 @@ fn run_bot(
         .enable_all()
         .build()
         .map_err(|error| format!("could not start tokio: {error}"))?;
+    // Q895: the installed set's witness, run here and ahead of every dispatch
+    // arm below rather than from `ferroan_bot::scenario::run`, reached once
+    // per scenario of a selection. The three arms above the general path build
+    // their own report and never
+    // reach it at all. Outside the HTTP trace scope on purpose: the witness is the
+    // set-up and not the scenario's evidence, and its login would otherwise be
+    // recorded as though the scenario had made it.
+    //
+    // Once per *leg*, so twice for the one row that sets `row.login_probe`, and
+    // that row is the one whose comparison counts logins, so the witness has to
+    // stay out of the way of every observation that row makes. It does, by two
+    // facts, both of them the witness's own (`tools/bot/src/scripted_objects.rs`):
+    //
+    // It logs in as the chat account and never as the estate owner, so nothing it
+    // does is recorded against the principal the comparisons count.
+    // `login_capture::verify_login_set_position` (`grid_capture.rs` 246-276) keeps
+    // only the `setposition` records whose `UserID` is `live::ESTATE_OWNER` and
+    // `avatars_capture::prove_owner_appearance` (`avatars_capture.rs` 397-402)
+    // refuses a run whose owner circuits are not the `login_circuits` below
+    // predicts; and the owner's stored position is the one the pin moves on every
+    // arrival and logout (`ActivityDetector.cs` 90-91 and 120-122 at Pin10), so a
+    // witness that logged the owner in left it standing at the witness's own feet
+    // and the scenario's `enter(…, "last")` started there rather than where the
+    // scenario means it to.
+    //
+    // And it runs *ahead* of the scenario in every leg, so nothing it does lands
+    // between a leg's settle and the snapshot cut out of it: `snapshot_first_login`
+    // and `snapshot_second_login` (`grid_capture.rs` 1699 and 1724) and
+    // `snapshot_online_leg` (1688) hold the leg's own observation.
+    // `docs/found/Q895.md` records the run that showed the refusal this replaced.
+    let witnessed = if harness.scripted_witnesses.is_empty() {
+        String::new()
+    } else {
+        let line = runtime.block_on(async {
+            let http = ferroan_bot::login::http_client().map_err(|error| error.to_string())?;
+            ferroan_bot::scripted_objects::witness(&http, &harness).await
+        })?;
+        format!("{line}\n")
+    };
     if ferroan_bot::register::get(scenario)
         .is_some_and(|row| row.bot == ferroan_bot::register::Bot::ChildView)
     {
@@ -3015,7 +3105,7 @@ fn run_bot(
             evidence.prim.is_some()
         );
         return Ok(BotReport {
-            lines,
+            lines: format!("{witnessed}{lines}"),
             http: Vec::new(),
             child: Some(evidence),
             teleport: None,
@@ -3047,7 +3137,7 @@ fn run_bot(
         })?;
         let lines = ferroan_bot::scenario::child_teleport::line(&seen)?;
         return Ok(BotReport {
-            lines,
+            lines: format!("{witnessed}{lines}"),
             http: Vec::new(),
             child: None,
             teleport: Some(seen),
@@ -3078,7 +3168,7 @@ fn run_bot(
         })?;
         let lines = trace.line.clone();
         return Ok(BotReport {
-            lines,
+            lines: format!("{witnessed}{lines}"),
             http: Vec::new(),
             child: None,
             teleport: None,
@@ -3156,7 +3246,7 @@ fn run_bot(
         child: None,
         teleport: None,
         perm: None,
-        lines,
+        lines: format!("{witnessed}{lines}"),
         http: harness.http_trace.records(),
     })
 }
@@ -4209,6 +4299,14 @@ struct RegionStart {
     /// seeded sit-target prim. Only `seeded-sit` sets this; the committed
     /// prim-updates store stays at eight parts.
     sit_store: bool,
+    /// The scripted-object set `--scripted <set>` names (Q895, row P4.20d3c):
+    /// installed into this region's store, under this region's id, before the
+    /// region starts. Only the home region's start carries one, and only a grid
+    /// run can name a set - the flag is refused outside grid mode by
+    /// [`crate::live_args`], and a handed-off store is refused here rather than
+    /// written to. A field of the start and not a scenario policy, so it
+    /// combines with a scenario's own selection and chooses no dispatch.
+    scripted: Option<String>,
     /// Q830: this start is the physics course. The course's witness is the physics
     /// character whatever `--physics` selected, because a run on the walking
     /// stand-in witnesses the walk and not the character the row is about; the gate
@@ -4316,6 +4414,18 @@ fn start_region_with(
         if !cwd.join("OpenSim.db").is_file() {
             return Err("missing handed-off region store".into());
         }
+        // Q895: the handoff's whole witness is that a second region process
+        // opens the store the first one wrote. A set installed here would
+        // change that store, so the combination is refused rather than
+        // quietly skipped - `store-handoff` is the one scenario that reaches
+        // this branch (`store_handoff.rs` 399).
+        if let Some(name) = &spec.scripted {
+            return Err(format!(
+                "--scripted {name} cannot be installed into a handed-off region store: \
+                 that store belongs to the run that produced it, and writing a set into \
+                 it would change what the handoff witnesses"
+            ));
+        }
     } else {
         prepare_region_cwd(cwd, publish, source)?;
         if let Some(store) = extras.store {
@@ -4397,6 +4507,11 @@ fn start_region_with(
         }
         if spec.patch_materials {
             material_override::install_store(&cwd.join("OpenSim.db"))?;
+        }
+        // Q895: last of the store ladder, so the set lands in whichever store
+        // this run gave the region and not in one the ladder then replaces.
+        if let Some(name) = &spec.scripted {
+            install_scripted_store(cwd, name, spec)?;
         }
     }
     let rewrites = region_service_rewrites(spec);
@@ -4822,6 +4937,63 @@ fn install_seeded_region_store(cwd: &Path) -> Result<(), String> {
         )
     })?;
     Ok(())
+}
+
+/// Q895: install one scripted-object set into the home region's store, under
+/// the home region's id, before the region starts.
+///
+/// The store ladder in [`start_region_with`] has already chosen the store: a
+/// scenario with its own fixture (`fixtures/prim-updates/scene.db`, a parcel
+/// seed, the memory run's store) or a Ferroan region's
+/// `fixtures/regionstore/objects.db` leaves a file here, and the set's rows go
+/// into that copy. A C# region whose scenario installs no store has no file
+/// yet, because the pin creates the schema on its first start, so the harness
+/// hands it the schema-only store it already hands a C# region in the
+/// neighbour-landing case: [`prepare_neighbour_landing`] copies
+/// `fixtures/db/sqlite/RegionStore.db` and inserts into it the same way. No
+/// committed fixture is written; every row goes into the run's disposable copy
+/// under the grid root.
+#[cfg(target_os = "linux")]
+fn install_scripted_store(cwd: &Path, name: &str, spec: &RegionStart) -> Result<(), String> {
+    let db = cwd.join("OpenSim.db");
+    if !db.is_file() {
+        let schema = crate::repo_root().join("fixtures/db/sqlite/RegionStore.db");
+        if !schema.is_file() {
+            return Err(format!("missing {}", schema.display()));
+        }
+        fs::copy(&schema, &db).map_err(|error| {
+            format!(
+                "could not copy {} to {}: {error}",
+                schema.display(),
+                db.display()
+            )
+        })?;
+    }
+    let set = crate::scripted_objects::load(name)?;
+    let region = uuid::Uuid::parse_str(spec.uuid)
+        .map_err(|error| format!("the home region id {} is not a uuid: {error}", spec.uuid))?;
+    println!("live: scripted objects {name} into {}", db.display());
+    crate::scripted_objects::install_region_store(&db, &set, &region)
+}
+
+/// Q895: put the set's LSL source into the asset store this run serves assets
+/// from, and refuse when that store cannot serve it.
+///
+/// A Ferroan asset service only runs under `--rust assets`; then the region's
+/// `AssetServerURI` is rewritten to it and it serves `<root>/assets.db`, the
+/// file this run has just copied from the seeded library. Without the flag the
+/// C# Robust keeps its own `[AssetService]` and serves
+/// `<root>/robust.db.assets`, which Robust creates when it starts, so the
+/// harness creates that file from the committed schema fixture and inserts into
+/// it first. Both cases write the same rows and read every one back: a source
+/// that is not in the store the region will fetch from is a failure of the
+/// set-up, and the run says so here instead of starting a region whose scripts
+/// never compile.
+#[cfg(target_os = "linux")]
+fn install_scripted_assets(root: &Path, rust_assets: bool, name: &str) -> Result<(), String> {
+    let set = crate::scripted_objects::load(name)?;
+    let store = crate::scripted_objects::asset_store(root, rust_assets);
+    crate::scripted_objects::install_assets(&store, &set)
 }
 
 /// Static publish output the region opens from its working directory.
@@ -6278,6 +6450,7 @@ mod tests {
             objects_culling: false,
             probe_parts: false,
             sit_store: false,
+            scripted: None,
             physics_course: false,
             teleport_probe: None,
             remote_console: false,
@@ -6715,6 +6888,7 @@ mod tests {
             objects_culling: false,
             probe_parts: false,
             sit_store: false,
+            scripted: None,
             physics_course: false,
             teleport_probe: None,
             remote_console: false,

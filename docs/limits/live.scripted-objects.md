@@ -1,0 +1,5 @@
+# `live.scripted-objects`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.scripted-objects` | 32 objects | `xtask/src/scripted_objects.rs` | hard | no | No C# counterpart. The count is charged on the parsed `objects` array before any object is validated, before any id is written into a `prims` row and before the asset service is asked for one source per script, so a set cannot size a live run's region store or its asset store by length alone. The refusal names the set, the bound and the observed count through `ferroan_diag` and stops the run before a server starts. A set is a fixture the repository carries and the row's own three sets name one, two and four objects — `trivial`, `collision-plate` and the review's `corners`, the largest of the three and still an eighth of the bound; the bound is what keeps a generated or hand-edited set from turning one `--scripted` into hundreds of inserts. |
