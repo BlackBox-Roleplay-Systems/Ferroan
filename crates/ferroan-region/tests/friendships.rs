@@ -19,7 +19,11 @@
 //! the connector, the packets on **both** viewers' feeds, and the answer the
 //! caller's circuit gets. [`ferroan_services::friends::FriendsHttp`] is the
 //! service the region talks to and it is the pin's own schema, so "what is
-//! stored" is a row and not a call. [`Accounts`] is the second service, for the
+//! stored" is a row and not a call. The last two cases run against [`DeadEnd`]
+//! instead — an endpoint that answers every call with the pin's own failure
+//! document, or with a 500 and an empty body — and take the methods it recorded
+//! in place of a table, because what they witness is a door that delivers
+//! whatever the store said. [`Accounts`] is the second service, for the
 //! same reason: the name on a delivered message is `GetFriendshipRequesterName`'s
 //! (728-732) and `client.Name`'s (451) read off `UserAccountService`, so a case
 //! that wants to know where that name came from has to stand one up and seed it
@@ -352,6 +356,108 @@ impl Service {
     }
 }
 
+/// What an endpoint that will not help does to a call: **refuses** it, answering
+/// the pin's own failure document, or **fails** it, answering nothing at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unhelpful {
+    Refuses,
+    Fails,
+}
+
+/// A friends endpoint on a loopback port that records the method of every call
+/// it took and then does not help.
+///
+/// [`Unhelpful::Refuses`] answers every call with
+/// [`FAILURE_XML`](ferroan_services::friends::FAILURE_XML), the document the
+/// pin's own service answers when a store or a delete did not happen
+/// (`Util.DocToBytes` of `FailureResult()`), with a 200 in front of it: a
+/// service that refuses is reachable and says no. [`Unhelpful::Fails`] answers
+/// every call with a 500 and an empty body, which is what a service that is not
+/// answering produces and what `SynchronousRestFormsRequester` throws on; the
+/// connector's catch at 167-175 and 222-230 logs it and answers `false`, and
+/// 149-152 does the same for a read.
+///
+/// Neither is a real store, and that is the point. A case built on [`Service`]
+/// cannot ask what a region does when the store says no, because [`Service`]
+/// says yes. The refusal is the review's third finding one step removed from
+/// its cause: a service that requires credentials refuses the writes a
+/// connector sends without them (`FriendsServicesConnector.cs` 80 initialises
+/// `m_Auth` and 113, 169 and 224 pass it), and the credentials themselves are
+/// Q952. The failure is the same finding one step earlier, where the call never
+/// produced a reply to refuse.
+///
+/// `methods` is what makes a refusal a refusal and not a door that never tried:
+/// a case reads back the methods the endpoint saw, so "the store was refused"
+/// is a recorded call and not an inference from an empty table.
+struct DeadEnd {
+    /// First field, for the reason [`Service`] gives.
+    serving: Serving,
+    uri: String,
+    methods: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl DeadEnd {
+    async fn start(shape: Unhelpful) -> Self {
+        let methods = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::clone(&methods);
+        let router = axum::Router::new().route(
+            "/friends",
+            axum::routing::post(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let fields = ferroan_http::parse_query_string(&body)
+                        .unwrap_or_else(|error| panic!("the form did not parse: {error}"));
+                    let method = match fields.get("METHOD") {
+                        Some(ferroan_http::Field::Str(method)) => method.clone(),
+                        _ => String::new(),
+                    };
+                    recorded
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push(method);
+                    match shape {
+                        Unhelpful::Refuses => (
+                            axum::http::StatusCode::OK,
+                            ferroan_services::friends::FAILURE_XML.to_vec(),
+                        ),
+                        Unhelpful::Fails => {
+                            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Vec::new())
+                        }
+                    }
+                }
+            }),
+        );
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        Self {
+            serving: Serving(Some(serving)),
+            uri: format!("http://{addr}"),
+            methods,
+        }
+    }
+
+    fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// The methods the endpoint saw, in the order it saw them.
+    fn methods(&self) -> Vec<String> {
+        self.methods
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    async fn stop(mut self) {
+        self.serving.stop().await;
+    }
+}
+
 /// The account service the **offer** asks for its name, on a loopback port and
 /// over the pin's own schema, in the same shape [`Service`] gives the friends
 /// table.
@@ -472,6 +578,17 @@ fn field_text(bytes: &[u8]) -> String {
 /// shape [`NAME_UNKNOWN`]'s witness needs, and the pin has no configuration in
 /// which one service is up and the other is not answered.
 fn module(service: &Service, accounts_uri: &str) -> Arc<Friendships> {
+    module_over(&service.uri, accounts_uri)
+}
+
+/// The same module over **any** friends URI. [`DeadEnd`] needs it because the two
+/// endpoints its cases drive are not a [`Service`], and the three keys are the
+/// ones [`FriendsClient::from_config`] requires wherever they point: the module
+/// gate at 152-166, the connector `LoadPlugin` resolves at 186-224 and the
+/// section the connector reads at 62-81. A URI that answers nothing still opens
+/// the connector, because `Initialise` checks the section is there and the URI
+/// is not empty (74-78) and never reaches the service.
+fn module_over(uri: &str, accounts_uri: &str) -> Arc<Friendships> {
     let mut config = Config::default();
     config.set("Modules", "FriendsModule", "FriendsModule");
     config.set(
@@ -479,7 +596,7 @@ fn module(service: &Service, accounts_uri: &str) -> Arc<Friendships> {
         "Connector",
         "OpenSim.Services.Connectors.dll:FriendsServicesConnector",
     );
-    config.set("FriendsService", "FriendsServerURI", &service.uri);
+    config.set("FriendsService", "FriendsServerURI", uri);
     let client = FriendsClient::from_config(&config).unwrap();
     assert!(
         client.registered(),
@@ -1317,4 +1434,234 @@ async fn an_offer_to_someone_already_on_the_list_alerts_and_stores_nothing() {
     );
 
     service.stop().await;
+}
+
+/// The calls the three doors make over an endpoint that records them, in the
+/// order they are made: the two login fills `OnNewClient` (352-373) starts for
+/// the seated viewers, 691's `StoreBackwards`, 742's two `StoreFriendships`,
+/// 748's and 987's `RecacheFriends`, and 779's two `DeleteFriendships`.
+///
+/// It is the same list for both shapes below, because [`DeadEnd`] records the
+/// method before it answers and not after: what the case witnesses is that every
+/// write was **asked for**, which is the half of "the store was refused" that an
+/// empty table cannot show on its own.
+fn door_calls() -> Vec<String> {
+    [
+        "getfriends",
+        "getfriends",
+        "storefriend",
+        "storefriend",
+        "storefriend",
+        "getfriends",
+        "getfriends",
+        "deletefriend",
+        "deletefriend",
+    ]
+    .iter()
+    .map(|method| (*method).to_owned())
+    .collect()
+}
+
+/// All three doors over one unhelpful endpoint, and what both viewers get off
+/// them.
+///
+/// The doors are driven through [`Friendships`] and not through the three
+/// `friendship_*` wrappers, because the thing this reads is each one's
+/// [`Outcome`]: the wrappers discard it into a `tracing` line. The cases above
+/// walk the wrappers, and the region's own dispatch is walked by FIX 6's case in
+/// `src/main.rs`.
+async fn the_three_doors(
+    module: &Arc<Friendships>,
+    frame: &Arc<TerrainFrame>,
+    offerer_feed: &Arc<ViewerFeed>,
+    friend_feed: &Arc<ViewerFeed>,
+) {
+    // 678-687 reads the offerer's cached list. The endpoint answered the read
+    // with its own failure document, which `get_friends` walks for `friend<i>`
+    // elements at 125-147 and finds none in, so the list is empty and 684's
+    // alert does not fire.
+    assert_eq!(
+        module.offer(frame, &offer_datagram(FRIEND)).await,
+        Outcome::DeliveredLocally,
+        "691's store was refused and 694's forward went on: LocalFriendshipOffered \
+         (960-971) answered true because the friend holds a presence here"
+    );
+    let offered = message(friend_feed, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the friend heard the offer");
+    assert_eq!(
+        offered.message_block.dialog, DIALOG_FRIENDSHIP_OFFERED,
+        "38, and the message at 966 is built after the store at 691"
+    );
+    assert_eq!(
+        offered.message_block.to_agent_id, FRIEND,
+        "9138's ToAgentID"
+    );
+    assert_eq!(
+        field_text(&offered.message_block.from_agent_name),
+        ACCOUNT_NAME,
+        "703's GetFriendshipRequesterName (728-732) is the one account read on the \
+         three doors, and the friends endpoint is not it"
+    );
+
+    let (outcome, online) = module.accept(frame, OFFERER, FRIEND).await;
+    assert_eq!(
+        outcome,
+        Outcome::DeliveredLocally,
+        "742's two stores were refused and 755 and 757 ran anyway"
+    );
+    assert_eq!(
+        online.online,
+        vec![FRIEND],
+        "757's SendAgentOnline names the friend whatever the store answered"
+    );
+    assert!(online.offline.is_empty(), "no 323 on this door");
+    let approved = message(friend_feed, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the friend heard the accept");
+    assert_eq!(
+        approved.message_block.dialog, DIALOG_FRIENDSHIP_ACCEPTED,
+        "39, measured on the deployed enumeration"
+    );
+    assert_eq!(
+        approved.agent_data.agent_id, OFFERER,
+        "974 sends userID, the acceptor"
+    );
+    assert_eq!(
+        approved.message_block.to_agent_id, FRIEND,
+        "978 sends friendID"
+    );
+    assert_eq!(
+        field_text(&approved.message_block.message),
+        OFFERER.to_string(),
+        "980 passes userID.ToString() as the message"
+    );
+    assert_eq!(
+        field_text(&approved.message_block.from_agent_name),
+        OFFERER_LOGIN_NAME,
+        "755's client.Name (451), which is the seated viewer's login name and not \
+         the account's"
+    );
+
+    let (outcome, online) = module.decline(frame, OFFERER, FRIEND).await;
+    assert_eq!(
+        outcome,
+        Outcome::DeliveredLocally,
+        "779's two deletes were refused and 786 ran anyway"
+    );
+    assert!(
+        online.online.is_empty() && online.offline.is_empty(),
+        "the decline answers the caller nothing"
+    );
+    let denied = message(friend_feed, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the viewer whose offer was declined heard it");
+    assert_eq!(
+        denied.message_block.dialog, DIALOG_FRIENDSHIP_DECLINED,
+        "40"
+    );
+    assert_eq!(
+        denied.agent_data.agent_id, OFFERER,
+        "997 sends userID, the decliner"
+    );
+    assert_eq!(
+        denied.message_block.to_agent_id, FRIEND,
+        "998 sends friendID"
+    );
+    assert_eq!(
+        field_text(&denied.message_block.message),
+        OFFERER.to_string(),
+        "1003 passes userID.ToString() as the message"
+    );
+    assert_eq!(
+        field_text(&denied.message_block.from_agent_name),
+        OFFERER_LOGIN_NAME,
+        "786's client.Name (451), the decliner's own"
+    );
+
+    // No alert to anybody. 684's is the only alert on these three doors and it
+    // sits behind a list the endpoint left empty, and `RemoveFriendship`'s 807
+    // ("Unable to terminate friendship on this sim.") is unreachable at the pin
+    // because `DeleteFriendship` returns its own `true` at 1154 and not the
+    // service's answer — which is also why nothing below turns on one.
+    assert!(
+        offerer_feed.take_avatar_packets(64).is_empty(),
+        "the acceptor hears nothing on the frame's feed: 757's packet goes out on \
+         the caller's circuit and 770 is the grid leg"
+    );
+}
+
+/// Both shapes of an unhelpful endpoint, over both viewers and all three doors.
+async fn the_three_doors_over_an_unhelpful_endpoint(shape: Unhelpful) {
+    let endpoint = DeadEnd::start(shape).await;
+    let accounts = Accounts::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
+    let module = module_over(endpoint.uri(), &accounts.uri);
+    assert!(
+        module
+            .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+            .await,
+        "the endpoint answers the read as unhelpfully as the write, and 398's \
+         fill still publishes the entry and its name"
+    );
+    assert!(module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await);
+
+    the_three_doors(&module, &frame, &offerer_feed, &friend_feed).await;
+
+    assert_eq!(
+        endpoint.methods(),
+        door_calls(),
+        "every write the three doors make was asked for, in the pin's order, with \
+         the two login fills beside it"
+    );
+
+    accounts.stop().await;
+    endpoint.stop().await;
+}
+
+/// **A store the service refuses, and both viewers are told anyway.**
+///
+/// The review's third finding: a region whose service calls are authenticated can
+/// acknowledge friendships it never stored, because the connector sent no
+/// credentials — Pin10 `FriendsServicesConnector.cs` 80 initialises `m_Auth` and
+/// 113, 169 and 224 pass it on the reads, the stores and the deletes — so a
+/// service that requires them refuses the writes, and the local accept went on to
+/// send dialog 39 and the online notice.
+///
+/// The credentials themselves are Q952, one door for all the region's service
+/// clients, and are not implemented here. What this case witnesses is the half
+/// the manager kept: **a refused store has the effect it has at the pin, and that
+/// effect is seen in what both viewers get.** At the pin the answer is discarded
+/// twice over — `StoreFriendships` (1144-1148) is `void`, and `DeleteFriendship`
+/// (1150-1155) calls `Delete` twice and returns its own `true` at 1154 — so
+/// `AddFriendship` (742) and `OnDenyFriendRequest` (779) reach 755, 757 and 786
+/// whatever the service said.
+///
+/// [`DeadEnd`] refuses every call with the pin's own `FailureResult()` document,
+/// which is what a service that says no answers, and records the methods it saw.
+/// The deliveries are the ones [`the_accept_stores_both_directions_and_reaches_both_viewers`]
+/// reads off a store that said yes, field for field, and the recorded calls are
+/// what makes the refusal a refusal and not a door that never tried.
+#[tokio::test]
+async fn a_store_the_service_refuses_reaches_both_viewers_anyway() {
+    the_three_doors_over_an_unhelpful_endpoint(Unhelpful::Refuses).await;
+}
+
+/// **A store that fails, and both viewers are told anyway.** The same finding one
+/// step earlier, where the call never produced a reply to refuse: a 500 with an
+/// empty body is what a service that is not answering gives, `SynchronousRestFormsRequester`
+/// throws on it, and the connector's catch at 149-152 (the read), 167-175 (the
+/// store) and 222-230 (the delete) logs and answers `false`. Every delivery and
+/// every recorded call is the refusing shape's, because nothing below 742, 779
+/// and 691 reads the answer.
+#[tokio::test]
+async fn a_store_that_fails_reaches_both_viewers_anyway() {
+    the_three_doors_over_an_unhelpful_endpoint(Unhelpful::Fails).await;
 }
