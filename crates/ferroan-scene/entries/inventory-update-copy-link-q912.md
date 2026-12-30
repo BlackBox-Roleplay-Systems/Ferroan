@@ -112,14 +112,29 @@ service: the call order, the principal on every read and write, the merged row
 each write posts term by term, the bulk elements and the create-updates the pin
 told its viewer about, and — since Q912 FIX 5 made the alert a delivery — the
 count of the adds the service refused, each of which must answer with one
-`FailedToCreate` and no more. The replays name the recording's cases exactly, so
-the `links` array's three newest cases (`link-into-a-nil-folder`,
-`link-the-first-add-is-refused` and `link-lsl-creation-restricted-to-administrators`)
-are recorded and not yet replayed: the pin answers a refused first add inside a
-link with `Scene.AddInventoryItem`'s own folder resolution (658–662), a
-`getFolder` for the parent (680), `removeInventoryItems` (681) and a two-array
-bulk update (682) whose alert names both folders (686), and none of those has a
-Ferroan path. The circuit's decodes are held by
+`FailedToCreate` and no more. The replays name the recording's cases exactly:
+`recorded_edit_cases` holds an array's replayed names and its listed names
+together to the fixture's whole case set, so a case in neither list reddens
+instead of being dropped in silence, a case both replayed and listed reddens,
+and a listed case's reason has to name the item that owes it. One `links` case
+stands in that list and it stands beside **Q941**:
+`link-the-first-add-is-refused`, whose pin answers a refused first add with
+`Scene.AddInventoryItem`'s own folder resolution (658–662) and then
+`ChangePlacement`'s four packets — a `getFolder` for the parent (680),
+`removeInventoryItems` (681), a two-array bulk update (682) and the alert naming
+both folders (686) — and none of those has a Ferroan path. The other two of the
+array's three newest cases are replayed. `link-into-a-nil-folder` walks
+`Scene.AddInventoryItem`'s second fallback (638–650) and is FIX 3's witness: its
+destination is zero and its asset type 24 is not a folder type, so 628's
+`Enum.IsDefined` gate keeps the type lookup out and the item lands in the root
+the service names, which the create-update then carries.
+`link-lsl-creation-restricted-to-administrators` is FIX 8's, and the one case
+whose settings the replay reads off the recording: its rig registered
+`DefaultPermissionsModule` rather than a fixed-answer handler, so what it
+records is the module's own rule at `PermissionsModule.cs` 2478–2488 and not a
+stub's, and the replay runs that same enforcement — the LSL clause, the grid
+clause live, and the level off the seated viewer's controller — comparing the
+recording's four empty arrays directly. The circuit's decodes are held by
 `crates/ferroan-client/src/circuit_tests.rs`, the frame's admissions, bound and
 delivery by this crate's
 `an_inventory_edit_is_admitted_and_its_bulk_answer_seated`, the two review

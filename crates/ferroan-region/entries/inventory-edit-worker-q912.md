@@ -125,7 +125,36 @@ holds them and the frame's
 the module. Nothing below the circuit reaches a door on its own: the worker's
 replays of the recording's `updates`, `copies` and `links` arrays call
 `perform_update`, `perform_copy` and `perform_link` against a mock `/xinventory`
-service and compare the timeline, the bodies and the deliveries, and
+service and compare the timeline, the bodies and the deliveries. Those replays
+hold each array to the fixture by name rather than to a floor:
+`recorded_edit_cases` takes the names a replay walks and the names it lists
+together and reddens a case that is in neither list or in both, and a listed
+case's reason has to name the item that owes it, so the list cannot widen
+quietly. One case is listed and it is listed beside **Q941** —
+`link-the-first-add-is-refused`, the recorded case FIX 4's port needs. The pin
+answers a refused first add inside a link with `Scene.AddInventoryItem`'s own
+folder resolution (658-662) and then with `ChangePlacement` (674-688): a
+`getFolder` for the parent (680), `SendRemoveInventoryItems` (681), the
+two-array `SendBulkUpdateInventory` (682) and the alert naming both folders
+(686). None of those has a Ferroan path, so the recorded sequence cannot be
+walked until that port lands, and the three `ChangePlacement` service calls are
+in no arm of `recorded_edit_calls` on purpose: a case that records them fails
+naming the call rather than comparing against a timeline that never heard of it.
+It is the only recorded case that needs the port: 658-662 runs
+`ChangePlacement` on the arm where the *second* add answered and the original
+folder was not zero, and the two recorded copies whose add falls back are kept
+off it from either side — `copy-into-a-nil-folder` by 616's `IsNotZero` leaving
+`originalFolder` nil and `copy-the-service-refuses-the-add` by 652's second add
+answering false. The other two of the array's three newest cases are replayed, and
+`link-lsl-creation-restricted-to-administrators` is replayed under the settings
+the recording names — `recorded_link_gates` reads its
+`scriptCreatorsAreAdminsOnly` flag and builds the shipped `[Permissions]` state
+around it, so the module's own rule at `PermissionsModule.cs` 2478-2488 decides
+and the recording's four empty arrays are compared directly. `link-into-a-nil-folder`
+is FIX 3's witness: 628's `Enum.IsDefined` gate keeps the type lookup out of a
+link's asset type 24 and the item lands in the root, which is the leg
+`a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` could only reach by
+zeroing a recorded packet. And
 `main.rs`'s `the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker`
 holds the chain whole over a real circuit, the production `scene_call`, the
 frame's admission and bound and a running worker — a real viewer's socket

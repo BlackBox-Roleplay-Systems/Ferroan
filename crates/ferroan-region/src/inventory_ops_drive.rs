@@ -1617,11 +1617,15 @@ mod tests {
         /// apart from that refusal: neither falls through to 625's fallback
         /// folder any more, because the pin's 616 has no `try` and a throw there
         /// ends the method. The two folder knobs answer the fallback's lookups,
-        /// and a `None` is the empty answer 813's `folder is null` reads. No
-        /// recorded case reaches either folder knob — every copy case's
-        /// `GetFolderForType` answers a folder — so
-        /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` is the
-        /// test that sets one.
+        /// and a `None` is the empty answer 813's `folder is null` reads. Both the
+        /// copy and the link replay set the type knob, because a recorded case's
+        /// new item lands in the folder the pin's fake answers `GetFolderForType`
+        /// with. The root knob is the one no recorded copy case reaches — every
+        /// copy's type lookup answers a folder — so
+        /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` sets it,
+        /// and so does `every_recorded_link_replays` for
+        /// `link-into-a-nil-folder`, the one recorded case that walks the leg on its
+        /// own.
         add_status: Arc<Mutex<u16>>,
         add_body: Arc<Mutex<Option<String>>>,
         add_answer: Arc<Mutex<bool>>,
@@ -1786,8 +1790,10 @@ mod tests {
                             false,
                         )
                     } else if body.contains("METHOD=GETROOTFOLDER") {
-                        // 638-650's second fallback, and the one no recorded case
-                        // reaches.
+                        // 638-650's second fallback, which
+                        // `link-into-a-nil-folder` records and the link replay
+                        // walks, and which the copy test below reaches by zeroing a
+                        // recorded packet's folder.
                         lock(&mock.timeline).push("METHOD=GETROOTFOLDER".to_owned());
                         (
                             axum::http::StatusCode::OK,
@@ -4068,17 +4074,56 @@ mod tests {
     /// the assertion that its case set is the exact one and not a floor, for the
     /// reason `every_recorded_removal_replays` states: a dropped or renamed case
     /// must redden the replay instead of silently dropping its comparison.
-    fn recorded_edit_cases(key: &str, expected: &[&str]) -> Vec<serde_json::Value> {
+    ///
+    /// `replayed` names the cases the caller walks and `not_yet` names the ones it
+    /// does not, each beside the item that owes it and the reason. The two lists
+    /// together have to be the fixture's whole case set and no name may be in
+    /// both: a case in neither is dropped without a word, and a case both walked
+    /// and listed is compared twice while claiming to stand aside. What comes
+    /// back is the replayed cases alone, in the fixture's own order.
+    ///
+    /// A listed case's reason has to name **Q941**, the item FIX 4's port became,
+    /// and a case that needs that port is the only thing that may stand in the
+    /// list. So the list cannot widen quietly: an exclusion for any other reason
+    /// reddens here rather than passing as one, and the assertion is the
+    /// exclusion's witness rather than a comment beside it.
+    fn recorded_edit_cases(
+        key: &str,
+        replayed: &[&str],
+        not_yet: &[(&str, &str)],
+    ) -> Vec<serde_json::Value> {
         let cases = fixture()[key]
             .as_array()
             .unwrap_or_else(|| panic!("the fixture carries a {key} array"))
             .clone();
         let mut names: Vec<String> = cases.iter().map(name).collect();
-        let mut wanted: Vec<String> = expected.iter().map(|case| (*case).to_owned()).collect();
+        let mut listed: Vec<String> = replayed.iter().map(|case| (*case).to_owned()).collect();
+        listed.extend(not_yet.iter().map(|(case, _)| (*case).to_owned()));
+        for (case, reason) in not_yet {
+            assert!(
+                !replayed.contains(case),
+                "{case}: a case is replayed and listed at once, so the listing excludes \
+                 nothing and the case is compared twice"
+            );
+            assert!(
+                reason.contains("Q941"),
+                "{case}: a recorded case no replay walks yet is listed beside the item that \
+                 owes it, which for FIX 4's port is Q941, and this reason names no item: {reason}"
+            );
+        }
         names.sort_unstable();
-        wanted.sort_unstable();
-        assert_eq!(names, wanted, "the fixture's {key} cases");
+        listed.sort_unstable();
+        assert_eq!(
+            names, listed,
+            "the fixture's {key} cases are the replayed ones and the listed ones together"
+        );
         cases
+            .into_iter()
+            .filter(|case| {
+                let case_name = name(case);
+                replayed.contains(&case_name.as_str())
+            })
+            .collect()
     }
 
     /// One recorded Q912 case, by the name the oracle gave it. The replays below
@@ -4263,6 +4308,14 @@ mod tests {
     /// `bulkUpdate` is the element 1157 queued when the merge rewrote something the
     /// packet did not ask it to — a landmark's lost `HG ` prefix or `@ url` tail,
     /// and the wearable nibble at 1135-1139 that 1035's merge leaves unreachable.
+    ///
+    /// The three `ChangePlacement` service calls a refused first add buys —
+    /// `getFolder` for the parent (680), `removeInventoryItems` (681) and the
+    /// two-array `bulkUpdateArrays` (682) — are in no arm, which is the point: a
+    /// case that records them fails here naming the call rather than comparing
+    /// against a timeline that never heard of them, and that case is
+    /// `link-the-first-add-is-refused`, listed in `every_recorded_link_replays`
+    /// until Q941 ports the placement notifications.
     fn recorded_edit_calls(case: &serde_json::Value) -> Vec<String> {
         let what = name(case);
         // A link case carries its one block at the top of `input` and not in an
@@ -4299,6 +4352,11 @@ mod tests {
                     ))
                 )),
                 "addItem" => served.push("METHOD=ADDITEM".to_owned()),
+                // 638-650's second fallback, which `link-into-a-nil-folder` walks:
+                // its destination is zero and its asset type 24 is not a folder
+                // type, so 628's `Enum.IsDefined` gate keeps the type lookup out
+                // and the root is the only folder the pin's fake answers.
+                "rootFolder" => served.push("METHOD=GETROOTFOLDER".to_owned()),
                 "createUpdate" | "agentAlert" | "bulkUpdate" => continue,
                 other => {
                     assert!(
@@ -4390,9 +4448,10 @@ mod tests {
 
     /// The folder `Scene.AddInventoryItem`'s second fallback (638-650) answers,
     /// which is the pin's fake's `RootFolder` (`tools/give-oracle/Program.cs` 59,
-    /// served by `EditRootFolder` at 2222-2226). No recorded case reaches it, so
-    /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` sets the mock's
-    /// root knob and is the only witness of the leg.
+    /// served by `EditRootFolder` at 2222-2226). `link-into-a-nil-folder` records
+    /// it and `every_recorded_link_replays` walks it;
+    /// `a_copy_into_a_nil_folder_with_no_type_folder_takes_the_root` reaches the
+    /// same leg by zeroing a recorded copy packet's folder.
     const EDIT_ROOT_FOLDER: &str = "00000000-0000-4000-8000-000000000012";
 
     /// The three states a recorded row's creation date can be in. The recording
@@ -4959,6 +5018,34 @@ mod tests {
         (dir, gates(library))
     }
 
+    /// [`EditGates`] for one recorded link case, which is the only one of the three
+    /// arrays whose cases do not all run under a single state.
+    ///
+    /// The rig subscribes nothing to the create gate unless the case asks for it,
+    /// and the hub answers `true` with no handler subscribed (`Scene.Permissions.cs`
+    /// 1185-1197), so every case but one runs under [`gates`]'s bypass.
+    /// `link-lsl-creation-restricted-to-administrators` asks: its rig registered
+    /// `DefaultPermissionsModule` over `allowed_script_creators = Administrators`
+    /// and `allow_grid_gods = true` (`tools/give-oracle/Program.cs` 2255-2286) and
+    /// left `serverside_object_permissions` at its default of true, so 158's
+    /// `m_bypassPermissions` is false and 2478-2488 decides. The flag the case
+    /// carries is the setting, read off the recording and not written here: the
+    /// staff gate is [`grid_god_gate`]'s — the shipped `[Permissions]` section with
+    /// the grid clause live, which is what `allow_grid_gods = true` builds — and
+    /// the level the gate answers on is the seated viewer's default
+    /// `GodController`'s, 0, which is the level the pin's own 652 read for the same
+    /// linker (`Program.cs` 2267, the account fake answering null).
+    fn recorded_link_gates(case: &serde_json::Value) -> EditGates {
+        let what = name(case);
+        let admins_only = fixture_flag(&case["input"], "scriptCreatorsAreAdminsOnly", &what);
+        EditGates {
+            bypass: !admins_only,
+            script_creators_admins_only: admins_only,
+            staff: admins_only.then(grid_god_gate),
+            library: Library::absent(),
+        }
+    }
+
     /// Q912 (P5.118): every recorded update replayed against the recording's own
     /// facts — what the pinned `Scene.UpdateInventoryItem` (`Scene.Inventory.cs`
     /// 1016-1166) asked the inventory service for, what it stored, what it told
@@ -5008,6 +5095,7 @@ mod tests {
                 "update-group-sale-and-a-zero-creation-date",
                 "update-a-write-that-throws",
             ],
+            &[],
         );
 
         for case in &cases {
@@ -5186,6 +5274,7 @@ mod tests {
                 "copy-a-library-row",
                 "copy-a-library-row-of-another-agent",
             ],
+            &[],
         );
 
         for case in &cases {
@@ -5376,27 +5465,55 @@ mod tests {
     /// (`Scene.Inventory.cs` 1804-1848) added and told the viewer, and the two
     /// gates at 1812-1813 and 1815 that refuse one before anything is added.
     ///
-    /// Three of the four replay in full. `link-with-no-presence` is 1815's road and
-    /// its answer is an empty call list, which is the whole of what the pin does
-    /// there: 1844-1847 logs and falls out, and 1817-1835's duplicate-link check is
-    /// commented out at the pin, so no folder is read either.
+    /// Six of the seven replay, and the seventh is listed beside Q941 below instead
+    /// of walked; `recorded_edit_cases` holds the two lists to the fixture's whole
+    /// case set, so neither can grow a name the other does not carry.
+    /// `link-with-no-presence` is 1815's road and its answer is an empty call list,
+    /// which is the whole of what the pin does there: 1844-1847 logs and falls out,
+    /// and 1817-1835's duplicate-link check is commented out at the pin, so no
+    /// folder is read either.
     /// `link-an-animation-set` is 1772-1774's road, and the recording's masks are
     /// `AnimationSet.enforceItemPermitions(it, true)`'s (`AnimationSet.cs` 59-85)
     /// taken over the five the link built: base and current down to `All` (581632,
     /// which carries no export bit), next down to `Copy | Modify` (49152), and the
     /// group and everyone masks cleared.
+    /// `link-into-a-nil-folder` is FIX 3's witness and the first recorded case to
+    /// walk `Scene.AddInventoryItem`'s second fallback (638-650): its destination is
+    /// zero and its asset type 24 is not a folder type, so 628's `Enum.IsDefined`
+    /// gate keeps the type lookup out, the root the rig's `EditRootFolder`
+    /// (`tools/give-oracle/Program.cs` 2222-2226) answers is what the item lands
+    /// in, and the create-update carries that folder and not the packet's nil —
+    /// which is why `create_new_inventory_item` builds its reply from the item
+    /// after the add and not from the arguments it was given (1777).
+    /// `link-lsl-creation-restricted-to-administrators` is FIX 8's, and the one
+    /// case whose settings the replay takes off the recording instead of from
+    /// [`recorded_link_gates`]'s bypass: its rig registered
+    /// `DefaultPermissionsModule` over `allowed_script_creators = Administrators`
+    /// and `allow_grid_gods = true` (`Program.cs` 2255-2286) and left
+    /// `serverside_object_permissions` at its default, so 158's
+    /// `m_bypassPermissions` is false and the module's own rule at 2478-2488
+    /// decides. The recording's four arrays are then compared directly and all four
+    /// are empty: no service call, no alert, no create-update and no callback id.
+    /// What keeps those empties from being a gate that refuses everything is the
+    /// pair beside it — `a_link_the_create_gate_refuses_sends_nothing` admitting the
+    /// object type under the same enforced state, and
+    /// `the_create_gate_reads_the_present_administrator_and_not_the_cache`
+    /// admitting the LSL type on a level of 200 through the same gate — so the
+    /// refusal here is 2483's LSL clause over a level the pin's own 652 read as 0.
     ///
     /// `link-refused-by-the-create-gate` is the one case Ferroan does not
     /// reproduce, and its branch below says so rather than passing over it. The rig
     /// subscribed the permissions hub's handler with a fixed answer
     /// (`Scene.Permissions.cs` 1185-1197 over a handler registered at
     /// `PermissionsModule.cs` 315) rather than registering the module, so what is
-    /// recorded is the gate's effect and not the module's own rule; Ferroan's gate
-    /// is the module's two clauses (`PermissionsModule.cs` 2478-2488), and neither
-    /// refuses an object type, so a stock region adds the item and tells the viewer
-    /// where the recording says the pin refused. The gate's teeth are witnessed by
-    /// `a_link_the_create_gate_refuses_sends_nothing` below, which drives the LSL
-    /// type 2483-2485 does refuse.
+    /// recorded is the gate's effect on an object type and not the module's rule;
+    /// Ferroan's gate is the module's two clauses (`PermissionsModule.cs`
+    /// 2478-2488), and neither refuses an object type, so a stock region adds the
+    /// item and tells the viewer where the recording says the pin refused.
+    /// `link-the-first-add-is-refused` stands in the list rather than in that
+    /// branch, for the reason beside it: the pin answers a refused first add inside
+    /// a link with `ChangePlacement`'s four packets (680-682, 686) and Ferroan has
+    /// no path for any of them, so Q941 owns the port and not this item.
     #[tokio::test]
     async fn every_recorded_link_replays() {
         let cases = recorded_edit_cases(
@@ -5406,7 +5523,19 @@ mod tests {
                 "link-refused-by-the-create-gate",
                 "link-with-no-presence",
                 "link-an-animation-set",
+                "link-into-a-nil-folder",
+                "link-lsl-creation-restricted-to-administrators",
             ],
+            &[(
+                "link-the-first-add-is-refused",
+                "Q941: the pin answers a refused first add inside a link with \
+                     `Scene.AddInventoryItem`'s own folder resolution (658-662) and then \
+                     `ChangePlacement` (674-688) — a `getFolder` for the parent (680), \
+                     `SendRemoveInventoryItems` (681), the two-array \
+                     `SendBulkUpdateInventory` (682) and the alert that names both folders \
+                     (686) — and none of those has a Ferroan path, so the recorded sequence \
+                     cannot be walked until that port lands",
+            )],
         );
 
         for case in &cases {
@@ -5424,6 +5553,11 @@ mod tests {
             }
             let mock = MockMove::new();
             *lock(&mock.type_folder) = Some(fixture_uuid(EDIT_OBJECT_FOLDER));
+            // 638-650's second fallback, which `link-into-a-nil-folder` walks. The
+            // rig's `EditRootFolder` (`Program.cs` 2222-2226) answers the same
+            // folder on every call, so the knob is set for every case and not only
+            // for the one that reads it.
+            *lock(&mock.root_folder) = Some(fixture_uuid(EDIT_ROOT_FOLDER));
             let client = mock_service(mock.clone()).await;
 
             let mut delivered: Vec<OpDelivery> = Vec::new();
@@ -5431,7 +5565,7 @@ mod tests {
                 &link_job_from(case),
                 &frame,
                 &client,
-                &gates(),
+                &recorded_link_gates(case),
                 &mut |delivery| delivered.push(delivery),
             )
             .await;
@@ -5441,7 +5575,7 @@ mod tests {
                 // admits an object type, so the link is added and answered; the
                 // recording's call list is empty because the rig's handler answered
                 // false. What is compared here is Ferroan's own answer, and the
-                // masks it carries are witnessed by the two admitted cases below.
+                // masks it carries are witnessed by the admitted cases beside it.
                 assert!(
                     recorded_edit_calls(case).is_empty(),
                     "{what}: the pin made no call at all, which is what this branch diverges from"
@@ -5517,10 +5651,15 @@ mod tests {
                 assert_create_update(item, row, &what);
             }
             if creates.is_empty() {
-                // `link-with-no-presence` is 1815's road and the empty timeline above
-                // is its whole answer: the gate reads the frame, finds nobody seated,
-                // and 1844-1847 logs and falls out. 1817-1835's duplicate-link check
-                // is commented out at the pin, so no folder is read either.
+                // Two recorded cases answer nothing and the empty timeline above is
+                // the whole of each one's answer, from two different doors.
+                // `link-with-no-presence` is 1815's: the gate reads the frame, finds
+                // nobody seated, and 1844-1847 logs and falls out.
+                // `link-lsl-creation-restricted-to-administrators` is 1812-1813's:
+                // the module the rig registered answers false over 2478-2488, so the
+                // return is ahead of the frame read and ahead of every folder
+                // lookup. 1817-1835's duplicate-link check is commented out at the
+                // pin, so neither reads a folder.
                 assert!(
                     delivered.is_empty(),
                     "{what}: and the viewer is told nothing"
@@ -5541,12 +5680,15 @@ mod tests {
         }
     }
 
-    /// `Scene.AddInventoryItem`'s second fallback (638-650), which no recorded case
-    /// reaches because the pin's fake answers `GetFolderForType` with a folder on
-    /// every call. A copy into a nil folder with no type folder takes the root the
-    /// service names, and the create-update carries the item where the fallback put
-    /// it — which is why `create_new_inventory_item` builds its reply from the item
-    /// after the add and not from the arguments it was given (1777).
+    /// `Scene.AddInventoryItem`'s second fallback (638-650), which no recorded copy
+    /// case reaches because the pin's fake answers `GetFolderForType` with a folder
+    /// on every call. `link-into-a-nil-folder` is the one recorded case that walks
+    /// the leg and it walks it without this test's zeroing, because a link's asset
+    /// type 24 fails 628's `Enum.IsDefined` gate and the type lookup is never made.
+    /// A copy into a nil folder with no type folder takes the root the service
+    /// names, and the create-update carries the item where the fallback put it —
+    /// which is why `create_new_inventory_item` builds its reply from the item after
+    /// the add and not from the arguments it was given (1777).
     ///
     /// The packet is the recording's own `copy-own-item` with its `NewFolderID`
     /// zeroed, so the source row, the permissions and the masks are the pin's and
@@ -5808,11 +5950,13 @@ mod tests {
     /// every other type whatever the state — 2481 answers `true` under the bypass
     /// and 2482-2483 for every type but LSL.
     ///
-    /// The recording cannot witness this. Its rig subscribed the permissions hub's
-    /// handler with a fixed answer rather than registering the module, so
-    /// `link-refused-by-the-create-gate` records the hub's effect on an object type
-    /// and not the module's rule, and `every_recorded_link_replays` names that
-    /// divergence rather than comparing against it.
+    /// `link-refused-by-the-create-gate` does not witness this: its rig subscribed
+    /// the permissions hub's handler with a fixed answer rather than registering the
+    /// module, so what it records is the hub's effect on an object type and not the
+    /// module's rule, and `every_recorded_link_replays` names that divergence rather
+    /// than comparing against it. The recorded case that does witness the rule is
+    /// `link-lsl-creation-restricted-to-administrators`, whose rig registered the
+    /// module, and that one the replay walks under the settings the recording names.
     #[tokio::test]
     async fn a_link_the_create_gate_refuses_sends_nothing() {
         let enforced = EditGates {
