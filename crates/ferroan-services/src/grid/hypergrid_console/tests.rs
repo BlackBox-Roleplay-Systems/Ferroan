@@ -997,16 +997,18 @@ enum Answer {
     /// Write these bytes, then keep the connection open until the client has
     /// closed its end, within [`HELD`].
     Bytes(Vec<u8>),
-    /// Write a head and a document, wait `pause` for the client to take them,
-    /// then write the bytes behind them and keep the connection open until the
-    /// client has closed its end, within [`HELD`].
+    /// Write a head and a document, then the bytes behind them, and keep the
+    /// connection open until the client has closed its end, within [`HELD`].
     ///
-    /// The pause is what forces an order rather than leaving it to whichever
-    /// side the scheduler reaches first: by the time the bytes behind the
-    /// declaration are written the client has its document and its end, so the
-    /// server's own close is the last event on the connection and cannot race a
-    /// read. That is the order a server which writes and closes at once gives up.
-    BytesThenRest(Vec<u8>, Vec<u8>, Duration),
+    /// The bytes behind the declaration are written straight after the head,
+    /// with no pause between. That is the arrangement the witness depends on:
+    /// the rest goes out while the client is still connected and its receive
+    /// queue can still take it, so the write the kernel accepts is a rest that
+    /// was sent and left unread. A pause here is what gave the client time to
+    /// read the document and close, and a write to a connection the client has
+    /// left fails — the rest is never sent, and the record the test reads comes
+    /// back a zero for a write that should have gone out.
+    BytesThenRest(Vec<u8>, Vec<u8>),
     /// Write these bytes, then hold the connection open and write nothing more.
     BytesThenHold(Vec<u8>),
     /// Accept, read the request head, and write nothing at all.
@@ -1130,15 +1132,19 @@ impl Loopback {
                         }
                         false
                     }
-                    Answer::BytesThenRest(head, behind, pause) => {
+                    Answer::BytesThenRest(head, behind) => {
                         let _ = stream.write_all(head);
                         let _ = stream.flush();
-                        thread::sleep(*pause);
-                        // Whether the kernel took these bytes is the difference
-                        // between a document whose rest was left unread and a
-                        // document with no rest at all, and only the write can
-                        // tell the two. A failure here is recorded as a zero and
-                        // the test below goes red on it.
+                        // The rest is written straight after the head, with no
+                        // pause, so it goes out while the client is still
+                        // connected and can still receive it. Whether the kernel
+                        // took these bytes is the difference between a document
+                        // whose rest was left unread and a document with no rest
+                        // at all, and only the write can tell the two. A pause
+                        // here would give the client time to close, and a write
+                        // to a connection it has left fails: the rest is never
+                        // sent and this records a zero. A failure is recorded as
+                        // a zero and the test below goes red on it.
                         if stream.write_all(behind).is_ok() {
                             written.fetch_add(1, Ordering::SeqCst);
                         }
@@ -1233,10 +1239,10 @@ impl Drop for Loopback {
 /// closes on a connection the client may still be reading.
 ///
 /// A reset counts as an end and not as a failure to see one. A client that has
-/// its answer and closes while bytes behind the declaration are still unread has
-/// often already gone by the time the server writes them, and the server's write
-/// to that closed socket is what draws the reset; the end it reports is the
-/// client's, and it came first.
+/// its answer closes while bytes behind the declaration are still unread in its
+/// receive queue, and a stack answers a close carrying unread received data with
+/// a reset rather than a finish; that reset is what this wait reads, and the end
+/// it reports is the client's, and it came first.
 ///
 /// The guard's shutdown flag is **not** consulted here, though the accept loop
 /// and the held connections both consult it. An in-flight wait is part of serving
@@ -1690,44 +1696,49 @@ async fn a_small_declaration_hides_the_bytes_behind_it_from_the_streaming_cap() 
         "the decoder stopped at the declared length, so the cap saw no byte over \
          the allowance"
     );
+    // The client's end is observed on this plain answer path and not only on the
+    // rest-written test below. The helper's wait for it is what keeps a close from
+    // racing the client's read, and a record that only the other path reads would
+    // let that wait be lifted here without a single test going red — the original
+    // close behaviour walking back into the path this test witnesses.
+    let record = server.into_record();
+    assert_eq!(
+        record.ends, 1,
+        "the server saw the client's end on the plain answer path, so the wait that \
+         keeps a close from racing the client's read is the one this path runs"
+    );
 }
 
 #[tokio::test]
-async fn a_pause_between_the_document_and_the_rest_leaves_the_bytes_unread() {
-    // The same witness with the order forced rather than left to the scheduler:
-    // the server writes the head and the document, waits for the client to take
-    // them, and only then writes the 200 KiB behind the declaration. The test
-    // above serves all of it in one write, so whether the client has taken the
-    // document by the time the rest is written depends on which side the runtime
-    // reaches first; here it has, and the answer is the same — the document
-    // links, the cap saw no byte over the allowance, and the 200 KiB behind the
-    // declaration went out on the wire and were left unread.
+async fn a_rest_written_behind_the_declaration_goes_out_and_is_left_unread() {
+    // The same witness as the test above, with the rest given a write of its own
+    // so the helper can record it: the server writes the head and the document,
+    // then the 200 KiB behind the declaration, then waits for the client's end.
+    // The console line is the document's own, the cap saw no byte over the
+    // allowance, and the 200 KiB behind the declaration went out on the wire and
+    // were left unread.
     //
-    // The last line is the repair's witness and the reason this shape exists. A
-    // server that writes and closes at once never sees the client's end, and on a
-    // stack that answers such a close with a reset the bytes the client had not
-    // read yet are thrown away with it — the declared document among them, and the
-    // fetch fails with nothing written, which is how this test's neighbour came to
-    // fail about every second run on one host. Both figures are read after the
-    // guard's join and so are final: a server that closes at once records no end
-    // at all, and both go red on that helper and not on this one.
+    // The rest is written straight after the head, with no pause, and that is the
+    // arrangement this witness depends on. A pause gave the client time to read
+    // the document and close, and a write to a connection the client has left
+    // fails: the console line is still the document's own and the cap still
+    // sees nothing over that failure, so every assertion but the record passes
+    // over a rest that was never
+    // sent — which is how a server that writes and closes at once came to fail
+    // about every second run on one host, a reset throwing away the bytes the
+    // client had not read yet. Writing the rest while the client is still
+    // connected is what lets its receive queue take it, and recording what the
+    // kernel took is what tells a rest that went out and was left unread from one
+    // that never went out at all.
     //
-    // The write is recorded for the same reason the end is. "The bytes behind the
-    // declaration went out and were left unread" is the test's whole meaning, and
-    // a client that has already gone from the connection turns that write into a
-    // failure: the document still links, the cap still sees nothing, and every
-    // assertion above passes over a rest that was never sent. Recording what the
-    // kernel took separates the two, and the shape that forces the order is also
-    // what gives the rest a write of its own to record.
+    // Both figures are read after the guard's join and so are final: a server that
+    // closes at once records no end, and a rest that never went out records no
+    // write, and both go red on that helper and not on this one.
     let body = served_document();
     let mut declared = ok_declaring(body.len() as u64);
     declared.extend_from_slice(&body);
     let behind = vec![b'x'; 200 * 1024];
-    let server = Loopback::start(Answer::BytesThenRest(
-        declared,
-        behind,
-        Duration::from_millis(200),
-    ));
+    let server = Loopback::start(Answer::BytesThenRest(declared, behind));
     let (console, _store) = rig();
     let _diag = diag().await;
     let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
