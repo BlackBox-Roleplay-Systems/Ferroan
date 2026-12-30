@@ -276,8 +276,12 @@ async fn the_cache_keeps_its_bound_and_drops_the_soonest_entry() {
         region.add_arrival(Uuid::from_u128(n as u128 + 1), "First", "Last");
     }
     let cache = region.shared.cache.lock().unwrap();
-    assert_eq!(cache.len(), MAX_NAME_CACHE);
-    assert!(cache.contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128 + 1)));
+    assert_eq!(cache.entries.len(), MAX_NAME_CACHE);
+    assert!(
+        cache
+            .entries
+            .contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128 + 1))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -308,9 +312,13 @@ async fn the_cache_drops_the_entry_that_expires_soonest() {
     }
     region.add_arrival(Uuid::from_u128(u128::MAX), "First", "Last");
     let cache = region.shared.cache.lock().unwrap();
-    assert_eq!(cache.len(), MAX_NAME_CACHE);
-    assert!(!cache.contains_key(&soonest));
-    assert!(cache.contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128)));
+    assert_eq!(cache.entries.len(), MAX_NAME_CACHE);
+    assert!(!cache.entries.contains_key(&soonest));
+    assert!(
+        cache
+            .entries
+            .contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128))
+    );
 }
 
 #[tokio::test]
@@ -392,10 +400,76 @@ async fn a_permanent_creator_is_kept_when_a_timed_entry_is_dropped() {
         region.add_arrival(Uuid::from_u128(1_000 + n as u128), "First", "Last");
     }
     let cache = region.shared.cache.lock().unwrap();
-    assert_eq!(cache.len(), MAX_NAME_CACHE);
+    assert_eq!(cache.entries.len(), MAX_NAME_CACHE);
     assert_eq!(
-        cache.get(&id).map(|entry| entry.name.clone()),
+        cache.entries.get(&id).map(|entry| entry.name.clone()),
         Some(UserName::new("Kept", "Name"))
     );
-    assert!(cache.get(&id).unwrap().expires.is_none());
+    assert!(cache.entries.get(&id).unwrap().expires.is_none());
+}
+
+/// Q920 finding 6, row P6.46. Nothing in this test is Ferroan's own idea of how
+/// long a name lasts: every number below is read off the pin.
+///
+/// - The interval between two purges is 120,000 ms, the constructor argument
+///   `UserManagementModule.cs` 65 gives the name cache, clamped up to
+///   `MINEXPIRECHECK` at `ExpiringCacheOS.cs` 61.
+/// - The timer is armed by the first `Add` and not by the constructor
+///   (`CheckTimer`, `ExpiringCacheOS.cs` 64-68, its `??=` at 67, called from
+///   162 and 196), so the first fire is one interval after the first name and
+///   not after the region started.
+/// - A stamp is removed only when it is positive and strictly past
+///   (`expire > 0 && expire < now`, 117-118), so a fire landing exactly on the
+///   stamp keeps the entry.
+/// - `Values` (356-372, the copy at 365-366) tests no expiry, which is
+///   what `GetUserData`'s cache pass (`UserManagementModule.cs` 311) walks, so
+///   an expired entry is still answered until the next fire.
+/// - `Purge` disarms the timer once no key is left (135-136) and is
+///   rescheduled every interval (138).
+#[tokio::test(start_paused = true)]
+async fn a_cached_name_outlives_its_stamp_until_the_next_purge() {
+    let id = Uuid::from_u128(46);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    // `AddUser` keeps a local arrival for `LOCALEXPIRE`, 3,600,000 ms, so the
+    // stamp passes at 3,600,000 ms and the fires are at every 120,000 ms from
+    // the add: 120,000, 240,000, … 3,600,000, 3,720,000.
+    region.add_arrival(id, "Ada", "Resident");
+    let ada = || vec![(id, "Ada".to_string(), "Resident".to_string())];
+    assert_eq!(region.cached_users(), ada());
+
+    // The first fire, one interval after the add, finds nothing expired and is
+    // rescheduled from this fire.
+    tokio::time::advance(Duration::from_millis(120_000)).await;
+    assert_eq!(region.cached_users(), ada());
+
+    // The fire that lands exactly on the stamp keeps the entry, `expire < now`
+    // being false at equality.
+    tokio::time::advance(Duration::from_millis(3_480_000)).await;
+    assert_eq!(region.cached_users(), ada());
+    let stamp = region
+        .shared
+        .cache
+        .lock()
+        .unwrap()
+        .entries
+        .get(&id)
+        .and_then(|entry| entry.expires);
+    assert_eq!(stamp, Some(tokio::time::Instant::now()));
+
+    // One millisecond past the stamp the entry is expired and the scan still
+    // answers it: the next fire is 120,000 ms after the one above and nothing
+    // before it removes anything. This is the interval the finding asked for.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(stamp.is_some_and(|at| at < tokio::time::Instant::now()));
+    assert_eq!(region.cached_users(), ada());
+    tokio::time::advance(Duration::from_millis(119_998)).await;
+    assert_eq!(region.cached_users(), ada(), "the next fire is not due yet");
+
+    // That fire removes it, and with the cache empty the timer is disarmed.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(region.cached_users().is_empty());
+    assert!(
+        region.shared.cache.lock().unwrap().purge_due.is_none(),
+        "the timer is still armed on an empty cache"
+    );
 }

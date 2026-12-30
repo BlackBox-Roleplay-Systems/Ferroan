@@ -59,7 +59,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_diag::{
-    Kind, REGION_NAME_CACHE, REGION_NAME_CIRCUIT_LOOKUPS, REGION_NAME_LOOKUPS, drop_bound,
+    Kind, REGION_NAME_CACHE, REGION_NAME_CACHE_PURGE, REGION_NAME_CIRCUIT_LOOKUPS,
+    REGION_NAME_LOOKUPS, drop_bound,
 };
 use ferroan_protocol::msgs::{UUIDNameReply, uuid_name_reply};
 use tokio::sync::{Semaphore, mpsc};
@@ -81,6 +82,15 @@ pub const MAX_NAME_CACHE: usize = 8192;
 const LOOKED_UP_FOR: Duration = Duration::from_millis(1_800_000);
 /// `AddUser` keeps a local arrival for `LOCALEXPIRE`, 3,600,000 ms.
 const ARRIVAL_FOR: Duration = Duration::from_millis(3_600_000);
+/// `ExpiringCacheOS`'s purge interval, the constructor argument
+/// `UserManagementModule.cs` 65 gives the name cache: 120,000 ms, clamped up to
+/// `MINEXPIRECHECK` 500 at `ExpiringCacheOS.cs` 61. It is the period the pin's
+/// `Purge` timer runs on (`:101-144`, rescheduled at `:138`) and not a time to
+/// live, so an entry whose stamp has passed stays in `m_values` — and so stays
+/// visible to `GetUserData`'s scan over `m_userCacheByID.Values` (`:311`) —
+/// until that timer next fires. Reported under `region.name-cache-purge` with
+/// the entries one sweep dropped.
+pub const NAME_CACHE_PURGE: Duration = Duration::from_millis(120_000);
 /// `Util.StringToBytes256` keeps 255 bytes with the terminator.
 const NAME_FIELD: usize = 255;
 
@@ -147,7 +157,102 @@ impl Entry {
 
 struct Shared {
     source: Arc<dyn NameSource>,
-    cache: Mutex<HashMap<Uuid, Entry>>,
+    cache: Mutex<Retained>,
+}
+
+/// `m_values` and `m_expireControl` together with the anchor of the last purge.
+/// The two dictionaries the pin keeps in step (`ExpiringCacheOS.cs` 40-41,
+/// written together at `:151-160` and `:178-190`) are one map here, because
+/// every read of one is a read of the other.
+struct Retained {
+    entries: HashMap<Uuid, Entry>,
+    /// When the next `Purge` is due, and `None` for the pin's disarmed timer.
+    /// The pin arms its timer on the first `Add` (`CheckTimer`, `:65-68`, called
+    /// from `:162` and `:196`) and disarms it whenever the cache empties
+    /// (`Remove` at `:210-211`, `Clear` at `:222`, `Purge` at `:106-110` and
+    /// `:135-136`); it reschedules `m_expire` milliseconds after every fire
+    /// (`:138`, `:141`). This side has no timer for the cache, so the sweep runs
+    /// on the first access at or after the due time and the next due time is
+    /// that access plus the interval. An entry whose stamp has passed therefore
+    /// stays visible for at most one interval past it, which is the window the
+    /// pin leaves and the reason [`RegionNames::cached_users`] tests no expiry.
+    purge_due: Option<Instant>,
+}
+
+impl Retained {
+    /// `ExpiringCacheOS.Purge` (`:101-144`), which removes a key only when its
+    /// stamp is positive and already past — `expire > 0 && expire < now` at
+    /// `:117-118` — so a `NOEXPIRE` entry, `None` here, is never dropped.
+    ///
+    /// Returns the number of entries the sweep dropped, which is what
+    /// `region.name-cache-purge` reports. The sweep is bounded twice over: at
+    /// most once per [`NAME_CACHE_PURGE`], and at most `MAX_NAME_CACHE` entries
+    /// in one pass.
+    fn purge(&mut self, now: Instant) -> usize {
+        // A disarmed timer is `m_purgeTimer == null`, and a due one is the fire
+        // this access stands in for.
+        if !self.purge_due.is_some_and(|due| now >= due) {
+            return 0;
+        }
+        // `Purge`'s own guard (`:106-110`): an empty cache disarms and the
+        // sweep does nothing.
+        if self.entries.is_empty() {
+            self.purge_due = None;
+            return 0;
+        }
+        let before = self.entries.len();
+        // `at >= now` and not `at > now`, because the pin removes a key only
+        // when `expire < now` (`:117-118`) and a stamp equal to the clock is
+        // therefore still kept.
+        self.entries
+            .retain(|_, entry| entry.expires.is_none_or(|at| at >= now));
+        // `:121-141`: the timer goes away with the last stamped key and is
+        // otherwise rescheduled from this fire, not from the one before it.
+        self.purge_due = (!self.entries.is_empty()).then(|| next_due(now));
+        before - self.entries.len()
+    }
+
+    /// `CheckTimer` (`:65-68`), whose `??=` at `:67` arms the timer only while
+    /// it is disarmed: an armed timer keeps the schedule `Purge` set and is not
+    /// moved by an `Add`. Called after every write, as `:162` and `:196` do.
+    fn arm(&mut self, now: Instant) {
+        if self.purge_due.is_none() {
+            self.purge_due = Some(next_due(now));
+        }
+    }
+
+    /// `Remove`'s and `Clear`'s disarm (`:210-211`, `:222`): the timer is armed
+    /// only while the cache holds something, so the next `Add` arms it afresh
+    /// and the first sweep after that is one interval past the add.
+    fn disarm_if_empty(&mut self) {
+        if self.entries.is_empty() {
+            self.purge_due = None;
+        }
+    }
+}
+
+/// One interval past `now`, and `now` itself past the clock's own end: a
+/// deadline that cannot be written is one that is already due, and the sweep
+/// then runs on every access rather than not at all.
+fn next_due(now: Instant) -> Instant {
+    now.checked_add(NAME_CACHE_PURGE).unwrap_or(now)
+}
+
+/// Report a sweep that dropped something, under its own id. A drop here is the
+/// end of an entry's life and not a refusal, and the pin's `Purge` logs nothing
+/// either; the readout exists so the interval and the count are visible rather
+/// than so a loss is reported.
+fn report_purge(dropped: usize) {
+    if dropped == 0 {
+        return;
+    }
+    drop_bound(
+        REGION_NAME_CACHE_PURGE,
+        Kind::Soft,
+        u64::try_from(NAME_CACHE_PURGE.as_millis()).unwrap_or(u64::MAX),
+        u64::try_from(dropped).unwrap_or(u64::MAX),
+        "names",
+    );
 }
 
 impl Shared {
@@ -157,14 +262,19 @@ impl Shared {
             .cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        match cache.get(&id) {
+        let dropped = cache.purge(now);
+        let answer = match cache.entries.get(&id) {
             Some(entry) if entry.expires.is_none_or(|at| at > now) => Some(entry.clone()),
             Some(_) => {
-                cache.remove(&id);
+                cache.entries.remove(&id);
+                cache.disarm_if_empty();
                 None
             }
             None => None,
-        }
+        };
+        drop(cache);
+        report_purge(dropped);
+        answer
     }
 
     /// [`RegionNames::cached_users`], the pin's `m_userCacheByID.Values` walk
@@ -174,23 +284,28 @@ impl Shared {
     /// in it or not and never half-read.
     fn cached_users(&self) -> Vec<(Uuid, String, String)> {
         let now = Instant::now();
-        let cache = self
+        let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        cache
+        let dropped = cache.purge(now);
+        let users = cache
+            .entries
             .iter()
             // `data.Id.IsZero() || data.IsUnknownUser` (315-316): the pin skips
             // both, and the zero id is reachable here because `add_arrival` and
             // `add_creator` take whatever id the caller hands them.
             .filter(|(id, entry)| !id.is_nil() && !entry.unknown)
-            // An expired entry is skipped and left in place, where `get` removes
-            // the one it reads: a scan should not mutate the cache it scans. The
-            // pin does not test expiry here at all, so this filter is a
-            // divergence — see [`RegionNames::cached_users`].
-            .filter(|(_, entry)| entry.expires.is_none_or(|at| at > now))
+            // No expiry test, because `Values` has none (`ExpiringCacheOS.cs`
+            // 356-372 copies `m_values.Values` straight into its answer) and the
+            // pin's scan therefore answers an entry whose stamp has passed until
+            // the next `Purge` fires (`:117-118`, applied at `:127-131`). Expiry
+            // is enforced by the sweep above and nowhere else.
             .map(|(id, entry)| (*id, entry.name.first.clone(), entry.name.last.clone()))
-            .collect()
+            .collect();
+        drop(cache);
+        report_purge(dropped);
+        users
     }
 
     fn put(&self, id: Uuid, mut entry: Entry, lasts: Option<Duration>) {
@@ -200,15 +315,22 @@ impl Shared {
             .cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if !cache.contains_key(&id) && cache.len() >= MAX_NAME_CACHE {
-            cache.retain(|_, kept| kept.expires.is_none_or(|at| at > now));
-            if cache.len() >= MAX_NAME_CACHE
+        let dropped = cache.purge(now);
+        if !cache.entries.contains_key(&id) && cache.entries.len() >= MAX_NAME_CACHE {
+            // The cap's own sweep, which is not interval-gated: a full cache
+            // gives up its expired entries at once whatever the last purge did,
+            // as `region.name-cache`'s row states.
+            cache
+                .entries
+                .retain(|_, kept| kept.expires.is_none_or(|at| at > now));
+            if cache.entries.len() >= MAX_NAME_CACHE
                 && let Some(victim) = cache
+                    .entries
                     .iter()
                     .min_by_key(|(key, kept)| (evict_at(kept.expires, now), **key))
                     .map(|(key, _)| *key)
             {
-                cache.remove(&victim);
+                cache.entries.remove(&victim);
                 let configured = MAX_NAME_CACHE as u64;
                 drop_bound(
                     REGION_NAME_CACHE,
@@ -219,7 +341,10 @@ impl Shared {
                 );
             }
         }
-        cache.insert(id, entry);
+        cache.entries.insert(id, entry);
+        cache.arm(now);
+        drop(cache);
+        report_purge(dropped);
     }
 
     /// `GetUser`: the names to answer, or `None` for an unknown id.
@@ -282,7 +407,14 @@ impl RegionNames {
     pub fn start(source: Arc<dyn NameSource>) -> Self {
         let shared = Arc::new(Shared {
             source,
-            cache: Mutex::new(HashMap::new()),
+            // The pin's constructor leaves `m_purgeTimer` null (`ExpiringCacheOS.cs`
+            // 56-62) and `CheckTimer` arms it on the first `Add` (`:65-68`), so
+            // this starts disarmed too: the first sweep is one interval past the
+            // first name the cache holds, and not one past the region's start.
+            cache: Mutex::new(Retained {
+                entries: HashMap::new(),
+                purge_due: None,
+            }),
         });
         let (jobs, rx) = mpsc::channel(MAX_NAME_LOOKUPS);
         tokio::spawn(serve_lookups(Arc::clone(&shared), rx));
@@ -335,32 +467,31 @@ impl RegionNames {
     ///
     /// The scan is bounded by [`MAX_NAME_CACHE`], 8,192 entries, whose own
     /// readout is `region.name-cache`; the entry count the picker's reply
-    /// carries is bounded again by `region.avatar-picker-rows`. An expired
-    /// entry is skipped and left in place, where [`Shared::get`] removes the
-    /// one it reads: a scan should not mutate the cache it scans.
+    /// carries is bounded again by `region.avatar-picker-rows`.
     ///
-    /// **That expiry test is a divergence from the pin**, and it is the only
-    /// difference in this scan worth writing down. The pin's
+    /// **The scan tests no expiry, because the pin's does not.**
     /// `ExpiringCacheOS.Values` (`ExpiringCacheOS.cs` 356-372 at Pin10
     /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) copies `m_values.Values`
-    /// into its answer with **no expiry test at all**; expiry is enforced only
-    /// by the `Purge` timer (`:101-144`, first armed at `:67`, rescheduled at
+    /// into its answer with no expiry test at all; expiry is enforced only by
+    /// the `Purge` timer (`:101-144`, first armed at `:67`, rescheduled at
     /// `:138`), which removes a key once `expire < now` and runs every
     /// `m_expire` milliseconds. The picker's cache is constructed with `120000`
-    /// (`UserManagementModule.cs` 65), so that window is **up to 120 seconds
-    /// wide** and a resident whose name entry expired ten seconds ago is
-    /// returned by a C# region's picker and is not by this one. This side does
-    /// not reproduce the staleness: no viewer depends on being shown a name the
-    /// cache has given up on, AGENTS.md section 1 asks for the observable
-    /// behaviour to be reproduced only where viewers or other servers depend on
-    /// it, and the pin's own answer depends on where in a 120-second cycle the
-    /// query lands, so it is not reproducible byte-exactly anyway. A second,
-    /// smaller divergence runs the same way: the pin's `valuesArrayCache` is
-    /// rebuilt on every mutation (`:126`, `:161`, `:195`, `:209`, `:225`), so
-    /// its snapshot is not frozen — but it *is* a snapshot, and an entry added
-    /// between two enumerations does not appear in the array the first one
-    /// returned. This scan reads the live cache. [docs/found/Q920.md](../../../docs/found/Q920.md)
-    /// records both under "One deliberate divergence, in the expiry test".
+    /// (`UserManagementModule.cs` 65), so an entry whose stamp passed is still
+    /// answered for up to 120 seconds after it, and this side keeps that
+    /// interval: [`Shared::purge`] runs the sweep at most once per
+    /// [`NAME_CACHE_PURGE`] and the scan reads whatever the sweep left. Where
+    /// the pin's window depends on where in the 120-second cycle the query
+    /// lands, this one runs from the first access at or after the due time, so
+    /// it is never narrower than the pin's and is never wider than one interval
+    /// past a sweep. A sweep that drops entries reports under
+    /// `region.name-cache-purge`.
+    ///
+    /// One smaller difference stays. The pin's `valuesArrayCache` is rebuilt on
+    /// every mutation (`:126`, `:161`, `:195`, `:209`, `:225`), so its snapshot
+    /// is not frozen — but it *is* a snapshot, and an entry added between two
+    /// enumerations does not appear in the array the first one returned. This
+    /// scan reads the live cache. [docs/found/Q920.md](../../../docs/found/Q920.md)
+    /// records the repair under "The expiry test, repaired".
     ///
     /// The pin adds no id to its `found` set in this pass, so an id the cache
     /// holds twice answers twice there. This cache is keyed by id and holds

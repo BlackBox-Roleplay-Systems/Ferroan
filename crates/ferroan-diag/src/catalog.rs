@@ -1820,6 +1820,16 @@ pub const REGION_ANIMATION_OVERRIDES: &str = "region.animation-overrides";
 pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
+/// The period between two purges of the name cache
+/// (`region.name-cache-purge`, Q920, row P6.46). `ExpiringCacheOS` removes an
+/// entry only on its `Purge` timer, which runs every `m_expire` milliseconds
+/// (`ExpiringCacheOS.cs` 101-144 and 138 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the name cache is
+/// constructed with `120000` (`UserManagementModule.cs` 65). The readout's
+/// configured value is the interval in milliseconds and the observed value is
+/// the number of entries one sweep dropped, which is the end of an entry's life
+/// and not a refusal.
+pub const REGION_NAME_CACHE_PURGE: &str = "region.name-cache-purge";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
 /// The rows the region's answer to one (26) carries
 /// (`region.avatar-picker-rows`, Q920, row P6.46).
