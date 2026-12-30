@@ -23888,10 +23888,9 @@ mod tests {
     /// with either.
     #[tokio::test]
     async fn a_zero_folder_move_stores_and_replies_the_resolved_folder() {
-        let recording: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../fixtures/object-buy/cases.json"
-        ))
-        .expect("the object-buy recording parses");
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/object-buy/cases.json"))
+                .expect("the object-buy recording parses");
         let case = recording
             .as_array()
             .and_then(|cases| {
@@ -23930,8 +23929,7 @@ mod tests {
         let word = |field: &str| {
             stored_item[field]
                 .as_u64()
-                .unwrap_or_else(|| panic!("a {field}"))
-                as u32
+                .unwrap_or_else(|| panic!("a {field}")) as u32
         };
         let current = word("current");
         assert_eq!(
@@ -24036,10 +24034,14 @@ mod tests {
                     let folder_answer = folder_answer.clone();
                     async move {
                         let answer = if body.contains("METHOD=GETFOLDERFORTYPE") {
-                            *typed_lookups.lock().unwrap_or_else(|poison| poison.into_inner()) += 1;
+                            *typed_lookups
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) += 1;
                             folder_answer
                         } else if body.contains("METHOD=GETROOTFOLDER") {
-                            *root_lookups.lock().unwrap_or_else(|poison| poison.into_inner()) += 1;
+                            *root_lookups
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) += 1;
                             "<?xml version=\"1.0\"?><ServerResponse />".to_owned()
                         } else {
                             if body.contains("METHOD=ADDITEM") {
@@ -24130,12 +24132,16 @@ mod tests {
         // the type, so 639's root leg had nothing to do, and a worker that asked
         // for neither left the item on zero and failed the folder above.
         assert_eq!(
-            *typed_lookups.lock().unwrap_or_else(|poison| poison.into_inner()),
+            *typed_lookups
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
             1,
             "the worker asked GetFolderForType once for the zero folder"
         );
         assert_eq!(
-            *root_lookups.lock().unwrap_or_else(|poison| poison.into_inner()),
+            *root_lookups
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
             0,
             "639's root leg never ran: 635 found a folder of the type"
         );
