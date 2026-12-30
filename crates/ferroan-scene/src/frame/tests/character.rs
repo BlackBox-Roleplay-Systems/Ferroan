@@ -3712,3 +3712,85 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
          switched-on run starts at is this region's own drain count"
     );
 }
+
+/// Q909's fourth item, the link the three above cannot reach: the install.
+/// [`crate::frame::character::step_log_from`] is witnessed as the only reader of
+/// the key, `with_region_ini` is witnessed as the only door that calls it, and
+/// the two lines' bytes are witnessed with the flag set by hand — so nothing
+/// here witnesses that the flag the door resolved is the flag the `Scene`
+/// carries, and a change that reads the key correctly and then installs `false`
+/// at `scene_open.rs` 673 leaves all three green while switching the record off
+/// in every region that asked for it.
+///
+/// The behavioural form the twelfth draw asked for is not reachable from a test,
+/// and the reason is the one `frame.rs` 6617 gives for the handle's copies: the
+/// scene moves to the frame thread and a test thread cannot borrow it. There is
+/// no `#[cfg(test)]` copy of this field the way [`PoseOwner`] has one at 6622,
+/// `Request` is `pub(crate)`, and no frame method takes a `CharacterAnswer`, so
+/// standing an avatar up in a live frame to drain it would mean adding
+/// production API surface for a diagnostic that is off by default. The
+/// repository's own answer for an install site no test reaches is Q849's pair in
+/// `frame.rs`, whose doc says the source carries the install.
+///
+/// So the expectation this test reads is the repository's own source text at
+/// `frame/scene_open.rs` and not a capture, which is the only source there is
+/// for a site with no counterpart in the pin: the key's spelling comes from the
+/// pin's ini reader and `STEP_LOG_KEY` witnesses it above, and the record itself
+/// is Ferroan's own diagnostic, so nothing in the pin says how it is installed.
+/// What the test cannot see is named here rather than left to be discovered: it
+/// witnesses that the install takes the door's local and that nothing else in
+/// the file writes the field, and not that the local is `true` on a configured
+/// region, which is the near-miss door's gate read from the other side.
+#[test]
+fn scene_open_installs_the_record_flag_the_door_resolved_and_nothing_else() {
+    let source = include_str!("../scene_open.rs");
+    let squashed: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    let read = "letphysics_step_log=character::step_log_from(region_ini,&frame_physics.config);";
+
+    // Two mentions of the field in the whole file: the read that resolves it and
+    // the shorthand that installs it. The first assertion is a tripwire on a third
+    // mention, whether that is a write or a second reader; the second witnesses
+    // that the read is the region ini's and not a rig's; and the third witnesses
+    // the install itself. The mutation this row's twelfth draw named replaces the
+    // install with a literal `false`, which moves no count but the third's, so the
+    // three are here together and no one of them is redundant.
+    assert_eq!(
+        squashed.matches("physics_step_log").count(),
+        2,
+        "the door resolves the record's flag and installs it, and nothing else in \
+         the file writes the field; a third mention is a write the scene did not \
+         decide on"
+    );
+    assert_eq!(
+        squashed.matches(read).count(),
+        1,
+        "exactly one site resolves the flag, from the region ini and not from a \
+         rig's own config, so no second door can open the record"
+    );
+    assert_eq!(
+        squashed.matches("physics_step_log,").count(),
+        1,
+        "the flag is installed on the scene once by field shorthand, so an \
+         install replaced by a literal `false` reddens here and nowhere above, \
+         because each of the three hands the scene its own field"
+    );
+
+    let read_at = squashed.find(read).expect("the door's read of the key");
+    let install_at = squashed
+        .find("physics_step_log,")
+        .expect("the scene literal's install of the flag");
+    let scene_at = squashed
+        .find("letscene=Scene{")
+        .expect("the scene literal the flag is installed on");
+    assert!(
+        scene_at < install_at,
+        "the install at {install_at} is not inside the scene literal that opens \
+         at {scene_at}, so it lands on another type and the scene keeps its \
+         default"
+    );
+    assert!(
+        read_at < install_at,
+        "the read at {read_at} does not precede the install at {install_at}, so \
+         the scene cannot carry what the door decided"
+    );
+}
