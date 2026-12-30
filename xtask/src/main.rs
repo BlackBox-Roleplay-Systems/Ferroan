@@ -499,6 +499,7 @@ mod experience_live;
 mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
+mod first_hour;
 mod fixture_oracle;
 mod fold;
 mod form_compare;
@@ -2247,6 +2248,9 @@ mod tests {
             "       cargo xtask live run temp-objects grid\n",
             "       cargo xtask live run temp-objects grid --region ferroan\n",
             "       cargo xtask live run login grid --region ferroan\n",
+            "       cargo xtask live run first-hour grid\n",
+            "       cargo xtask live run first-hour grid --region ferroan\n",
+            "       cargo xtask live compare first-hour\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
             "       cargo xtask live run ferrobot [grid [--region ferroan]]\n",

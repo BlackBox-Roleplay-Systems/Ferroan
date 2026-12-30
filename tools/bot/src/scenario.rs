@@ -11,6 +11,7 @@ pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
 mod edit_transform;
+mod first_hour;
 mod group_activate;
 mod material_override;
 #[path = "object_cross.rs"]
@@ -260,6 +261,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::PermDeny) => perm_deny::run(&http, harness).await,
         Some(Bot::PhysicsCourse) => physics_course::run(&http, harness).await,
         Some(Bot::TempObjects) => temp_objects::run(&http, harness).await,
+        Some(Bot::FirstHour) => first_hour::run(&http, harness).await,
         Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {

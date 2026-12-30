@@ -131,6 +131,8 @@ pub enum Bot {
     Limits,
     Report,
     Ferrobot,
+    /// Q922. The first hour, walked one step at a time on one server.
+    FirstHour,
 }
 
 /// Stored-prim viewer runs. The harness compares the capture afterwards.
@@ -215,6 +217,10 @@ pub enum Compare {
     /// and the object uuids are in neither file: a window is a window, not a
     /// timestamp.
     TempObjects,
+    /// Q922. Each side judges its own recording and writes the table into the
+    /// run directory; `live compare first-hour` runs both sides and judges the
+    /// two recordings together against `fixtures/first-hour/gaps.txt`.
+    FirstHour,
 }
 
 /// Parcel overlay installed on the home region.
@@ -564,6 +570,13 @@ const HELP_SET_APPEARANCE: &str = concat!(
 const HELP_GROUP_ACTIVATE: &str = concat!(
     "       cargo xtask live run group-activate grid --region ferroan\n",
     "       cargo xtask live run group-activate grid --physics basicphysics\n",
+);
+
+/// Q922: the first hour, one step at a time, on one server.
+const HELP_FIRST_HOUR: &str = concat!(
+    "       cargo xtask live run first-hour grid\n",
+    "       cargo xtask live run first-hour grid --region ferroan\n",
+    "       cargo xtask live compare first-hour\n",
 );
 
 const HELP_TEMP_OBJECTS: &str = concat!(
@@ -1104,6 +1117,18 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::TempObjects,
     )
     .help(117, HELP_TEMP_OBJECTS),
+    row(
+        "first-hour",
+        // `Flags::Any`, like `temp-objects`: this row judges a recording of
+        // what a viewer got, not a Pin8 wire capture, so it selects no physics
+        // engine and both legs run the same shape.
+        Flags::Any,
+        Ferroan::Allow(39),
+        Bot::FirstHour,
+        Compare::FirstHour,
+    )
+    .standalone()
+    .help(121, HELP_FIRST_HOUR),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
@@ -1316,7 +1341,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, group-activate, physics-course and temp-objects scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, group-activate, physics-course, temp-objects and first-hour scenarios"
         );
     }
 }
