@@ -804,8 +804,10 @@ impl Rig {
     /// what the walk made of it (Q721's review FIX 3: the reply is sent after
     /// 382's walk has run, as the pin's caller answers after 386 returns).
     fn block(&self, experience: Uuid) -> RevokeWalk {
+        // No reservation: this rig spends no bound of its own, and `None` is the
+        // shape a caller without one posts (Q721's review FIX B).
         self.frame
-            .experience_revoke(self.case.agent, experience)
+            .experience_revoke(self.case.agent, experience, None)
             .expect("the frame is running")
             .blocking_wait()
             .expect("the walk answered")
@@ -1149,7 +1151,11 @@ fn the_parcel_cause_through_the_running_frame_hears_the_recorded_granter_and_rea
     // Three quiet drives after the entry and the words are still the cleared
     // pair: 675's granter equality and 682's `via_agent` are both false over them,
     // and the store says so rather than the sink's silence saying it.
-    assert_cleared(&rig.case, &rig.frame, "the parcel entry over the cleared grant");
+    assert_cleared(
+        &rig.case,
+        &rig.frame,
+        "the parcel entry over the cleared grant",
+    );
 }
 
 /// The deferred-list cause, against the recording's row "a change to the estate's

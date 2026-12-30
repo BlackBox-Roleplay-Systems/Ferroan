@@ -3007,6 +3007,47 @@ impl<T> Pending<T> {
     }
 }
 
+/// A place a caller spent against a bound of its own and this frame gives back
+/// when it **consumes** the request that carries it (Q721's review FIX B).
+///
+/// The request channel is created unbounded (`scene_open.rs` 297's
+/// `mpsc::channel()`), so a caller's bound has no hold on a request once it is
+/// posted: the caller's own future can be dropped by the transport while the
+/// request waits, and a place released by that drop is released before the work
+/// the request stands for has run. Sixteen callers that gave up while the frame
+/// was busy would then queue sixteen whole-region scans with the caller's counter
+/// reading zero, which undoes the bound's purpose — the count is meant to say how
+/// many scans are outstanding, and it would say none while they were queued.
+///
+/// So the place rides with the request and is given back by whoever drops it:
+/// the dispatch arm, after the work has run, or the channel, when the frame stops
+/// before it does. [`Reservation::new`]'s closure is the give-back and nothing
+/// else — the bound the place stands under, the counter it decrements and the
+/// figure it decrements against are the caller's, and this crate neither names nor
+/// bounds them.
+pub struct Reservation {
+    give: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Reservation {
+    /// A place whose give-back is `give`, called exactly once, when the
+    /// [`Reservation`] is dropped.
+    pub fn new(give: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            give: Some(Box::new(give)),
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // `take` and not a move out of `self`, because `Drop` takes `&mut self`.
+        if let Some(give) = self.give.take() {
+            give();
+        }
+    }
+}
+
 fn backup_channel() -> (
     tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>,
@@ -4020,6 +4061,11 @@ pub(crate) enum Request {
         agent: Uuid,
         experience: Uuid,
         reply: oneshot::Sender<scene_experience_revoke::RevokeWalk>,
+        /// The caller's place under its own bound, given back when this request is
+        /// consumed and not when the caller's future was dropped (Q721's review
+        /// FIX B, [`Reservation`]). `None` is a caller with no bound of its own —
+        /// the frame's own cases, which drive the walk and spend nothing.
+        reservation: Option<Reservation>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -8025,16 +8071,25 @@ impl TerrainFrame {
     /// every request posted before it, which is the order two causes keep when
     /// they come together; a stopped frame refuses the post and the caller logs
     /// the refusal, as [`TerrainFrame::item_experience`] and the estate doors do.
+    ///
+    /// `reservation` is the caller's place under its own bound (Q721's review FIX
+    /// B), and it rides the request rather than the caller's future: the transport
+    /// can drop the future that holds this [`Pending`] while the request waits, and
+    /// a place given back by that drop is given back before the scan has run. The
+    /// dispatch arm gives it back after the walk, and a frame that stops before it
+    /// consumes the request gives it back on the floor.
     pub fn experience_revoke(
         &self,
         agent: Uuid,
         experience: Uuid,
+        reservation: Option<Reservation>,
     ) -> Result<Pending<scene_experience_revoke::RevokeWalk>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ExperienceRevoke {
             agent,
             experience,
             reply,
+            reservation,
         })?;
         Ok(answer)
     }
@@ -14541,6 +14596,7 @@ fn answer(
             agent,
             experience,
             reply,
+            reservation,
         } => {
             // Q721's block cause, `ExperienceModule.cs` 382 at Pin10: the
             // region's PUT stored the `false`, the service answered, and the
@@ -14563,6 +14619,13 @@ fn answer(
             // yet and leave the grant standing.
             let walked = scene.update_script_experience_perms(agent, true, experience);
             let _ = reply.send(walked);
+            // Q721's review FIX B: the caller's place under its own bound is given
+            // back here and not by the caller's future, so the count the caller
+            // keeps says how many scans are outstanding while they are outstanding.
+            // After the walk and after the answer, which is the last thing this
+            // request does; a request the frame never consumes because it stopped
+            // first is dropped with the channel and gives its place back there.
+            drop(reservation);
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {

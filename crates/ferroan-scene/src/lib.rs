@@ -335,9 +335,9 @@ pub use frame::{
     CrossAttachment, DeleteRights, GrabSurface, HeightmapInstall, HeightmapInstallRefusal,
     HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
     OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
-    ParcelSender, Pending, Presence, PresenceRow, RevokeWalk, SceneXmlFormat, SceneXmlLoadRefusal,
-    Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame,
-    TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
+    ParcelSender, Pending, Presence, PresenceRow, Reservation, RevokeWalk, SceneXmlFormat,
+    SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob,
+    TerrainFrame, TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use god_mode::GodController;
