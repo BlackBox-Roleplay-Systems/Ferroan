@@ -191,8 +191,10 @@ pub fn grant(grants: &mut CapGrantSet, config: &Config) -> Result<(), RegionConf
 /// The store is held by reference rather than built here, because the two paths
 /// that fill it are not this module's: the pin fills `m_Materials` from a part's
 /// texture entry when an object joins the scene (339-372, through the asset
-/// service at 392-397) and from a viewer's PUT (553-733). Neither has a Ferroan
-/// counterpart yet, so a region built today holds an empty store and answers the
+/// service at 392-397) and from a viewer's PUT (553-733). The first has a
+/// Ferroan counterpart, [`fill_stored_objects`], which the region start walks
+/// over the terrain frame's stored snapshot; the second does not. So a region
+/// whose loaded parts reference nothing holds an empty store and answers the
 /// empty document, which is what the pin answers for a region with no legacy
 /// materials. [`MaterialsCaps::store`] is the handle the rest of the row takes.
 pub struct MaterialsCaps {
@@ -521,7 +523,7 @@ pub struct MaterialsFill {
 /// texture at 355-358 and then each non-null `FaceTextures` entry at 361-364,
 /// each face's id fetched at 392 and added to the collection at 430.
 ///
-/// Four divergences are recorded rather than reproduced.
+/// Five divergences are recorded rather than reproduced.
 ///
 /// **The `DynAttrs` migration is not ported.** `GetStoredMaterialsInPart` runs
 /// `GetLegacyStoredMaterialsInPart` (299-332) first, which reads a part's
@@ -554,6 +556,21 @@ pub struct MaterialsFill {
 /// `asset_server_uri` and fills nothing, which is the degraded region the pin's
 /// throw does not produce and the one AGENTS.md §6 asks for instead.
 ///
+/// **The refcount counts ids and the pin's counts faces.** 386-389 is the
+/// already-held branch — `if (m_Materials.ContainsKey(id)) { m_MaterialsRefCount[id]++; return false; }` — so a second face naming a material the collection
+/// already holds raises its count and fetches nothing, and 421-431 inserts at a
+/// count of 1 or raises it. `m_MaterialsRefCount[id]` is therefore the number of
+/// referencing faces. This walk dedups on `seen` and so names each distinct id
+/// once: the *fetch* behaviour is the pin's, because 386-389 does not fetch a
+/// second time either, but every material the fill stores keeps a count of 1.
+/// Nothing reads that count today, the removal path being unported, and it is
+/// recorded here because it is a trap for whoever ports it: `RemoveMaterial`
+/// (853-871) deletes only at exactly zero, so a part removal would delete a
+/// material other faces still reference. The fix is not in this function. It
+/// needs the store to raise a count for an id it already holds, and
+/// [`MaterialsStore::decode_asset`] refuses an already-held id rather than
+/// raising one.
+///
 /// Every size on this path is bounded from outside: the groups and the parts by
 /// the object loader's own `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS`, the
 /// faces by `MAX_FACES`, each texture blob by `MAX_TEXTURE_BYTES` (`from_bytes`
@@ -566,8 +583,22 @@ pub async fn fill_stored_objects(
     groups: &[ferroan_scene::ObjectGroup],
     assets: &crate::remote_asset::AssetClient,
 ) -> MaterialsFill {
+    fill_stored_objects_with_clock(store, groups, assets, region_clock()).await
+}
+
+/// [`fill_stored_objects`] over an explicit clock, for a test that has to cross
+/// [`MAX_STARTUP_FILL`]. The reading is the region's own — `region_clock`,
+/// monotonic seconds since this process's first reading — and the bound is a
+/// difference between two of its readings, the shape the module's other clock is
+/// and the one `Util.GetTimeStamp` has (`Util.cs` 3678-3682).
+pub async fn fill_stored_objects_with_clock(
+    store: &Mutex<MaterialsStore>,
+    groups: &[ferroan_scene::ObjectGroup],
+    assets: &crate::remote_asset::AssetClient,
+    now: Now,
+) -> MaterialsFill {
     let mut fill = MaterialsFill::default();
-    let started = std::time::Instant::now();
+    let started = now();
     let mut seen = std::collections::HashSet::new();
     let mut ids: Vec<Uuid> = Vec::new();
 
@@ -616,7 +647,7 @@ pub async fn fill_stored_objects(
 
     fill.named = ids.len();
     for id in ids {
-        if started.elapsed() >= MAX_STARTUP_FILL {
+        if now() - started >= MAX_STARTUP_FILL.as_secs_f64() {
             fill.stopped = Some(FillStop::Time);
             ferroan_diag::drop_bound(
                 ferroan_diag::MATERIALS_STARTUP_ASSETS,
@@ -756,6 +787,20 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The two startup-bound tests each read `ferroan_diag`'s process-global
+    /// counter across a `drop_bound`, and libtest runs them in parallel threads of
+    /// this binary, so one's drop can land inside the other's two snapshots and be
+    /// counted twice. They take this in turn; neither fill outlasts a millisecond.
+    static STARTUP_BOUND_TURN: Mutex<()> = Mutex::new(());
+
+    /// The turn, recovering a lock another test poisoned instead of failing on it:
+    /// a panic in one bound test is no reason to report the other as failed.
+    fn startup_bound_turn() -> std::sync::MutexGuard<'static, ()> {
+        STARTUP_BOUND_TURN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The same readout for a bound that drops work rather than refusing a
@@ -1135,6 +1180,7 @@ mod tests {
     /// reference`, against the recording's own `osmaterial` bytes.
     #[tokio::test]
     async fn the_startup_fill_stops_at_the_count_bound_and_reports_it() {
+        let _turn = startup_bound_turn();
         let groups: Vec<ferroan_scene::ObjectGroup> = (0..=256u16)
             .map(|index| {
                 let mut bytes = [0u8; 16];
@@ -1173,6 +1219,80 @@ mod tests {
             drop_count(&after, ferroan_diag::MATERIALS_STARTUP_ASSETS),
             drop_count(&before, ferroan_diag::MATERIALS_STARTUP_ASSETS) + 1,
             "the bound was crossed and not reported"
+        );
+    }
+
+    /// The 60-second ceiling, driven past it: the walk stops, reports the bound and
+    /// leaves the ids it had not reached unread.
+    ///
+    /// [`MAX_STARTUP_FILL`] had no witness while the fill read `Instant::now()`
+    /// directly, which no test can move. [`fill_stored_objects_with_clock`] takes
+    /// the clock the way [`MaterialsCaps::with_clock`] does so one can, and this
+    /// one advances a second per reading: the reading that returns 60.0 is the
+    /// sixty-first, so 1 reading is the start and 60 are comparisons, 59 of them
+    /// under the ceiling and each followed by a fetch the dead service refuses.
+    ///
+    /// The 100 ids are deliberately fewer than [`MAX_STARTUP_MATERIAL_ASSETS`], so
+    /// the count bound cannot fire and what stops the walk can only be the ceiling.
+    /// The control is the test above: over 257 ids on the real clock it stops at
+    /// the count bound instead, and a fill with no ceiling would run all 100.
+    #[tokio::test]
+    async fn the_startup_fill_stops_at_the_time_bound_and_reports_it() {
+        let _turn = startup_bound_turn();
+        let groups: Vec<ferroan_scene::ObjectGroup> = (0..100u16)
+            .map(|index| {
+                let mut bytes = [0u8; 16];
+                bytes[0] = 0x92;
+                bytes[1] = 0x39;
+                bytes[14] = (index >> 8) as u8;
+                bytes[15] = index as u8;
+                ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part_naming(Uuid::from_bytes(bytes))],
+                }
+            })
+            .collect();
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let reads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = Arc::clone(&reads);
+        let now: Now =
+            Arc::new(move || counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as f64);
+        let before = ferroan_diag::metrics();
+        let fill = fill_stored_objects_with_clock(&store, &groups, &dead_asset_client(), now).await;
+        let after = ferroan_diag::metrics();
+        let read = reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            fill.named < MAX_STARTUP_MATERIAL_ASSETS,
+            "the walk named {} ids, which reaches the count bound of \
+             {MAX_STARTUP_MATERIAL_ASSETS}, so this test witnesses the count and \
+             not the ceiling",
+            fill.named
+        );
+        assert_eq!(
+            fill.stopped,
+            Some(FillStop::Time),
+            "the walk ran past the ceiling: {fill:?}"
+        );
+        assert_eq!(
+            read,
+            MAX_STARTUP_FILL.as_secs_f64() as u64 + 1,
+            "the clock was read {read} times: the ceiling is {} seconds, the \
+             first reading is the start and each id reads once, so the reading \
+             that trips it is the {}th",
+            MAX_STARTUP_FILL.as_secs_f64(),
+            MAX_STARTUP_FILL.as_secs_f64() as u64 + 1
+        );
+        assert_eq!(fill.answered, 0, "a dead service answered an id");
+        assert_eq!(fill.stored, 0, "a dead service stored a material");
+        assert!(
+            store.lock().unwrap().is_empty(),
+            "the ceiling still stored a material"
+        );
+        assert_eq!(
+            drop_count(&after, ferroan_diag::MATERIALS_STARTUP_ASSETS),
+            drop_count(&before, ferroan_diag::MATERIALS_STARTUP_ASSETS) + 1,
+            "the ceiling was crossed and not reported"
         );
     }
 

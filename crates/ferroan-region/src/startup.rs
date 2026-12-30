@@ -1346,17 +1346,36 @@ async fn stage_caps(
     // `load_stored_objects` and nothing has rezzed or deleted since, so the same
     // parts are the same parts.
     //
+    // The module's own switch gates the walk and not only the grant. `AddRegion`
+    // (93-94) returns before it subscribes to `OnObjectAddedToScene` (99) when
+    // `m_enabled` is false, so a region that has it switched off fills nothing at
+    // the pin either; `materials::grant`, called through `caps_policy::cap_grants`
+    // at 151, reads the same key and grants no path. A region with the module off
+    // therefore has a store no cap can reach and a cap that was never granted, and
+    // walking it would still spend up to `MAX_STARTUP_MATERIAL_ASSETS` fetches and
+    // the whole of `MAX_STARTUP_FILL`. The same reader `grant` uses is the reader
+    // here. Its `Err` is one of the throws `Initialise` makes at 77-78, so an
+    // unreadable value ends the start before any of this, whether or not the
+    // module would have been on -- which is the pin's order too, since
+    // `Initialise` reads both keys before `AddRegion` tests the switch. The reader
+    // takes the server section and not the region, which is why `cap_grants` at
+    // config.rs 1272 is built from `server` too.
+    let materials_on = ferroan_region::materials::enabled(&config.server)?;
     // The asset client is built here and not shared with `environment_caps`'s,
     // for the reason that cap's own comment gives: the two are bound in different
     // stages and one outliving the other is not worth a shared seat. An unset
     // `asset_server_uri` answers `None`, which is the pin's null `AssetService`
     // and leaves the store empty rather than throwing out of an event.
-    let materials_assets = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
-        .ok()
-        .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    let materials_assets = if materials_on {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .ok()
+            .and_then(|http| AssetClient::new(&config.asset_server_uri, http))
+    } else {
+        None
+    };
     if let (Some(frame), Some(assets)) = (terrain.as_ref(), materials_assets.as_ref()) {
         let groups = frame.stored_groups();
         let fill =
@@ -4668,6 +4687,130 @@ mod tests {
                 .expect("the asset service serves");
         });
         base
+    }
+
+    /// A mock asset service that answers 404 to every id and counts what asked.
+    ///
+    /// [`fill_stored_objects`] reads a 404 as "nothing to store" and moves on to
+    /// the next id, so this counts the *requests* and not the answers: the question
+    /// it witnesses is whether the start spent the fetches at all, which is the
+    /// cost the module's switch is there to avoid.
+    async fn counting_asset_service() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::response::IntoResponse as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("the bound port"));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let app = axum::Router::new().route(
+            "/assets/{id}",
+            axum::routing::get(move |_id: axum::extract::Path<String>| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::http::StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("the counting asset service serves");
+        });
+        (base, asked)
+    }
+
+    /// Q923 FIX 1's own switch: with `[Materials] enable_materials` off the start
+    /// asks the asset service for nothing, because the pin asks for nothing.
+    ///
+    /// `AddRegion` (93-94 at Pin10 `7dbaf74dd6`) returns before it subscribes to
+    /// `OnObjectAddedToScene` (99), so the event [`fill_stored_objects`] ports never
+    /// fires, and `materials::grant` reads the same key and grants no path — which
+    /// `crates/ferroan-region/tests/materials_cap.rs` 564-569 measures. What the
+    /// switch costs a start is not the store but the walk: up to
+    /// `MAX_STARTUP_MATERIAL_ASSETS` fetches and the whole of `MAX_STARTUP_FILL` on
+    /// a region whose cap was never granted and whose store nothing can reach.
+    ///
+    /// The counter is the witness, because `stage_caps` hands back the registry and
+    /// not the store the fill wrote. The service answers 404 to every id, so a walk
+    /// that ran is counted and a walk that did not is not; the control is the test
+    /// above, which over the same frame with the module on is asked and fills.
+    #[tokio::test]
+    async fn the_cap_stage_walks_no_materials_when_the_module_is_switched_off() {
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/materials-cap/cases.json"))
+                .expect("the recording parses");
+        let asset_id = Uuid::parse_str(
+            recording["materials"]
+                .as_array()
+                .expect("the materials group")
+                .iter()
+                .find(|row| row["name"] == serde_json::json!("plain"))
+                .and_then(|row| row["id"].as_str())
+                .expect("the recording holds a plain face with an id"),
+        )
+        .expect("the recorded id is a uuid");
+
+        // The same stored part the test above loads, so the two differ in the one
+        // key and in nothing else.
+        let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+        entry.apply_default(&ferroan_types::TextureFaceSet {
+            material_id: Some(asset_id),
+            ..Default::default()
+        });
+        let mut part = ferroan_scene::blank_part();
+        part.shape.texture = entry.to_bytes();
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = ferroan_scene::TerrainFrame::with_objects(None, Arc::new(groups), None)
+            .expect("the frame admits the restored group");
+        assert_eq!(
+            frame.stored_groups().len(),
+            1,
+            "the frame did not keep the group, so a stage that walked it would \
+             have had nothing to name and this test would pass either way"
+        );
+
+        let (assets, asked) = counting_asset_service().await;
+        let config = smtp_region_config(&format!(
+            "\n[AssetService]\nAssetServerURI={assets}\n[Materials]\nenable_materials=false\n"
+        ));
+        assert!(
+            !config.asset_server_uri.is_empty(),
+            "the ini did not carry the asset service, so this test could not tell \
+             a skipped walk from a fill that found nothing"
+        );
+        assert!(
+            !ferroan_region::materials::enabled(&config.server)
+                .expect("the switch reads as a boolean"),
+            "the ini did not switch the module off, so the stage would fill and \
+             this test would fail for the wrong reason"
+        );
+        assert!(
+            !config
+                .cap_grants
+                .contains(ferroan_region::materials::RENDER_MATERIALS_CAP),
+            "the module is off and the grant set still holds the cap, so the gate \
+             this test measures is not the switch the pin's `AddRegion` tests"
+        );
+
+        stage_caps(&config, &Some(Arc::new(frame)))
+            .await
+            .expect("the cap stage builds over a region with the module off");
+
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the start asked the asset service {} time(s) for materials on a \
+             region whose module is switched off, so it spent fetches and the \
+             ceiling on a store no cap can reach",
+            asked.load(std::sync::atomic::Ordering::SeqCst)
+        );
     }
 
     /// Q694b: the admin builder hands the authentication client over, and carries
