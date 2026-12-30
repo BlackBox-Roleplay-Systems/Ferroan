@@ -992,6 +992,174 @@ fn the_pose_sent_is_the_centre_on_either_side_of_a_frame_boundary() {
     );
 }
 
+/// One two-presence case for [`the_second_arrival_does_not_move_the_first_avatar`]:
+/// a walker arrived on the flat cell and settled for four frames, a watcher
+/// arrived `gap` metres east of it, one frame ran, and the walker's block is read
+/// out of the watcher's feed the way a newcomer's `SendInitialData` reads it
+/// (`frame.rs` 24646-24650). Returns the walker's settled position, the block the
+/// watcher was sent, and the watcher's own record after the frame.
+fn q910_two_presences(gap: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let centre = captured_arrival_centre();
+    let seat = [128.0, 128.0, 0.0];
+    let (physics, mut scene, walker, mut map) = q910_rig(0x910_00f1);
+    let walker_viewer = super::open_stored_viewer(&mut scene, walker);
+    let _ = walker_viewer.take_avatar_packets(usize::MAX);
+    assert_eq!(
+        q910_arrive(&mut scene, walker, &map, seat),
+        centre,
+        "the walker is told the centre"
+    );
+    q910_finish(&physics, &mut scene, &map);
+    for frame in 0..4u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+    }
+    let settled = scene.presences[&walker].pose.position;
+
+    let watcher = Uuid::from_u128(0x910_00f2);
+    let watcher_feed = super::open_stored_viewer(&mut scene, watcher);
+    let _ = watcher_feed.take_avatar_packets(usize::MAX);
+    let watcher_seat = [seat[0] + gap, seat[1], seat[2]];
+    assert_eq!(
+        q910_arrive(&mut scene, watcher, &map, watcher_seat),
+        [watcher_seat[0], watcher_seat[1], centre[2]],
+        "the watcher is told its own centre"
+    );
+    q910_frame(&physics, &mut scene, &mut map, 4);
+    scene.send_initial_data(watcher);
+    let blocks: Vec<[f32; 3]> = watcher_feed
+        .take_avatar_packets(usize::MAX)
+        .iter()
+        .filter_map(|packet| match packet {
+            crate::AvatarPacket::Full(full) if full.agent == walker => Some(full.position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocks.len(), 1, "the watcher got the walker's block once");
+    (settled, blocks[0], scene.presences[&watcher].pose.position)
+}
+
+/// Q910 FIX 1: **both presences are physical, and the first avatar's block is
+/// read at the door the second one's own initial data opens.** The review's
+/// measurement, reproduced on the unfixed tree: the walker settled for four
+/// frames on the flat cell, the watcher arrived at the same XY, one frame ran,
+/// and the walker's full block through the watcher's initial-data path carried
+/// `[127.862854, 127.53066, 26.050304]` — the arrival's own XY moved 0.137146 m
+/// in x and 0.46934 m in y, 0.489 m in all. Moving only the watcher 6 m east gave
+/// `[128, 128, 26.050009]`.
+///
+/// **The trace against Pin10, and the mechanism.** `MakeRootAgent` casts down
+/// from `physTestHeight` with `RayFilterFlags.BackFaceCull |
+/// RayFilterFlags.PrimsNonPhantomAgents` (`ScenePresence.cs` 1552-1613), which
+/// carries the agent layer, takes the first hit and lifts the newcomer to
+/// `hit.Z + localAVHalfHeight` (1608-1610) before it writes the position back
+/// over `m_pos` (1615). A newcomer arriving over a settled avatar is therefore
+/// placed **on top of it** and the two capsules never share a centre:
+/// [fixtures/avatars](../../../fixtures/avatars/README.md) records exactly that,
+/// the second bot arriving about two metres above the owner and pushing the owner
+/// 2 cm west to 127.98. **Ferroan's arrival runs no ray.** `Request::Arrive`
+/// lifts Z with `arrival_centre_lifted` and the create the next heartbeat builds
+/// posts at the same XY, so the two `CharacterVirtual` capsules start
+/// interpenetrating and the first step depenetrates them, the older one taking
+/// the shove.
+///
+/// The measured sweep puts the threshold where the geometry puts it.
+/// `DEFAULT_AVATAR_SIZE` is `[0.45, 0.6, 2.1]` and `capsule_from_size` gives it a
+/// radius of 0.225 m (`crates/ferroan-physics/src/character.rs` 82-89 against
+/// `MIN_RADIUS` 0.2), so two capsules touch at 0.45 m of centre separation:
+///
+/// | watcher's x offset | walker's block after one frame | horizontal shove |
+/// | --- | --- | --- |
+/// | 0.0 m | `[127.862854, 127.53066, 26.050304]` | 0.489 m |
+/// | 0.3 m | `[127.810005, 128.0, 26.050009]` | 0.190 m |
+/// | 0.6 m | `[128.0, 128.0, 26.050009]` | none |
+/// | 0.9, 1.2, 2.0, 6.0 m | `[128.0, 128.0, 26.050009]` | none |
+///
+/// **What closes it, and why this row does not.** The landing policy is ported —
+/// `crates/ferroan-physics/src/landing_ray.rs` and `Physics::arrival_ray`
+/// (`crates/ferroan-physics/src/thread.rs` 1172) — and P3.16 (DONE #533, Q154)
+/// closed on a static-box query and that policy, its own row reading "A
+/// two-avatar live landing needs P3.15, real query markers and a second circuit,
+/// and it is evidence on P3.76 rather than a dependency of this query", with P3.76
+/// naming the two-avatar live landing as its evidence. Calling it from
+/// `Request::Arrive` is reachable — `answer` carries `Some(&physics)` at
+/// `frame/run.rs` 704 — but it puts a blocking ray cast on every login and it is
+/// another row's evidence, so the residual is pinned here and named in
+/// docs/found/Q910.md rather than closed.
+///
+/// **The C# comparison, and what stays pending.** The three recorded C# legs at
+/// [docs/found/Q153d.md](../../../docs/found/Q153d.md) 82 arrive at
+/// `127.9986 127.9986 26.0498`, identical to the printed fourth decimal, while
+/// the three Ferroan legs there are bimodal — f1 at `127.6368 127.6575 26.0430`
+/// against f2 and f3 at `128.1570 127.5370 26.0438`, 0.5202 m in x, 0.1205 m in y
+/// and 0.0008 m in z apart. So the spread across the historical live runs is
+/// recorded there and this rig reproduces its size in one frame. **The ten-login
+/// comparison is still pending**: it needs the live harness and a grid, and
+/// nothing in this file witnesses it.
+#[test]
+fn the_second_arrival_does_not_move_the_first_avatar() {
+    let centre = captured_arrival_centre();
+
+    // Far enough apart that the two capsules never meet. This is the case a
+    // regression in the arrival or in the exclusivity between the two writers
+    // would redden: the first avatar's block is the centre on all three axes and
+    // the second arrival moves nothing.
+    let (settled, block, watcher) = q910_two_presences(6.0);
+    assert_eq!(settled[0], centre[0], "6 m: the walker's x");
+    assert_eq!(settled[1], centre[1], "6 m: the walker's y");
+    assert!(
+        (centre[2] - settled[2]).abs() <= Q910_SETTLE,
+        "6 m: the walker settles the centimetre the centre sits above its seat \
+         and no further, {settled:?}"
+    );
+    assert_eq!(
+        block, settled,
+        "6 m: the block the watcher was sent is the record"
+    );
+    assert_eq!(block[0], centre[0], "6 m: the watcher's first block, x");
+    assert_eq!(block[1], centre[1], "6 m: the watcher's first block, y");
+    assert!(
+        (centre[2] - block[2]).abs() <= Q910_SETTLE,
+        "6 m: the watcher's first block, z, {block:?}"
+    );
+    assert_eq!(watcher[0], 134.0, "6 m: the watcher settled on its own x");
+    assert_eq!(
+        watcher[1], centre[1],
+        "6 m: the watcher settled on its own y"
+    );
+    assert!(
+        (centre[2] - watcher[2]).abs() <= Q910_SETTLE,
+        "6 m: the watcher's own settle, {watcher:?}"
+    );
+
+    // 0.6 m: past the 0.45 m at which the two capsules touch, so no contact and
+    // no shove. This row is what puts the threshold where the geometry puts it.
+    let (settled, block, _) = q910_two_presences(0.6);
+    assert_eq!(settled[0], centre[0], "0.6 m: the walker's x is unmoved");
+    assert_eq!(settled[1], centre[1], "0.6 m: the walker's y is unmoved");
+    assert_eq!(block, settled, "0.6 m: the block is the record");
+
+    // The same XY, pinned and not closed. The walker's own record measured
+    // `[127.862854, 127.53066, 26.050304]` and the watcher's
+    // `[128.00029, 128.00099, 26.050009]`: the older presence takes the shove
+    // and the newcomer barely moves.
+    let (_, block, watcher) = q910_two_presences(0.0);
+    assert_eq!(
+        block,
+        [127.862854, 127.53066, 26.050304],
+        "same XY: the walker's block after one frame, pinned so the shove cannot \
+         move unnoticed. It is the landing ray Ferroan's arrival does not run — \
+         see the doc above for the Pin10 trace, the sweep and the two rows that \
+         own closing it. The three literals are the measured f32s and not a \
+         computation: writing `centre[0] - 0.137146` into an expectation would \
+         let the assertion follow the code it is watching."
+    );
+    assert!(
+        (centre[2] - watcher[2]).abs() <= Q910_SETTLE,
+        "same XY: the watcher's own z settles, {watcher:?} against its x and y \
+         of 128.00029 and 128.00099"
+    );
+}
+
 /// Q910 step 1's fourth case: a login right after a logout of the same agent.
 /// The second session is posted 6 m away in x, so a record the frame kept from
 /// the first session would show as an x the answer did not carry.
