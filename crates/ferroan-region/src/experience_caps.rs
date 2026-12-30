@@ -4853,6 +4853,17 @@ mod tests {
     /// and not an expectation.
     const HOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+    /// The two ceiling cases read the process-global refusal counter for
+    /// [`ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT`] and must not
+    /// interleave: one fills the bound on purpose and asserts the refusal it
+    /// caused, and the other asserts that no refusal happened while its own
+    /// blocks were admitted. Read through [`ferroan_diag::metrics`] the counter
+    /// belongs to the whole test binary, so a case that takes the lock and one
+    /// that does not race, and the one that does not take it fails with a count
+    /// of one refusal it never produced. `give_drive.rs`'s `WALK_METRICS` is the
+    /// same shape of lock over the same kind of counter.
+    static INFLIGHT_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// Q721's review FIX 4: the bound, its refusal, and the place given back.
     ///
     /// [`MAX_EXPERIENCE_REVOKE_INFLIGHT`] is 16, the figure
@@ -4881,6 +4892,7 @@ mod tests {
     /// a return cannot cover and is reddened by the same mutation.
     #[tokio::test]
     async fn the_sixteenth_outstanding_walk_fills_the_bound_and_the_answer_gives_the_place_back() {
+        let _guard = INFLIGHT_METRICS.lock().await;
         let (_stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
         let config = Config::parse(&format!(
             "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
@@ -5039,6 +5051,7 @@ mod tests {
     /// bound something else had filled.
     #[tokio::test]
     async fn a_block_whose_handler_was_dropped_gives_its_place_back() {
+        let _guard = INFLIGHT_METRICS.lock().await;
         let (_stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
         let config = Config::parse(&format!(
             "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
