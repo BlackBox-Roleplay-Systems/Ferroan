@@ -567,13 +567,16 @@ pub struct SavedLifecycle {
     ///
     /// Q509a's review FIX: the figure a row is written with is
     /// [`RegionHeld::running`]'s and not the applied flag's on its own — a start
-    /// or stop asked for and not yet applied answers first, the pin's own order
-    /// at `PhloxExecutionScheduler.cs` 931-937 — so a stop the channel carried
-    /// ahead of this row is in it and the restore's gate on the figure does not
-    /// run a script the owner stopped. A terminated session keeps the applied
+    /// or stop asked for and not yet applied answers first, the order
+    /// `GetScriptRunning`'s read answers in at `PhloxExecutionScheduler.cs`
+    /// 931-937 — so a stop the channel carried ahead of this row is in it and
+    /// the restore's gate on the figure does not run a script the owner stopped.
+    /// The pin's row is the applied flag and nothing else, so the asked figure
+    /// riding in the row is Ferroan's rule in the start direction as much as the
+    /// stop's, and [`RegionHeld::saved_lifecycle`] records the reading and that
+    /// divergence rather than this field. A terminated session keeps the applied
     /// flag, the pin's answer to an enable on a crashed script being a reset that
     /// deletes the row (850) rather than an enable saved beside a reason.
-    /// [`RegionHeld::saved_lifecycle`] is the read and holds both halves.
     pub general_enable: bool,
     /// The engine's reason the session was held under,
     /// [`RegionHeld::terminated`], `RuntimeState.TerminatedReason`. The
