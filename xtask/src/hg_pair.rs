@@ -1438,23 +1438,110 @@ fn console_command(
     )
 }
 
+/// How long one console operation waits for its whole answer: every expected
+/// string arrived *and* the console came back for the next command.
+///
+/// The existing 60 s deadline, now named. It covers both conditions rather than
+/// one, because a grid that answers and then hangs before re-prompting is a
+/// grid whose answer cannot be trusted either, and the wait has to end the same
+/// way whether the console never heard the command or heard it and stopped.
+#[cfg(target_os = "linux")]
+const CONSOLE_ANSWER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The log's current length, `0` where it cannot be read: a figure the
+/// refusals quote beside the offset they started from, and a refusal is worth
+/// more than the length it cannot give.
+#[cfg(target_os = "linux")]
+fn log_len(log: &Path) -> u64 {
+    std::fs::metadata(log).map(|meta| meta.len()).unwrap_or(0)
+}
+
+/// The byte offset just past the last of the strings the operation waits for,
+/// or `None` while any of them is still missing from `fresh`.
+///
+/// Each string is sought from the end, so an expected line the console wrote
+/// twice anchors the boundary past both and not past the first: the prompt the
+/// console writes before it reads is itself part of a line carrying the first
+/// output, and a boundary taken past that first occurrence would put the
+/// console's *next* prompt before the boundary and read the opening one as the
+/// closing one. The result is the answer's own end as far as the wait can see
+/// it, and [`answer_complete`] looks for the prompt after it.
+#[cfg(target_os = "linux")]
+fn answer_end(fresh: &str, expects: &[&str]) -> Option<usize> {
+    let mut end = None;
+    for expect in expects {
+        let start = fresh.rfind(expect)?;
+        let candidate = start + expect.len();
+        end = Some(match end {
+            Some(best) if best > candidate => best,
+            _ => candidate,
+        });
+    }
+    end
+}
+
+/// Whether the console has come back for the next command: [`CONSOLE_PROMPT`]
+/// written at or after `from`, the offset [`answer_end`] put the answer's last
+/// expected string past.
+///
+/// The prompt is the pin's own completion signal and not a guess at
+/// quiescence. Its runner loop calls `Prompt()` (`GridConsoleRunnerService.cs`
+/// 100-105 at Pin10 `7dbaf74dd6`), `Prompt()` writes the prompt and blocks on
+/// `ReadLine` (`CommandConsole.cs` 761-767), and `ReadLine` writes it with
+/// `Console.Write` before `Console.ReadLine` and runs the command inside
+/// `Commands.Resolve`, which invokes each handler (775-797, 476-496). So the
+/// prompt is written once before the command runs and once after its last byte,
+/// and the second means the handler returned. A wait on silence instead would
+/// need a figure of its own, bounded and reported, to decide how long quiet
+/// lasts before an answer counts as finished.
+#[cfg(target_os = "linux")]
+fn answer_complete(fresh: &str, from: usize) -> bool {
+    fresh
+        .get(from..)
+        .is_some_and(|rest| rest.contains(CONSOLE_PROMPT))
+}
+
 /// The operation itself: the command written to the console, the wait for its
-/// output, and the answer's lines.
+/// whole answer, and the answer's lines.
 ///
-/// Every string in `expects` must appear in the log bytes the command wrote —
-/// a link answers one line, while `show hyperlinks` answers a table and the run
-/// records each of its lines, so each is waited for and each is witnessed. The
-/// elapsed time is asserted against the operation's band — a caller-timeout
-/// operation that answers fast did not hit the timeout, and an immediate one
-/// that takes seconds hit something it should not have.
+/// Two conditions decide when the command has finished, and both must hold.
 ///
-/// That wait is a test that every expected string occurs *somewhere* in the
-/// bytes, and it decides only when the command has answered: it cannot see the
-/// order the lines came in, so the answer to a table is the lines themselves
-/// in the order the console wrote them, normalized by [`console_output_lines`]
-/// and left to the caller to compare against what it asked for. A grid that
-/// printed the table's two headers the other way round satisfies this wait and
-/// answers a different question.
+/// * Every string in `expects` appears in the log bytes the command wrote — a
+///   link answers one line, while `show hyperlinks` answers a table and the run
+///   records each of its lines, so each is waited for and each is witnessed.
+/// * The console wrote its prompt again after the last of them.
+///
+/// The first is what the command said and the second is that it is finished
+/// saying it, and the pin's console makes the second observable — see
+/// [`answer_complete`] for the three call sites that say why the prompt is a
+/// completion boundary and not a coincidence.
+///
+/// Without the second condition the wait decides only when the command has
+/// *answered*, and an answer is not the end of an output. A console that printed
+/// one further row after the line being waited for would satisfy the first
+/// condition, the read would return at that instant, and the row would be in
+/// the completed log and not in the capture: the false pass
+/// [Q906](../../docs/found/Q906.md)'s review drove, where the recorded table
+/// held `No hyperlinks` alone and the ordered comparison accepted it. The rows
+/// are not hypothetical. `HandleShow` prints its table across separate `Output`
+/// calls, the two headers at `HypergridLinker.cs` 530-531 and each row inside
+/// the loop at 536, and the console logger writes to the same console, so a line
+/// can land after the last one the run asked for at any point before the prompt.
+/// `a_delayed_extra_row_fails_the_recorded_table` drives that shape and
+/// `a_complete_table_records_line_for_line` drives the table a correct grid
+/// writes.
+///
+/// The band is measured on the pass where the first condition holds and not on
+/// the boundary: a caller-timeout operation that answers fast did not hit the
+/// timeout even if its console is slow to re-prompt, and an immediate one that
+/// takes seconds hit something it should have regardless of what followed.
+///
+/// The first condition is a test that every expected string occurs *somewhere*
+/// in the bytes. It cannot see the order the lines came in, so the answer to a
+/// table is the lines themselves in the order the console wrote them, normalized
+/// by [`console_output_lines`] and left to the caller to compare against what it
+/// asked for. A grid that printed the table's two headers the other way round
+/// satisfies both conditions and answers a different question.
 ///
 /// `alive` is the caller's own question about the process it owns, asked on
 /// every pass so a grid that dies mid-answer refuses instead of waiting out the
@@ -1480,22 +1567,42 @@ fn console_operation(
     // The offset is taken before the command is written and is where the
     // answer starts: a log read after the write would carry the console's own
     // bytes as if the command had printed them.
-    let offset = std::fs::metadata(log).map(|meta| meta.len()).unwrap_or(0);
+    let offset = log_len(log);
     stdin
         .write_all(line.as_bytes())
         .and_then(|()| stdin.flush())
         .map_err(|error| format!("could not write the console command: {error}"))?;
     let cap = super::grid_hg::HG_LOG_BYTES;
     let started = Instant::now();
+    // The pass on which every expected string arrived, the byte offset just
+    // past the last of them, and the boundary's own wait. The offset is the
+    // answer's end as far as the wait can see it and the boundary is looked for
+    // after it: a prompt written before it is the console opening its `ReadLine`
+    // for this very command and not coming back for the next.
+    let mut answered: Option<(Duration, usize)> = None;
     loop {
         if !alive()? {
-            return Err(format!(
-                "the Robust exited while waiting for {first:?}\n{}",
-                super::tail(log, passwords)
-            ));
+            let length = log_len(log);
+            return Err(match answered {
+                // Answered and then gone: the answer is in the log and the
+                // capture would be whatever the read happened to see, so the
+                // refusal says which of the two it is reporting on.
+                Some((elapsed, _)) => format!(
+                    "the console exited after answering {first:?} in {:.1}s and before writing the \
+                     next prompt, so its answer may not be complete — the log holds {length} bytes\n{}",
+                    elapsed.as_secs_f64(),
+                    super::tail(log, passwords)
+                ),
+                None => format!(
+                    "the Robust exited while waiting for {first:?}\n{}",
+                    super::tail(log, passwords)
+                ),
+            });
         }
         let fresh = log_since(log, offset, cap)?;
-        if expects.iter().all(|expect| fresh.contains(expect)) {
+        if answered.is_none()
+            && let Some(end) = answer_end(&fresh, expects)
+        {
             let elapsed = started.elapsed();
             let secs = elapsed.as_secs_f64();
             match band {
@@ -1511,13 +1618,18 @@ fn console_operation(
                         super::tail(log, passwords)
                     ));
                 }
-                // The bytes are the command's answer in the order it gave
-                // them, and they are read here rather than after the band
-                // check so that the capture and the wait see one read.
-                _ => return Ok(console_output_lines(&fresh)),
+                _ => answered = Some((elapsed, end)),
             }
         }
-        if started.elapsed() >= Duration::from_secs(60) {
+        if let Some((_, end)) = answered {
+            // The bytes are the command's answer in the order it gave them, and
+            // they are read here rather than after the boundary so that the
+            // capture and the wait see one read of one set of bytes.
+            if answer_complete(&fresh, end) {
+                return Ok(console_output_lines(&fresh));
+            }
+        }
+        if started.elapsed() >= CONSOLE_ANSWER_DEADLINE {
             // Which line never arrived, and where the read started. A wait
             // that names only its first string sends the reader to the wrong
             // half of a table, and an offset past the output reads as a
@@ -1527,14 +1639,27 @@ fn console_operation(
                 .copied()
                 .filter(|expect| !fresh.contains(expect))
                 .collect();
-            let length = std::fs::metadata(log).map(|meta| meta.len()).unwrap_or(0);
-            return Err(format!(
-                "timed out after 60 s waiting for {first:?}: the log went from {offset} to {length} \
-                 bytes and {} of the {} lines are still missing — {missing:?}\n{}",
-                missing.len(),
-                expects.len(),
-                super::tail(log, passwords)
-            ));
+            let length = log_len(log);
+            let waited = CONSOLE_ANSWER_DEADLINE.as_secs();
+            return Err(match (answered, missing.is_empty()) {
+                // Answered and still no prompt: the deadline is the boundary's
+                // and not the answer's, and saying so is the whole difference
+                // between this and a grid that never heard the command.
+                (Some((elapsed, _)), true) => format!(
+                    "timed out after {waited} s: the console answered {first:?} after \
+                     {:.1}s and has not written the next prompt, so its answer may not be \
+                     complete — the log went from {offset} to {length} bytes\n{}",
+                    elapsed.as_secs_f64(),
+                    super::tail(log, passwords)
+                ),
+                _ => format!(
+                    "timed out after {waited} s waiting for {first:?}: the log went from {offset} \
+                     to {length} bytes and {} of the {} lines are still missing — {missing:?}\n{}",
+                    missing.len(),
+                    expects.len(),
+                    super::tail(log, passwords)
+                ),
+            });
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -1553,13 +1678,15 @@ fn console_operation(
 ///   for the same reason: the prompt is open when the logger writes.
 /// * Empty lines at the end are dropped, because `HandleShow`'s row format
 ///   ends with a newline (`HypergridLinker.cs` 536) and `Output`'s own
-///   line break then leaves one empty line after the last row. That line is
-///   also the one part of the answer that can still be in flight when the
-///   wait's own condition — the last row's text present — is met, so keeping
-///   it would make the capture depend on which side of those microseconds the
-///   read landed and the run would record a table that moves with the clock.
-///   The replay reads a header of three and one row of two, so a sixth empty
-///   line is not a table it can read either.
+///   line break then leaves one empty line after the last row, which is not a
+///   row of the table. The replay reads a header of three and one row of two,
+///   so a sixth empty line is not a table it can read either. It used to be
+///   dropped for a second reason as well: that it was the one part of the
+///   answer still in flight when the wait returned on the last row's text
+///   alone, so keeping it would make the capture depend on which side of those
+///   microseconds the read landed. The wait now returns at the console's next
+///   prompt ([`console_operation`]), which is past that line break, and the
+///   reason that remains is the one that holds.
 ///
 /// Every other byte of a line stays as the console wrote it, spaces included:
 /// the location cell's padding to [`SHOW_LOCATION_WIDTH`] columns is part of
@@ -1648,13 +1775,20 @@ fn is_log_record(line: &str) -> bool {
 /// wrote, and a table whose two headers came out the other way round answers
 /// yes while printing `HandleShow`'s lines in an order the pin never prints —
 /// the location header labelled over the names, the names over the locations.
+/// Waiting for the console's next prompt does not make this redundant either:
+/// that boundary decides when the output ended and not what order it came in,
+/// so a table printed backwards is complete by the time the capture is taken
+/// and wrong in every line of it.
+///
 /// Nothing about the two sides' lengths is assumed, so a swap, a dropped line,
 /// a repeated one and a changed cell all refuse here, and the refusal names the
 /// first line that differs and shows both tables. Its first clause says which
 /// of the two failures it is: the swap a live run produced read
 /// "printed 5 line(s) and not the 5 the run asked for", which a reader takes for
 /// a count difference and is not one, so equal counts now say the counts agree
-/// and the lines do not.
+/// and the lines do not. A row the grid wrote after the last line the run asked
+/// for refuses on the count and is carried in the numbered lines, which is the
+/// difference between the table and the first lines of one.
 #[cfg(any(target_os = "linux", test))]
 fn require_table_lines(phase: &str, want: &[String], got: &[String]) -> Result<(), String> {
     if want == got {
@@ -1719,11 +1853,16 @@ fn numbered_lines(lines: &[String]) -> String {
 /// the command wrote and never a test on a line the run cannot see the whole
 /// of.
 ///
-/// What is recorded is not `show` but what the command printed. The wait says
-/// only that each expected line arrived somewhere in the bytes the command
-/// wrote, so it passes on a table whose lines came out in an order the pin
-/// never prints — the two headers the other way round label every location a
-/// name and answer the substring test. [`require_table_lines`] compares the
+/// What is recorded is not `show` but what the command printed, and the wait
+/// now refuses to return before the console writes its next prompt
+/// ([`console_operation`]), so what is printed is the command's whole output
+/// and not a prefix of it: a row the grid wrote after the last expected line is
+/// in the capture and the comparison refuses it.
+///
+/// The wait says only that each expected line arrived somewhere in the bytes
+/// the command wrote, so it passes on a table whose lines came out in an order
+/// the pin never prints — the two headers the other way round label every
+/// location a name and answer the substring test. [`require_table_lines`] compares the
 /// captured lines against `show` in order and refuses on any difference, and
 /// only the captured lines, tokenized for the assigned port, are stored: the
 /// replay at `crates/ferroan-services/src/grid/hypergrid_linker/tests.rs`
@@ -4370,6 +4509,223 @@ mod tests {
         assert_eq!(
             tokenized,
             format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}")
+        );
+    }
+
+    /// A console driven by a script: a `/bin/sh` whose stdout is the run's log
+    /// file, which writes the pin's opening prompt, reads the command the
+    /// operation sends to its stdin, prints the `table` this fixture wrote, and
+    /// then writes the prompt again.
+    ///
+    /// The prompt before the read and the read before the answer are the pin's
+    /// own order and not decoration. `Prompt()` writes `DefaultPrompt + "# "`
+    /// and `ReadLine` writes the prompt with `Console.Write` before it blocks on
+    /// `Console.ReadLine`, and the command runs inside that one call over
+    /// `Commands.Resolve`, which invokes each handler (`CommandConsole.cs`
+    /// 761-767, 775-797 and 476-496 at Pin10 `7dbaf74dd6`). A script that
+    /// printed its answer before reading would answer a command the operation
+    /// had not sent yet and would prove nothing about the offset the wait reads
+    /// the answer from — and the offset is what a partial capture turns on.
+    ///
+    /// `Drop` closes the console's stdin, which ends the `read` every script
+    /// below finishes with, kills the child, waits for it and removes the log.
+    /// That kill is why no script here carries a `sleep` to bound an orphan the
+    /// way `a_bound_refusal_stops_the_child_instead_of_hanging`'s child does:
+    /// the child's life ends with the fixture, on the passing and the failing
+    /// path alike.
+    struct ScriptedConsole {
+        child: std::process::Child,
+        stdin: Option<std::process::ChildStdin>,
+        log: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl ScriptedConsole {
+        fn start(tag: &str, script: &str, table: &str) -> ScriptedConsole {
+            let dir = std::env::temp_dir()
+                .join(format!("ferroan-hg-console-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("the console fixture's directory");
+            std::fs::write(dir.join("table"), table).expect("the console fixture's table");
+            let log = dir.join("robust.log");
+            let stdout = std::fs::File::create(&log).expect("the console's log file");
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .arg("console")
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(stdout)
+                // A shell complaint would land in the log the wait compares, and
+                // a refusal that quoted one would read as a grid that said it.
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the console-shaped child");
+            ScriptedConsole {
+                stdin: Some(child.stdin.take().expect("the console's stdin")),
+                child,
+                log,
+                dir,
+            }
+        }
+
+        /// The production operation over this console, with the liveness
+        /// question the production wrapper asks: `try_wait` on the child, and
+        /// `Ok(false)` once it has exited. No password is in scope here, so the
+        /// tail a refusal quotes is this fixture's own log.
+        fn operate(
+            &mut self,
+            command: &str,
+            expects: &[&str],
+            band: Band,
+        ) -> Result<Vec<String>, String> {
+            // Three disjoint fields of one fixture, and the closure borrows the
+            // third while the first two are in use: the operation writes one,
+            // reads the second and asks the closure about the child.
+            let stdin = self
+                .stdin
+                .as_mut()
+                .expect("the console's stdin, which `start` took from the child");
+            console_operation(
+                stdin,
+                &self.log,
+                command,
+                expects,
+                band,
+                &[],
+                &mut || match self.child.try_wait() {
+                    Ok(None) => Ok(true),
+                    Ok(Some(_)) => Ok(false),
+                    Err(error) => Err(format!("could not wait for the process: {error}")),
+                },
+            )
+        }
+    }
+
+    impl Drop for ScriptedConsole {
+        fn drop(&mut self) {
+            // Closing the console's stdin ends a script blocked in its `read`
+            // the way a Robust whose console closed ends one; the kill is the
+            // backstop for a script that is not blocked there. Both run before
+            // the wait and the wait before the directory goes, so the log is
+            // not removed under a live writer.
+            drop(self.stdin.take());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The review's false pass, reproduced through the production operation: a
+    /// console answering the post-unlink command with `No hyperlinks` and
+    /// printing one further row after a gap, then the next prompt.
+    ///
+    /// The review drove this shape and watched the comparison accept the
+    /// one-line table. The wait succeeded the moment `No hyperlinks` arrived and
+    /// the read returned at that instant, so the row was in the completed log
+    /// and not in the capture — the review's own console held both lines before
+    /// the prompt. `HandleShow`'s no-row arm answers and returns
+    /// (`HypergridLinker.cs` 526), and a line after the last expected one is a
+    /// line the pin's console can write at any point before it comes back for
+    /// the next command: the table itself is printed across separate `Output`
+    /// calls, the two headers at 530-531 and each row inside the loop at 536,
+    /// and the console logger writes to the same console.
+    ///
+    /// What must happen is that the capture carries both lines and the ordered
+    /// comparison refuses the table. The wait alone cannot do it — it asks
+    /// whether each asked-for string occurs *somewhere* in the bytes, and one
+    /// line carrying `No hyperlinks` answers yes however many lines follow.
+    ///
+    /// The gap is two seconds and not the review's 550 ms, for one reason: the
+    /// wait polls every 200 ms, and on a loaded host a poll can land late enough
+    /// that a 550 ms gap closes inside a single one, which would make this test
+    /// pass on the unfixed wait and witness nothing. Two seconds is ten polls.
+    #[test]
+    fn a_delayed_extra_row_fails_the_recorded_table() {
+        let mut console = ScriptedConsole::start(
+            "delayed-row",
+            "printf 'GridServer> # '; IFS= read -r line; printf 'No hyperlinks\\n'; \
+             sleep 2; printf 'unexpected row\\n'; printf 'GridServer> # '; IFS= read -r next",
+            "",
+        );
+        let captured = console
+            .operate("show hyperlinks", &[SHOW_NO_HYPERLINKS], Band::Immediate)
+            .expect("the console answered and came back for the next command");
+        assert_eq!(
+            captured,
+            vec![SHOW_NO_HYPERLINKS.to_owned(), "unexpected row".to_owned()],
+            "the capture is the whole of what the console wrote and the row after the \
+             expected one is in it: the wait returns at the completion boundary and not \
+             at the answer"
+        );
+
+        let asked = vec![SHOW_NO_HYPERLINKS.to_owned()];
+        let refusal = require_table_lines("after the unlink", &asked, &captured).expect_err(
+            "a row the console printed after the expected one is not the table \
+                           the run asked for",
+        );
+        assert!(
+            refusal.contains("2 line(s) and not the 1 the run asked for"),
+            "the refusal says the counts differ and not only that the lines differ: {refusal}"
+        );
+        assert!(
+            refusal.contains("unexpected row"),
+            "the refusal carries the row it refused: {refusal}"
+        );
+    }
+
+    /// The same operation over the shape the live run records: `HandleShow`'s
+    /// five-line table — a header of three and one row of two — behind the open
+    /// prompt, with the blank line the row format's trailing newline leaves, and
+    /// the next prompt after it.
+    ///
+    /// This case is green on the unfixed wait too, and that is the point of it:
+    /// it is not the witness for the boundary but the guard against a boundary
+    /// that never comes. The completion prompt is the pin's `Prompt()` re-entered
+    /// by the console loop (`GridConsoleRunnerService.cs` 100-105), so a grid
+    /// that wrote no second prompt would have the operation wait out its
+    /// deadline on every phase and the live run fail rather than record — the
+    /// honest outcome, but the case that says the boundary is satisfied by the
+    /// bytes a correct grid writes and not only by a deliberately late one.
+    #[test]
+    fn a_complete_table_records_line_for_line() {
+        let ports = recording_ports();
+        let asked = show_hyperlinks_lines(&[(
+            format!(
+                "http://127.0.0.1:{}/ {}",
+                ports.b_public, PARTNER_REGION_NAME
+            ),
+            LINK_WORLD_X,
+            LINK_WORLD_Y,
+            PARTNER_REGION_UUID.to_owned(),
+        )]);
+        assert_eq!(asked.len(), 5, "a header of three and one row of two");
+        // The bytes a correct grid writes: every `Output` ends with a break and
+        // the row format carries a newline of its own, so the last row leaves
+        // the blank line `console_output_lines` drops.
+        let mut table = String::new();
+        for line in &asked {
+            table.push_str(line);
+            table.push('\n');
+        }
+        table.push('\n');
+
+        let mut console = ScriptedConsole::start(
+            "complete-table",
+            "printf 'GridServer> # '; IFS= read -r line; cat table; \
+             printf 'GridServer> # '; IFS= read -r next",
+            &table,
+        );
+        let expects: Vec<&str> = asked.iter().map(String::as_str).collect();
+        let captured = console
+            .operate("show hyperlinks", &expects, Band::Immediate)
+            .expect("the console printed the whole table and came back for the next command");
+        assert_eq!(
+            captured, asked,
+            "the capture is the table in the order the console wrote it"
+        );
+        require_table_lines("after the link", &asked, &captured).expect(
+            "the table a correct grid prints compares clean against what the run asked for",
         );
     }
 
