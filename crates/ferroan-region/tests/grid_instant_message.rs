@@ -180,9 +180,18 @@ fn handler(frame: &Arc<TerrainFrame>) -> Handler {
     )
 }
 
-/// Attach `agent` to `feed` and log them in, the way a viewer's login leaves
-/// them: a presence the frame's `seated` answers for and an open circuit whose
-/// feed the test reads.
+/// Attach `agent` to `feed`, seat the login pose and then complete the arrival,
+/// the way a viewer's login leaves them: a presence the frame's `seated` answers
+/// for, a root, and an open circuit whose feed the test reads.
+///
+/// The arrival is not decoration. `ScenePresence` sets `IsChildAgent` true in
+/// its constructor (1185) and only `MakeRootAgent` (1484), which
+/// `CompleteMovement` reaches (2375), clears it, so a presence the frame holds
+/// between the two is a child to the pin; the search at 402-411 raises on a
+/// recipient that is *not* a child, finds nobody in one and answers `"FALSE"`,
+/// which is what every case here would answer if it stopped at the pose.
+/// `TerrainFrame::arrive` is the door the region's own login arrival runs
+/// (`scene_call.rs`, `SceneCall::Arrive`).
 async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>) {
     frame
         .attach(
@@ -209,18 +218,21 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>) {
         .wait()
         .await
         .unwrap();
+    let pose = Presence {
+        position: [96.0, 96.0, 20.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        velocity: [0.0, 0.0, 0.0],
+        control_flags: 0,
+        draw_distance: 255.0,
+    };
     frame
-        .post_login(
-            agent,
-            Presence {
-                position: [96.0, 96.0, 20.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                velocity: [0.0, 0.0, 0.0],
-                control_flags: 0,
-                draw_distance: 255.0,
-            },
-            Uuid::nil(),
-        )
+        .post_login(agent, pose, Uuid::nil())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    frame
+        .arrive(agent, pose, [1.0, 0.0, 0.0])
         .unwrap()
         .wait()
         .await
