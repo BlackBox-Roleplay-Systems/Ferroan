@@ -1351,4 +1351,86 @@ mod tests {
             "the refused read answered the startup parent, not the frame's {LIVE_PARENT}"
         );
     }
+
+    /// **The five shapes the connector reads, and the one error it raises.**
+    /// `[Modules] FriendsModule` (152-166) loads the module when the key is
+    /// absent or names `FriendsModule`, and not otherwise;
+    /// `FriendsServicesConnector.Initialise` (62-81) throws at 65-69 with no
+    /// `[FriendsService]` section and at 74-78 with an empty URI, and
+    /// `InitModule` (168-192) turns either throw into a region that does not
+    /// start. Ferroan's answer to both is an off connector, which is the
+    /// narrowing this file's header records, and a URI that is present and will
+    /// not parse is the one shape that stops the region here too. `tests/friendships.rs`
+    /// witnesses the open shape against a real service and the off shape through
+    /// all three doors; the gate itself is what these five assert.
+    #[test]
+    fn the_connector_opens_for_a_service_uri_and_for_nothing_else() {
+        /// A URI the pin's own two guards would pass.
+        const SERVICE: &str = "http://127.0.0.1:914/";
+
+        /// Whether `config` opens the connector. [`FriendsClient`] is not
+        /// `Debug`, so the four shapes below go through here rather than through
+        /// an `expect` that would have to print one, and the fifth asserts the
+        /// error itself.
+        fn opens(config: &Config) -> bool {
+            match FriendsClient::from_config(config) {
+                Ok(client) => client.registered(),
+                Err(why) => {
+                    panic!("only an unparseable URI is an error, and this is not one: {why}")
+                }
+            }
+        }
+
+        let mut config = Config::default();
+        config.set("FriendsService", "FriendsServerURI", SERVICE);
+        assert!(
+            opens(&config),
+            "a section and a URI are the whole of 65-69 and 74-78, so the connector opens"
+        );
+
+        let mut names_another = Config::default();
+        names_another.set(
+            "Modules",
+            "FriendsModule",
+            "OpenSim.Region.CoreModules.Avatar.Friends.OtherModule",
+        );
+        names_another.set("FriendsService", "FriendsServerURI", SERVICE);
+        assert!(
+            !opens(&names_another),
+            "152-166 loads the module only when the key names it, so a key naming \
+             another class leaves the connector off with a section present"
+        );
+
+        let mut no_section = Config::default();
+        no_section.set("Modules", "FriendsModule", "FriendsModule");
+        assert!(
+            !opens(&no_section),
+            "an absent section is the pin's throw at 65-69 and an off connector here"
+        );
+
+        let mut blank_uri = Config::default();
+        blank_uri.set("FriendsService", "FriendsServerURI", "   ");
+        assert!(
+            !opens(&blank_uri),
+            "a blank URI trims to empty, which is the pin's throw at 74-78 and an \
+             off connector here"
+        );
+
+        let mut unparseable = Config::default();
+        unparseable.set("FriendsService", "FriendsServerURI", "not a uri");
+        match FriendsClient::from_config(&unparseable) {
+            Err(RegionConfigError::Value { section, key, .. }) => {
+                assert_eq!(section, "FriendsService", "the section it names");
+                assert_eq!(key, "FriendsServerURI", "and the key inside it");
+            }
+            Err(why) => panic!(
+                "a present URI that will not parse is a config error, but not the \
+                 one that names the key it refused: {why}"
+            ),
+            Ok(_) => panic!(
+                "a URI that is present and will not parse stops the region, as \
+                 InitModule (168-192) does on the pin's throw, so no connector opens"
+            ),
+        }
+    }
 }

@@ -674,6 +674,82 @@ async fn a_friend_who_is_not_here_is_counted_and_nothing_is_sent() {
     service.stop().await;
 }
 
+/// **A connector that never opened.** `module` above is the file's only other
+/// builder and it opens a real service, so the narrowing this file's header and
+/// `docs/found/Q914.md` both record — the pin's two throws at 65-69 and 74-78
+/// become an off connector here, and a region that would not have started answers
+/// `Outcome::NoService` instead — had no witness until this case. Every door
+/// tests the gate first, so nothing below it runs: no row, no message and no
+/// packet, on the store and on the viewer's feed alike.
+#[tokio::test]
+async fn an_off_connector_answers_no_service_at_every_door() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, OFFERER, &feed, "Oliver").await;
+
+    let config = Config::default();
+    let client = match FriendsClient::from_config(&config) {
+        Ok(client) => client,
+        Err(why) => panic!(
+            "an absent section is the pin's throw at 65-69 and an off connector \
+             here, never an error: {why}"
+        ),
+    };
+    assert!(
+        !client.registered(),
+        "no `[FriendsService]` section, so the connector is off"
+    );
+    let module = Arc::new(Friendships::new(
+        client,
+        Arc::new(std::sync::Mutex::new(FriendsCache::default())),
+        ferroan_region::grid::LaneAccountNames::new("http://127.0.0.1:1/"),
+        REGION,
+    ));
+    assert!(
+        !module.registered(),
+        "and the module built from it is off too, which is the gate all three doors test first"
+    );
+
+    assert_eq!(
+        module.offer(&frame, &offer_datagram(FRIEND)).await,
+        Outcome::NoService,
+        "OnInstantMessage (667-696) is reached only through OnNewClient's subscription (354)"
+    );
+    let (outcome, notices) = module.accept(&frame, OFFERER, FRIEND).await;
+    assert_eq!(
+        outcome,
+        Outcome::NoService,
+        "AddFriendship (740-773) never ran, so neither 757 nor 770 sent"
+    );
+    assert!(
+        notices.online.is_empty() && notices.offline.is_empty(),
+        "and the answer carries no (322) for the acceptor's own circuit"
+    );
+    let (outcome, notices) = module.decline(&frame, OFFERER, FRIEND).await;
+    assert_eq!(
+        outcome,
+        Outcome::NoService,
+        "OnDenyFriendRequest (775-802) never ran either"
+    );
+    assert!(
+        notices.online.is_empty() && notices.offline.is_empty(),
+        "the decline answers no packet whatever, so this is the same empty pair"
+    );
+
+    assert!(
+        service.rows().await.is_empty(),
+        "no door reached the store: 691's StoreBackwards and 742's StoreFriendships \
+         both sit behind the gate"
+    );
+    assert!(
+        feed.take_avatar_packets(64).is_empty(),
+        "and nothing went to the seated viewer"
+    );
+
+    service.stop().await;
+}
+
 /// **A viewer who is already a friend.** `OnInstantMessage` (678-687) reads the
 /// offerer's cached list, finds the row and alerts them instead of storing or
 /// forwarding anything.
