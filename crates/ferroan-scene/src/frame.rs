@@ -43105,6 +43105,7 @@ mod tests {
     mod incoming_create;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_create_facts;
     mod inventory_edits_replay;
     mod inventory_names_replay;
     mod inventory_replay;
