@@ -35,7 +35,7 @@ fn identity() -> CircuitExpect {
 }
 async fn deliver<M: Msg>(state: &mut State, io: &RecordedIo, from: SocketAddr, message: &M) {
     let mut bytes = Vec::new();
-    build_packet(message, 100, false, false, &[], &mut bytes);
+    build_packet(message, 100, false, false, &[], &mut bytes).unwrap();
     assert!(
         !state
             .handle(
@@ -418,7 +418,7 @@ async fn other_endpoint_use_circuit_code_is_acked_without_moving_the_peer() {
     login.circuit_code.session_id = identity().session_id;
     login.circuit_code.code = identity().circuit_code;
     let mut bytes = Vec::new();
-    build_packet(&login, 7, true, false, &[], &mut bytes);
+    build_packet(&login, 7, true, false, &[], &mut bytes).unwrap();
     assert!(
         !state
             .handle(
@@ -448,7 +448,7 @@ async fn id_mismatch_and_a_short_body_are_dropped_before_ack() {
     always.agent_data.agent_id = Uuid::from_u128(99);
     always.agent_data.session_id = identity().session_id;
     let mut bytes = Vec::new();
-    build_packet(&always, 50, true, false, &[], &mut bytes);
+    build_packet(&always, 50, true, false, &[], &mut bytes).unwrap();
     assert!(
         !state
             .handle(
@@ -466,7 +466,7 @@ async fn id_mismatch_and_a_short_body_are_dropped_before_ack() {
 
     always.agent_data.agent_id = identity().agent_id;
     let mut bytes = Vec::new();
-    build_packet(&always, 51, true, false, &[], &mut bytes);
+    build_packet(&always, 51, true, false, &[], &mut bytes).unwrap();
     assert!(
         !state
             .handle(
@@ -482,7 +482,7 @@ async fn id_mismatch_and_a_short_body_are_dropped_before_ack() {
     assert!(state.pending_acks.contains(&51));
 
     let mut bytes = Vec::new();
-    build_packet(&always, 52, true, false, &[], &mut bytes);
+    build_packet(&always, 52, true, false, &[], &mut bytes).unwrap();
     bytes.truncate(16);
     let short = parse_packet(&bytes).unwrap();
     assert_eq!(short.id, ferroan_protocol::msgs::SetAlwaysRun::ID);
@@ -497,7 +497,7 @@ async fn id_mismatch_and_a_short_body_are_dropped_before_ack() {
     // LogoutRequest is one of the seven types already checked before this row.
     let logout = LogoutRequest::default();
     let mut bytes = Vec::new();
-    build_packet(&logout, 53, true, false, &[], &mut bytes);
+    build_packet(&logout, 53, true, false, &[], &mut bytes).unwrap();
     assert!(
         !state
             .handle(

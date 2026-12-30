@@ -305,7 +305,8 @@ pub(crate) mod tests {
                     packet.resent(),
                     &packet.acks,
                     &mut record.bytes,
-                );
+                )
+                .unwrap();
             } else if packet.id == CompleteAgentMovement::ID {
                 let mut message = packet.decode::<CompleteAgentMovement>().unwrap();
                 message.agent_data.agent_id = owner;
@@ -316,7 +317,8 @@ pub(crate) mod tests {
                     packet.resent(),
                     &packet.acks,
                     &mut record.bytes,
-                );
+                )
+                .unwrap();
             } else if packet.id == AgentMovementComplete::ID {
                 let mut message = packet.decode::<AgentMovementComplete>().unwrap();
                 message.agent_data.agent_id = owner;
@@ -328,7 +330,8 @@ pub(crate) mod tests {
                     packet.resent(),
                     &packet.acks,
                     &mut record.bytes,
-                );
+                )
+                .unwrap();
             }
             record.time_ms += 1_800_000_000_000;
         }
@@ -400,7 +403,8 @@ pub(crate) mod tests {
                 packet.resent(),
                 &packet.acks,
                 &mut record.bytes,
-            );
+            )
+            .unwrap();
             let error = match select(&records, PIN) {
                 Err(error) => error,
                 Ok(_) => panic!("expected a mismatched arrival to be refused"),
@@ -440,7 +444,8 @@ pub(crate) mod tests {
             packet.resent(),
             &packet.acks,
             &mut record.bytes,
-        );
+        )
+        .unwrap();
         assert_eq!(
             csharp_provenance(&records, PIN8).unwrap()["channel_version"],
             std::str::from_utf8(channel.strip_suffix(&[0]).unwrap()).unwrap()
@@ -470,7 +475,8 @@ pub(crate) mod tests {
                 false,
                 &[],
                 &mut record.bytes,
-            );
+            )
+            .unwrap();
             assert!(
                 csharp_provenance(&records, PIN)
                     .unwrap_err()
