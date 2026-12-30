@@ -12095,13 +12095,20 @@ mod tests {
         );
     }
 
-    /// The `SimulatorFeatures` wiring (Q918), all three of its lines and none of
-    /// them driveable by a test that builds its own rig: the grant, the compose
-    /// line and the bind. Every test of the cap constructs a
-    /// [`SimulatorFeaturesCaps`](crate::simulator_features::SimulatorFeaturesCaps),
-    /// binds it and calls its service, so the shipped region is the only place
-    /// the other three run. Deleting the grant leaves a viewer that asks for the
-    /// name with no URL in the seed, because
+    /// The `SimulatorFeatures` wiring (Q918), read as the startup's own source
+    /// text: the compose line inside the chain the registry dispatches through,
+    /// and the bind after both the chain and the simulation the feature store
+    /// comes from. This is all it covers, and the grant is not its: that is
+    /// asserted where it lives, in `caps_policy`'s
+    /// `the_simulator_features_name_is_unconditional`, and the compose line and
+    /// the bind are driven end to end by `startup.rs`'s
+    /// `the_assembled_cap_chain_answers_a_seeded_simulator_features_get`, which
+    /// binds the handle the stage hands back to the registry it hands back,
+    /// serves that registry and GETs a seeded URL. What neither of those two
+    /// witnesses and only the text here does is the order: the bind must sit
+    /// after `stage_caps` and after `stage_workers`, because the store it reads
+    /// is the one the simulation is built on. Deleting the grant leaves a viewer
+    /// that asks for the name with no URL in the seed, because
     /// `CapsRegistry::register_agent` mints a path only for a granted local
     /// name; deleting the compose line leaves that path with no handler; and
     /// deleting the bind leaves the service answering 501 forever, since neither
