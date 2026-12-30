@@ -1867,8 +1867,13 @@ mod tests {
     ///
     /// A job carrying a call identifier is a parked script call's, and the
     /// worker posts the copy's verdict for it; a job carrying none is a viewer's
-    /// own derez door's, which asks for no verdict and whose post the frame
-    /// drops (`Scene::take_verdict` removes nothing and returns). Nothing else
+    /// own derez door's, which asks for no verdict and is never posted at all.
+    /// The worker's own guard is an `if let Some(call)` around the post, so with
+    /// no identifier `TerrainFrame::take_verdict` is never reached: neither the
+    /// door nor its error line is met, and the capture below counts one refusal
+    /// rather than two. The frame's own `take_verdict` does remove nothing and
+    /// return for an identifier no call waits for — that is the viewer's derez
+    /// door's case, and it is a different one from this guard. Nothing else
     /// in this crate drives the worker over a job with an identifier — the rig
     /// above takes and deletes through `derez_take` and `derez_delete`, both of
     /// which ask for none, and the scene replay answers its own jobs with a
