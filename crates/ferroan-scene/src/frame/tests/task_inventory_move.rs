@@ -57,6 +57,18 @@ const LOCKED: u32 = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
 /// The same word with 2305-2306's Copy bit: a copyable row stays in the part.
 const COPYABLE: u32 = LOCKED | ferroan_types::PERM_COPY;
 
+/// The number of drags a viewer may stack behind the one move in flight, as
+/// `docs/limits/region.task-move-queued.md` documents it: "16 queued drags per
+/// viewer". This is a literal and not a read of [`crate::frame::TASK_MOVE_QUEUED`],
+/// and the difference is the point: a case that takes its own loop bound from the
+/// constant it is checking cannot see the constant move, because raising the
+/// constant raises the queue and the number of deferred drags with it. The
+/// mutation that raised [`crate::frame::TASK_MOVE_QUEUED`] to 32 would have
+/// deferred 32, refused the 33rd and left the suite green until this literal went
+/// in; the case below asserts the two agree, so a move off the row's number fails
+/// there by name.
+const TASK_MOVE_ROW_QUEUED: usize = 16;
+
 fn part_uuid() -> Uuid {
     Uuid::from_u128(MOVE_PART)
 }
@@ -243,7 +255,7 @@ fn move_job(job: crate::inventory_ops::OpJob) -> crate::inventory_ops::MoveTaskI
 fn move_complete(frame: &TerrainFrame, job: crate::inventory_ops::OpJob) {
     let job = move_job(job);
     frame
-        .move_task_item_done(job.local_id, job.item_id, job.slot)
+        .move_task_item_done(job.actor, job.local_id, job.item_id, job.slot)
         .expect("the frame is running");
     wait_frames(frame, 3);
 }
@@ -493,5 +505,151 @@ fn a_group_revocation_after_login_refuses_again() {
         "a revocation after login must refuse the stranger's drag again: the \
          pin reads the service at check time, and Ferroan's frozen login rights \
          would have kept the grant"
+    );
+}
+
+// ── The per-circuit serialization: one move out at a time per viewer ────────
+
+/// `MoveTaskInventory` (288) is registered on the circuit's own `JobEngine`
+/// (`LLClientView.cs` 8613, `JobEngine.cs` 75, concurrency one), so the pin runs
+/// one drag's handler to `RemoveNonCopyTaskItemFromPrim`'s removal at
+/// `Scene.Inventory.cs` 2069 **before** the next queued packet's handler looks the
+/// row up at 2098. Two drags out of one prim by one viewer therefore cannot build
+/// two items from one non-copy row: the first's removal has already run, and 2098
+/// finds the row gone. Ferroan posts the job to the region's worker (D39: the
+/// frame thread does no I/O) and the removal lands on a later frame turn, so a
+/// second drag admitted while the first is out would build a second item from a
+/// row the first has not yet taken — the finding the review marked FIX. The frame
+/// now defers that drag behind the move in flight and re-runs it when the
+/// completion drains it, against the row as the completion left it.
+///
+/// Red on the code before the finding: the second drag admitted a second job while
+/// the first was still out, and the completion then removed the one row out from
+/// under both, leaving the mover two items from one non-copy row.
+#[test]
+fn a_second_drag_while_the_first_is_out_does_not_build_a_second_item() {
+    let frame = move_frame(
+        vec![move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED)],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row = row_uuid();
+
+    // The first drag admits and posts one job. The row carries no Copy, so the
+    // completion's 2034-2036 test will take it out of the part.
+    move_drag(&frame, mover, row, folder_uuid());
+    let mut jobs = move_jobs(&mut inbox);
+    assert_eq!(jobs.len(), 1, "the first drag admits one job");
+    let first = jobs.remove(0);
+
+    // The second drag arrives while the first is still out: no completion has run,
+    // so the row is still in the part. The pin's serialized circuit would find the
+    // row gone at 2098 and build nothing; Ferroan defers the drag instead of
+    // admitting a second job from the row the first has not taken.
+    move_drag(&frame, mover, row, folder_uuid());
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the second drag must queue behind the first: the pin's circuit runs 2098's \
+         lookup only after 2069's removal, and Ferroan admitted a second job while \
+         the first was still out"
+    );
+
+    // The first move's completion runs: the row is non-copy, so 2069 takes it out
+    // of the part, and the drain re-runs the deferred drag against the row as the
+    // completion left it — gone — so 2098-2106 answers in silence and no second
+    // job is built, exactly as the pin's serialized 2098 lookup would.
+    move_complete(&frame, first);
+    assert!(
+        move_stored_row(&frame, row).is_none(),
+        "the non-copy row leaves the part at the completion (2069)"
+    );
+    assert!(
+        move_jobs(&mut inbox).is_empty(),
+        "the deferred drag re-ran against the gone row and built nothing: the pin's \
+         serialized 2098 lookup finds the row gone"
+    );
+}
+
+/// The bound `docs/limits/region.task-move-queued.md` makes with its row: a viewer
+/// may stack at most [`TASK_MOVE_ROW_QUEUED`] drags behind the one move in flight,
+/// and a drag past that is refused in silence — it posts no job, builds no item and
+/// the viewer hears nothing, the same answer a refused gate gives — and reports.
+/// The pin has no Ferroan-style queue to bound: its queue is the circuit's packet
+/// buffer, bounded by the transport and by the viewer's own rate. Every number
+/// here is the row's own and not the constant's — see [`TASK_MOVE_ROW_QUEUED`] for
+/// why, and for the mutation the distinction catches. The lock is the
+/// counter-reading cases' own (`crate::parcels::limits_lock`).
+#[test]
+fn a_full_task_move_queue_refuses_and_reports_the_bound() {
+    let _limits = crate::parcels::limits_lock();
+    assert_eq!(
+        crate::frame::TASK_MOVE_QUEUED,
+        TASK_MOVE_ROW_QUEUED,
+        "the bound moved off the number `docs/limits/region.task-move-queued.md` \
+         documents"
+    );
+    let frame = move_frame(
+        vec![move_row(MOVE_ROW_A, "card", owner_uuid(), LOCKED, LOCKED)],
+        owner_uuid(),
+        Uuid::nil(),
+        true,
+    );
+    let mover = owner_uuid();
+    move_viewer(&frame, mover, [132.0, 64.0, 25.0]);
+    let mut inbox = frame.inventory_op_inbox().expect("the inventory op inbox");
+    let row = row_uuid();
+    let before = crate::parcels::limit_hits(ferroan_diag::REGION_TASK_MOVE_QUEUED, "refuse");
+
+    // The first drag is in flight: it holds the queue's one place and posts the
+    // one job. No completion runs, so it stays in flight for the rest of the case.
+    move_drag(&frame, mover, row, folder_uuid());
+
+    // [`TASK_MOVE_ROW_QUEUED`] more drags stack behind it, each deferred in arrival
+    // order, and a queue that is not yet full must not report the bound.
+    for _ in 0..TASK_MOVE_ROW_QUEUED {
+        move_drag(&frame, mover, row, folder_uuid());
+    }
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::REGION_TASK_MOVE_QUEUED, "refuse"),
+        before,
+        "a queue that is not yet full must not report the bound"
+    );
+
+    // The seventeenth queued drag crosses the bound: refused in silence, and the id
+    // moves by one carrying the configured and observed values its row documents.
+    move_drag(&frame, mover, row, folder_uuid());
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::REGION_TASK_MOVE_QUEUED, "refuse"),
+        before + 1,
+        "the full queue did not report the bound"
+    );
+    // The readout's own line: the bound its row documents and the value that
+    // crossed it. Only this case reports the id in the binary, so the line the
+    // ring keeps is this one.
+    let reported = format!(
+        "limit {} hard refuse configured={} observed={} route=task-move-queued",
+        ferroan_diag::REGION_TASK_MOVE_QUEUED,
+        TASK_MOVE_ROW_QUEUED,
+        TASK_MOVE_ROW_QUEUED + 1,
+    );
+    let rendered = ferroan_diag::render();
+    assert!(
+        rendered.contains(&reported),
+        "the readout does not carry the documented bound; looking for\n{reported}\nin\n{rendered}"
+    );
+
+    // The inbox read last, and it has to: only the in-flight drag posted, the
+    // [`TASK_MOVE_ROW_QUEUED`] behind it and the refused seventeenth posted nothing.
+    let mut queued = 0;
+    while inbox.try_recv().is_ok() {
+        queued += 1;
+    }
+    assert_eq!(
+        queued, 1,
+        "only the in-flight drag posted a job; the queue holds the rest"
     );
 }

@@ -1202,6 +1202,15 @@ pub(super) struct Scene {
     /// is built and freed when the frame applies the job's last delivery, or by
     /// the worker itself where the job answers nothing.
     pub(super) inventory_op_waiting: Arc<AtomicUsize>,
+    /// Task moves one viewer has deferred while an earlier move of theirs is
+    /// still out (Q915, `region.task-move-queued`). The pin serializes a viewer's
+    /// 288 on the circuit's `JobEngine` (concurrency one, `JobEngine.cs` 75),
+    /// finishing 2069's removal before the next queued packet's handler looks the
+    /// row up at 2098; Ferroan posts the job to the region's worker and the removal
+    /// lands on a later frame turn, so a second drag for the same viewer while the
+    /// first is out is held here and re-run when that completion drains it. An
+    /// entry exists exactly while the viewer has a move out or drags queued.
+    pub(super) task_move_waits: HashMap<Uuid, TaskMoveWait>,
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     pub(super) notecard_cfg: NotecardConfig,
@@ -1638,6 +1647,33 @@ pub(super) struct AttachCopyWait {
     /// True once a ground drop has asked for this item's delete while the copy
     /// was in flight, so the reply posts the delete instead of dropping it.
     pub(super) drop_asked: bool,
+}
+
+/// One viewer's deferred task moves while an earlier move of theirs is still out
+/// (Q915). The pin's per-circuit `JobEngine` (`JobEngine.cs` 75, concurrency one)
+/// runs one `MoveTaskInventory` handler to 2069's removal before the next queued
+/// packet's handler looks the row up at 2098, so a second drag out of the same prim
+/// cannot build a second item from a row the first has not yet taken. Ferroan posts
+/// the job to the region's worker and the removal lands on a later frame turn, so
+/// the second drag is held in `pending` and re-run, in arrival order, when the
+/// first's completion drains it — the re-run finding the row gone and answering
+/// 2098-2106's silence, as the pin's serialized handler would.
+#[derive(Default)]
+pub(super) struct TaskMoveWait {
+    /// True while one of the viewer's task-move jobs is out with the region's
+    /// worker and the frame has not yet applied its completion. A drag that
+    /// arrives while this is true is deferred into `pending` rather than admitted,
+    /// because the row it names is still in the part until that completion removes
+    /// it. Set only when the job's post actually landed: a post the channel refuses
+    /// leaves no move out, so the next drag admits.
+    pub(super) in_flight: bool,
+    /// The drags deferred while `in_flight`, in arrival order, each the part's
+    /// local id, the row's item id and the folder the packet named — enough to
+    /// re-run `apply_move_task_inventory` when the completion drains. Bounded by
+    /// `TASK_MOVE_QUEUED`; a drag past the bound is refused and reported
+    /// (`region.task-move-queued`), as the pin's queue is the circuit's own packet
+    /// buffer and not a Ferroan one.
+    pub(super) pending: VecDeque<(u32, Uuid, Uuid)>,
 }
 
 /// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.

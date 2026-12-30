@@ -4483,11 +4483,26 @@ pub(crate) enum Request {
     /// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047) here,
     /// over the row as the completion finds it — 2030/2034/2036 are read after
     /// the add at 2067 and not when the job was admitted, so no decision rides
-    /// this post — and frees the job's place in [`INVENTORY_OP_JOBS`], so the
-    /// bound counts task moves the region has admitted and not yet answered.
+    /// this post — frees the job's place in [`INVENTORY_OP_JOBS`], and then gives
+    /// the viewer's deferred drags their turn, because the pin's per-circuit
+    /// `JobEngine` (`JobEngine.cs` 75) ran this handler to 2069's removal before
+    /// the next queued packet's handler looked the row up at 2098. `actor` names
+    /// the viewer whose queue that drain re-runs.
     MoveTaskItemDone {
+        actor: Uuid,
         local_id: u32,
         item_id: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+    },
+    /// One admitted `MoveTaskInventory` (288, Q915) whose add **threw**: the pin
+    /// rethrows at `Scene.Inventory.cs` 847 and 713 catches nothing, so the handler
+    /// ends with no reply and no 2069 removal and the row stays in the part. The
+    /// frame frees the job's place in [`INVENTORY_OP_JOBS`] and drains the viewer's
+    /// deferred queue exactly as [`Self::MoveTaskItemDone`] does — the row is left
+    /// where it was and the next drag gets its turn against it — but runs no
+    /// removal, there being no completion's answer to re-read at 2030-2036.
+    MoveTaskItemThrew {
+        actor: Uuid,
         slot: crate::inventory_ops::MoveSlot,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
@@ -6414,6 +6429,21 @@ pub const TAKE_JOBS: usize = 16;
 /// item id, which the pin's own 844–846 nil guard reads as a temporary
 /// attachment and refuses the drop of, and reports here.
 pub const ATTACH_COPY_WAITS: usize = TAKE_JOBS + 1;
+
+/// Task moves one viewer has deferred while an earlier move of theirs is still
+/// out (`region.task-move-queued`, Q915). The pin serializes a viewer's 288 on the
+/// circuit's `JobEngine` (concurrency one, `JobEngine.cs` 75), finishing
+/// `RemoveNonCopyTaskItemFromPrim`'s removal at `Scene.Inventory.cs` 2069 before
+/// the next queued packet's handler looks the row up at 2098, so a second drag out
+/// of the same prim cannot build a second item from a row the first has not yet
+/// taken. Ferroan admits the drag and posts the job to the region's worker, so the
+/// removal lands on a later frame turn; a second drag for the same viewer while the
+/// first is out is held here and re-run when the completion drains it. One entry is
+/// one deferred drag, and the bound is on how many a single viewer may stack behind
+/// one move. A full queue refuses the drag - it posts no job and the viewer hears
+/// nothing, the same silence a refused gate answers - and reports here; the pin's
+/// own queue is the circuit's packet buffer, bounded by the transport and not here.
+pub const TASK_MOVE_QUEUED: usize = 16;
 
 /// Buy jobs the frame has accepted and the region's buy worker has not taken
 /// yet (`region.buy-jobs`). One job is one admitted Copy or Contents block;
@@ -9318,23 +9348,46 @@ impl TerrainFrame {
     /// its reply. The frame runs `RemoveNonCopyTaskItemFromPrim`
     /// (`Scene.Inventory.cs` 2028-2047, called from 2069) over the row as the
     /// completion finds it — the pin reads 2030/2034/2036 after the add and not
-    /// when the job was admitted, so no decision rides this post — and frees
-    /// the job's place in [`INVENTORY_OP_JOBS`], which is what lets the worker
-    /// take the next packet: a frame that falls behind holds capacity instead
-    /// of the completions piling up behind it (Q854's independent review, as
-    /// Q855's removals and Q683's buys follow). A stopped frame refuses the
-    /// post and the slot frees with it.
+    /// when the job was admitted, so no decision rides this post — frees the job's
+    /// place in [`INVENTORY_OP_JOBS`], which is what lets the worker take the next
+    /// packet: a frame that falls behind holds capacity instead of the completions
+    /// piling up behind it (Q854's independent review, as Q855's removals and Q683's
+    /// buys follow) — and then re-runs any drag the viewer deferred while this job
+    /// was out, as the pin's per-circuit `JobEngine` (`JobEngine.cs` 75) ran this
+    /// handler to 2069's removal before the next queued packet's handler. `actor` is
+    /// the viewer whose queue that drain re-runs. A stopped frame refuses the post
+    /// and the slot frees with it.
     pub fn move_task_item_done(
         &self,
+        actor: Uuid,
         local_id: u32,
         item_id: Uuid,
         slot: crate::inventory_ops::MoveSlot,
     ) -> Result<(), TerrainError> {
         self.request(Request::MoveTaskItemDone {
+            actor,
             local_id,
             item_id,
             slot,
         })
+    }
+
+    /// One admitted `MoveTaskInventory` (288, Q915)'s add **threw**, posted by the
+    /// region's inventory worker when `AddInventoryItem` ends in an error rather
+    /// than a refusal: the pin rethrows at `Scene.Inventory.cs` 847 and 713 catches
+    /// nothing, so the handler ends with no reply and no 2069 removal and the row
+    /// stays in the part. The frame frees the job's place in [`INVENTORY_OP_JOBS`]
+    /// and re-runs the viewer's deferred drags exactly as
+    /// [`Self::move_task_item_done`] does — the next drag gets its turn against the
+    /// row left where it was — but posts no removal, there being no completion's
+    /// answer to re-read. A stopped frame refuses the post and the slot frees with
+    /// it.
+    pub fn move_task_item_threw(
+        &self,
+        actor: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::MoveTaskItemThrew { actor, slot })
     }
 
     /// The region's user-account reach (Q484b), installed before the region's
@@ -13231,7 +13284,11 @@ impl TerrainFrame {
 /// this job against [`INVENTORY_OP_JOBS`], and a job counted is a job in
 /// the channel, so a channel of the same capacity cannot be full here. The
 /// arm stays as the shape the other workers' sends carry, and reports
-/// nothing, because the bound's one readout is the slot's.
+/// nothing, because the bound's one readout is the slot's. It answers
+/// whether the post landed, which Q915's admission reads to decide whether
+/// the viewer's move is in flight and so whether the next drag out of the
+/// same prim must wait for this one's completion (`region.task-move-
+/// queued`); the other admissions discard the answer.
 ///
 /// A free function and not a method on [`TerrainFrame`], because the frame
 /// thread's own admissions (Q912's three, through
@@ -13248,7 +13305,7 @@ impl TerrainFrame {
 fn send_inventory_op(
     job: crate::inventory_ops::OpJob,
     tx: &tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
-) {
+) -> bool {
     // Read off before the send moves the job. A removal is counted in the
     // ids it carries and not in the one job it is, which is what the two
     // lines have always counted for a move.
@@ -13276,16 +13333,18 @@ fn send_inventory_op(
         crate::inventory_ops::OpJob::MoveTaskItem(move_job) => (move_job.actor, "task moves", 1),
     };
     match tx.try_send(job) {
-        Ok(()) => {}
+        Ok(()) => true,
         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
             tracing::warn!(
                 "ferroan-scene: the inventory queue is full past its bound; the {ids} inventory {verb} of {actor} were not made"
             );
+            false
         }
         Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
             tracing::warn!(
                 "ferroan-scene: no inventory worker; the {ids} inventory {verb} of {actor} were not made"
             );
+            false
         }
     }
 }
@@ -15234,15 +15293,28 @@ fn answer(
         // Q915's task move's completion: the pin's
         // `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047),
         // which 2069 runs after the add and not before it, over the row as the
-        // completion finds it. The slot is bound rather than dropped here so
-        // its place in the bound is freed once the removal and its offer are
-        // queued, as a move's is.
+        // completion finds it. The slot is dropped before the drain, so its place
+        // in the bound is freed once the removal and its offer are queued and the
+        // first re-run that admits a job takes a freed place rather than reporting
+        // a full one, as a move's is.
         Request::MoveTaskItemDone {
+            actor,
             local_id,
             item_id,
-            slot: _slot,
+            slot,
         } => {
             scene.apply_move_task_item_done(local_id, item_id);
+            drop(slot);
+            scene.drain_queued_task_moves(actor);
+        }
+        // Q915's task move whose add threw: the pin rethrows at 847 and 713
+        // catches nothing, so the handler ends with no reply and no 2069 removal
+        // and the row stays in the part. Free the place and give the viewer's
+        // deferred drags their turn against the row left where it was, as the
+        // pin's serialized circuit would.
+        Request::MoveTaskItemThrew { actor, slot } => {
+            drop(slot);
+            scene.drain_queued_task_moves(actor);
         }
         Request::MoveToTarget {
             agent,
@@ -44015,6 +44087,7 @@ mod tests {
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
             attach_copy_waits: HashMap::new(),
+            task_move_waits: HashMap::new(),
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -69435,6 +69508,7 @@ mod tests {
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
             attach_copy_waits: HashMap::new(),
+            task_move_waits: HashMap::new(),
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -102652,7 +102726,7 @@ mod tests {
             // 2030-2036 over the row as the completion finds it, and the stored
             // scene compared below is where that answer meets the recording.
             frame
-                .move_task_item_done(job.local_id, job.item_id, job.slot)
+                .move_task_item_done(job.actor, job.local_id, job.item_id, job.slot)
                 .unwrap();
         }
         wait_frames(&frame, 3);

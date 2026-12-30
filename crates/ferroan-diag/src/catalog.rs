@@ -1179,6 +1179,21 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// hears nothing. The pin has no queue to fill; a move the inventory service
 /// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
 pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
+/// Task moves one viewer has deferred while an earlier move of theirs is still
+/// out (`region.task-move-queued`, Q915). The pin's per-circuit `JobEngine`
+/// (`JobEngine.cs` 75, concurrency one) runs one `MoveTaskInventory` handler to
+/// completion - including `RemoveNonCopyTaskItemFromPrim`'s removal at
+/// `Scene.Inventory.cs` 2069 - before the next queued packet's handler looks the
+/// row up at 2098, so a second drag out of the same prim cannot build a second
+/// item from a row the first has not yet taken. Ferroan's frame thread admits the
+/// drag and posts the job to the region's worker, so the removal lands on a later
+/// frame turn; a second drag for the same viewer while the first is out is held in
+/// a per-viewer queue and re-run when the completion drains it. One entry is one
+/// deferred drag; the bound is on how many a single viewer may stack behind one
+/// move, and a full queue refuses the drag - it posts no job and the viewer hears
+/// nothing - because the pin's own queue is the circuit's packet buffer, bounded by
+/// the transport and not here.
+pub const REGION_TASK_MOVE_QUEUED: &str = "region.task-move-queued";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object

@@ -737,15 +737,26 @@ async fn move_task_item_job(
     // folder lookups (190-199, 180-188) and `MakePostDicRequest` (847) each
     // catch nothing and 713's method has no `try`, so the throw ends the handler
     // here — no reply and no 2069 removal — as Q912 FIX 2 established for the
-    // create-new road. The job's place in `region.inventory-op-jobs` is given
-    // back by the job's own drop when this returns, as it is on every other
-    // road that posts no completion.
+    // create-new road. The job's place in `region.inventory-op-jobs` is given back
+    // through the threw completion posted below, which the frame frees before it
+    // drains, and not by the job's own drop: the viewer's deferred drags have to be
+    // released on this road too, against the row the throw left in the part, and
+    // the place freed before the drain so the first re-run that admits takes a
+    // freed place rather than reporting a full bound.
     if let Err(error) = add_inventory_item(inventory, &mut item).await {
         tracing::error!(
             "ferroan-region: the add of task item {} moved for {} failed: {error}; the pin rethrows at 847 and 713 catches nothing, so this job ends and the mover is told nothing",
             item.id,
             job.actor
         );
+        if let Err(error) = frame.move_task_item_threw(job.actor, job.slot) {
+            tracing::error!(
+                "ferroan-region: the threw-move notice of task item {} out of prim {} for {} was not posted to the frame: {error}; the viewer's deferred drags are not released and the row stays in the part",
+                item.id,
+                job.local_id,
+                job.actor
+            );
+        }
         return;
     }
     // 714: `remoteClient.SendInventoryItemCreateUpdate(item, 0)`, unconditional
@@ -770,7 +781,7 @@ async fn move_task_item_job(
     // and the completion changes the answer and nothing here decides it. The
     // completion is also the job's place in `region.inventory-op-jobs` given
     // back, as [`move_job`] gives its own back through `move_job_done`.
-    if let Err(error) = frame.move_task_item_done(job.local_id, job.item_id, job.slot) {
+    if let Err(error) = frame.move_task_item_done(job.actor, job.local_id, job.item_id, job.slot) {
         tracing::error!(
             "ferroan-region: the completion of the move of task item {} out of prim {} for {} was not posted to the frame: {error}; the item stays in the part",
             job.item_id,

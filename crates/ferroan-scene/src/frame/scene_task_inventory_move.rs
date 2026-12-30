@@ -101,6 +101,7 @@ use super::*;
 use super::scene_permission_facts::PermissionFacts;
 use crate::client_flags::OBJECT_MANIPULATE;
 use crate::inventory_ops::{MoveSlot, MoveTaskItemJob, OpJob};
+use ferroan_diag::REGION_TASK_MOVE_QUEUED;
 use ferroan_types::PERM_COPY;
 
 /// What one `MoveTaskInventory` post came to, as
@@ -151,6 +152,35 @@ impl Scene {
         item_id: Uuid,
         folder: Uuid,
     ) {
+        // The pin's per-circuit `JobEngine` (`JobEngine.cs` 75, concurrency one)
+        // runs one `MoveTaskInventory` handler to 2069's removal before the next
+        // queued packet's handler looks the row up at 2098, so a second drag out of
+        // the same prim cannot build a second item from a row the first has not yet
+        // taken. Ferroan posts the job to the region's worker and the removal lands
+        // on a later frame turn, so a drag for a viewer with a move still out is
+        // held here and re-run when that completion drains it
+        // (`region.task-move-queued`); the held drag then re-runs against the row
+        // as the completion left it — gone for a non-copy row the first job took —
+        // exactly as the pin's serialized handler's 2098 lookup would. The queue is
+        // per viewer and bounded, and a drag past the bound is refused in silence,
+        // the same answer a refused gate gives, because the pin's own queue is the
+        // circuit's packet buffer and not a Ferroan one.
+        if let Some(wait) = self.task_move_waits.get_mut(&agent) {
+            if wait.in_flight {
+                if wait.pending.len() >= TASK_MOVE_QUEUED {
+                    refuse(
+                        REGION_TASK_MOVE_QUEUED,
+                        Kind::Hard,
+                        TASK_MOVE_QUEUED as u64,
+                        (wait.pending.len() + 1) as u64,
+                        "task-move-queued",
+                    );
+                    return;
+                }
+                wait.pending.push_back((local_id, item_id, folder));
+                return;
+            }
+        }
         // 2084-2086: `if (itemId.IsZero()) return;`, whose own comment is "Can't
         // move a null item". The packet's item id is a uuid and not a name, so
         // there is nothing to look up and nothing to tell.
@@ -271,15 +301,25 @@ impl Scene {
                 // application of its completion, which is the only place 2069's
                 // removal can run: the pin's 2069 follows 2067 and not precedes
                 // it, and the store's lock is this thread's. The place in
-                // `region.inventory-op-jobs` is reserved before the job is
-                // built, as Q854's moves, Q855's removals, Q683's buys and Q212's
-                // takes all reserve theirs, so a region at the bound allocates
-                // nothing and the viewer is told nothing: the pin has no queue to
-                // fill and its 2067 cannot fail for want of one.
+                // `region.inventory-op-jobs` is reserved here, before the job is
+                // posted, as Q854's moves, Q855's removals, Q683's buys and Q212's
+                // takes all reserve theirs — but it bounds the jobs the region has
+                // admitted and not yet answered, and not the work above this line:
+                // the gate has already cloned the viewer's group membership and the
+                // fold above has already built `item`, so a region at the bound
+                // declines to post this one and tells the viewer nothing, having
+                // spent the walk and the build for it. The pin has no queue to fill
+                // and its 2067 cannot fail for want of one.
                 let Some(slot) = MoveSlot::take(&self.inventory_op_waiting) else {
                     return;
                 };
-                super::send_inventory_op(
+                // The viewer's move is in flight once the post lands, and a drag
+                // that arrives while it is out is deferred at the top of this
+                // handler rather than admitted a second item from the row the
+                // removal has not yet taken. A post the channel refuses leaves no
+                // move out, so the next drag admits and the queue is not opened;
+                // the refused job's own drop frees the place it reserved.
+                if super::send_inventory_op(
                     OpJob::MoveTaskItem(MoveTaskItemJob {
                         actor: agent,
                         local_id,
@@ -289,7 +329,9 @@ impl Scene {
                         slot,
                     }),
                     &self.inventory_op_tx,
-                );
+                ) {
+                    self.task_move_waits.entry(agent).or_default().in_flight = true;
+                }
             }
         }
     }
@@ -358,6 +400,56 @@ impl Scene {
         self.retire_control_records(std::slice::from_ref(&item_id));
         self.post_part_changed(local_id, Self::CHANGED_INVENTORY);
         self.offer_edit(&[Offer::Full(local_id)]);
+    }
+
+    /// Give one viewer's deferred task drags their turn, run when the frame
+    /// applies the completion of the move that was in flight (Q915). The pin's
+    /// per-circuit `JobEngine` (`JobEngine.cs` 75) ran that handler to 2069's
+    /// removal before the next queued packet's handler, so the drag deferred behind
+    /// it now re-runs against the row as the completion left it: gone for a
+    /// non-copy row the job took, and 2098-2106's silence answers, exactly as the
+    /// pin's serialized handler would find; left in the part when the add threw,
+    /// and the re-run admits against it as the pin's next handler would. The
+    /// in-flight flag is cleared first, so the re-run's own queue check admits it
+    /// rather than deferring it again; a re-run that builds a job sets the flag back
+    /// and the drain stops, its next drag waiting on that job's completion, and a
+    /// re-run that posts nothing (a row gone, a refusal, a refused build) lets the
+    /// drain carry on to the one behind. The entry leaves once no drag is queued and
+    /// none is out.
+    ///
+    /// The completion's place in `region.inventory-op-jobs` is freed before this
+    /// runs, so the first re-run that admits a job takes a freed place and not a
+    /// full bound reporting `region.inventory-op-jobs` for a queue only draining.
+    pub(super) fn drain_queued_task_moves(&mut self, actor: Uuid) {
+        // The move that just landed is over: this viewer has no job out, so the
+        // re-runs below admit rather than defer.
+        if let Some(wait) = self.task_move_waits.get_mut(&actor) {
+            wait.in_flight = false;
+        }
+        loop {
+            // Read the next deferred drag and end the borrow before the re-run
+            // below takes `&mut self` again. An entry neither in flight nor holding
+            // a drag has served its purpose and leaves.
+            let next = {
+                let Some(wait) = self.task_move_waits.get_mut(&actor) else {
+                    return;
+                };
+                if wait.in_flight {
+                    // A re-run posted a job; the rest wait on its completion.
+                    return;
+                }
+                wait.pending.pop_front()
+            };
+            match next {
+                Some((local_id, item_id, folder)) => {
+                    self.apply_move_task_inventory(actor, local_id, item_id, folder);
+                }
+                None => {
+                    self.task_move_waits.remove(&actor);
+                    return;
+                }
+            }
+        }
     }
 
     /// `PermissionsModule.CanCopyObjectInventory` (2273-2309): whether this
