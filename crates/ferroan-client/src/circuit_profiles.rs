@@ -660,7 +660,8 @@ mod tests {
     use crate::circuit::CircuitServer;
     use ferroan_protocol::msgs::{
         AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, LogoutRequest,
-        PickInfoReply, RegionHandshake, UseCircuitCode, generic_message,
+        PickInfoReply, RegionHandshake, UseCircuitCode, UserInfoReply, UserInfoRequest,
+        generic_message,
     };
     use ferroan_protocol::{MsgId, build_packet, parse_packet};
     use tokio::net::UdpSocket;
@@ -2019,6 +2020,165 @@ mod tests {
         logout.agent_data.agent_id = agent;
         logout.agent_data.session_id = expect.session_id;
         send(&sock, addr, 8, &logout, true).await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// The whole door for Q921's (399), from the packet to what leaves: a
+    /// `UserInfoRequest` on a live circuit comes back as the (400) the region's
+    /// answer names, and the scene is handed `SceneCall::UserInfoRequest` twice
+    /// and nothing else.
+    ///
+    /// This is the leg `four_profile_writes_leave_what_the_module_leaves` runs
+    /// for Q861's four, over the one profile id whose handler reads neither of
+    /// the packet's two fields — `HandleUserInfoRequest` (`LLClientView.cs`
+    /// 9544-9554) takes `Packet _` and passes the client alone — so the packet's
+    /// bytes witness nothing and only the door's own routing can. It is the
+    /// crate's one test that reaches the decode arm in `circuit.rs` and
+    /// `State::request_user_info` together: the four writes above post through
+    /// `request_profile_write` and this posts through the other, so deleting
+    /// either arm leaves the rest of the crate's suite green.
+    ///
+    /// Sent **twice**, for two reasons. The pin raises `OnUserInfoRequest` on
+    /// every one and the module answers every one (1515-1533), so a circuit that
+    /// answered the first and dropped the second would pass a test that sent one;
+    /// and the second leg is what witnesses the profile count is given back, since
+    /// a job that never settled would still hold a slot of
+    /// `MAX_PROFILE_REQUESTS` and the count is what
+    /// `State::enqueue_profile_job` refuses on. The two answers differ in **both**
+    /// of the booleans and not in one, so a reply that swapped `IMViaEMail` with
+    /// `visible` reddens here; and the (400) then carries both literals 4461
+    /// derives — `Utils.StringToBytes` appends its terminator, so `"hidden\0"` at
+    /// seven bytes and `"default\0"` at eight — and the email 1532's third field
+    /// put through 4463's overload.
+    #[tokio::test]
+    async fn a_user_info_request_leaves_as_the_user_info_reply_the_region_answers() {
+        let server = CircuitServer::bind().await.unwrap();
+        let agent = Uuid::from_u128(0x06);
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorded = Arc::clone(&calls);
+        // Which request this is, so the two (400)s differ and the order they
+        // leave in is the order the two packets arrived in.
+        let turn = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&turn);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            recorded
+                .lock()
+                .expect("the calls")
+                .push(render_profile_call(&call));
+            let nth = counted.fetch_add(1, Ordering::AcqRel);
+            let result: crate::circuit::SceneResult = match &call {
+                // The profile service's answer, which a test scene stands in for:
+                // 1530-1532 hands `SendUserInfoReply` the deserialized model's
+                // three fields and no id, so the (400)'s `AgentID` is 4457's
+                // `m_agentId` and not anything this sent.
+                SceneCall::UserInfoRequest => Ok(SceneReply::UserInfo {
+                    im_via_email: nth == 0,
+                    visible: nth == 1,
+                    email: format!("profile{nth}@example.test"),
+                }),
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let expect = expect(agent);
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(expect, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(
+            &sock,
+            addr,
+            1,
+            &use_circuit(agent, expect.session_id, expect.circuit_code),
+            true,
+        )
+        .await;
+        let mut buf = [0u8; 4096];
+        let mut seen = false;
+        let mut sequences: Vec<u32> = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) && !seen {
+            seen = recv(&sock, &mut buf, Duration::from_millis(100))
+                .await
+                .is_some_and(|packet| packet.id == RegionHandshake::ID);
+        }
+        assert!(seen, "the handshake never arrived");
+
+        let mut request = UserInfoRequest::default();
+        request.agent_data.agent_id = agent;
+        request.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 2, &request, true).await;
+        let first =
+            collect::<UserInfoReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences).await;
+        assert_eq!(
+            first.len(),
+            1,
+            "the first (399) earned one (400): {first:?}"
+        );
+        assert_eq!(
+            first[0].agent_data.agent_id, agent,
+            "4457 writes `m_agentId`, the circuit's own agent and not a field of \
+             the packet: the (399) carries no target to answer about"
+        );
+        assert!(
+            first[0].user_data.im_via_e_mail,
+            "the first answer's `IMViaEMail`, off 1530's model"
+        );
+        assert_eq!(
+            first[0].user_data.directory_visibility,
+            b"hidden\0".to_vec(),
+            "4461's `visible ? \"default\" : \"hidden\"` put through the \
+             one-argument `Utils.StringToBytes`, which appends the terminator: the \
+             six-byte text and a seventh byte, under a `Variable 1` count of seven"
+        );
+
+        send(&sock, addr, 3, &request, true).await;
+        let second =
+            collect::<UserInfoReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences).await;
+        assert_eq!(
+            second.len(),
+            1,
+            "the second (399) earned one (400) of its own, so no job held a slot \
+             the first left: {second:?}"
+        );
+        assert!(
+            !second[0].user_data.im_via_e_mail,
+            "the second answer's `IMViaEMail` differs, so the two replies are the \
+             two requests' and not one packet twice"
+        );
+        assert_eq!(
+            second[0].user_data.directory_visibility,
+            b"default\0".to_vec(),
+            "4461's other literal, eight bytes under the same `Variable 1` count \
+             field, so the two legs differ in `visible` and not only in the bool"
+        );
+        assert_eq!(
+            (
+                &first[0].user_data.e_mail[..],
+                &second[0].user_data.e_mail[..]
+            ),
+            (
+                &b"profile0@example.test\0"[..],
+                &b"profile1@example.test\0"[..]
+            ),
+            "1532's third field, through 4463's `Utils.StringToBytes(email)`, whose \
+             array is the text and its terminator: the answer each request was \
+             handed and not one request's twice"
+        );
+
+        let logged = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            logged,
+            vec!["UserInfoRequest".to_owned(), "UserInfoRequest".to_owned()],
+            "the two packets reached the scene as the one call each decodes to, \
+             in order, and no other call between them"
+        );
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 4, &logout, true).await;
         task.await.unwrap().unwrap();
     }
 
