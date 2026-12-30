@@ -1612,15 +1612,15 @@ impl LandmarkRegionSource for GridLandmarkSource {
             let region = match self.grid.region_by_uuid(Uuid::nil(), region_id).await {
                 Ok(region) => region,
                 // The connector catches its own transport failure and answers
-                // null (`GridServicesConnector.cs` 229-248), and the module
-                // reads a null as the miss at 1653, so the pin answers an
-                // outage with `SendTeleportFailed("Landmark region not
-                // found")` (1656) while this leg answers nothing: by the time
-                // the failure reaches the source the command has left the seat
-                // queue, and the two sibling doors below and above part from
-                // the pin the same way. [`LandmarkRegionOutcome::Failed`]
-                // records the split, and the failure is logged at `warn`
-                // naming the region and the read, the way they log theirs.
+                // null (`GridServicesConnector.cs` 229-248, the catch at 243
+                // and the `return null` at 248), and the module reads a null as
+                // the miss at 1653 and answers an outage with
+                // `SendTeleportFailed("Landmark region not found")` (1656). This
+                // source holds no socket, so it carries the outage as
+                // [`LandmarkRegionOutcome::Failed`] and logs it at `warn`
+                // naming the region and the read; the circuit's arm sends the
+                // miss's own sentence, as the pin does, and the two stay told
+                // apart in this log and not on the wire.
                 Err(error) => {
                     tracing::warn!(
                         region_id = %region_id,
@@ -4881,8 +4881,8 @@ mod tests {
 
         // A transport failure: the pin's connector catches it and answers null,
         // so the pin sends the same sentence it sends for a miss (1653-1656).
-        // This leg cannot — the command has left the seat queue by then — so it
-        // carries the failure and the log line names the region.
+        // This source holds no socket, so it carries the failure and the log
+        // line names the region; the circuit's arm is what sends the sentence.
         assert_eq!(
             source.region_by_uuid(region_id).await,
             LandmarkRegionOutcome::Failed

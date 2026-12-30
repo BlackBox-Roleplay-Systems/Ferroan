@@ -1371,8 +1371,17 @@ mod tests {
     /// the hub, and which a lure never reaches: `ServerTeleport::Region` carries
     /// its own handle, so the leg resolves nothing (`EntityTransferModule.Teleport`
     /// 604-640 reads the handle and the position and sends). Every answer here is
-    /// the one that sends no packet, so a mis-wired lure surfaces as a silence on
-    /// the socket and not as a region this test invented.
+    /// the connector's outage answer — the null the pin's own connectors return
+    /// for a failure (`GridServicesConnector.cs` 243-248,
+    /// `GridUserServicesConnector.cs` 240) — and what the circuit does with it is
+    /// no longer one thing for all five: the home, landmark-region and
+    /// landmark-asset legs answer the sentence of their own stage (1656, 1728,
+    /// 1749), while the name and region-handle legs stay silent, the name leg's
+    /// `Failed` arm being a different pin call site the review's finding 2 did not
+    /// name. A lure reads none of the five legs, so a mis-wired lure still surfaces
+    /// as a silence on the socket and not as a region this test invented; what the
+    /// stub no longer promises is that a leg which *is* read stays quiet, and that
+    /// promise now rests on the test opening no door that reads it.
     ///
     /// Q916's two viewer doors join the same stub for the same reason: a lure
     /// test sends no (65) and no (309), and a door that answers a packet this
@@ -1434,10 +1443,12 @@ mod tests {
 
     /// The five grid reads [`CircuitServer::install_server_teleport`] takes
     /// beside the hub. A Q916 test installs the one leg its door reads and leaves
-    /// the other four on [`NoGrid`], whose every answer is the one that sends no
-    /// packet: a door that answered a leg this test never opened would be a region
-    /// the test invented, and the rig's own rule is that the only witness is what
-    /// arrives on the socket.
+    /// the other four on [`NoGrid`]: a door that answered a leg this test never
+    /// opened would be a region the test invented, and the rig's own rule is that
+    /// the only witness is what arrives on the socket. The four stay unread, and
+    /// that is what keeps them off the socket: the home and landmark legs answer
+    /// their outage with the sentence of their own stage now, so a leg that were
+    /// read would put a packet on the wire rather than leave a silence.
     #[derive(Clone)]
     struct GridReads {
         home: Arc<dyn HomeSource>,
@@ -1448,8 +1459,11 @@ mod tests {
     }
 
     impl GridReads {
-        /// Every leg answering the outcome that sends no packet: what a test that
-        /// opens no teleport packet installs, and what [`Viewer::open`] installs.
+        /// Every leg on [`NoGrid`]: what a test that opens no teleport packet
+        /// installs, and what [`Viewer::open`] installs. The name describes the
+        /// socket and not the answers — no leg is read, so none speaks, and the
+        /// home and landmark legs would each answer with the sentence of their own
+        /// stage had one been read.
         fn every_leg_silent() -> Self {
             Self {
                 home: Arc::new(NoGrid),
@@ -1546,10 +1560,13 @@ mod tests {
     }
 
     /// `EntityTransferModule.cs` 1653's `GetRegionByUUID` row read, answered from
-    /// one fixed outcome. [`NoGrid`] answers the leg with [`LandmarkRegionOutcome::Failed`],
-    /// which sends nothing; the pin's missing row is [`LandmarkRegionOutcome::NotFound`],
+    /// one fixed outcome. The pin's missing row is [`LandmarkRegionOutcome::NotFound`],
     /// which sends `SendTeleportFailed("Landmark region not found")` (1656), and
-    /// a test of that sentence has to install the second and not the first.
+    /// [`NoGrid`] answers this leg with [`LandmarkRegionOutcome::Failed`] — which
+    /// sends the same sentence, because the connector answers null for an outage
+    /// (243-248) and 1653 cannot tell an outage from a row the grid does not hold.
+    /// A test of that sentence may install either; these install the pin's missing
+    /// row, the case the sentence was recorded for.
     struct FixedLandmarkRegion {
         answer: LandmarkRegionOutcome,
     }
@@ -2269,7 +2286,8 @@ mod tests {
 
     /// A viewer whose two landmark legs answer fixed outcomes, with the
     /// identifiers the asset leg was asked for recorded. The home, name and
-    /// region-handle legs stay on [`NoGrid`], whose every answer sends nothing.
+    /// region-handle legs stay on [`NoGrid`] and this door reads none of the
+    /// three, so nothing on them reaches the socket.
     async fn landmark_viewer(
         agent: Uuid,
         asset: LandmarkAssetOutcome,

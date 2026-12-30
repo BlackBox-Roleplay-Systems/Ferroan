@@ -8710,22 +8710,33 @@ impl State {
     /// arm adds, because the spec carries no flags and the pin's two are the
     /// module's and not the script's. The circuit does the reduction because
     /// the grid source supplies the rectangle and the circuit holds the one
-    /// rule. A failed read sends nothing, which is where
-    /// this leg parts from the pin: the pin's connector catches its own
-    /// transport failure and answers null (`GridServicesConnector.cs`
-    /// 229-248), and a null is the miss at 1653, so the pin sends the same
-    /// sentence it sends for a grid that has no such region.
-    /// [`LandmarkRegionOutcome::Failed`] carries that reading and the reason;
-    /// this arm follows the two sibling doors rather than settling it alone.
+    /// rule. A failed read answers the miss's own sentence, and so does the grid
+    /// miss beside it, because the pin has one answer for both: its connector
+    /// catches its own transport failure and returns null
+    /// (`GridServicesConnector.cs` 229-248, the catch at 243 and the
+    /// `return null` at 248), 1653 tests that null and 1656 sends the sentence.
+    /// [`LandmarkRegionOutcome::Failed`] keeps the outage apart from a grid with
+    /// no such region for the region's log and not for the wire, which is how
+    /// [`LandmarkAssetOutcome::Failed`] and [`HomeOutcome::Failed`] read as well.
     ///
-    /// The viewer's leg shares this arm and takes its silence with it, and the
-    /// review's finding 2 does not reach here. That finding is the **asset**
-    /// door — `LandmarkAssetOutcome::Failed` sending nothing at a malformed
-    /// envelope — and the asset door answers it in
-    /// `teleport_landmark_asset_resolved`. This one is the destination
-    /// row's read, and Q482e recorded its silence against the two sibling doors
-    /// on purpose; changing it here would be a wire change no finding asked for
-    /// and would leave the name leg's identical divergence standing.
+    /// The review's finding 2 named all three doors and asked that each viewer
+    /// request finish with its stage-specific answer. This arm was still silent
+    /// when the other two were applied, on the recorded ground that the command
+    /// had left the seat queue by the time the failure reached the source. That
+    /// ground does not hold here: the seat carries the answer back to this loop,
+    /// which holds the viewer's socket and identity, so the sentence is sendable
+    /// and the pin sends it — on the script leg too, since
+    /// `Scene.RequestTeleportLandmark` reaches the same 1652-1657 at 5472 and
+    /// the `remoteClient` it hands the module is the viewer's.
+    ///
+    /// The name leg's own `Failed` arm stays as it is. It is a different pin
+    /// call site — the `string regionName` overload of
+    /// `Scene.RequestTeleportLocation` and its zero-handle refusal at
+    /// `Scene.cs` 5412-5417 — the review did not name it, and its sentence
+    /// interpolates the name the caller asked for, so carrying this one across
+    /// would settle a door no finding asked about. `docs/found/Q916.md` records
+    /// it. The test reads the sentence out of the recording's
+    /// `landmark-region-not-found` row rather than restating it.
     async fn teleport_landmark_resolved(
         &mut self,
         sock: &impl DatagramIo,
@@ -8756,15 +8767,14 @@ impl State {
                 (handle, reduced.unwrap_or(destination.position))
             }
             // `info == null` (1653), and with it the connector's null for a
-            // transport failure (`GridServicesConnector.cs` 229-248).
-            LandmarkRegionOutcome::NotFound => {
+            // transport failure (`GridServicesConnector.cs` 229-248, the catch
+            // at 243 and the `return null` at 248). The pin has one answer for
+            // both, so the two variants share one arm and one sentence: 1656's.
+            LandmarkRegionOutcome::NotFound | LandmarkRegionOutcome::Failed => {
                 return self
                     .send_teleport_failed(sock, to, expect, teleport::LANDMARK_NO_REGION)
                     .await;
             }
-            // The divergence the doc above records: the pin's null is this arm's
-            // neighbour, and this arm sends nothing.
-            LandmarkRegionOutcome::Failed => return Ok(()),
         };
         self.teleport_to(
             sock,

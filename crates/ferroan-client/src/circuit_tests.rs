@@ -23215,24 +23215,39 @@ async fn the_landmark_door_keeps_the_landmark_position_when_the_reduction_fails(
 }
 
 /// The landmark door's two non-teleport answers, and the one packet each of
-/// them may send. A grid miss is the pin's own sentence with no interpolation —
+/// them sends. A grid miss is the pin's own sentence with no interpolation —
 /// `SendTeleportFailed("Landmark region not found")`
 /// (`EntityTransferModule.cs` 1656 at Pin10), unlike the name leg's, which
-/// `Scene.cs` 5415 builds with the script's name in it. A failed read sends
-/// nothing, which is where this leg parts from the pin: C#'s connector catches
-/// its own transport failure and answers null (`GridServicesConnector.cs`
-/// 229-248), and a null is the miss at 1653, so the pin sends the same
-/// sentence. [`LandmarkRegionOutcome::Failed`] records that split and the
-/// circuit follows the two sibling doors rather than settling it alone.
+/// `Scene.cs` 5415 builds with the script's name in it. A failed read answers
+/// the **same** sentence, because the pin has one answer for the two: its
+/// connector catches its own transport failure and returns null
+/// (`GridServicesConnector.cs` 229-248, the catch at 243 and the `return null`
+/// at 248), 1653 tests that null and 1656 sends. The script leg reaches the same
+/// two lines through `Scene.RequestTeleportLandmark` (5472), and the
+/// `remoteClient` it hands the module is the viewer's, so both legs hear it.
+/// [`LandmarkRegionOutcome::Failed`] keeps the outage apart from a grid with no
+/// such region for the region's log and not for the wire, the way the asset and
+/// home doors' `Failed` variants do.
+///
+/// The sentence is read out of `fixtures/landmark/round.json`'s
+/// `landmark-region-not-found` row — recorded from 1656 at the pin, with the
+/// file's SHA-256 and the verbatim line beside it — and not written here, so a
+/// pin move that rewrites it reddens this test and not only `verify`. The row's
+/// own line number is asserted beside it for the same reason: the row witnesses
+/// the answer only if it is the line the answer claims to follow.
 #[tokio::test]
-async fn the_landmark_door_sends_the_pins_sentence_and_is_silent_when_the_read_fails() {
+async fn the_landmark_door_answers_the_miss_and_the_outage_with_one_sentence() {
     use ferroan_protocol::msgs::TeleportFailed;
-    let cases: Vec<(LandmarkRegionOutcome, Option<&str>)> = vec![
-        (
-            LandmarkRegionOutcome::NotFound,
-            Some("Landmark region not found"),
-        ),
-        (LandmarkRegionOutcome::Failed, None),
+    let row = pin_source_row("landmark-region-not-found", "source-text");
+    assert_eq!(row.line, 1656, "the row is the line the module sends at");
+    assert!(
+        row.source.contains(&row.sentence),
+        "the recorded sentence is the one the recorded line carries: {}",
+        row.source
+    );
+    let cases: Vec<(LandmarkRegionOutcome, &str)> = vec![
+        (LandmarkRegionOutcome::NotFound, &row.sentence),
+        (LandmarkRegionOutcome::Failed, &row.sentence),
     ];
     for (outcome, reason) in cases {
         let (mut state, expect, io) = seated_teleport(seated_landmark_region());
@@ -23252,25 +23267,25 @@ async fn the_landmark_door_sends_the_pins_sentence_and_is_silent_when_the_read_f
             .await
             .unwrap();
         release_throttled(&mut state, &io).await;
-        match reason {
-            Some(reason) => {
-                assert_eq!(message_ids(&io), vec![TeleportFailed::ID]);
-                let bytes = io.sent.lock().unwrap().last().unwrap().clone();
-                let failed = parse_packet(&bytes)
-                    .unwrap()
-                    .decode::<TeleportFailed>()
-                    .unwrap();
-                assert_eq!(failed.info.agent_id, expect.agent_id);
-                // A literal, so the sentence the production sends is checked
-                // against the pin's own and not assumed by it.
-                assert_eq!(ferroan_protocol::field_str(&failed.info.reason), reason);
-            }
-            None => assert!(message_ids(&io).is_empty(), "the failed read is silent"),
-        }
+        assert_eq!(
+            message_ids(&io),
+            vec![TeleportFailed::ID],
+            "the outage is answered and the viewer does not wait: {} sent",
+            message_ids(&io).len()
+        );
+        let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+        let failed = parse_packet(&bytes)
+            .unwrap()
+            .decode::<TeleportFailed>()
+            .unwrap();
+        assert_eq!(failed.info.agent_id, expect.agent_id);
+        // The recording's sentence, so the wire is checked against the pin's own
+        // and not against a literal this file writes.
+        assert_eq!(ferroan_protocol::field_str(&failed.info.reason), reason);
         assert_eq!(
             *asked.lock().unwrap(),
             vec![LANDMARK_REGION_ID],
-            "the miss is answered for the region the landmark named"
+            "the answer is for the region the landmark named"
         );
         assert_eq!(calls.load(Ordering::Acquire), 1, "one read per command");
     }
