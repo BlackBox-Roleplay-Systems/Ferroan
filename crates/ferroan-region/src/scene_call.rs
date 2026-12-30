@@ -740,10 +740,17 @@ pub(super) fn scene_call_with_address(
             // service, and `SendAvatarPickerReply` then sends a (28) whose count
             // byte is zero and whose length is 43 (`LLClientView.cs`
             // 3106-3112) — a packet the viewer reads as "nobody matched", and not
-            // the absence of a packet. [`SceneReply::Missing`] would be a shape no
-            // configuration of this door produces, so reaching this arm means the
-            // closure was never installed and the honest answer is the one a
-            // region with no account service gives.
+            // the absence of a packet.
+            //
+            // This arm's answer is **not** the disabled module's, and the two are
+            // easy to run together now that the gate exists. A region whose
+            // `[Modules] UserManagementModule` names no module, or carries no
+            // `[Modules]` section at all, has no subscriber for a (26) and
+            // `circuit_dispatch.rs` answers `SceneReply::Missing` ahead of this
+            // match — that is the pin's silence, TB427's shape and a value naming
+            // neither module's, and it puts no (28) on the wire. Reaching *this*
+            // arm instead means the closure was never installed, and the honest
+            // answer is the one a region with no account service gives.
             SceneAnswer::Ready(Ok(SceneReply::AvatarPicker(Vec::new())))
         }
         SceneCall::SetRegionInfo(_) => {

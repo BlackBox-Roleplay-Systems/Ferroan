@@ -428,7 +428,7 @@ pub(super) async fn dispatch_circuits(
                 // `circuit_avatar_picker.rs` 289-294 answers `None` for anything
                 // but an `Ok(SceneReply::AvatarPicker(..))` and the circuit then
                 // sends nothing. The empty list the frame's own fall-through arm
-                // answers (`scene_call.rs` 715-736) is **not** the same thing: it
+                // answers (`scene_call.rs` 726-755) is **not** the same thing: it
                 // is what an enabled module with no account service answers, and
                 // it puts a count-zero (28) on the wire.
                 if !picker_module.enabled() {

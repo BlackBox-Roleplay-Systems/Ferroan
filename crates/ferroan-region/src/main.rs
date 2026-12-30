@@ -6236,7 +6236,7 @@ mod tests {
     /// The silence is `SceneReply::Missing` and not the empty list, and the
     /// difference is on the wire. `circuit_avatar_picker.rs` 289-294 answers `None`
     /// for `Missing` and the circuit sends nothing; the frame's own fall-through arm
-    /// (`scene_call.rs` 715-736) answers an empty list, which puts a 43-byte
+    /// (`scene_call.rs` 726-755) answers an empty list, which puts a 43-byte
     /// count-zero (28) on the wire — the shape the test above compares against the
     /// recording's `zero-users`. An enabled module with no account service answers
     /// that; a disabled one answers nothing.
