@@ -100,7 +100,7 @@
 //! [`StoredScene::set_attachment`]: crate::StoredScene::set_attachment
 
 use super::*;
-use ferroan_scripting::RegionNote;
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const ACCEL_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -136,6 +136,26 @@ const ACCEL_BODY: [f32; 3] = [1.0, 2.0, -3.0];
 /// `child` section's child and the `attachment` section's root carry, and the one
 /// both gates refuse.
 const ACCEL_REFUSED: [f32; 3] = [0.0, 0.0, 5.0];
+
+/// The installed call's part key and the column it is stood with
+/// ([`the_installed_call_answers_the_worker_and_not_the_stored_column`]). The
+/// key is outside the family's 46500-46509 block, which the oracle set claims
+/// through `…46503` (`Acceleration.cs` 129, 133 and 138), and the column is a
+/// vector no body drains to on either axis, so the worker's answer and the
+/// cache's cannot be mistaken for one another.
+const ACCEL_INSTALLED_KEY: u128 = 0x4671;
+const ACCEL_INSTALLED_STORED: [f32; 3] = [7.0, -8.0, 9.0];
+
+/// The sideways bound a box under gravity alone answers, restated from
+/// [`scene_acceleration`](self::scene_acceleration)'s `ACCEL_READ_SIDEWAYS`: a
+/// `const` in a test module is not in scope in its neighbour's. The pin's own
+/// bound, in `PrimAccelerationTests.cs`'s falling case.
+const ACCEL_INSTALLED_SIDEWAYS: f32 = 0.1;
+
+/// How long the installed call waits for the frame's answer. The frame's loop
+/// answers a request between its own frames, so this is a stall bound and not a
+/// measurement; it is generous because the machine other lanes build on is busy.
+const ACCEL_INSTALLED_WAIT: Duration = Duration::from_secs(30);
 
 /// One running item per run, one block per section, so a section's parts each
 /// hold exactly the item the section rezzes into them.
@@ -746,16 +766,24 @@ fn the_body_section_matches_the_phlox_recording() {
 /// The `nonphysical` section: the same part and the same flag with the stand-in's
 /// `IsPhysical` false.
 ///
-/// The pin answers the cache its getter never refreshed, which is the zero the
-/// field is born as, and states `physical 0`, `actor-accel 1 2 -3` and
-/// `host-accel 0 0 0` beside the run so the reader can see the actor held a value
-/// and the getter declined it. Ferroan answers the stored column, seeded here at
-/// the zero a part that has never been physical carries — the one state where the
-/// two sources agree. [`scene_acceleration`](self::scene_acceleration)'s second
-/// test is where the disagreement is stated: a non-physical part whose stored
-/// column is **not** zero answers the column on Ferroan's side and would answer
-/// zero on the pin's, which is the brief's own "the stored value for a body that
-/// is not physical" and not a defect this row repairs.
+/// The pin answers the cache its getter never refreshed, and states `physical 0`,
+/// `actor-accel 1 2 -3` and `host-accel 0 0 0` beside the run so the reader can
+/// see the actor held a value and the getter declined it. The zero is this
+/// harness's and not the pin's rule: its stand-in part is built in memory, carries
+/// no `AccelerationX/Y/Z` column and has never been physical, so `m_acceleration`
+/// is still the value the field is born as. Ferroan answers the same cache — the
+/// stored column, seeded here at the zero this section's part carries — and the
+/// two sides agree on the section because the section's part is the one part
+/// whose cache neither a restore nor a refresh has moved.
+///
+/// Q934's review round found the two sides parting company on a column that **is**
+/// moved: the handler answered the drained body over a nonzero cache, where the
+/// pin answers the cache the restore loaded. Its second finding repaired that and
+/// its first repaired the selector behind it;
+/// [`scene_acceleration`](self::scene_acceleration)'s
+/// `a_body_that_is_not_physical_answers_the_value_the_store_carries` and
+/// `a_refused_physics_change_leaves_the_read_on_the_cache` are where the pair is
+/// now stated, and this section still replays the recording's own zero.
 #[test]
 fn the_nonphysical_section_matches_the_phlox_recording() {
     let recording = acceleration_recording();
@@ -848,6 +876,114 @@ fn the_attachment_section_matches_the_phlox_recording() {
         .local_id;
     frame.objects.set_attachment(local, 1);
     replay_run(&frame, run, uuid, ACCEL_ITEM_WORN);
+}
+
+/// Q934's review round, third finding: the **installed** call answered on the
+/// frame's own worker, so losing the worker's argument reddens it.
+///
+/// The five sections above cannot carry this witness, and [`acceleration_group_frame`]'s
+/// doc says why: their frames run with `CollidablePrims` off, so no placed part
+/// holds a body, the handler takes the cache route in every one of them, and the
+/// worker's argument is inert. Dropping it — the review's own mutation, at
+/// `crates/ferroan-scene/src/frame.rs` 15688, the one `Request::ScriptScene` arm
+/// that answers a scene call — left all nineteen acceleration tests green, the
+/// five recorded sections among them. This test builds the frame with the region's
+/// collidable prims **on**, so the startup placement puts a body under the part,
+/// stands the stored column at a vector no body drains to, and asks through the
+/// frame's request channel — the shape `FrameBridge::deliver` uses and the path
+/// `get_accel.cpp`'s marker reaches in production, and the only one of the two
+/// the mutation touches.
+///
+/// The two sources are distinct by construction: the worker answers what a box
+/// drains and the column answers [`ACCEL_INSTALLED_STORED`]. The **sideways**
+/// bound is the witness and not the z, so the assertion holds whatever height the
+/// box has reached and whether the frame has run one heartbeat or forty: a box
+/// under gravity alone has no sideways acceleration falling, resting or being
+/// pushed out of the ground, while a call that lost its worker answers 7 and −8.
+#[test]
+fn the_installed_call_answers_the_worker_and_not_the_stored_column() {
+    let mut group = box_group(
+        ACCEL_INSTALLED_KEY,
+        Uuid::from_u128(ACCEL_OWNER),
+        ACCEL_PRIM_AT,
+    );
+    group.parts[0].link_num = 1;
+    group.parts[0].rotation = [0.0, 0.0, 0.0, 1.0];
+    group.parts[0].flags |= crate::prim_flags::PHYSICS;
+    group.parts[0].acceleration = ACCEL_INSTALLED_STORED;
+    let frame = acceleration_collidable_frame(vec![group]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(ACCEL_INSTALLED_KEY))
+        .expect("the frame admitted the installed call's part");
+    assert_eq!(
+        frame
+            .objects
+            .script_part(local)
+            .expect("the part is live")
+            .acceleration,
+        ACCEL_INSTALLED_STORED,
+        "the column did not reach the part the call reads, so a handler that lost \
+         its worker would answer something other than the vector below and this \
+         test would prove nothing"
+    );
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func: SCENE_GET_ACCEL,
+                owner: SceneOwner::Local(u64::from(local)),
+                session: SessionId::Item(Uuid::nil()),
+                item: None,
+                args: SceneArgs::default(),
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    let answer = rx
+        .recv_timeout(ACCEL_INSTALLED_WAIT)
+        .expect("the frame did not answer the installed call");
+    match answer {
+        SceneAnswer::Value(SceneValue::Vector(value)) => {
+            for axis in [0, 1] {
+                let sideways = value[axis];
+                assert!(
+                    sideways.abs() < ACCEL_INSTALLED_SIDEWAYS,
+                    "the installed llGetAccel answered {value:?} with {sideways} in \
+                     axis {axis}: a box under gravity alone answers no sideways \
+                     acceleration, and {} is the stored column's \
+                     {ACCEL_INSTALLED_STORED:?}, so the call reached the handler \
+                     without the frame's worker",
+                    ["x", "y"][axis]
+                );
+            }
+            assert_ne!(
+                value, ACCEL_INSTALLED_STORED,
+                "the installed call answered the stored column {ACCEL_INSTALLED_STORED:?} \
+                 on a part whose body the frame's worker holds"
+            );
+        }
+        other => panic!("the installed llGetAccel answered {other:?}"),
+    }
+}
+
+/// [`acceleration_group_frame`] with the region's `CollidablePrims` **on** — the
+/// one setting that gives a placed part a body in the frame's own worker, and so
+/// the one that makes the worker's argument load-bearing. The five recorded
+/// sections keep the off setting their pin harness runs in.
+fn acceleration_collidable_frame(groups: Vec<ObjectGroup>) -> TerrainFrame {
+    TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(groups),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().unwrap(),
+    )
+    .unwrap()
 }
 
 fn hex_decode(text: &str) -> Vec<u8> {
