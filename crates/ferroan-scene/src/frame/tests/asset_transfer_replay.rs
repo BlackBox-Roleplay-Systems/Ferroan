@@ -195,6 +195,13 @@ const XFER_PLAIN_MODULUS: usize = 251;
 /// 1366's sentence, which the notecard arm at 1374 repeats with "notecard" in it.
 const VIEW_SCRIPT: &str = "Insufficient permissions to view script";
 
+/// 1374's own sentence: 1366's with "notecard" for "script", which is what the
+/// recording's case 11 `why` says the notecard arm sends. The two are forty-one
+/// bytes and thirty-nine, and the wire body the recording carries for the script
+/// arm is fifty-nine — sixteen of agent, a two-byte length, the slash, the
+/// sentence and its terminator — so the notecard's would be sixty-one.
+const VIEW_NOTECARD: &str = "Insufficient permissions to view notecard";
+
 /// The full item permissions mask the recorded items carry: 2147483647, which is
 /// `xml_read.rs` 67's own `ITEM_PERM` and what the pin's inventory helpers default
 /// `CurrentPermissions` to.
@@ -326,6 +333,12 @@ struct Gate {
     can_edit_script: bool,
     can_edit_notecard: bool,
     can_view_script: bool,
+    /// The recording carries this one and `can_view_script` beside it, and the
+    /// notecard arm reads it at 1372 and the script arm the other at 1364. It
+    /// is true on all fifteen cases, so no case turns it; the notecard refusal
+    /// below turns it by taking the Copy bit off the item, which is the only
+    /// lever `can_view_in_inventory` has under `Enforce`.
+    can_view_notecard: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -1353,6 +1366,126 @@ fn a_script_in_the_viewers_own_inventory_that_cannot_be_viewed_alerts_and_sends_
         0,
         "and the asset read at 13307 was never posted, because the script gate at 1364-1367 \
          refused first"
+    );
+}
+
+/// The notecard arm of the same gate, which no recorded case ever refuses. Case 9,
+/// `transfer_agent_item`, is the agent road's notecard and its item carries every
+/// bit, so the twelve-case test above drives it answered and 1374's sentence was
+/// reached by nothing in the repository: a wrong word there, or a mask beside it,
+/// would have stayed green while the script arm above stayed covered.
+///
+/// **Not a fixture expectation as recorded.** The recording's item grants and the
+/// recording answers it with a (154) and two (17)s. This strips `PERM_COPY` off
+/// the fetched row after the rig is built — the reading `CanViewNotecard`'s
+/// user-inventory branch (2183-2201) refuses on — and keeps every other recorded
+/// column. What is witnessed is 1374's sentence in place of 1366's, the
+/// `return false` at 1375 behind it, and the (135) it puts on the task
+/// category instead of a transfer.
+#[test]
+fn a_notecard_in_the_viewers_own_inventory_that_cannot_be_viewed_alerts_and_sends_nothing() {
+    let fixture = fixture();
+    let case = transfer_case(&fixture, "transfer_agent_item");
+    assert!(
+        case.setup.gate.can_view_notecard,
+        "the recording's own reading, which this case reproduces by taking the Copy bit off the \
+         item's mask, the only lever `can_view_in_inventory` has under `Enforce`"
+    );
+    assert_eq!(
+        case.setup
+            .agent_item
+            .as_ref()
+            .expect("case 9 carries the viewer's own item")
+            .asset_type,
+        crate::notecard::ASSET_TYPE_NOTECARD,
+        "the arm under test is the notecard's, and case 9 is the one recorded case that carries it \
+         on the agent road"
+    );
+    let mut rig = Rig::recorded(case, uuid(&case.setup.agent));
+    let row = rig
+        .agent_item
+        .as_mut()
+        .expect("the recorded case carries the viewer's own item");
+    row.1.current_permissions &= !ferroan_types::PERM_COPY;
+    rig.post(&case.steps[0]);
+    let seen = rig.answer_queued();
+    assert_eq!(
+        kinds(&seen),
+        ["other"],
+        "the alert and nothing else: 1374's `SendAgentAlertMessage` runs before 1375's `return \
+         false`, so the viewer is told and the transfer never starts"
+    );
+    let text = match &seen[0] {
+        AvatarPacket::AgentAlert(text) => text,
+        other => panic!(
+            "`kinds` named an alert and the feed's first packet is not one: {other:?} \
+             carries no sentence to read"
+        ),
+    };
+    assert_eq!(
+        text, VIEW_NOTECARD,
+        "1374's sentence, which is 1366's with \"notecard\" for \"script\", as the recording's own \
+         case 11 `why` says the notecard arm sends"
+    );
+    assert_eq!(
+        text.len(),
+        41,
+        "the sentence's own length in bytes against the script arm's thirty-nine: the recorded \
+         case 11 body is fifty-nine bytes, sixteen of agent, a two-byte length, the slash, the \
+         sentence and its terminator, so the notecard arm's is sixty-one and a copy of the script's \
+         would measure thirty-nine"
+    );
+    assert_eq!(
+        rig.waiting(),
+        0,
+        "and the asset read at 13307 was never posted, because the notecard gate at 1372-1375 \
+         refused first"
+    );
+}
+
+/// The column that tells the two view arms apart. `CanViewScript`'s
+/// user-inventory branch (2092-2126) asks Modify **and** Copy
+/// (`object_permissions.rs` 468, the pin's 2123-2124); `CanViewNotecard`'s
+/// (2183-2201) asks Copy alone (476, the pin's 2197-2199 and the comment at
+/// 2195, "Notecards are always readable unless no copy"). So a notecard the
+/// viewer may copy but not modify is read, and the same mask on a script would
+/// be refused.
+///
+/// Nothing reached that before: every recorded item carries 2147483647, so both
+/// arms answer under it and the two masks are indistinguishable from the
+/// recording alone. **Not a fixture expectation as recorded** — this is case 9
+/// with `PERM_MODIFY` taken off its item and nothing else changed, and the
+/// recording's answer is therefore the expectation in full, (154) and two (17)s
+/// carrying the whole 900-byte asset. A notecard mask widened to the script's
+/// reddens here and only here.
+#[test]
+fn a_notecard_the_viewer_may_copy_but_not_modify_is_read_on_the_copy_alone_mask() {
+    let fixture = fixture();
+    let case = transfer_case(&fixture, "transfer_agent_item");
+    let mut rig = Rig::recorded(case, uuid(&case.setup.agent));
+    let row = rig
+        .agent_item
+        .as_mut()
+        .expect("the recorded case carries the viewer's own item");
+    row.1.current_permissions &= !ferroan_types::PERM_MODIFY;
+    assert_ne!(
+        row.1.current_permissions & ferroan_types::PERM_COPY,
+        0,
+        "the Copy bit stays on, so what this removes is Modify and not both"
+    );
+    rig.post(&case.steps[0]);
+    let seen = rig.answer_queued();
+    compare_feed(&case.name, &case.steps[0].sent, &seen);
+    assert_eq!(
+        kinds(&seen),
+        ["transfer_info", "transfer_packet", "transfer_packet"],
+        "the recorded answer and nothing else, so the gate admitted on Copy alone"
+    );
+    assert_eq!(
+        rig.waiting(),
+        0,
+        "and the asset read the gate admitted was served, which is the difference between a refusal \
+         and an answer that happens to send nothing"
     );
 }
 
