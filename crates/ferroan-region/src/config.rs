@@ -1404,6 +1404,21 @@ pub fn prioritization_scheme_differs(scheme: Option<&str>) -> bool {
 const PRESENCE_MODULE_CLASS: &str =
     "OpenSim.Region.CoreModules.Avatar.InstantMessage.PresenceModule";
 
+/// The full type names [`caps_policy`](crate::caps_policy) compares the two
+/// build-window module selectors against: `PluginRegistration.cs` 39 and 50 in
+/// `Source/OpenSim.Region.ClientStack.LindenCaps` register the ids
+/// `BunchOfCapsModule` and `MeshUploadFlagModule`, whose `PluginDescriptor`
+/// types are the two classes below, and `CheckModuleEnabled` 279 compares a
+/// selector's class part against `node.Type.ToString()`, which for a plain
+/// class is its namespace-qualified name. Each declares one class of its simple
+/// name (`BunchOfCaps/BunchOfCapsModule.cs` 36 and 61,
+/// `MeshUploadFlagModule.cs` 39 and 44), so these are the only spellings that
+/// match. Q919.
+pub(crate) const BUNCH_OF_CAPS_MODULE_CLASS: &str =
+    "OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsModule";
+pub(crate) const MESH_UPLOAD_FLAG_MODULE_CLASS: &str =
+    "OpenSim.Region.ClientStack.LindenCaps.MeshUploadFlagModule";
+
 /// Whether `[Modules] Setup_<id>` loads the module it names, answered as
 /// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284) answers
 /// it for every region module the plugin discovered, a shared module included.
@@ -1424,7 +1439,14 @@ const PRESENCE_MODULE_CLASS: &str =
 /// and for a class that is not the module's. Every other `Setup_` read in this
 /// crate still reads only the word, the review naming this one setting alone;
 /// [Q862](../../../docs/found/Q862.md) records that.
-fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
+///
+/// `pub(crate)` because Q919's fifth finding found the same gap in the two
+/// build-window module selectors, which
+/// [`caps_policy`](crate::caps_policy) reads through this rule and through
+/// [`BUNCH_OF_CAPS_MODULE_CLASS`] and [`MESH_UPLOAD_FLAG_MODULE_CLASS`] rather
+/// than through a second spelling of it. The remaining word-only reads —
+/// `scene_commands_module` at 1279 above — are settings no review has named.
+pub(crate) fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
     match value {
         // 263: an absent key answers the empty default, and a key present and
         // empty leaves `moduleString` empty. Both load the module.
