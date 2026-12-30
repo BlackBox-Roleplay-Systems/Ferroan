@@ -370,9 +370,12 @@ impl AuthClient {
 /// socket, so the trait adds no wire, no deadline and no bound of its own.
 ///
 /// It exists so the call can be **observed**. `SetPassword` takes the principal
-/// and the password and answers a bool, and both callers discard the bool —
-/// `CreateUser` 2585-2591 and `ChangeUserPassword`'s own at `RemoteAdminPlugin.cs`
-/// 1412 — so neither the reply nor the log names either argument. A region that
+/// and the password and answers a bool, and both of its callers spend that bool
+/// on one warning naming the account and not the password — `CreateUser`
+/// 2585-2591 inside its own null test, `ChangeUserPassword` 2646-2655 outside
+/// it — while the update body discards the helper's answer at
+/// `RemoteAdminPlugin.cs` 1412, so neither the reply nor either log names
+/// either argument. A region that
 /// never called it, that called it with another account's principal, or that
 /// passed another request's password would answer byte-identically and log the
 /// same line. `fixtures/remote-admin/update-user.json` records the invocation
