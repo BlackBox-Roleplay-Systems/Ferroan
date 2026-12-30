@@ -568,11 +568,19 @@ mod tests {
     /// one lock in turn, so the counter delta the report test reads across its
     /// three names cannot be moved by the sibling's cut landing inside the
     /// window. A static inside either test would be a lock nobody else holds —
-    /// two function-local statics are two locks. The same shape as
-    /// `descendents.rs`'s `TEXT_METRICS` and `frame.rs`'s
-    /// `INVENTORY_OP_JOBS_METRICS` in `ferroan-scene`, and read through the
-    /// poison for the same reason: a test that panics under the lock must not
-    /// poison its sibling.
+    /// two function-local statics are two locks.
+    ///
+    /// The shape is `descendents.rs`'s `TEXT_METRICS` and `frame.rs`'s
+    /// `INVENTORY_OP_JOBS_METRICS` in `ferroan-scene`; the type is not theirs.
+    /// Those sit in synchronous `#[test]` fns — all seven of `frame.rs`'s takes
+    /// are — where a `std` guard costs nothing and reads through the poison so
+    /// that a test panicking under the lock does not poison its sibling. These
+    /// two are `#[tokio::test]`, and `clippy::await_holding_lock` is in this
+    /// workspace's lint set through `-D warnings` and denies a `std` guard held
+    /// across an await point. So the type is the one this crate already carries
+    /// for the same job, `give_drive.rs`'s `WALK_METRICS`. A `tokio` mutex does
+    /// not poison: the guard drops on unwind and releases, which is the
+    /// guarantee the poison read bought, and bought without the read.
     ///
     /// The lock is for the counter and not for the ring. The ring holds the
     /// first report for an id inside the 60-second window, so which test owns
@@ -581,7 +589,7 @@ mod tests {
     /// observed figure — one unit past the bound — so the ring carries 64 from
     /// either. See
     /// `a_cut_folder_name_reports_the_name_and_an_exact_one_reports_nothing`.
-    static NAME_METRICS: Mutex<()> = Mutex::new(());
+    static NAME_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// The agent the rig seats. The handler reads it off the exchange and not off
     /// the body — 1203 asks for this presence and 1252 writes it as the row's
@@ -891,9 +899,7 @@ mod tests {
     /// to hold the last, the assertion below would read `observed=80`.
     #[tokio::test]
     async fn a_cut_folder_name_reports_the_name_and_an_exact_one_reports_nothing() {
-        let _guard = NAME_METRICS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let _guard = NAME_METRICS.lock().await;
         let (frame, _feed) = frame_with_viewer().await;
         let mock = MockCategory::new();
         *mock.found.lock().unwrap() = Some(found_row(
@@ -1230,9 +1236,7 @@ mod tests {
     /// test's one figure an order of the dice again.
     #[tokio::test]
     async fn a_name_over_the_cut_is_cut_before_the_service_is_asked() {
-        let _guard = NAME_METRICS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let _guard = NAME_METRICS.lock().await;
         let (frame, _feed) = frame_with_viewer().await;
         let mock = MockCategory::new();
         *mock.found.lock().unwrap() = Some(found_row(FOLDER, PARENT, "cut", 3, VIEWER));
