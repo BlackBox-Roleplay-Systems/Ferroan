@@ -685,6 +685,13 @@ pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
             visible,
             email,
         }),
+        // Q921: the (174) `AvatarPropertiesUpdate`'s job ends with the (169) the
+        // pin re-enters at 1785, so its answer is the refreshed page and not one of
+        // the four reads' replies. Nothing else on this route produces an
+        // `AvatarProfile`: the (169) itself is posted by
+        // [`super::State::request_avatar_properties`], which reads its own answer
+        // through `npc_avatar_answer` and never reaches this table.
+        Ok(SceneReply::AvatarProfile(profile)) => Some(ProfileRequest::AvatarProfile(profile)),
         _ => None,
     }
 }
@@ -702,7 +709,10 @@ pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
 // [`super::AsyncJob::Profile`]; what stays here is this row's own half — the
 // table lookup, [`State::request_profile`]'s and [`State::request_profile_write`]'s
 // shared admission in `enqueue_profile_job`, and [`answer_profile`], which since
-// Q861 maps the eight methods' replies and not the four reads' alone.
+// Q861 maps the eight methods' replies and not the four reads' alone, and which
+// Q921 added a ninth to: the (174) `AvatarPropertiesUpdate`'s job ends with the
+// (169) the pin re-enters at 1785, so its answer is a page and not one of the
+// four replies.
 
 #[cfg(test)]
 mod tests {

@@ -3606,6 +3606,50 @@ pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";
 /// the insert would have added.
 pub const REGION_PROFILE_CACHE: &str = "region.profile-cache";
 
+/// Viewers one cached avatar may hold in `ClientsWaitingProps`
+/// (`region.avatar-profile-waiters`, Q921).
+/// `UserProfileModule.RequestAvatarProperties` (1685-1701) adds the asking
+/// client to the entry's `HashSet<IClientAPI>` and refuses a client the set
+/// already holds (1689-1690), so the set grows by one per *distinct* viewer that
+/// asks about an avatar no worker has answered yet, and `ProcessRequest` (165-167)
+/// empties it when the answer lands. Nothing caps it: the entry lives
+/// `PROFILECACHEEXPIRE` from its last `AddOrUpdate`, the pin's cache has no entry
+/// cap either, and a viewer that asks about an absent avatar and never comes back
+/// leaves its id there for five minutes. Ferroan bounds the list at eight
+/// (`MAX_PROFILE_WAITERS` in `crates/ferroan-region/src/profiles.rs`) and refuses
+/// the ninth with a readout: that viewer's (169) sends nothing, exactly as 1690
+/// sends nothing for a viewer already waiting, and its next ask re-enters the
+/// path rather than finding its id in a list it can never drain. The configured
+/// count is the bound and the observed count is the list length the ninth ask
+/// would have made. The eight is a region's own worth of profile pages: the
+/// avatars one region holds are bounded by its agent capacity, a viewer that
+/// finds its id already in the list is refused as 1690 refuses it, and the cost
+/// of the cap is a repeat ask and not a missing page.
+pub const REGION_AVATAR_PROFILE_WAITERS: &str = "region.avatar-profile-waiters";
+
+/// Resident profile fetches one region may have in flight
+/// (`region.avatar-profile-fetches`, Q921).
+/// The pin runs **one** worker per region: `RequestAvatarProperties` (1706-1745)
+/// pushes an `AsyncPropsRequest` onto a `ConcurrentStack` and raises
+/// `ProcessLocalRequests` or `ProcessHGRequests` only while its `Monitor.TryEnter`
+/// and running flag leave it the one raiser (82-110, 1712-1726), and the worker
+/// drains the whole stack before it clears the flag. So at most one
+/// `avatar_properties_request` is outstanding per region at the pin, however many
+/// viewers ask. Ferroan has no queue and no worker of its own: the fetch is the
+/// `SceneAnswer::wait` future the circuit's own spawned task drives
+/// (`circuit_avatar_properties.rs` 137-162), bounded at four per circuit by
+/// `client.avatar-properties` and at nothing per region by that alone. This is
+/// the region's half of the pin's one, `MAX_PROFILE_FETCHES` in
+/// `crates/ferroan-region/src/avatar_properties.rs`, and a (169) that finds it
+/// full is refused before its id joins a waiting list — it answers nothing, the
+/// viewer hears no (171), and the next ask re-enters the path. The configured
+/// count is the bound and the observed count is the in-flight number the refused
+/// ask would have made. Eight is two circuits' worth of the client's own four,
+/// which is the most a region's arrival burst asks for at once; the pin's figure
+/// is one and a region that asks it for more is a divergence recorded in
+/// `docs/found/Q921.md`.
+pub const REGION_AVATAR_PROFILE_FETCHES: &str = "region.avatar-profile-fetches";
+
 /// The largest one profile service reply Ferroan reads
 /// (`region.profile-reply-bytes`, Q860, row P5.107).
 /// `WebUtil.ServiceOSDRequest` (`WebUtil.cs` 654-664 at Pin10) reads the whole

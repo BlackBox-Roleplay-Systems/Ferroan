@@ -56,11 +56,11 @@ pub use circuit::{
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
-    SceneAvatarNotes, SceneAvatarProfile, SceneCall, SceneDeparture, SceneGroupMembership,
-    SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate, SceneMove, ScenePickInfo,
-    ScenePresenceNotifications, SceneRefused, SceneReply, SceneResult, SceneUserInfo, ShapeUpdate,
-    TeleportRequest, UdpCounters, ViewerAddresses, avatar_groups_reply_event,
-    avatar_interests_packet, avatar_properties_packet,
+    SceneAvatarNotes, SceneAvatarProfile, SceneAvatarPropertiesUpdate, SceneCall, SceneDeparture,
+    SceneGroupMembership, SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate, SceneMove,
+    ScenePickInfo, ScenePresenceNotifications, SceneRefused, SceneReply, SceneResult,
+    SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
+    avatar_groups_reply_event, avatar_interests_packet, avatar_properties_packet,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{

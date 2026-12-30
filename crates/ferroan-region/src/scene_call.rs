@@ -685,6 +685,14 @@ pub(super) fn scene_call_with_address(
         // silence, and unlike Q861's four above it is not `[UserProfiles]
         // ProfileServiceURL`'s absence that produces it.
         SceneCall::UserInfoRequest => SceneAnswer::Ready(Ok(user_preferences::no_subscriber())),
+        // Q921's (174), which `circuit_dispatch` answers before the frame is
+        // reached — the write, the cache flush and the (169) the pin re-enters at
+        // 1785 all read the profile connector — so this arm stands only to keep
+        // the match exhaustive, and answers the (169) arm's silence: a region with
+        // no subscriber has no `OnUpdateAvatarProperties` handler (429), so
+        // `HandlerAvatarPropertiesUpdate`'s 9088-9089 null test returns and the
+        // viewer hears nothing. `avatar_properties.rs` gives that answer.
+        SceneCall::AvatarPropertiesUpdate(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q866's five group finance and vote requests take no routing: the
         // circuit posts them and the answer is this arm. The pin's five
         // handlers (`LLClientView.cs` 11815-11844) invoke events that no
@@ -901,45 +909,77 @@ pub(super) fn scene_call_with_address(
             queued(frame.request_task_inventory(agent, local_id))
         }
         // Q885's viewer profile row (P5.47d): the (169)
-        // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
-        // **not answer** this call, unlike Q758's four group requests and Q860's
-        // four profile reads above, which the closure answers from the groups and
-        // profiles connectors: `UserProfileModule.RequestAvatarProperties`'s NPC
-        // arm (`UserProfileModule.cs` 1647-1655) reads three fields off a
-        // presence this region holds and calls no service, so the frame — which
-        // owns the bot — is the place that answers it. `HandleAvatarPropertiesRequest`
-        // (`LLClientView.cs` 9060-9064) reads the packet's `AgentData.AvatarID`
-        // and nothing else, so `target` is the whole of the post and the agent the
-        // circuit received it on is not read here.
+        // `AvatarPropertiesRequest` for one avatar. `UserProfileModule
+        // .RequestAvatarProperties`'s NPC arm (`UserProfileModule.cs` 1647-1655)
+        // reads three fields off a presence this region holds and calls no
+        // service, so the frame — which owns the bot — is the place that answers
+        // it. `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064) reads
+        // the packet's `AgentData.AvatarID` and nothing else, so `target` is the
+        // whole of the post and the agent the circuit received it on is not read
+        // here.
         //
-        // The closure does hold one thing before this arm, and it is the
-        // module's registration and not the answer: a region whose
-        // `[UserProfiles]` section is missing or whose `ProfileServiceURL` is
-        // empty never subscribed `RequestAvatarProperties` at
-        // `UserProfileModule.cs` 428, so the packet has no handler and the
-        // viewer hears nothing. `circuit_dispatch.rs` refuses the call there on
-        // `ProfilesClient::registered()` — the same state Q860's four gate on —
-        // and this arm is reached only for a registered region.
+        // Q885 left the rest of the call to a later row, and Q921 answered it
+        // from the login-scene closure rather than from here, because the resident
+        // route reads four connectors — the profile service, the account service,
+        // the groups module and the caps registry — and the frame has none of
+        // them. The closure therefore answers **every** `AvatarProperties` call
+        // now, unlike Q758's four group requests and Q860's four profile reads
+        // above, which it answers only for the ids its own connectors hold, and
+        // this arm is the frame-side door for a caller that reaches it directly.
+        //
+        // The closure does hold one thing before either: the module's
+        // subscription, and not the answer. A region whose `[UserProfiles]`
+        // section is missing or whose `ProfileServiceURL` is empty never
+        // subscribed `RequestAvatarProperties` at `UserProfileModule.cs` 428, so
+        // the packet has no handler and the viewer hears nothing;
+        // `circuit_dispatch.rs` refuses the call there and this arm is reached
+        // only for a subscribed region.
         //
         // The answer is the three `INPC` fields for a root NPC this region holds
         // and `Missing` for every other id, which is the pin's fall-through past
         // 1655 to the profile-service cache and the `AsyncPropsRequest` (1657
         // onward) — Q860's route and not this row's — and Ferroan's nothing on
-        // this one. Main answers the (169) for no id at all before this row, so
-        // every case that is not a root bot keeps sending nothing.
+        // this one.
+        //
+        // Q921 answers that fall-through, and it answers it from the login-scene
+        // closure and not from here: `circuit_dispatch.rs` returns
+        // `avatar_properties::avatar_properties_request` for every
+        // `AvatarProperties` call, because the resident route reads four
+        // connectors and the frame has none of them. This arm is what a caller
+        // that reaches the frame directly gets, and it shares the reply builder
+        // with the resident route's NPC leg (1647-1655) so the two cannot drift:
+        // an NPC is an NPC whichever door the (169) came through, and
+        // `avatar_properties.rs` asks `FindPresence` before the cache exactly as
+        // this arm's caller does before its own.
         SceneCall::AvatarProperties { target } => {
             answered(frame.avatar_properties(target), move |profile| {
-                Ok(
-                    profile.map_or(SceneReply::Missing, |profile| SceneReply::NpcProfile {
-                        target,
-                        about: profile.about,
-                        born: profile.born,
-                        image: profile.image,
-                    }),
-                )
+                Ok(npc_profile_reply(target, profile))
             })
         }
     }
+}
+
+/// 1647-1655's NPC answer: the three `INPC` fields off a root presence this
+/// region holds, and the pin's 1648 null answered as `Missing`, which
+/// `circuit_avatar_properties.rs` 190-192 maps to no packet at all.
+///
+/// Two callers and one builder. `scene_call`'s arm above is the frame-side door;
+/// `avatar_properties.rs`'s `resident` is the (169) route, which asks
+/// `FindPresence` at 1647 before it asks the cache at 1657 and so needs the same
+/// three fields from the same presence. Q885 (row P5.47d) wrote the first and
+/// Q921 the second, and the pin's two arms are one sender — 1650-1653 and
+/// 1653-1655 are the same two calls with the same literals — so they are one
+/// function here too.
+pub(super) fn npc_profile_reply(
+    target: Uuid,
+    profile: Option<ferroan_scene::npc::NpcAvatarProfile>,
+) -> SceneReply {
+    profile.map_or(SceneReply::Missing, |profile| SceneReply::NpcProfile {
+        target,
+        about: profile.about,
+        born: profile.born,
+        image: profile.image,
+    })
 }
 
 pub(super) fn flag_of(update: FlagUpdate) -> ferroan_scene::PrimFlagEdit {

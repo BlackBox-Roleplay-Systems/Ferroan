@@ -131,9 +131,22 @@ mod profile_writes;
 // message, so it has no entry in `profile_bridge::HANDLERS` and is not one of
 // Q861's four writes either. It shares both files' connector, their
 // `GetUserProfileServerURI` endpoint test and the one circuit worker, and it is
-// the one of the three that answers a region with no profile service rather than
+// the one of the four that answers a region with no profile service rather than
 // sending nothing.
 mod user_preferences;
+
+// Q921: the (169) `AvatarPropertiesRequest` for a resident —
+// `UserProfileModule.RequestAvatarProperties` (1629-1748) and the worker its
+// `AsyncPropsRequest` reaches, `ProcessRequest` (112-220). The fourth of the four
+// above and not a fifth entry in `profile_bridge::HANDLERS`, for the reason
+// Q861's four give: it is a packet with its own id and its own decoded shape, and
+// the (169) reaches the frame's own NPC leg through `scene_call` rather than
+// through any of the three tables. It shares all three files' connector, their
+// `GetUserProfileServerURI` endpoint test and the one circuit worker, and adds
+// the three the resident route reads and the writes do not — the groups connector,
+// the caps registry the waiting viewers' (173) rides, and the presence connector
+// `IsFriendOnline` asks.
+mod avatar_properties;
 
 #[cfg(test)]
 use circuit_dispatch::dispatch;
@@ -4235,14 +4248,15 @@ mod tests {
     };
 
     /// The profile service the production route talks to: one route answering
-    /// all four methods, and every answer built out of the ids the request
-    /// carried and not out of a table the stub chose. A reply that comes back
-    /// therefore names the avatar the (261) asked about, which is what separates
-    /// this from the client's canned-reply tests. `calls` records the method
-    /// names in the order the service saw them, so a leg answered from another's
-    /// cache entry, or from nothing at all, is red rather than merely quiet.
-    /// The handle ends the stub when the test does: `docs/TESTING.md` asks a
-    /// test that opens a service to leave no task behind.
+    /// every method the region posts — the four a (261) reaches and Q921's (169)
+    /// page — and every answer built out of the ids the request carried and not
+    /// out of a table the stub chose. A reply that comes back therefore names
+    /// the avatar the request asked about, which is what separates this from the
+    /// client's canned-reply tests. `calls` records the method names in the order
+    /// the service saw them, so a leg answered from another's cache entry, or
+    /// from nothing at all, is red rather than merely quiet. The handle ends the
+    /// stub when the test does: `docs/TESTING.md` asks a test that opens a
+    /// service to leave no task behind.
     async fn profile_stub() -> (
         std::net::SocketAddr,
         Arc<Mutex<Vec<String>>>,
@@ -4269,13 +4283,109 @@ mod tests {
         (addr, calls, serve)
     }
 
-    /// One answer, read out of the envelope the bridge sent. The four shapes are
-    /// the ones the pin's service answers and `fixtures/profiles/service.json`
+    /// The account service Q921's resident (169) reads: the one `/accounts`
+    /// route `grid::get_account` posts a `METHOD=getaccount` form to
+    /// (`grid.rs` 898-902), answered with the XML the pinned connector parses
+    /// and the five cells `UserProfileModule.cs` 128-140 takes out of its
+    /// `result` map — `UserFlags` for the (171)'s flags and for the membership
+    /// byte's middle nibble, `UserTitle` for that byte when it holds anything,
+    /// and `Created` for the birth text.
+    ///
+    /// A region with no `[UserAccountService] UserAccountServerURI` has no
+    /// account service at all, and the pin answers its (169) with an
+    /// unhandled `NullReferenceException`: `Scene.UserAccountService` is
+    /// `m_UserAccountService ??= RequestModuleInterface<IUserAccountService>()`
+    /// (`Scene.cs` 731-736), null when no module answers, and 1866-1867
+    /// dereferences it with no test on the local leg. That throw lands in 114's
+    /// `try` and 216's `catch`, so the page never goes out. This stub is why
+    /// the resident route has something to read;
+    /// `a_169_with_no_account_service_answers_nothing_which_is_the_pin_s_throw`
+    /// reads the other half.
+    ///
+    /// Every value is built from the `UserID` the request carried and not from a
+    /// table the stub chose, on [`profile_stub`]'s rule, and `calls` records the
+    /// method **and the avatar asked about** in the order the service saw them.
+    ///
+    /// The pair and not the method alone, because the route is not this item's
+    /// alone: the same `[UserAccountService] UserAccountServerURI` serves the
+    /// circuit's name source (`circuit_dispatch.rs` 105-110) and the frame's
+    /// script-name reach (`startup.rs` 2143-2147) beside Q921's (169), and
+    /// seating a viewer posts a `getaccount` for *that* avatar before any packet
+    /// is sent. A test that counts calls cannot tell 1631-1636's early return
+    /// from the harness's own, so the two below ask whose id the service was
+    /// asked about.
+    async fn account_stub() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<(String, String)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/accounts",
+                axum::routing::post(move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                            account_answer(&body, &recorded),
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
+    /// One `getaccount` answer. The five cells are the ones
+    /// `grid::account_facts_cells` reads (`grid.rs` 700-724) out of the
+    /// `UserAccount` dictionary the pinned constructor builds
+    /// (`IUserAccountService.cs` 126-153 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): `Created` 1000000000 is
+    /// `2001-09-09T01:46:40Z` and so 139's `M/d/yyyy` under the invariant
+    /// culture is `9/9/2001`, `UserFlags` 513 is `0x201` so 130's `& 0xff` is
+    /// `0x01` and 133's `>> 8` would be `0x02` were the title empty, and
+    /// `UserTitle` is not. The two names ride along because 1920's
+    /// `IsLocalGridUser` reads the account's existence and not its contents, and
+    /// `grid::account_name` answers `Some` only off a `result` map.
+    fn account_answer(body: &str, calls: &Mutex<Vec<(String, String)>>) -> String {
+        let fields = ferroan_http::parse_query_string(body).expect("the service form");
+        let method = match fields.get("METHOD") {
+            Some(Field::Str(text)) => text.clone(),
+            _ => String::new(),
+        };
+        let user = match fields.get("UserID") {
+            Some(Field::Str(text)) => text.clone(),
+            _ => String::new(),
+        };
+        calls
+            .lock()
+            .expect("the calls")
+            .push((method, user.clone()));
+        let target = user.parse::<Uuid>().unwrap_or(Uuid::nil());
+        let tag = target.to_string()[34..].to_owned();
+        format!(
+            "<ServerResponse><result type=\"List\">\
+             <FirstName>Lane</FirstName><LastName>{tag}</LastName>\
+             <PrincipalID>{target}</PrincipalID><UserLevel>200</UserLevel>\
+             <Created>1000000000</Created><UserFlags>513</UserFlags>\
+             <UserTitle>Member-{tag}</UserTitle>\
+             </result></ServerResponse>"
+        )
+    }
+
+    /// One answer, read out of the envelope the bridge sent. The shapes are the
+    /// ones the pin's service answers and `fixtures/profiles/service.json`
     /// records: a `result` array of rows for the two lists and a `result` map
-    /// for the notes and the pick record. Every id is echoed back and every text
-    /// is built from the avatar it belongs to — the target's last two hex digits
-    /// in the names, its number in the position — so a reply carrying another
-    /// avatar's text, or one a table had chosen, fails here.
+    /// for the notes, the pick record and Q921's (169) page. Every id is echoed
+    /// back and every text is built from the avatar it belongs to — the target's
+    /// last two hex digits in the names, its number in the position — so a reply
+    /// carrying another avatar's text, or one a table had chosen, fails here.
     fn profile_answer(body: &str, calls: &Mutex<Vec<String>>) -> String {
         let request: Value = serde_json::from_str(body).expect("the envelope");
         let method = request["method"].as_str().unwrap_or_default().to_owned();
@@ -4308,6 +4418,43 @@ mod tests {
                 let tag = last_two(target);
                 json!({"result": [{"pickuuid": target.to_string(), "name": format!("pick-{tag}")}]})
                     .to_string()
+            }
+            // Q921's (169): the fourteen keys `OsdMembers for
+            // UserProfileProperties` writes (`crates/ferroan-services/src/profiles/wire/members.rs`
+            // 422-439), which is what the pinned service answers — `handlers.rs`
+            // 508-512 sets `response.result` to `props.to_osd()` — and the names
+            // `UserProfiles.cs` 51-66 declares. Every value is built from the
+            // avatar the request named: the two hex digits in the texts, the id
+            // plus one, two and three in the three UUIDs, so a page carrying
+            // another avatar's cells, or one a table had chosen, fails below.
+            // `UserId` is echoed because the pinned service echoes it, and
+            // `request_members_to` applies the map over a clone that already
+            // carries the asked-about id, so the (171)'s `AvatarID` (3386) is
+            // that id either way.
+            "avatar_properties_request" => {
+                let target = id("UserId");
+                let tag = last_two(target);
+                let shifted =
+                    |by: u128| (Uuid::from_u128(target.as_u128().wrapping_add(by))).to_string();
+                json!({
+                    "result": {
+                        "UserId": target.to_string(),
+                        "PartnerId": shifted(2),
+                        "PublishProfile": true,
+                        "PublishMature": false,
+                        "WebUrl": format!("http://profile.invalid/{tag}"),
+                        "WantToMask": 7,
+                        "WantToText": format!("want-{tag}"),
+                        "SkillsMask": 9,
+                        "SkillsText": format!("skills-{tag}"),
+                        "Language": format!("en-{tag}"),
+                        "ImageId": shifted(1),
+                        "AboutText": format!("about-{tag}"),
+                        "FirstLifeImageId": shifted(3),
+                        "FirstLifeText": format!("fl-{tag}"),
+                    }
+                })
+                .to_string()
             }
             "pickinforequest" => {
                 let pick = id("PickId");
@@ -5199,6 +5346,53 @@ mod tests {
         )
     }
 
+    /// The pair of an ask made after an earlier one on the same socket, past the
+    /// resends of that earlier pair.
+    ///
+    /// [`reply_pair`] deduplicates within one call and not across two, and a test
+    /// socket acknowledges nothing, so the circuit is still retransmitting the
+    /// first pair when the second ask goes out: measured on
+    /// `a_169_for_a_resident_answers_the_page_the_service_answered`, the second
+    /// call read a datagram with the **same** sequence as the first pair's (171)
+    /// and the `RESENT` flag set. A fresh reply carries the circuit's next
+    /// sequence and no flag, so the two are told apart by the flag and by the
+    /// sequences the caller hands in, and not by the order they arrive in.
+    async fn reply_pair_past_resends(
+        socket: &tokio::net::UdpSocket,
+        resends: &[u32],
+    ) -> (Vec<u8>, Vec<u8>, bool) {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        let pair = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut properties: Option<Vec<u8>> = None;
+            let mut interests: Option<Vec<u8>> = None;
+            let mut properties_first = false;
+            let mut bytes = vec![0; 65536];
+            while properties.is_none() || interests.is_none() {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.resent() || resends.contains(&packet.sequence) {
+                    continue;
+                }
+                if packet.id == AvatarPropertiesReply::ID && properties.is_none() {
+                    properties = Some(bytes[..len].to_vec());
+                    properties_first = interests.is_none();
+                } else if packet.id == AvatarInterestsReply::ID && interests.is_none() {
+                    interests = Some(bytes[..len].to_vec());
+                }
+            }
+            (properties, interests, properties_first)
+        })
+        .await
+        .expect("the two replies of the second ask leave the region");
+        (
+            pair.0.expect("the (171) arrived"),
+            pair.1.expect("the (172) arrived"),
+            pair.2,
+        )
+    }
+
     /// How many (171)s and how many (172)s reach a socket in three seconds: the
     /// negative half of this row's legs, which is the recording's four controls
     /// sending nothing and the second viewer hearing nothing of the first's
@@ -5613,6 +5807,508 @@ mod tests {
              378 and 428 never subscribes the handler"
         );
 
+        harness.finish().await.unwrap();
+    }
+
+    /// Q921's (169) for a resident, end to end: the viewer's
+    /// `AvatarPropertiesRequest` datagram on a seated circuit, the circuit's
+    /// packet arm for `AvatarPropertiesRequest::ID`, `dispatch_circuits`'s
+    /// login-scene closure, `avatar_properties::avatar_properties_request` and
+    /// its worker, the account service `[UserAccountService]
+    /// UserAccountServerURI` names and the profile service `[UserProfiles]
+    /// ProfileServiceURL` names as two local listeners, and the (171) and the
+    /// (172) on the socket that asked — the (171) first, as
+    /// `UserProfileModule.cs` 181-187's order is — and to nobody else.
+    ///
+    /// Nothing else in the repository covers that chain. The client's tests feed
+    /// the two builders canned profiles and never read a packet, the bot test
+    /// above covers the NPC arm at 1647-1655 and stops at the frame, and
+    /// `profile_bridge`'s tests enter the bridge directly. An arm that posted the
+    /// wrong id, a worker that asked the wrong service, a cache that never wrote
+    /// or a sender that wrote the wrong field would leave all three green.
+    ///
+    /// The second phase is the cache, and with it one reproduced bug. 1660-1682
+    /// serves a second ask from the entry the first fetch wrote at 171, so the
+    /// service is asked once and not twice — the call log says so — and 1667-1670
+    /// recomputes the online bit on that path. 1668 **assigns**
+    /// `cflags = (uint)ProfileFlags.Online` where 1670 and 175-177 mask, so a
+    /// cache hit for an avatar a friend of the asker is online for sends the
+    /// online bit and drops the cached account flags: `0x10` here and not
+    /// `0x11`. That is the pin's own behaviour, not a Ferroan choice, and
+    /// `docs/tranquillity-bugs/` holds the entry.
+    ///
+    /// The expectations are the stub's own answers, each built from the asked-about
+    /// avatar's id, and the pin's line numbers say which sender wrote which
+    /// field: `LLClientView.cs` 3380-3397 for the (171), 13422-13436 for the
+    /// (172). The membership byte and the birth text are the two whose encoding
+    /// comes from the reference and not from this test: 135's
+    /// `Utils.StringToBytes` through the one-argument overload, whose rule
+    /// `fixtures/dialog-bytes/dialog-bytes.txt` records, and 139's `M/d/yyyy`
+    /// over `Created` 1000000000, which is `2001-09-09T01:46:40Z`.
+    #[tokio::test]
+    async fn a_169_for_a_resident_answers_the_page_the_service_answered() {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        use ferroan_protocol::{PacketFlags, string_to_bytes};
+
+        let (addr, calls, serve) = profile_stub().await;
+        let (accounts, account_calls, account_serve) = account_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 [UserAccountService]\nUserAccountServerURI=http://{accounts}\n"
+            ),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        // The avatar asked about: a second seated root agent. It is a presence
+        // 1968-1971's `IsFriendOnline` finds, so 175's `|=` puts the online bit
+        // on the page, and it is not the asker, so the two ids the sender writes
+        // (3385's `m_agentId` and 3386's `avatarID`) are different and both are
+        // asserted.
+        let target = harness.admit_other().await;
+        let target_socket = open(&harness, target).await;
+        movement(&target_socket, target, 2).await;
+        wait_arrival(&target_socket).await;
+
+        let tag = target.agent_id.to_string()[34..].to_owned();
+        let shifted = |by: u128| Uuid::from_u128(target.agent_id.as_u128().wrapping_add(by));
+
+        properties_request(&socket, &asker, target.agent_id, 3).await;
+        let (raw_properties, raw_interests, properties_first) = reply_pair(&socket).await;
+        assert!(
+            properties_first,
+            "the (172) reached the viewer before the (171), which is not the pin's \
+             order — `UserProfileModule.cs` 181 sends the properties and 184 the \
+             interests"
+        );
+        let properties = parse_packet(&raw_properties).expect("the (171) that arrived");
+        let interests = parse_packet(&raw_interests).expect("the (172) that arrived");
+        for (packet, what) in [(&properties, "the (171)"), (&interests, "the (172)")] {
+            assert_eq!(
+                packet.flags & (PacketFlags::ZEROCODED | PacketFlags::RELIABLE),
+                PacketFlags::ZEROCODED | PacketFlags::RELIABLE,
+                "{what} is not a reliable zero-coded datagram, which is what \
+                 `LLClientView.cs` 3396 and 13435 wrote through \
+                 `ThrottleOutPacketType.Task`"
+            );
+            assert!(
+                packet.extra.is_empty(),
+                "{what} carried an extra header the pin did not write"
+            );
+        }
+
+        // The (171), field by field, against 3385-3395.
+        let reply: AvatarPropertiesReply =
+            properties.decode().expect("the (171) that arrived decodes");
+        assert_eq!(reply.agent_data.agent_id, asker.agent_id, "3385");
+        assert_eq!(reply.agent_data.avatar_id, target.agent_id, "3386 over 171");
+        assert_eq!(
+            reply.properties_data.image_id,
+            shifted(1),
+            "3393 over the service's `ImageId`"
+        );
+        assert_eq!(
+            reply.properties_data.fl_image_id,
+            shifted(3),
+            "3392 over the service's `FirstLifeImageId`"
+        );
+        assert_eq!(
+            reply.properties_data.partner_id,
+            shifted(2),
+            "3395 over the service's `PartnerId`"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.about_text),
+            format!("about-{tag}"),
+            "3387 over the service's `AboutText`"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.fl_about_text),
+            format!("fl-{tag}"),
+            "3390 over the service's `FirstLifeText`"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.profile_url),
+            format!("http://profile.invalid/{tag}"),
+            "3394 over the service's `WebUrl`"
+        );
+        assert_eq!(
+            reply.properties_data.born_on,
+            string_to_bytes("9/9/2001", 255),
+            "3388 over 137-139's `M/d/yyyy` for `Created` 1000000000"
+        );
+        // 135's `Utils.StringToBytes(acc.UserTitle)`: the one-argument overload,
+        // which caps nothing, so the array is the title's bytes and one NUL.
+        let mut membership = format!("Member-{tag}").into_bytes();
+        membership.push(0);
+        assert_eq!(
+            reply.properties_data.charter_member, membership,
+            "3389 over 132-135, the title and not the middle nibble of `UserFlags`"
+        );
+        assert_eq!(
+            reply.properties_data.flags, 0x11,
+            "3391 over 130's `(uint)(acc.UserFlags & 0xff)` = 0x01 and 175's \
+             `|=` of `ProfileFlags.Online`, the target being a root presence"
+        );
+
+        // The (172), against 13426-13433.
+        let reply: AvatarInterestsReply =
+            interests.decode().expect("the (172) that arrived decodes");
+        assert_eq!(reply.agent_data.agent_id, asker.agent_id, "13426");
+        assert_eq!(reply.agent_data.avatar_id, target.agent_id, "13427");
+        assert_eq!(reply.properties_data.want_to_mask, 7, "13429");
+        assert_eq!(reply.properties_data.skills_mask, 9, "13431");
+        assert_eq!(
+            field_str(&reply.properties_data.want_to_text),
+            format!("want-{tag}"),
+            "13430"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.skills_text),
+            format!("skills-{tag}"),
+            "13432"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.languages_text),
+            format!("en-{tag}"),
+            "13433"
+        );
+
+        // The two services were reached, and the profile service for the page and
+        // for nothing else. 1802-1803's `avatar_properties_request` is the one
+        // method 146-147 posts. The account service is reached by more than the
+        // (169) — `GridNames` and `LaneAccountNames` post `getaccount` to the same
+        // route for the seats this test opened — so what is asserted here is that
+        // nothing but `getaccount` went to it and that the page itself was built
+        // out of its cells: `0x01` below is `UserFlags` 513 through 130's `& 0xff`
+        // and `9/9/2001` is `Created` 1000000000 through 139.
+        assert_eq!(
+            calls.lock().expect("the calls").clone(),
+            vec!["avatar_properties_request".to_owned()],
+            "the profile service was asked for the page and for nothing else"
+        );
+        let asked = account_calls.lock().expect("the calls").clone();
+        assert!(
+            asked.iter().all(|(method, _)| method == "getaccount"),
+            "the account service saw anything but a `getaccount`: {asked:?}"
+        );
+
+        // 156's `m_groupsModule is not null`: this region holds no groups
+        // connector, so the page carries no rows, `SendAvatarGroupsReply`
+        // (4176-4214) is never called and nothing is enqueued for the viewer.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            harness
+                .state
+                .caps()
+                .queued_events(asker.agent_id)
+                .expect("the seated agent's queue reads")
+                .is_empty(),
+            "a (173) was enqueued from a region with no groups module, which is \
+             what 156-157's `ok && m_groupsModule is not null` prevents"
+        );
+
+        // The pair went to the circuit that asked and to nobody else: 181-187's
+        // three sends take `client`, the sender, and not `req.agent`, the avatar
+        // asked about, however many seats the region holds.
+        assert_eq!(
+            replies_heard(&target_socket).await,
+            (0, 0),
+            "the avatar the page was about heard the page meant for the viewer that asked"
+        );
+
+        // The second ask, served from the entry 171 wrote.
+        properties_request(&socket, &asker, target.agent_id, 4).await;
+        let (raw_properties, raw_interests, _) =
+            reply_pair_past_resends(&socket, &[properties.sequence, interests.sequence]).await;
+        let cached: AvatarPropertiesReply = parse_packet(&raw_properties)
+            .expect("the (171) of the cached page arrived")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(cached.agent_data.avatar_id, target.agent_id, "3386");
+        assert_eq!(
+            field_str(&cached.properties_data.about_text),
+            format!("about-{tag}"),
+            "3387: the cached page carries the same text"
+        );
+        assert_eq!(
+            cached.properties_data.born_on,
+            string_to_bytes("9/9/2001", 255),
+            "3388 over 165's `uce.born`"
+        );
+        assert_eq!(
+            cached.properties_data.charter_member, membership,
+            "3389 over 166's `uce.membershipType`"
+        );
+        assert_eq!(
+            cached.properties_data.flags, 0x10,
+            "3391 over 1665-1670, and 1668's assignment bug: a cache hit for an \
+             avatar a friend of the asker is online for sends `ProfileFlags.Online` \
+             alone and drops the cached 0x01"
+        );
+        let cached_interests: AvatarInterestsReply = parse_packet(&raw_interests)
+            .expect("the (172) of the cached page arrived")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(
+            field_str(&cached_interests.properties_data.want_to_text),
+            format!("want-{tag}"),
+            "13430 over 1664's `uce.props`"
+        );
+        assert_eq!(
+            calls.lock().expect("the calls").clone(),
+            vec!["avatar_properties_request".to_owned()],
+            "the second ask was answered from the cache at 1660-1682 and the \
+             service was not asked twice"
+        );
+
+        serve.abort();
+        account_serve.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The two early returns of `RequestAvatarProperties` (1631-1646) over a real
+    /// circuit: the null id, which 1631-1636 logs at debug and returns on and so
+    /// sends nothing and asks nothing, and `Constants.m_MrOpenSimID`, which
+    /// 1638-1646 answers with eleven literals and no service call at all.
+    ///
+    /// Both runs hold a region whose two services are open and reachable, which
+    /// is what makes the silence and the literals assertions and not accidents of
+    /// configuration: the resident leg below would answer from them, and
+    /// `a_169_for_a_resident_answers_the_page_the_service_answered` shows it
+    /// does. The system person's birth text is `Constants.m_MrOpenSimBorn`
+    /// (`Constants.cs` 86) rendered by the no-format `ToString()` on a `DateTime`
+    /// — the culture's general pattern with U+202F before the designator, which
+    /// `crates/ferroan-scene/src/npc.rs`'s fixture witnesses over six recorded
+    /// instants — and **not** the account's own `M/d/yyyy`, which 139 formats
+    /// with an explicit pattern and the invariant culture.
+    #[tokio::test]
+    async fn a_169_for_the_null_id_or_for_the_system_person_takes_the_two_early_returns() {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        use ferroan_protocol::string_to_bytes;
+
+        let (addr, calls, serve) = profile_stub().await;
+        let (accounts, account_calls, account_serve) = account_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 [UserAccountService]\nUserAccountServerURI=http://{accounts}\n"
+            ),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        // The two ids the early returns name, as the service sees them: the form
+        // `grid::get_account` posts carries the avatar as text, and a call for
+        // either of these is the (169) reaching past its own return.
+        let nil_id = Uuid::nil().to_string();
+
+        // 1631-1636. The bot test above sends the same control while the NPC arm
+        // is the only arm there is; this is the resident route's own copy of it.
+        properties_request(&socket, &asker, Uuid::nil(), 3).await;
+        assert_eq!(
+            replies_heard(&socket).await,
+            (0, 0),
+            "the null id raised a page, which 1631-1636's early return prevents"
+        );
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "the profile service was asked about the null id"
+        );
+        let asked = account_calls.lock().expect("the calls").clone();
+        assert!(
+            !asked.iter().any(|(_, user)| *user == nil_id),
+            "the account service was asked about the null id, which 1631-1636 \
+             returns before 121's endpoint read and 128's account read: {asked:?}"
+        );
+
+        // 1638-1646, whose id is `Constants.cs` 84's literal.
+        let mr_open_sim =
+            Uuid::parse_str("11111111-1111-0000-0000-000100bba000").expect("the recorded id");
+        properties_request(&socket, &asker, mr_open_sim, 4).await;
+        let (raw_properties, raw_interests, properties_first) = reply_pair(&socket).await;
+        assert!(
+            properties_first,
+            "the (172) reached the viewer before the (171), which 1640 and 1643 \
+             do not order"
+        );
+        let reply: AvatarPropertiesReply = parse_packet(&raw_properties)
+            .expect("the (171) of the system person arrived")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(reply.agent_data.agent_id, asker.agent_id, "3385");
+        assert_eq!(reply.agent_data.avatar_id, mr_open_sim, "3386 over 1640");
+        assert_eq!(
+            field_str(&reply.properties_data.about_text),
+            "Creator of OpenSimulator shared assets library",
+            "1640's first literal"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.fl_about_text),
+            "MrOpenSim has no life",
+            "1640's fourth literal"
+        );
+        assert_eq!(reply.properties_data.flags, 0x10, "1640's fifth");
+        assert_eq!(
+            reply.properties_data.image_id,
+            Uuid::nil(),
+            "1642's two zeros"
+        );
+        assert_eq!(
+            reply.properties_data.fl_image_id,
+            Uuid::nil(),
+            "1642's two zeros"
+        );
+        assert_eq!(
+            reply.properties_data.partner_id,
+            Uuid::nil(),
+            "1642's last zero"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.profile_url),
+            "",
+            "1642's empty text"
+        );
+        let mut membership = b"System agent".to_vec();
+        membership.push(0);
+        assert_eq!(
+            reply.properties_data.charter_member, membership,
+            "1641's `Utils.StringToBytes(\"System agent\")`, the one-argument \
+             overload that caps nothing"
+        );
+        assert_eq!(
+            reply.properties_data.born_on,
+            string_to_bytes("1/1/2007 12:00:00\u{202f}AM", 255),
+            "1640's `Constants.m_MrOpenSimBorn.ToString()` (`Constants.cs` 86)"
+        );
+
+        let reply: AvatarInterestsReply = parse_packet(&raw_interests)
+            .expect("the (172) of the system person arrived")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(reply.agent_data.avatar_id, mr_open_sim, "13427 over 1643");
+        assert_eq!(reply.properties_data.want_to_mask, 0, "1643's first zero");
+        assert_eq!(reply.properties_data.skills_mask, 0, "1643's second zero");
+        assert_eq!(
+            field_str(&reply.properties_data.want_to_text),
+            "",
+            "1643's empty text"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.skills_text),
+            "Getting into trouble",
+            "1644's first literal"
+        );
+        assert_eq!(
+            field_str(&reply.properties_data.languages_text),
+            "Droidspeak",
+            "1644's second literal"
+        );
+
+        // 1645's return is before 1700's push, so neither service is reached for
+        // this avatar. The page is eleven literals and `born_text` renders the
+        // twelfth, none of them read from anywhere.
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "the profile service was asked about the system person, whose page is \
+             eleven literals"
+        );
+        let asked = account_calls.lock().expect("the calls").clone();
+        assert!(
+            !asked
+                .iter()
+                .any(|(_, user)| *user == mr_open_sim.to_string()),
+            "the account service was asked about the system person: {asked:?}"
+        );
+
+        serve.abort();
+        account_serve.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// 1866-1867's null `Scene.UserAccountService`, over a real circuit.
+    ///
+    /// A region with a `[UserProfiles] ProfileServiceURL` and no
+    /// `[UserAccountService] UserAccountServerURI` answers the resident (169)
+    /// with **nothing at all**. `Scene.UserAccountService` is
+    /// `m_UserAccountService ??= RequestModuleInterface<IUserAccountService>()`
+    /// (`Scene.cs` 731-736) and is null when no module answers it; 1920's
+    /// `IsLocalGridUser` sends every agent down the local leg with no account
+    /// service, so 1866-1867 dereferences null and the
+    /// `NullReferenceException` lands in 114's `try` and 216's `catch`. The page
+    /// is never built, 160-171 never runs, and the asker stays in
+    /// `ClientsWaitingProps` at 1689 — so 1687-1688 answers its next ask with
+    /// nothing either, until 171's 300 seconds, which never ran, leave the entry.
+    ///
+    /// Ferroan's 122 `ok` is a URI length and not a dereference, so the throw has
+    /// to be written down rather than thrown: `avatar_properties.rs` 502-510
+    /// answers `None` and warns. The divergence is `docs/found/Q921.md`'s first
+    /// entry, and this test is its witness. The configuration is the one
+    /// `a_169_for_a_resident_answers_the_page_the_service_answered` runs with the
+    /// `[UserAccountService]` section left out, so the difference between the two
+    /// is the account service and not the harness.
+    #[tokio::test]
+    async fn a_169_with_no_account_service_answers_nothing_which_is_the_pin_s_throw() {
+        let (addr, calls, serve) = profile_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        let target = harness.admit_other().await;
+        let target_socket = open(&harness, target).await;
+        movement(&target_socket, target, 2).await;
+        wait_arrival(&target_socket).await;
+
+        properties_request(&socket, &asker, target.agent_id, 3).await;
+        assert_eq!(
+            replies_heard(&socket).await,
+            (0, 0),
+            "a page went out from a region with no account service, which the pin \
+             answers with an unhandled null at 1866-1867 and no packet"
+        );
+        // The asker is in the waiting list 1689 put it in and 216's catch left
+        // there, so 1687-1688 answers the second ask with nothing too.
+        properties_request(&socket, &asker, target.agent_id, 4).await;
+        assert_eq!(
+            replies_heard(&socket).await,
+            (0, 0),
+            "the second ask raised a page, which 1687-1688's `Contains` prevents"
+        );
+
+        // The profile service was never reached: 1866 throws before 146-147's
+        // call, so 1802-1803's post never happens. The stub is listening on
+        // `[UserProfiles] ProfileServiceURL` the whole time, which is what makes
+        // the empty log a refusal and not an absent service.
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "the profile service was asked for a page whose account read threw"
+        );
+
+        serve.abort();
         harness.finish().await.unwrap();
     }
 

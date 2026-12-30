@@ -110,20 +110,20 @@ use ferroan_protocol::msgs::{
     AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     AvatarInterestsReply, AvatarNotesUpdate, AvatarPropertiesReply, AvatarPropertiesRequest,
-    ChatFromViewer, ClassifiedDelete, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket,
-    CopyInventoryItem, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
-    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
-    GenericMessage, GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
-    GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupProfileReply,
-    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
-    ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest,
-    MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
-    MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
-    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
-    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
-    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    AvatarPropertiesUpdate, ChatFromViewer, ClassifiedDelete, CompleteAgentMovement,
+    CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, DeRezObject, DetachAttachmentIntoInv,
+    DisableSimulator, EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage,
+    ForceObjectSelect, FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
+    GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
+    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
+    GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem,
+    LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand,
+    MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
+    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
+    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop,
+    ObjectSpinUpdate, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
     ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
     ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
     ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
@@ -1321,6 +1321,14 @@ pub enum SceneCall {
     /// [`SceneReply::UserInfo`]. Registered async at 8569, so it rides the same
     /// queue, the same bound and the same one-at-a-time order as the four above.
     UserInfoRequest,
+    /// `AvatarPropertiesUpdate` (174): the seven profile cells the packet
+    /// carries, through `HandlerAvatarPropertiesUpdate` (9086-9105) into
+    /// `UserProfileModule.AvatarPropertiesUpdate` (1759-1786) — the write, the
+    /// cache flush at 1775-1783, and the (169) the module then re-enters on the
+    /// same client (1785). Registered async at 8544, the first of the eight on
+    /// the pin's one `m_asyncPacketProcess` engine, so it rides this same queue,
+    /// this same bound and this same one-at-a-time order.
+    AvatarPropertiesUpdate(SceneAvatarPropertiesUpdate),
     /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
     /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
     /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
@@ -2057,6 +2065,34 @@ pub struct SceneUserInfo {
     pub visible: bool,
 }
 
+/// `AvatarPropertiesUpdate` (174) as `LLClientView.HandlerAvatarPropertiesUpdate`
+/// (`LLClientView.cs` 9086-9105 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) hands
+/// `OnUpdateAvatarProperties`: the packet's `PropertiesData` copied into a fresh
+/// `UserProfileProperties` at 9093-9103, which is exactly these seven fields.
+///
+/// The subject is **not** here, for the reason the three above carry: the pin's
+/// module writes `UserId = remoteClient.AgentId` (`UserProfileModule.cs` 1760)
+/// and never reads the packet's `AgentData.AgentID`, so the region supplies it
+/// from the circuit it arrived on. The three texts arrive through
+/// [`message_str`] already converted, as the pin converts them in the client
+/// stack, and the packet's own `AgentData.SessionID` (9090-9092 casts the whole
+/// packet) is read by no one.
+///
+/// The pin's handler tests `c.OnUpdateAvatarProperties` for null first (9088)
+/// and returns, and Ferroan's `registered()` test on the region side is the
+/// same statement: an unsubscribed region answers a (174) with nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneAvatarPropertiesUpdate {
+    pub image_id: Uuid,
+    pub first_life_image_id: Uuid,
+    pub about_text: String,
+    pub first_life_text: String,
+    pub publish_profile: bool,
+    pub publish_mature: bool,
+    pub web_url: String,
+}
+
 /// One resident's profile as `UserProfileModule.ProcessRequest` (104-220) assembles
 /// it and the three senders take it (Q921).
 ///
@@ -2529,6 +2565,19 @@ enum ProfileRequest {
         visible: bool,
         email: String,
     },
+    /// Q921: the (169)'s own answer, which only the (174) `AvatarPropertiesUpdate`
+    /// produces on this route. `UserProfileModule.AvatarPropertiesUpdate` (1757-1785)
+    /// ends by calling `RequestAvatarProperties(remoteClient, remoteClient.AgentId)`
+    /// at 1785, so the write's job finishes with the page the refresh read and the
+    /// serve loop frames it through the one door every other (171)/(172) pair on
+    /// this family takes — the same `client.avatar-properties-outbound`
+    /// reservation, the same task queue and the same order the pin's
+    /// `OutPacket(cr, ThrottleOutPacketType.Task)` gives.
+    ///
+    /// Boxed because the profile is sixteen fields and this enum is one of the two
+    /// the worker clones an answer into; [`SceneReply::AvatarProfile`] boxes the
+    /// same value for the same reason.
+    AvatarProfile(Box<SceneAvatarProfile>),
     /// Q861: `LLClientView.SendAgentAlertMessage` (3232-3244), which the module
     /// raises on the service's `false` return (`UserProfileModule.cs`
     /// 1466-1467, 846-847, 1364-1365 and 1504) and from two guards that are not
@@ -7374,6 +7423,37 @@ impl State {
             if let Ok(request) = packet.decode::<AvatarPropertiesRequest>() {
                 self.request_avatar_properties(expect, &request)?;
             }
+        } else if packet.id == AvatarPropertiesUpdate::ID {
+            // `HandlerAvatarPropertiesUpdate` (`LLClientView.cs` 9086-9105):
+            // registered async at 8544, so the handler runs on the client's
+            // `m_asyncPacketProcess` job queue and the bridge does the same. The
+            // handler casts the packet (9091-9092) and copies its seven
+            // `PropertiesData` fields into a fresh `UserProfileProperties`
+            // (9093-9103) — the three texts through `Utils.BytesToString`, which
+            // keeps an embedded NUL and drops one trailing one ([`message_str`])
+            // and cuts nothing — and raises `OnUpdateAvatarProperties`, which
+            // `UserProfileModule.AvatarPropertiesUpdate` (1759-1786) answers.
+            // The packet's own `AgentData.AgentID` is left to the same-agent
+            // check above, as for the (169), and its `SessionID` to no one.
+            //
+            // `request_profile_write` and not a post of its own: the module's
+            // handler does work off the frame thread — the service call at
+            // 1768-1773 — so this is the (399)'s route and not the (169)'s, and
+            // it shares the Q861 four's queue and bound.
+            if let Ok(request) = packet.decode::<AvatarPropertiesUpdate>() {
+                let properties = &request.properties_data;
+                self.request_profile_write(SceneCall::AvatarPropertiesUpdate(
+                    SceneAvatarPropertiesUpdate {
+                        image_id: properties.image_id,
+                        first_life_image_id: properties.fl_image_id,
+                        about_text: message_str(&properties.about_text),
+                        first_life_text: message_str(&properties.fl_about_text),
+                        publish_profile: properties.allow_publish,
+                        publish_mature: properties.mature_publish,
+                        web_url: message_str(&properties.profile_url),
+                    },
+                ))?;
+            }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
             // the method name and switches on it. `setregioninfo` gates on
@@ -11668,6 +11748,14 @@ async fn serve_socket_reporting(
                     })) => {
                         state.send_user_info_reply(&expect, im_via_email, visible, &email)?;
                     }
+                    // Q921: the (174)'s job finished with the (169) the pin re-enters
+                    // at 1785, so the refreshed page goes out through the one door
+                    // the (169) itself uses — the pair's reservation and the task
+                    // queue both inside — and the (173) it raises for the asker goes
+                    // onto this circuit's caps queue from the same call.
+                    Some(AsyncAnswer::Profile(ProfileRequest::AvatarProfile(profile))) => {
+                        state.send_avatar_profile(&expect, &profile)?;
+                    }
                     Some(AsyncAnswer::Profile(ProfileRequest::Alert { message, modal })) => {
                         state.send_agent_alert(&expect, &message, modal)?;
                     }
@@ -12438,6 +12526,10 @@ mod tests {
                 // registered module rather than nothing. `Missing` here stands for
                 // the region's own answer, which `user_preferences.rs` gives.
                 SceneCall::UserInfoRequest => Ok(SceneReply::Missing),
+                // Q921: the (174) `AvatarPropertiesUpdate`, which a test scene has no
+                // profile service for. `Missing` stands for the region's own answer, which
+                // `avatar_properties.rs` gives past its `subscribed()` gate.
+                SceneCall::AvatarPropertiesUpdate(_) => Ok(SceneReply::Missing),
                 SceneCall::Teleport(request) => {
                     poses.insert(agent, request.position);
                     Ok(SceneReply::Moved(SceneMove {

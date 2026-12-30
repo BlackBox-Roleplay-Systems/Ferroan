@@ -1157,6 +1157,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // registered module rather than nothing. `Missing` here stands for
             // the region's own answer, which `user_preferences.rs` gives.
             SceneCall::UserInfoRequest => Ok(SceneReply::Missing),
+            // Q921: the (174) `AvatarPropertiesUpdate`, which a test scene has no
+            // profile service for. `Missing` stands for the region's own answer, which
+            // `avatar_properties.rs` gives past its `subscribed()` gate.
+            SceneCall::AvatarPropertiesUpdate(_) => Ok(SceneReply::Missing),
             SceneCall::Teleport(request) => {
                 poses.insert(agent, request.position);
                 Ok(SceneReply::Moved(SceneMove {

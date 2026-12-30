@@ -99,12 +99,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ferroan_client::SceneGroupMembership;
 use ferroan_config::Config;
 use ferroan_diag::{self, Kind};
-use ferroan_services::profiles::UserProfilePick;
 use ferroan_services::profiles::wire::{
     JsonError, MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, serialize_json_string,
 };
+use ferroan_services::profiles::{UserProfilePick, UserProfileProperties};
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
@@ -148,6 +149,23 @@ pub const PROFILE_CACHE_TEXT_CAP: u64 = 16 * 1024 * 1024;
 /// (`ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES`), and reports a body
 /// past it.
 pub const MAX_PROFILE_REPLY: usize = 1024 * 1024;
+
+/// The most viewers one cached avatar may hold in `ClientsWaitingProps`
+/// (`UserProfileModule.cs` 1685-1697), Q921.
+///
+/// The pin's set is unbounded and keyed by `IClientAPI`, so a viewer that asks
+/// for the same absent avatar twice is refused by the `Contains` test at 1687
+/// while a hundred different viewers asking for it each take a slot. Ferroan
+/// holds agent ids in the entry, so the entry's own text charge grows with the
+/// list and [`PROFILE_CACHE_TEXT_CAP`] would bound it eventually -- sixteen
+/// mebibytes is a great many ids -- but the pin's real gate is that a waiting
+/// viewer is answered by the worker that resolves the avatar and then dropped,
+/// and a list that never drains is a leak the cache's expiry only reaches after
+/// five minutes. Eight is the count one region's worth of profile pages needs:
+/// the avatars one region holds are bounded by the agent capacity, and a viewer
+/// that finds its id already in the list is refused exactly as 1687-1688 refuses
+/// it, so the cap costs a repeat ask and nothing else.
+pub const MAX_PROFILE_WAITERS: usize = 8;
 
 /// `JsonRpcRequest`'s `WebUtil.PostToService(uri, request, 10000, true)`
 /// (`JsonRpcRequestManager.cs` 90 and 158): the ten seconds
@@ -309,19 +327,50 @@ impl std::fmt::Display for ProfileError {
     }
 }
 
-/// One cached avatar, `UserProfileCacheEntry` (`UserProfiles.cs` 126-138) with
-/// the three fields Q860's part reads. `picksList` and `classifiedsLists` are
-/// C# `Dictionary<UUID, string>`, and the two replies that carry them iterate in
-/// insertion order, so they are held as vectors of pairs. `picks` is the
-/// `Dictionary<UUID, UserProfilePick>` `PickInfoRequest` reads by id. The other
-/// fields — `classifieds`, `props`, `avatarGroups`, `born`, `membershipType`,
-/// `flags` and `ClientsWaitingProps` — belong to `RequestAvatarProperties` and
-/// to the classifieds management path, which are the rest of the row.
+/// One cached avatar, `UserProfileCacheEntry` (`UserProfiles.cs` 126-138).
+/// `picksList` and `classifiedsLists` are C# `Dictionary<UUID, string>`, and the
+/// two replies that carry them iterate in insertion order, so they are held as
+/// vectors of pairs. `picks` is the `Dictionary<UUID, UserProfilePick>`
+/// `PickInfoRequest` reads by id. The six Q921 fields are the rest of the row:
+/// `props` is the `UserProfileProperties` `RequestAvatarProperties` reads on a
+/// cache hit at 1664 and `ProcessRequest` writes at 164, `null` until a worker
+/// has answered and cleared again by `AvatarPropertiesUpdate` (1780); `born`,
+/// `membershipType` and `flags` are the three the account read fills beside it
+/// (128-142, written at 165-167); `avatarGroups` is `GetMembershipData`'s answer
+/// (155-157, written at 170); and `waiting` is `ClientsWaitingProps`, the set of
+/// viewers asking about this avatar while no worker has answered (1685-1697,
+/// taken at 168-169).
+///
+/// Two of the pin's fields are not carried. `classifieds` is the
+/// `Dictionary<UUID, UserClassifiedAdd>` the classifieds management path fills
+/// and no read reaches, and `ClientsWaitingProps` is a `HashSet<IClientAPI>`
+/// here a `Vec<Uuid>`: the pin's iteration order is the set's and Ferroan's is
+/// the order the viewers asked, which a test can name and the pin's cannot.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileCacheEntry {
     pub picks_list: Option<Vec<(Uuid, String)>>,
     pub picks: Option<HashMap<Uuid, UserProfilePick>>,
     pub classifieds_lists: Option<Vec<(Uuid, String)>>,
+    /// `UserProfileModule.cs` 164's `uce.props`, `null` until a worker answers.
+    pub props: Option<UserProfileProperties>,
+    /// `uce.born` (165): `Util.ToDateTime(acc.Created).ToString("M/d/yyyy",
+    /// InvariantCulture)` at 137-139, and the empty string when `Created` is
+    /// zero (138).
+    pub born: Option<String>,
+    /// `uce.membershipType` (166): the account's title as bytes when it has one
+    /// (135) and otherwise the one byte `(UserFlags & 0x0f00) >> 8` (133).
+    pub membership_type: Option<Vec<u8>>,
+    /// `uce.flags` (167): `acc.UserFlags & 0xff` (130), before the online bit
+    /// `ProcessRequest` (174-177) sets and the cache hit (1665-1670) recomputes.
+    pub flags: u32,
+    /// `uce.avatarGroups` (170): `GetMembershipData`'s rows, `None` when the
+    /// worker could not read the account or the properties, and the reason the
+    /// (173) goes out or does not (186-187, 198-199 and 210-211, and the cache
+    /// hit's at 1679-1680).
+    pub avatar_groups: Option<Vec<SceneGroupMembership>>,
+    /// `ClientsWaitingProps` (`UserProfiles.cs` 137), bounded by
+    /// [`MAX_PROFILE_WAITERS`].
+    pub waiting: Vec<Uuid>,
 }
 
 /// The text one entry charges, in bytes: the ids' sixteen bytes each and every
@@ -340,7 +389,45 @@ fn entry_charge(entry: &ProfileCacheEntry) -> u64 {
         total += picks.len() as u64 * 16;
         total += picks.values().map(pick_charge).sum::<u64>();
     }
+    // Q921's six fields, charged on the same measure as the three above: every
+    // id sixteen bytes, every string its UTF-8 length, and the waiting list's
+    // ids with it. A worker's reply is text that came back from a service, so it
+    // counts against [`PROFILE_CACHE_TEXT_CAP`] exactly as a classifieds list
+    // does.
+    if let Some(props) = &entry.props {
+        total += props_charge(props);
+    }
+    if let Some(born) = &entry.born {
+        total += born.len() as u64;
+    }
+    if let Some(membership) = &entry.membership_type {
+        total += membership.len() as u64;
+    }
+    if let Some(groups) = &entry.avatar_groups {
+        total += groups.len() as u64 * 16;
+        total += groups.iter().map(group_charge).sum::<u64>();
+    }
+    total += entry.waiting.len() as u64 * 16;
     total
+}
+
+/// One `UserProfileProperties`' text, the six string fields of
+/// `UserProfiles.cs` 51-66 plus the four ids' sixteen bytes each. `publish` and
+/// the two masks are numbers and carry nothing.
+fn props_charge(props: &UserProfileProperties) -> u64 {
+    16 * 4
+        + props.web_url.len() as u64
+        + props.want_to_text.len() as u64
+        + props.skills_text.len() as u64
+        + props.language.len() as u64
+        + props.about_text.len() as u64
+        + props.first_life_text.len() as u64
+}
+
+/// One membership row's text: the three ids the (173) carries as keys
+/// (`LLClientView.cs` 4194-4200) plus the group's name and its title.
+fn group_charge(row: &SceneGroupMembership) -> u64 {
+    16 * 3 + row.group_name.len() as u64 + row.group_title.len() as u64
 }
 
 /// One pick record's text, the seven string fields of `UserProfilePick`
@@ -374,6 +461,36 @@ struct Entry {
 /// which is the one difference a reader can see: an entry past its expiry but
 /// before the sweep still answers, exactly as the pin's does, because
 /// `TryGetValue` never tests the expiry either (`ExpiringCacheOS.cs` 286-294).
+/// The five fields one worker writes into an entry, `ProcessRequest`'s 124-169
+/// condensed: the profile the service answered, the birth text and the membership
+/// bytes the account read filled, the account's own flags, and the membership
+/// rows `GetMembershipData` answered.
+///
+/// A struct and not a [`ProfileCacheEntry`] because the entry's other four fields
+/// are the ones an earlier classifieds or picks request cached beside the answer,
+/// and 163-164's `TryGetValue` hands back a reference into the cache: the worker
+/// assigns five fields over the instance that lies there and never sees the
+/// other four. A whole-entry value would have to be read, edited and written back
+/// to say the same thing, and would then race a concurrent classifieds write for
+/// the same key.
+#[derive(Clone, Debug, Default)]
+pub struct SettledProfile {
+    /// `uce.props` (165), the `UserProfileProperties` `GetProfileData` filled or
+    /// the one carrying 150-151's not-available text.
+    pub props: Option<ferroan_services::profiles::UserProfileProperties>,
+    /// `uce.born` (166), `""` when `Created` is zero (137).
+    pub born: Option<String>,
+    /// `uce.membershipType` (167), `[0]` when the account read answered nothing.
+    pub membership_type: Option<Vec<u8>>,
+    /// `uce.flags` (168), `acc.UserFlags & 0xff` and the online bit 174-177 has
+    /// not yet touched: that assignment lands on the local `flags` after the
+    /// lock block, so the entry holds the account's own bits.
+    pub flags: u32,
+    /// `uce.avatarGroups` (169), `None` when the groups module is not held or
+    /// the worker could not read the account or the properties (157-158).
+    pub avatar_groups: Option<Vec<ferroan_client::SceneGroupMembership>>,
+}
+
 #[derive(Default)]
 pub struct ProfileCache {
     entries: HashMap<Uuid, Entry>,
@@ -469,6 +586,194 @@ impl ProfileCache {
         true
     }
 
+    /// `RequestAvatarProperties`' 1685-1701: put the asker in the entry's
+    /// `ClientsWaitingProps`, creating the entry when the key holds nothing.
+    ///
+    /// `true` when the asker is now in the list and the caller must fetch, and
+    /// `false` when it is not and the caller must fetch nothing and send nothing:
+    /// 1689-1690's `Contains` test answers a second ask about an avatar already
+    /// being fetched with no packet and no request, and 1697-1701's `AddOrUpdate`
+    /// answers a key the cache refused for the same reason, since an entry that
+    /// holds nothing is never settled and no one would ever be told.
+    ///
+    /// The list is bounded by [`MAX_PROFILE_WAITERS`], which the pin's set is
+    /// not, and the ninth viewer's refusal is reported under
+    /// `region.avatar-profile-waiters`;
+    /// [docs/limits/region.avatar-profile-waiters.md](../../../docs/limits/region.avatar-profile-waiters.md)
+    /// records the divergence and the figure.
+    pub fn add_waiting(&mut self, id: Uuid, avatar: Uuid, now: Instant) -> bool {
+        self.sweep(now);
+        if self.entries.contains_key(&avatar) {
+            if self
+                .entries
+                .get(&avatar)
+                .is_some_and(|entry| entry.value.waiting.iter().any(|held| *held == id))
+            {
+                // 1689-1690: the viewer is already waiting on this avatar, so no
+                // second request is pushed and the first one's packets are the
+                // only ones this ask ever raises.
+                return false;
+            }
+            if self
+                .entries
+                .get(&avatar)
+                .is_some_and(|entry| entry.value.waiting.len() >= MAX_PROFILE_WAITERS)
+            {
+                let observed = self.entries.get(&avatar).map_or(0u64, |entry| {
+                    u64::try_from(entry.value.waiting.len() + 1).unwrap_or(u64::MAX)
+                });
+                ferroan_diag::refuse(
+                    ferroan_diag::REGION_AVATAR_PROFILE_WAITERS,
+                    Kind::Hard,
+                    MAX_PROFILE_WAITERS as u64,
+                    observed,
+                    "avatar-properties",
+                );
+                return false;
+            }
+            return self.rewrite(&avatar, |entry| entry.waiting.push(id));
+        }
+        // 1697-1700: the key held nothing, so the entry is new, the set it holds
+        // is a fresh one holding this one viewer, and `AddOrUpdate` sets the
+        // expiry. The cache's own caps are tested here rather than left to
+        // [`ProfileCache::insert`] so that a refusal reports the same route the
+        // other inserts do and answers `false` as 1690 answers it.
+        let mut value = ProfileCacheEntry::default();
+        value.waiting.push(id);
+        if let Some((limit, observed)) = self.refusal(&avatar, entry_charge(&value)) {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_PROFILE_CACHE,
+                Kind::Hard,
+                limit,
+                observed,
+                "profiles",
+            );
+            return false;
+        }
+        self.insert(avatar, value, now);
+        true
+    }
+
+    /// `ProcessRequest`'s 165-167: the waiting list taken out of the entry and
+    /// left empty, so the next ask about this avatar takes the cache-hit path at
+    /// 1663 rather than waiting again. `None` when the key holds nothing, which
+    /// 164's failed `TryGetValue` reaches with a null `clients` and 186's
+    /// `clients is null` branch answers by sending to the asker alone.
+    pub fn take_waiting(&mut self, avatar: Uuid, now: Instant) -> Option<Vec<Uuid>> {
+        self.sweep(now);
+        let entry = self.entries.get_mut(&avatar)?;
+        let before = entry_charge(&entry.value);
+        let waiting = std::mem::take(&mut entry.value.waiting);
+        // The charge is committed here as [`ProfileCache::clear_classifieds`]
+        // commits it: the ids are gone from the entry, and a bound that counted
+        // bytes it no longer held would refuse a later insert the cap could have
+        // taken.
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        Some(waiting)
+    }
+
+    /// `ProcessRequest`'s 165-171: the worker's answer written over the entry the
+    /// waiting list belongs to, its expiry reset by the `AddOrUpdate` at 171, and
+    /// the waiting list returned for the caller to fan out over.
+    ///
+    /// The five fields are assigned over the entry the key holds and the other
+    /// four are left where they lie, because 163-164's two-argument `TryGetValue`
+    /// (`ExpiringCacheOS.cs` 286-294, no purge and no expiry test) hands back a
+    /// reference into the cache and the lock block edits that instance: a
+    /// classifieds list or a picks list an earlier request cached beside the
+    /// answer is the same object's and survives. [`ProfileCache::insert`] would
+    /// store the caller's value whole and lose them.
+    ///
+    /// A key that holds nothing by the time the answer lands — it expired in the
+    /// five minutes the fetch took, or the cache refused the entry the waiting
+    /// list went into — takes 163's `!TryGetValue` arm and a fresh entry, which
+    /// is the cap-checked [`ProfileCache::insert`].
+    pub fn settle_props(
+        &mut self,
+        avatar: Uuid,
+        settled: SettledProfile,
+        now: Instant,
+    ) -> Option<Vec<Uuid>> {
+        self.sweep(now);
+        let waiting = self
+            .entries
+            .get_mut(&avatar)
+            .map(|entry| std::mem::take(&mut entry.value.waiting));
+        let mut value = ProfileCacheEntry::default();
+        value.props = settled.props;
+        value.born = settled.born;
+        value.membership_type = settled.membership_type;
+        value.flags = settled.flags;
+        value.avatar_groups = settled.avatar_groups;
+        if self.entries.contains_key(&avatar) {
+            self.settle_in_place(&avatar, value, now);
+        } else {
+            self.insert(avatar, value, now);
+        }
+        waiting
+    }
+
+    /// `AvatarPropertiesUpdate`'s 1620-1623: the cached entry's properties and its
+    /// waiting list cleared where the entry lies, so the refresh
+    /// `RequestAvatarProperties` raises at 1626 asks the service again and the
+    /// viewers already waiting on it wait for that refresh rather than for an
+    /// answer that will never come. `false` when the key holds nothing, which
+    /// 1620's failed `TryGetValue` skips and whose `if` then does nothing.
+    ///
+    /// The four other fields are left alone. 1621-1622 names two assignments and
+    /// the pin's entry is a class, so `born`, `membershipType`, `flags` and
+    /// `avatarGroups` keep the values the last worker wrote — which is why the
+    /// refresh at 1626 rewrites all five and the cache-hit path at 1663 tests
+    /// `uce.props` alone.
+    pub fn clear_props(&mut self, avatar: Uuid, now: Instant) -> bool {
+        self.sweep(now);
+        let Some(entry) = self.entries.get_mut(&avatar) else {
+            return false;
+        };
+        let before = entry_charge(&entry.value);
+        entry.value.props = None;
+        entry.value.waiting.clear();
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        true
+    }
+
+    /// Run `edit` over the entry the key holds in place, resetting nothing and
+    /// committing the charge the edit moved. `false` when the key holds nothing,
+    /// which every caller here has already tested for and which cannot happen
+    /// between the test and this call: both hold the one [`MutexGuard`].
+    fn rewrite(&mut self, avatar: &Uuid, edit: impl FnOnce(&mut ProfileCacheEntry)) -> bool {
+        let Some(entry) = self.entries.get_mut(avatar) else {
+            return false;
+        };
+        let before = entry_charge(&entry.value);
+        edit(&mut entry.value);
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        true
+    }
+
+    /// [`ProfileCache::settle_props`]'s in-place half: the expiry reset and the
+    /// five fields assigned over the entry the key holds.
+    fn settle_in_place(&mut self, avatar: &Uuid, value: ProfileCacheEntry, now: Instant) {
+        let Some(entry) = self.entries.get_mut(avatar) else {
+            return;
+        };
+        let before = entry_charge(&entry.value);
+        // 171's `AddOrUpdate(key, uce, PROFILECACHEEXPIRE)`: an entry that holds
+        // takes a fresh expiry, so a viewer that keeps asking about an avatar
+        // whose fetch keeps failing keeps the entry alive.
+        entry.expires = now + PROFILE_CACHE_EXPIRE;
+        entry.value.props = value.props;
+        entry.value.born = value.born;
+        entry.value.membership_type = value.membership_type;
+        entry.value.flags = value.flags;
+        entry.value.avatar_groups = value.avatar_groups;
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+    }
+
     /// The bound an insert would hit, as `(limit, observed)`, or `None` when the
     /// insert lands: the entry cap first — a new key at the cap — then the text
     /// bound's total.
@@ -541,6 +846,10 @@ pub struct ProfilesClient {
     /// once here because [`UserProfileModule.RegionLoaded`] reads it once too
     /// (`UserProfileModule.cs` 370). [`Self::subscribed`] is the pair.
     user_management: bool,
+    /// `m_allowUserProfileWebURLs` (`UserProfileModule.cs` 65), whose field
+    /// initializer is `true` and whose `Initialise` reads the key at 306 with that
+    /// same default. [`Self::allow_web_urls`] is the read.
+    allow_web_urls: bool,
 }
 
 #[derive(Clone)]
@@ -622,9 +931,11 @@ impl ProfilesClient {
     /// [`Self::settle`], which runs at startup and is the one this method cannot
     /// carry, because it is synchronous and the region's resolver is not.
     ///
-    /// `AllowUserProfileWebURLs` (306) gates the web images the module fetches for
-    /// a classifieds or a pick snapshot, and nothing on this path fetches one, so
-    /// it is not read here either.
+    /// `AllowUserProfileWebURLs` (306) is read here too, at 306's own place in
+    /// `Initialise`: after the URI is settled and before `Enabled = true`. It
+    /// gates the web images the module fetches for a classifieds or a pick
+    /// snapshot, which nothing on this path fetches, and since Q921 the (171)'s
+    /// `ProfileURL`, which [`Self::allow_web_urls`] answers.
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
         Self::build(config, &[])
     }
@@ -647,11 +958,15 @@ impl ProfilesClient {
     /// is given.
     fn build(config: &Config, roots: &[reqwest::Certificate]) -> Result<Self, RegionConfigError> {
         // Read before the two early returns below, which leave the module off and
-        // so leave [`Self::subscribed`] false whatever this says.
+        // so leave [`Self::subscribed`] false whatever this says. `allow_web_urls`
+        // is read before them for the same reason in reverse: 306 runs after both,
+        // so a module that is off keeps its field initializer `true` (65) and so
+        // does one of these two returns.
         let user_management = user_management_seeded(config);
         if !config.section_names().any(|name| name == "UserProfiles") {
             return Ok(Self {
                 user_management,
+                allow_web_urls: true,
                 ..Self::default()
             });
         }
@@ -662,6 +977,7 @@ impl ProfilesClient {
         if uri.is_empty() {
             return Ok(Self {
                 user_management,
+                allow_web_urls: true,
                 ..Self::default()
             });
         }
@@ -695,6 +1011,29 @@ impl ProfilesClient {
                 "could not open HTTP client",
             )
         })?;
+        // 306, after 304 has replaced the configured text with `tmp.URI` and
+        // before `Enabled = true` at 314. `[EstateManagement]
+        // AllowRegionRestartFromClient` (`config.rs` 3519-3537) is the same shape
+        // and the same reason for it: the field's initializer and the `GetBoolean`
+        // default are both `true`, so an absent key leaves it true and only an
+        // explicit `false` in a present section turns it off. A value that is
+        // neither word throws out of `GetBoolean` and out of `Initialise`, which
+        // has no `try` of its own (275-315), so it is a refusal here and not a
+        // default.
+        let allow_web_urls = match config.get("UserProfiles", "AllowUserProfileWebURLs") {
+            None => true,
+            Some(text) => match text.trim().to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    return Err(value(
+                        "UserProfiles",
+                        "AllowUserProfileWebURLs",
+                        "expected true or false",
+                    ));
+                }
+            },
+        };
         Ok(Self {
             source: Some(Source {
                 endpoint: parsed.as_str().to_owned(),
@@ -703,6 +1042,7 @@ impl ProfilesClient {
             }),
             cache: Arc::new(Mutex::new(ProfileCache::default())),
             user_management,
+            allow_web_urls,
         })
     }
 
@@ -802,6 +1142,20 @@ impl ProfilesClient {
     /// foreign", true here only in the sense that the question is never asked.
     pub fn is_local(&self) -> bool {
         true
+    }
+
+    /// `m_allowUserProfileWebURLs` (65, read at 306), which `ProcessRequest`
+    /// tests at 151-152 and `AvatarPropertiesUpdate` at 1764-1765 to blank the
+    /// profile's web URL before it goes out.
+    ///
+    /// Q921 is the first caller. Until it there was nothing on this path that
+    /// fetched a web image — the classifieds and the pick snapshots the module's
+    /// own comment at 306 names are not ported — so the key changed nothing
+    /// observable and was not read; the (171)'s `ProfileURL` is the first field
+    /// it reaches, and a region configured with `AllowUserProfileWebURLs = false`
+    /// therefore answers an empty one for every avatar.
+    pub fn allow_web_urls(&self) -> bool {
+        self.allow_web_urls
     }
 
     /// The shared cache, as a handle every request bridge can hold.
@@ -1825,6 +2179,57 @@ mod tests {
         assert!(
             numbers.windows(2).all(|pair| pair[1] > pair[0]),
             "the counter moves forward: {numbers:?}"
+        );
+    }
+
+    /// `MAX_PROFILE_WAITERS`'s own branch, and the two refusals
+    /// [`ProfileCache::add_waiting`] answers with `false` beside it.
+    ///
+    /// 1685-1697 puts the asker on the entry the fetch will settle and 1689-1690
+    /// answers a second ask about the same avatar with nothing, so the list holds
+    /// every viewer that asked while the first fetch was in flight. The pin's set
+    /// is unbounded; this one is not, and the ninth viewer is refused rather than
+    /// queued — refused *before* it lands, which is what keeps the list at the
+    /// bound, and reported under `region.avatar-profile-waiters` with the pair
+    /// [docs/limits/region.avatar-profile-waiters.md](../../../docs/limits/region.avatar-profile-waiters.md)
+    /// states.
+    ///
+    /// The second half is the coalescing the pin's queue buys and a per-ask future
+    /// does not: once the list holds a viewer, that viewer's next ask about the
+    /// same avatar is `false` again and no second request is pushed, so the first
+    /// ask's three packets are the only ones it ever raises.
+    #[test]
+    fn the_ninth_viewer_waiting_on_one_avatar_is_refused_and_the_first_is_coalesced() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(7);
+        for index in 0..MAX_PROFILE_WAITERS {
+            assert!(
+                cache.add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now),
+                "the {}th viewer asking about one avatar is admitted",
+                index + 1
+            );
+        }
+        // 1689-1690: the first viewer asks again while its own fetch is in flight.
+        assert!(
+            !cache.add_waiting(Uuid::from_u128(1), avatar, now),
+            "and a viewer already on the list is not added twice"
+        );
+
+        let ninth = Uuid::from_u128(MAX_PROFILE_WAITERS as u128 + 1);
+        let before = limit_hits(ferroan_diag::REGION_AVATAR_PROFILE_WAITERS);
+        assert!(
+            !cache.add_waiting(ninth, avatar, now),
+            "the ninth viewer is refused"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_AVATAR_PROFILE_WAITERS) > before,
+            "and the readout was written"
+        );
+        assert_eq!(
+            cache.take_waiting(avatar, now).map(|rows| rows.len()),
+            Some(MAX_PROFILE_WAITERS),
+            "the list holds exactly the admitted eight and not the ninth"
         );
     }
 

@@ -236,6 +236,15 @@ pub(super) async fn dispatch_circuits(
         // closure below captures its own handle for the same reason.
         let profile_staff = staff.clone();
         let capacity = config.agent_capacity;
+        // Q921: the caps registry the (173) for a *waiting* viewer goes through.
+        // The asker's (173) rides its own circuit and is written by
+        // `circuit_avatar_properties.rs` 336-359, but 201-212's loop raises the
+        // same event for every other client in `ClientsWaitingProps`, and those
+        // circuits are not the one the (169) arrived on — so the region needs the
+        // registry the terrain block is about to take. Copied out before `caps`
+        // moves two lines below, the way `circuit.set_caps_registry` copies it
+        // further up.
+        let profile_caps = caps.clone();
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
         // the groups connector, neither of which the frame thread can reach;
@@ -270,6 +279,21 @@ pub(super) async fn dispatch_circuits(
             config.scope_id,
             Arc::clone(&frame),
             arrivals,
+        );
+        // Q921: the (169) resident route's five handles. `profile_services` is
+        // Q861's four and the pin's `rpc`, `m_userManagementModule` and `Scene`
+        // through one connector; the four beside it are the ones
+        // `RequestAvatarProperties` (1629-1748) and `ProcessRequest` (112-220)
+        // reach and the writes do not — the groups connector 156-157 reads, the
+        // caps registry 201-212's loop raises the (173) on, the presence
+        // connector 1979 asks, and the frame both the NPC leg's `FindPresence`
+        // and the waiting viewers' feed go through.
+        let avatar_services = avatar_properties::Services::new(
+            profile_services.clone(),
+            Arc::clone(&frame),
+            groups.clone(),
+            profile_caps,
+            presence.clone(),
         );
         // The two wear posts' cap (Q571e1), per region as the god marks' is: the
         // posts are tasks of their own, the frame's request channel refuses for
@@ -445,21 +469,32 @@ pub(super) async fn dispatch_circuits(
             if matches!(call, SceneCall::UserInfoRequest) {
                 return user_preferences::user_preferences_request(profile_services.clone(), agent);
             }
-            // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
-            // answers below. The call reaches the fall-through only while the
-            // profiles module is registered, because at the pin the module's
-            // registration is what puts its handler on the client at all.
-            // `UserProfileModule.Initialise` (275-315) leaves `Enabled` false
-            // and returns with no `[UserProfiles]` section (281-286) and with a
-            // section whose `ProfileServiceURL` is empty or absent (290-295);
-            // `RegionLoaded` (363-380) returns at 365-366 while it is false and
-            // subscribes `OnNewClient` at 378 only when it is not; and
-            // `OnNewClient` registers `RequestAvatarProperties` at 428. A region
-            // with neither therefore has no subscriber, so
+            // Q885: the (169) `AvatarPropertiesRequest`, and Q921 answers it here
+            // rather than in `scene_call.rs`, because the resident route reads four
+            // connectors — the profile service, the account service, the groups
+            // module and the caps registry — and the frame holds none of them.
+            // What Q885's arm answered survives: its NPC leg is
+            // `avatar_properties.rs`'s, and both doors reach it through the one
+            // `scene_call::npc_profile_reply` builder.
+            //
+            // The gate is the module's **subscription** and not its registration,
+            // and on this call the two differ. `UserProfileModule.Initialise`
+            // (275-315) leaves `Enabled` false and returns with no `[UserProfiles]`
+            // section (281-286) and with a section whose `ProfileServiceURL` is
+            // empty or absent (290-295); `RegionLoaded` (363-380) returns at
+            // 365-366 while it is false, then asks for `IUserManagement` at 370
+            // and logs an error and sets `Enabled = false` at 371-376 when the
+            // region loads none, and subscribes `OnNewClient` at 378 only past
+            // both; and `OnNewClient` registers `RequestAvatarProperties` at 428.
+            // A region that configures a service and names no user-management
+            // module therefore has no subscriber, so
             // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
-            // invokes an empty delegate and the viewer hears nothing whatever
-            // the bot is. `registered()` is that same two-test state and the
-            // one Q860's four generic messages gate on above.
+            // invokes an empty delegate and the viewer hears nothing whatever the
+            // avatar is. `ProfilesClient::subscribed()` is that three-test state;
+            // `registered()` — the two-test state Q860's four generic messages
+            // gate on above and that Q885 gated this call on — is not, and
+            // `docs/found/Q921.md` records the widening as deliberate and as
+            // confined to the two arms that need it.
             //
             // The pin does answer something when the section is *absent*, and
             // it is not this: `BasicProfileModule.Initialise` returns while the
@@ -474,8 +509,35 @@ pub(super) async fn dispatch_circuits(
             // so an absent section sends nothing here and the difference is
             // recorded as a divergence and a proposed split in `docs/found/Q885.md`
             // rather than ported.
-            if matches!(call, SceneCall::AvatarProperties { .. }) && !profiles.registered() {
-                return SceneAnswer::Ready(Ok(SceneReply::Missing));
+            if let SceneCall::AvatarProperties { target } = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return avatar_properties::avatar_properties_request(
+                    avatar_services.clone(),
+                    agent,
+                    target,
+                );
+            }
+            // Q921: the (174) `AvatarPropertiesUpdate`, the write the viewer's own
+            // profile page raises, and the one of the two Q921 arms whose subject
+            // is never a packet field — `AvatarPropertiesUpdate` (1759-1786) takes
+            // `remoteClient.AgentId` from the circuit and reads no id off the
+            // packet, so `agent` is both the writer and the avatar the refresh at
+            // 1785 asks about. The gate is the (169) arm's `subscribed()` for the
+            // reason it gives: 428 and 429 are two subscriptions in one
+            // `OnNewClient`, so the (169) and the (174) are never in different
+            // states, and the handler re-enters `RequestAvatarProperties` on the
+            // same client the packet arrived on.
+            if let SceneCall::AvatarPropertiesUpdate(update) = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return avatar_properties::avatar_properties_update(
+                    avatar_services.clone(),
+                    agent,
+                    update,
+                );
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);

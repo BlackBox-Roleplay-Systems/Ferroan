@@ -255,6 +255,21 @@ impl Services {
         &self.profiles
     }
 
+    /// `[UserAccountService] UserAccountServerURI` and `RegionInfo.ScopeID`, the
+    /// pair [`Self::endpoint`] decides the sender's locality with.
+    ///
+    /// Public to the sibling areas for Q921's (169): `UserProfileModule`'s
+    /// `ProcessRequest` (128) and `GetUserAccountData`'s local leg (1866-1867)
+    /// read the *asked-about avatar's* account through the same
+    /// `IUserAccountService` and the same scope, and `avatar_properties.rs` is
+    /// the only caller that wants the URI and the scope and not
+    /// [`Self::endpoint`]'s answer. An empty URI is the region with no account
+    /// service, which is not the same statement as [`Self::endpoint`]'s
+    /// "every agent is local" and `avatar_properties.rs` reads it as such.
+    pub(super) fn account(&self) -> (&str, Uuid) {
+        (&self.account_uri, self.scope)
+    }
+
     /// `GetUserProfileServerURI` (1918-1934) for one sender.
     ///
     /// The locality is 1920's `IsLocalGridUser` (`UserManagementModule.cs`
@@ -939,6 +954,10 @@ mod tests {
                 ),
             ])),
             classifieds_lists: Some(vec![(drop, "East Ad".to_owned())]),
+            // Q921's six fields stay at their defaults, which is what the two
+            // handlers named above leave them: neither reads `props`, and the
+            // entry's waiting list is empty until a (169) finds it.
+            ..ProfileCacheEntry::default()
         };
         locked(&cache, |cache| cache.insert(agent, entry, now));
     }
@@ -2154,6 +2173,10 @@ mod tests {
                     picks_list: Some(vec![(gone, "Gone".to_owned()), (keep, "Stays".to_owned())]),
                     picks: None,
                     classifieds_lists: Some(vec![(gone, "East Ad".to_owned())]),
+                    // Q921's six fields stay at their defaults: the classifieds
+                    // delete reads no profile cell, and the expiry this test
+                    // measures is the entry's own and not one a worker reset.
+                    ..ProfileCacheEntry::default()
                 },
                 seeded_at,
             )

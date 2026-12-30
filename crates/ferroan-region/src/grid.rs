@@ -659,7 +659,14 @@ pub async fn account_name(
 /// null account too, whose branch in the four codes answers `""`, the epoch,
 /// `""` and `"0"` (16801-16803, 4937-4942, 4945-4946 and 5031-5035 at Pin10).
 /// The reply body is not logged.
-async fn account_facts(
+///
+/// Public for Q921: `UserProfileModule.GetUserAccountData`'s local leg (1864-1868)
+/// is the same `IUserAccountService.GetUserAccount(Scene.RegionInfo.ScopeID,
+/// userID)` call, and its cells are the four `ProcessRequest` (128-140) reads —
+/// `UserFlags` for the (171)'s flags and for the membership byte's low half,
+/// `Created` for the birth text, and `UserTitle` for the membership byte when it
+/// has one.
+pub async fn account_facts(
     uri: &str,
     scope: Uuid,
     agent: Uuid,
