@@ -94,7 +94,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -341,6 +341,11 @@ struct ActiveSession {
     slot: ReturnSlot,
     /// `ChildrenCapSeeds` for this child. Replaced on accept and on reuse.
     known_seeds: Vec<(u64, String)>,
+    /// Q865: the teleport flags of the newest accepted admission on this session.
+    /// The circuit record hands this cell to the viewer link at attach, and a later
+    /// admission of the same session writes it under the lifecycle lock after
+    /// `reuse_child`'s session check. A refused admission writes nothing.
+    teleport_flags_cell: Arc<AtomicU32>,
 }
 
 impl ActiveSession {
@@ -378,6 +383,12 @@ pub struct AcceptedAgent {
     pub service_session_id: String,
     /// `TeleportFlags` from the accepted login, including bits other than ViaLogin.
     pub teleport_flags: u32,
+    /// Q865: the shared cell holding the teleport flags of the newest accepted
+    /// admission on this session. The circuit hands it to the viewer link at
+    /// attach, and a later admission of the same session writes it under the
+    /// lifecycle lock. The promotion reads the cell where it reads the link's
+    /// flags today.
+    pub teleport_flags_cell: Arc<AtomicU32>,
     pub viewer: String,
     pub channel: String,
     pub mac: String,
@@ -731,6 +742,46 @@ impl SimulationState {
             .cloned()
     }
 
+    /// One entry of the `serviceurls` the arriving circuit carried for this
+    /// agent, or `None` when the agent holds no retained root identity or the
+    /// circuit carried no such key.
+    ///
+    /// `UserProfileModule.cs` 1922 reads a foreign sender's `ProfileServerURI`
+    /// through `GetUserServerURL` (`UserManagementModule.cs` 893-959), which asks
+    /// the home grid's user-agent service for the account's `ServiceURLs`
+    /// (928-931 into `UserAgentService.cs` 793-805, which answers
+    /// `m_UserAccountService.GetUserAccount(...).ServiceURLs`). The login service
+    /// put that same dictionary on the circuit on the way here:
+    /// `LLLoginService.cs` 1107 copies `account.ServiceURLs` into
+    /// `aCircuit.ServiceURLs` and 1109-1110 appends a `/` to every value, and
+    /// 1123-1133 strips the `SRV_` prefix off each configured key and writes the
+    /// stripped name back into both dictionaries, so `ProfileServerURI` is one of
+    /// the keys the arrival carries. `UserAgentServerConnector.cs` 353-380
+    /// re-prefixes and `UserAgentServiceConnector.cs` 485-503 strips again on the
+    /// way out and back, which is why the circuit's key and the service's answer
+    /// name the same URL.
+    ///
+    /// The value is read here and not at accept because
+    /// [`ferroan_client::LoginScene`] hands a write's closure only the agent's id,
+    /// and [`Self::child_identity`] is the book the same accept filled — the
+    /// private `remember_identity` 1299 calls stores the circuit's list into it at
+    /// 915 — and the session lease removes it when the arrival's `AcceptedAgent`
+    /// drops. The lookup is by name and not a whole-identity clone because a write
+    /// asks for one key of a list the circuit bounds.
+    pub fn circuit_service_url(&self, agent: Uuid, key: &str) -> Option<String> {
+        self.roots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .and_then(|identity| {
+                identity
+                    .service_urls
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.clone())
+            })
+    }
+
     /// Admission tasks one agent may have in flight. A create can hang for
     /// 30 s, so several enables overlap. Past this, another enable is refused
     /// and does not claim. Closes already decided are still sent.
@@ -829,6 +880,7 @@ impl SimulationState {
                     logout_done: logout_wait,
                     slot: ReturnSlot::new(false),
                     known_seeds: Vec::new(),
+                    teleport_flags_cell: Arc::new(AtomicU32::new(0)),
                 },
             );
     }
@@ -1240,6 +1292,12 @@ impl SimulationState {
         };
         let child = Arc::new(Mutex::new(child));
         let rooted_when_replaced = Arc::new(AtomicBool::new(false));
+        // Q865: the shared cell holding this admission's teleport flags. A later
+        // admission of the same session writes it under the lifecycle lock after
+        // `reuse_child`'s session check. The circuit hands it to the viewer link
+        // at attach, and the promotion reads the cell where it reads the link's
+        // flags today.
+        let teleport_flags_cell = Arc::new(AtomicU32::new(fields.teleport_flags));
         sessions.insert(
             fields.agent_id,
             ActiveSession {
@@ -1253,6 +1311,7 @@ impl SimulationState {
                 logout_done: logout_wait,
                 slot: slot.clone(),
                 known_seeds: fields.children_seeds.clone(),
+                teleport_flags_cell: Arc::clone(&teleport_flags_cell),
             },
         );
         publish_agents(&sessions, &self.meters);
@@ -1311,6 +1370,7 @@ impl SimulationState {
             client_ip: fields.client_ip,
             service_session_id: fields.service_session_id,
             teleport_flags: fields.teleport_flags,
+            teleport_flags_cell: Arc::clone(&teleport_flags_cell),
             viewer: fields.viewer,
             channel: fields.channel,
             mac: fields.mac,
@@ -1405,6 +1465,24 @@ impl SimulationState {
             publish_agents(&sessions, &self.meters);
         }
         self.mark_child(agent, false);
+    }
+
+    /// Q865: write the admission's teleport flags to the session's shared cell.
+    /// `Scene.cs` 4547–4549 records the flags on the presence the region already
+    /// holds, in the `else` of `if (sp is null)` (4491). The cell is written at the
+    /// one place where that admission has passed: for the accepted in-transit path,
+    /// after the lifecycle lock and before the early return; for the reuse path,
+    /// after `reuse_child`'s session check. A refused admission writes nothing.
+    /// The circuit record hands the same cell to the viewer link at attach, and the
+    /// promotion reads the cell where it reads the link's flags today.
+    fn write_teleport_flags_cell(&self, agent: Uuid, flags: u32) {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(session) = sessions.get(&agent) {
+            session.teleport_flags_cell.store(flags, Ordering::Release);
+        }
     }
 
     /// Same session, not a login. Keep the circuit and the caps. A stale root
@@ -1972,7 +2050,14 @@ async fn handle(
         let Ok(lifecycle) = tokio::time::timeout(lock_wait, gate.lock()).await else {
             return create_refused(busy, peer);
         };
+        // Q865: `Scene.cs` 4547–4549 records the admission's flags on the presence
+        // the region already holds, in the `else` of `if (sp is null)` (4491). The
+        // shared cell is written at the one place where that admission has passed:
+        // for the accepted in-transit path, after the lifecycle lock and before the
+        // early return; for the reuse path, after `reuse_child`'s session check.
+        // A refused admission writes nothing.
         if state.root_in_transit(agent, fields.session_id) {
+            state.write_teleport_flags_cell(agent, fields.teleport_flags);
             drop(place);
             drop(lifecycle);
             return json_reply(
@@ -1981,6 +2066,9 @@ async fn handle(
             );
         }
         let reused = state.reuse_child(&fields, place);
+        if reused.is_ok() {
+            state.write_teleport_flags_cell(agent, fields.teleport_flags);
+        }
         drop(lifecycle);
         let answer = match reused {
             Ok(ChildReuse::ViewDemoted) => {
@@ -5147,6 +5235,75 @@ mod tests {
         assert!(circuit_service_urls(args.as_object().unwrap()).is_empty());
     }
 
+    /// What the arriving circuit's `serviceurls` leave in the retained book, read
+    /// back the way the four profile writes read it (Q861). 1922's
+    /// `GetUserServerURL` answers a foreign sender's home grid's `ServiceURLs`, and
+    /// `LLLoginService.cs` 1107-1133 had put that same dictionary on the circuit the
+    /// agent arrived on, `/` appended to every value; `AgentFields::parse` at 2946
+    /// is where the circuit's list becomes `ChildIdentity.service_urls` and
+    /// `remember_identity` at 913 is where it is retained. This leg witnesses both
+    /// through the real `accept`, because a stub of the book would witness nothing
+    /// the production route does not already do, and the endpoint's answer is
+    /// witnessed separately in `profile_writes.rs`.
+    #[tokio::test]
+    async fn the_retained_book_answers_one_arrival_service_url_by_agent_and_name() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(1);
+        let region = Uuid::from_u128(5);
+        let state =
+            SimulationState::new(&test_config("http://127.0.0.1:8003", region), caps, sender);
+        let agent = Uuid::from_u128(1);
+        let args = json!({
+            "agent_id": agent.to_string(),
+            "destination_uuid": region.to_string(),
+            "session_id": Uuid::from_u128(2).to_string(),
+            "secure_session_id": Uuid::from_u128(3).to_string(),
+            "circuit_code": "42",
+            "teleport_flags": VIA_LOGIN.to_string(),
+            "caps_path": Uuid::from_u128(4).to_string(),
+            "start_pos": "<128,128,25>",
+            "first_name": "Synthetic",
+            "last_name": "Test",
+            "serviceurls": {
+                "ProfileServerURI": "http://home.invalid:8001/",
+                "GridURI": "http://home.invalid:8002/",
+            },
+        });
+        state
+            .accept(AgentFields::parse(args.as_object().unwrap(), agent, region).unwrap())
+            .unwrap();
+        // The admission's lease rides inside the `AcceptedAgent` and removes the
+        // identity on the way down (`SessionLease` holds `roots` and `prepared`),
+        // so the book is only filled while the value is held — which is the session's
+        // whole life in production and the assertion's whole width here. The binding
+        // is never read; holding it is the point, and the underscore keeps that true
+        // of a compiler that would otherwise suggest dropping it.
+        let _held = receiver.recv().await.expect("the admission was sent");
+        assert_eq!(
+            state
+                .circuit_service_url(agent, "ProfileServerURI")
+                .as_deref(),
+            Some("http://home.invalid:8001/"),
+            "the value the login service put on the circuit, trailing `/` and all: \
+             the write's endpoint normalizes it and this lookup does not"
+        );
+        assert_eq!(
+            state.circuit_service_url(agent, "GridURI").as_deref(),
+            Some("http://home.invalid:8002/"),
+            "the list is retained whole, not narrowed to the one key a write asks"
+        );
+        assert_eq!(
+            state.circuit_service_url(agent, "HomeURI"),
+            None,
+            "a name the circuit carried no key for is the empty answer 897 returns"
+        );
+        assert_eq!(
+            state.circuit_service_url(Uuid::from_u128(9), "ProfileServerURI"),
+            None,
+            "an agent the book holds no identity for is the same answer"
+        );
+    }
+
     #[test]
     fn returning_agent_data_fields_parse_as_agent_data_unpack_does() {
         assert_eq!(json_quat(None), [0.0; 4]);
@@ -5809,7 +5966,7 @@ mod tests {
                     height: 1.9,
                     hover: 0.0,
                 }),
-                teleport_flags: 1 << 7,
+                teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                 rights: ferroan_scene::DeleteRights::default(),
                 god: ferroan_scene::GodController::default(),
             };
@@ -6093,7 +6250,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1 << 7)),
         };
         let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
         (local_id, feed)
@@ -6611,6 +6768,304 @@ mod tests {
         assert!(receiver.try_recv().is_err());
     }
 
+    /// Where a traveller opens and the point both travellers below land, with
+    /// the sender's body between them: fifty metres from the opening point and
+    /// one from the landing, so `ShouldSendDiscardableEffect`
+    /// (`Scene.PacketHandlers.cs` 531-534, a squared distance under 100) answers
+    /// the two cameras differently and the two bodies the same. All three are
+    /// inside the 256 m region.
+    const OPEN_AT: [f32; 3] = [180.0, 128.0, 30.0];
+    const SENDER_BODY: [f32; 3] = [130.0, 128.0, 30.0];
+    const LAND_AT: [f32; 3] = [131.0, 128.0, 30.0];
+
+    /// Attach a viewer for `agent` with `teleport_flags` on its link and seat it
+    /// at `body`: the two things an opening circuit leaves. The link is what
+    /// `crates/ferroan-region/src/circuit_dispatch.rs` 954-973 builds and what
+    /// `AddNewAgent`'s `sp.TeleportFlags = (TPFlags)aCircuit.teleportFlags;`
+    /// (`Scene.cs` 3439) records on a presence the scene creates, and the seat
+    /// is what puts a fresh body's camera at the pose it was seated with
+    /// (`ScenePresence.cs` 1226-1227).
+    async fn viewer_seated(
+        frame: &ferroan_scene::TerrainFrame,
+        agent: Uuid,
+        body: [f32; 3],
+        teleport_flags: u32,
+    ) -> Arc<ferroan_scene::terse::ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            rights: ferroan_scene::DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Watch".to_string(),
+                last_name: "User".to_string(),
+                title: String::new(),
+                visual_params: Vec::new(),
+                texture: Vec::new(),
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: Arc::new(AtomicU32::new(teleport_flags)),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        frame
+            .arrive(agent, pose_at(body), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        feed
+    }
+
+    /// A child admission on a session the region already holds: [`view_post`]'s
+    /// shape with the teleport flags this admission brings, which `Scene.cs`
+    /// 4549 records on the presence the region already holds.
+    fn flagged_post(fields: &AgentFields, region: Uuid, start: &str, flags: &str) -> Request {
+        let body = json!({
+            "agent_id": fields.agent_id.to_string(),
+            "session_id": fields.session_id.to_string(),
+            "secure_session_id": fields.secure_session_id.to_string(),
+            "circuit_code": fields.circuit_code.to_string(),
+            "caps_path": fields.caps_path,
+            "start_pos": start,
+            "first_name": fields.first_name,
+            "last_name": fields.last_name,
+            "destination_uuid": region.to_string(),
+            "destination_name": "Fixture Region",
+            "teleport_flags": flags,
+            "child": true,
+            "children_seeds": [],
+        });
+        Request::builder()
+            .method("POST")
+            .uri(format!("/agent/{}/", fields.agent_id))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    /// The returning `UpdateAgent` a hop completion carries, standing at
+    /// `position` and facing east, as `CopyFrom` stores it (`ScenePresence.cs`
+    /// 5307) and before `MakeRootAgent` runs.
+    fn standing_hop(position: [f32; 3]) -> ferroan_scene::HopReturn {
+        ferroan_scene::HopReturn {
+            position,
+            look_at: [1.0, 0.0, 0.0],
+            data: ferroan_scene::ReturnData {
+                velocity: [0.0, 0.0, 0.0],
+                far: 255.0,
+                body_rotation: [0.0, 0.0, 0.0, 1.0],
+                head_rotation: [0.0, 0.0, 0.0, 1.0],
+                control_flags: 0,
+                always_run: false,
+                animations: ferroan_scene::AnimationTransfer::default(),
+            },
+            attachments: Vec::new(),
+        }
+    }
+
+    /// One block of the type 509-510 leaves discardable, shaped as
+    /// `crates/ferroan-scene/src/viewer_effect.rs`'s own test block is with
+    /// another pair of ids. The walk reads no field of it: 533 measures the two
+    /// positions and the block only decides which side of 519's short circuit
+    /// it falls on.
+    fn beam_block() -> ferroan_scene::viewer_effect::Block {
+        ferroan_scene::viewer_effect::Block {
+            id: Uuid::from_u128(31),
+            agent_id: Uuid::from_u128(32),
+            type_: ferroan_scene::viewer_effect::BEAM,
+            duration: 1.5,
+            color: vec![0xa5, 0xa5, 0xa5, 0xa5],
+            type_data: vec![0x03, 0x11, 0x22, 0x33],
+        }
+    }
+
+    /// How many `ViewerEffect` packets one feed was served.
+    fn effects_served(feed: &Arc<ferroan_scene::terse::ViewerFeed>) -> usize {
+        feed.take_avatar_packets(usize::MAX)
+            .iter()
+            .filter(|packet| matches!(packet, ferroan_scene::AvatarPacket::ViewerEffect(_)))
+            .count()
+    }
+
+    /// A neighbour child that opened on nil teleport flags, and a teleport that
+    /// later arrives on the same session.
+    ///
+    /// `Scene.cs` 4549 records the flags the arriving connection brought on the
+    /// presence the region already holds, and `MakeRootAgent` branches on them
+    /// at the arrival that follows: `Default` keeps the camera and hands over
+    /// the arrival momentum (`ScenePresence.cs` 1621-1630), anything else
+    /// resets `CameraPosition = pos` (1633-1636). A same-session reuse that
+    /// arms the child without carrying them leaves the arrival measuring the
+    /// traveller from the point it opened at, so a sender one metre from the
+    /// landing point sits outside 533's ten metres and its beam is lost.
+    ///
+    /// Both travellers below open the same way, are admitted the same way and
+    /// arrive the same way, and differ only in the flags their admission
+    /// brought, so the two verdicts isolate the branch: the flags-16 one is
+    /// measured from its landing point and served, the flags-0 one keeps the
+    /// camera its opening put fifty metres out and loses the packet. A port that
+    /// never carries the flags onto the reuse loses the first; a port that
+    /// carries them and resets on nil flags too serves the second.
+    ///
+    /// Every expected number comes from the pin: the camera the arrival leaves
+    /// is the landing position 1636 writes, the two distances are 533's ten
+    /// metres either side of it, and the sender's own exclusion is 517.
+    #[tokio::test]
+    async fn a_same_session_teleport_carries_its_flags_to_the_landing_camera() {
+        let region = Uuid::from_u128(5);
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender_tx, mut receiver) = mpsc::channel(8);
+        let mut state =
+            SimulationState::new(&test_config("http://127.0.0.1:9", region), caps, sender_tx);
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        state.keep_scene(Arc::clone(&frame));
+        let peer = "127.0.0.1:9".parse().unwrap();
+
+        // The sender: a root the frame holds, seated a metre from where both
+        // travellers land. Its own flags are a login's (`ViaLogin`, 128) and
+        // nothing here reads them — 517 excludes it by id and 533 measures its
+        // body — but the frame holds it the way a region holds a sender.
+        let sender = Uuid::from_u128(70);
+        let sender_feed = viewer_seated(&frame, sender, SENDER_BODY, 1 << 7).await;
+
+        // Two travellers, each a neighbour child that opened on nil flags and
+        // each admitted a second time on that same session: one by a teleport
+        // that brings `ViaLocation` (16, `Constants.cs` 122), one by a crossing
+        // that brings `TeleportFlags.Default` (0, 112).
+        let mut travellers: Vec<(Uuid, Arc<ferroan_scene::terse::ViewerFeed>, &'static str)> =
+            Vec::new();
+        for (id, flags) in [(71u128, "16"), (72, "0")] {
+            let agent = Uuid::from_u128(id);
+            let mut opening = synthetic_agent();
+            opening.agent_id = agent;
+            opening.session_id = Uuid::from_u128(id + 100);
+            opening.circuit_code = id as u32;
+            opening.caps_path = Uuid::from_u128(id + 200).to_string();
+            opening.child = true;
+            opening.via_login = false;
+            opening.teleport_flags = 0;
+            state.accept(opening.clone()).unwrap();
+            let accepted = receiver.recv().await.unwrap();
+            // Q865: the ViewerLink uses the session's cell, not a new one.
+            // The circuit record hands the same cell to the attach, and the
+            // viewer link keeps it. A later admission of the same session
+            // writes it under the lifecycle lock after `reuse_child`'s session
+            // check.
+            let feed = frame.new_feed();
+            let link = ferroan_scene::ViewerLink {
+                rights: ferroan_scene::DeleteRights::default(),
+                god: ferroan_scene::GodController::default(),
+                feed: Arc::clone(&feed),
+                seeds_sent: Arc::new(AtomicBool::new(false)),
+                circuit_open: Arc::new(AtomicBool::new(true)),
+                look: Arc::new(ferroan_scene::AvatarLook {
+                    first_name: "Watch".to_string(),
+                    last_name: "User".to_string(),
+                    title: String::new(),
+                    visual_params: Vec::new(),
+                    texture: Vec::new(),
+                    height: 1.9,
+                    hover: 0.0,
+                }),
+                teleport_flags: Arc::clone(&accepted.teleport_flags_cell),
+            };
+            frame.attach(agent, link).unwrap().wait().await.unwrap();
+            frame
+                .arrive(agent, pose_at(OPEN_AT), [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let response = handle(
+                State(state.clone()),
+                ConnectInfo(peer),
+                flagged_post(&opening, region, "<131, 128, 30>", flags),
+            )
+            .await;
+            let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+            let answer: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                answer["success"], true,
+                "the flags-{flags} admission on the open session was refused"
+            );
+            travellers.push((agent, feed, flags));
+        }
+
+        // The hop's returning update, then the arrival that promotes each. The
+        // camera read between the two is the one the opening left, which is what
+        // says neither door wrote one.
+        for (agent, _, _) in &travellers {
+            let pose = frame
+                .complete_hop(*agent, standing_hop(LAND_AT))
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            assert_eq!(pose.position, LAND_AT);
+            let held = frame.seated(*agent).unwrap().wait().await.unwrap().unwrap();
+            assert_eq!(
+                held.camera, OPEN_AT,
+                "a hop completion wrote a camera, so the arrival is not the only door that can"
+            );
+            frame
+                .arrive(*agent, pose_at(LAND_AT), [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+        }
+
+        // The camera the arrival measured, before the beam that measures from it:
+        // `ScenePresence.cs` 1636 puts a travelling child's camera on the landing
+        // position and 1621's `Default` branch leaves it where the opening put
+        // it, so the two travellers below must read one camera each and not the
+        // other. A port that served the beam some other way — a loosened bound,
+        // a body in place of a camera — fails here too.
+        for (index, (agent, _, flags)) in travellers.iter().enumerate() {
+            let seat = frame.seated(*agent).unwrap().wait().await.unwrap().unwrap();
+            assert_eq!(seat.pose.position, LAND_AT, "the hop's landing point");
+            let expected = if index == 0 { LAND_AT } else { OPEN_AT };
+            assert_eq!(
+                seat.camera, expected,
+                "the flags-{flags} admission did not carry onto the camera the \
+                 arrival measured, so 1636's reset and 1621's crossing branch \
+                 read stale flags"
+            );
+        }
+
+        // Then the observable the review measured: one beam, a sender a metre
+        // from the landing point, served to the traveller whose admission
+        // carried flags and lost to the one whose did not. A round trip after
+        // the post, so the walk has run before any feed is read
+        // (`frame/run.rs` 663).
+        for (_, feed, _) in &travellers {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+        let _ = sender_feed.take_avatar_packets(usize::MAX);
+        frame.viewer_effect(sender, vec![beam_block()]).unwrap();
+        let _ = frame.seated(travellers[0].0).unwrap().wait().await.unwrap();
+
+        assert_eq!(
+            effects_served(&travellers[0].1),
+            1,
+            "a traveller one metre from the sender lost its beam, so the arrival \
+             measured a camera the pin has already reset (533)"
+        );
+        assert_eq!(
+            effects_served(&travellers[1].1),
+            0,
+            "a traveller whose crossing brought nil flags was served, so the \
+             reset ran on Default and 1621's branch is not preserved"
+        );
+        assert_eq!(
+            effects_served(&sender_feed),
+            0,
+            "the sender was served its own effect (517)"
+        );
+    }
+
     /// An in-transit root is left as the root. The child permit is not kept.
     #[tokio::test]
     async fn an_in_transit_root_is_not_demoted() {
@@ -6650,6 +7105,83 @@ mod tests {
             accepted.cancelled.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, root_pos);
+        assert!(!seat.child);
+        assert!(seat.actor);
+        assert!(receiver.try_recv().is_err());
+    }
+
+    /// The in-transit exit's own write: the stale-root early return stores the
+    /// admission's flags into the cell before it answers (2020), the exit
+    /// `Scene.cs` 4431's guard and 4549 together put there. The harness cannot
+    /// reach this branch — a slot goes in transit only under viewer traffic,
+    /// the circuit's hop raise — so the witness lives here, at the request
+    /// handler, and reads the cell back through the session row and the circuit
+    /// record's copy of it: one `Arc`, made at admission and handed the viewer
+    /// link at attach. `still_root` is what says the early exit ran and not
+    /// `reuse_child` — the reuse demotes the row, and this root is still this
+    /// root.
+    #[tokio::test]
+    async fn the_in_transit_re_admission_writes_its_flags_to_the_shared_cell() {
+        let region = Uuid::from_u128(5);
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        let mut state =
+            SimulationState::new(&test_config("http://127.0.0.1:9", region), caps, sender);
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        state.keep_scene(Arc::clone(&frame));
+        let root = synthetic_agent();
+        let agent = root.agent_id;
+        state.accept(root.clone()).unwrap();
+        let mut accepted = receiver.recv().await.unwrap();
+        accepted.mark_root();
+        accepted.return_slot.note_transit(true);
+        let root_pos = [200.0, 128.0, 25.0];
+        frame
+            .arrive(agent, pose_at(root_pos), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let peer = "127.0.0.1:9".parse().unwrap();
+        let response = handle(
+            State(state.clone()),
+            ConnectInfo(peer),
+            flagged_post(&root, region, "<-56, 128, 6.916>", "16"),
+        )
+        .await;
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["success"], true);
+        assert!(accepted.still_root());
+        assert!(!accepted.return_slot.is_view());
+        assert!(matches!(
+            accepted.cancelled.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        // The write the early return owes: the session row's cell and the
+        // circuit record's copy of it read the admission's flags, not the
+        // `ViaLogin` seed the opening admission left — which is what a port
+        // that drops this write hands the link at attach.
+        let cell = state
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .unwrap()
+            .teleport_flags_cell
+            .load(Ordering::Acquire);
+        assert_eq!(
+            cell, 16,
+            "the in-transit re-admission did not write the cell the link holds"
+        );
+        assert_eq!(
+            accepted.teleport_flags_cell.load(Ordering::Acquire),
+            16,
+            "the circuit record's copy of the cell is not the one the write \
+             landed on"
+        );
         let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
         assert_eq!(seat.pose.position, root_pos);
         assert!(!seat.child);
