@@ -302,7 +302,15 @@
 //! 285 (`Scene.PacketHandlers.cs` 639-649, 660-679, 681-696, 703-718 and
 //! `PurgeFolderAsync` 720-735). None of them answers the viewer, so a folder
 //! job's place in the bound is freed by the worker and not by a delivery, as a
-//! removal's is. Two of the four read each folder back before writing it, and
+//! removal's is. Only the purge is not run by this worker: 709-712 raises
+//! `PurgeFolderAsync` on the thread pool behind a `FireAndForget` and returns, so
+//! [`run`] hands a purge to a task of its own under `region.inventory-purges` —
+//! four places per region, the fifth refused with the readout — and gives its
+//! place in the bound back at the hand-off (Q911 finding 6). Queued with the other
+//! three it would have held every later write of every viewer in the region for
+//! the length of one `PurgeFolder` call, and the pin does not order a purge
+//! against the writes behind it either. Two of the four read each folder back
+//! before writing it, and
 //! the two that do stop their walk where the pin's does: `UpdateFolder` and
 //! `MoveFolder` catch nothing (`XInventoryServicesConnector.cs` 360-366 and
 //! 368-373) and `MakePostDicRequest` rethrows at 847 over the parse at 841, so a
@@ -364,6 +372,7 @@
 //!   has no failure state there, only false (1844-1847).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::TerrainFrame;
@@ -380,6 +389,7 @@ use ferroan_types::{
     PERM_ALL, PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT_NO_MOD, PERM_COPY, PERM_EXPORT,
     PERM_FOLDED_MASK, PERM_MODIFY, PERM_TRANSFER,
 };
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::inventory::{InvFolder, InvItem, InventoryClient, InventoryError};
@@ -567,6 +577,9 @@ async fn run(
     assets: Option<AssetClient>,
     gates: EditGates,
 ) {
+    // The purge hand-off (Q911 finding 6), and the only thing in this loop that
+    // is not a job run to completion before the next one is taken.
+    let mut purges = PurgePool::new();
     while let Some(job) = inbox.recv().await {
         match job {
             OpJob::Move(job) => move_job(job, &frame, &inventory).await,
@@ -574,11 +587,141 @@ async fn run(
             OpJob::Create(job) => {
                 create_job(job, &frame, &inventory, &gates, assets.as_ref()).await
             }
-            OpJob::Folder(job) => folder_job(job, &inventory).await,
+            // 709-712 raises `PurgeFolderAsync` on the thread pool behind a
+            // `FireAndForget` and returns, so the pin orders a purge against
+            // nothing that follows it. This loop orders every admitted job
+            // against every other so that two writes of one agent to one folder
+            // stay in admission order, which makes a purge queued here a stop on
+            // every later write of every viewer in the region for the length of
+            // one `PurgeFolder` call. Only the purge leaves the queue: it is
+            // handed to a task of its own under `region.inventory-purges`, which
+            // is the pin's own hand-off and not a second rule.
+            OpJob::Folder(job) => match job {
+                FolderJob {
+                    actor,
+                    op: FolderOp::Purge(folder_id),
+                    slot,
+                } => {
+                    let handed = purges.hand_off(actor, folder_id, &inventory);
+                    // The job's place in `region.inventory-op-jobs` goes back at
+                    // the hand-off and not at the purge's end, because from this
+                    // line the purge is not a job waiting on this loop — and it
+                    // goes back whether the hand-off was taken or refused, since
+                    // a refused purge makes no call at all. The drop is the free,
+                    // as it is in [`folder_job`].
+                    drop(slot);
+                    if !handed {
+                        // The trash stays and the viewer is told nothing, which
+                        // is what the pin's own fire-and-forget tells them: its
+                        // handler returned at 712 whatever the pool did. The
+                        // readout is `PurgePool::hand_off`'s and not a second
+                        // line here.
+                        tracing::debug!(
+                            "ferroan-region: the purge of folder {folder_id} for {actor} was refused; {INVENTORY_PURGES} purges are already in flight for this region"
+                        );
+                    }
+                }
+                job => folder_job(job, &inventory).await,
+            },
             OpJob::Update(job) => update_job(job, &frame, &inventory).await,
             OpJob::Copy(job) => copy_job(job, &frame, &inventory, &gates).await,
             OpJob::Link(job) => link_job(job, &frame, &inventory, &gates).await,
         }
+    }
+    // The frame's sender is gone, so this loop has no more jobs and the purges
+    // handed on so far finish here, the way the pin's thread pool finishes them
+    // after its handler has returned. A region's stop does not reach this line:
+    // it aborts the worker (`crates/ferroan-region/src/startup.rs` 3843-3846),
+    // which drops the set and cancels the purges with it.
+    purges.drain().await;
+}
+
+/// `region.inventory-purges`: how many purges one region runs beside the ordered
+/// worker (Q911 finding 6).
+///
+/// The pin's ceiling here is no ceiling at all — `Util.FireAndForget`
+/// (`Util.cs` 193, 3358 ff.) hands `PurgeFolderAsync` to an unbounded thread
+/// pool — so 4 is a Ferroan bound and not a ported one, and its row is
+/// `docs/limits/region.inventory-purges.md`. It counts purges in flight per
+/// region and not folders, blocks or items: one purge is one
+/// `PurgeInventoryDescendents` packet (285) and its one `PurgeFolder` call.
+const INVENTORY_PURGES: usize = 4;
+
+/// The region's purge places: the hand-off from the ordered worker to a task of
+/// its own (Q911 finding 6).
+///
+/// Two mechanisms and not one, because they answer two different questions. The
+/// counter is the bound and the readout: it is exact, it is what a refusal
+/// reports as the places held, and it does not depend on when a finished task is
+/// reaped out of the set. The [`JoinSet`] is the lifetime: dropping it cancels
+/// every purge still in flight, which is how a region's stop ends the purges as
+/// it ends the worker, and nothing outside this struct holds the set. A purge
+/// task holds no frame — [`perform_folder`] takes the service and the job's two
+/// fields and nothing else — so cancelling one keeps nothing the stop was
+/// waiting for alive.
+struct PurgePool {
+    /// How many of the [`INVENTORY_PURGES`] places are held.
+    held: Arc<AtomicUsize>,
+    /// The purges handed off and not yet reaped.
+    running: JoinSet<()>,
+}
+
+impl PurgePool {
+    fn new() -> Self {
+        Self {
+            held: Arc::new(AtomicUsize::new(0)),
+            running: JoinSet::new(),
+        }
+    }
+
+    /// Hand one purge to a task of its own, or refuse and report when all
+    /// [`INVENTORY_PURGES`] places are held. `true` is the hand-off, and the
+    /// caller gives the job's place in `region.inventory-op-jobs` back with it.
+    ///
+    /// The reap runs before the count, so a purge that has finished has given
+    /// its place back by the time the next packet is handed over: a viewer
+    /// emptying its trash one folder at a time never fills the bound on work
+    /// that is already done.
+    fn hand_off(&mut self, actor: Uuid, folder_id: Uuid, inventory: &InventoryClient) -> bool {
+        while self.running.try_join_next().is_some() {}
+        let held = self.held.fetch_add(1, Ordering::AcqRel);
+        if held >= INVENTORY_PURGES {
+            self.held.fetch_sub(1, Ordering::AcqRel);
+            // The bound's one readout, as `MoveSlot::take`'s is for
+            // `region.inventory-op-jobs`: the configured value is the four
+            // places and the observed one is the fifth purge that found them all
+            // held. A rule rather than a capacity would report what it measured
+            // and what broke it; this is a capacity, so it reports the pair the
+            // way every other hard bound in this crate does.
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INVENTORY_PURGES,
+                ferroan_diag::Kind::Hard,
+                INVENTORY_PURGES as u64,
+                held as u64 + 1,
+                "inventory purges",
+            );
+            return false;
+        }
+        let held = Arc::clone(&self.held);
+        let inventory = inventory.clone();
+        self.running.spawn(async move {
+            perform_purge(actor, folder_id, &inventory).await;
+            // The place goes back when the purge ends and not before, so a slow
+            // service holds it and a region whose purge is stuck is the region
+            // that fills the bound.
+            held.fetch_sub(1, Ordering::AcqRel);
+        });
+        true
+    }
+
+    /// Every purge handed off finishes here. Only a closed inbox reaches this;
+    /// a region's stop aborts the worker and drops the set instead, cancelling
+    /// the purges with it, as [`object_cross`](crate::object_cross)'s worker does
+    /// for its crossings.
+    async fn drain(&mut self) {
+        // `join_next` and not `join_all`, which takes the set by value: the pool
+        // is the worker's own and outlives this call by one statement.
+        while self.running.join_next().await.is_some() {}
     }
 }
 
@@ -1459,10 +1602,13 @@ async fn finish_create(inventory: &InventoryClient, mut item: InvItem) -> Create
     }
 }
 
-/// One admitted folder-family packet (273, 274, 275 or 285, Q911): the scene
-/// method behind it, then the job's place given back. None of the four answers
-/// the viewer, so there is no delivery for the frame to apply and the worker
-/// frees the place itself, as [`remove_job`] does.
+/// One admitted folder-family packet the ordered worker runs itself (273, 274 or
+/// 275, Q911): the scene method behind it, then the job's place given back. None
+/// of the three answers the viewer, so there is no delivery for the frame to
+/// apply and the worker frees the place itself, as [`remove_job`] does. The
+/// fourth, 285's purge, never reaches here: [`run`] hands it to a task of its own
+/// under `region.inventory-purges` and frees its place at the hand-off (Q911
+/// finding 6), because 709-712 raises it on the thread pool and returns.
 async fn folder_job(job: FolderJob, inventory: &InventoryClient) {
     perform_folder(&job, inventory).await;
     // The slot's `Drop` is the free, and the job is the only holder.
@@ -1573,35 +1719,42 @@ async fn perform_folder(job: &FolderJob, inventory: &InventoryClient) {
                 }
             }
         }
-        // 722-734: `PurgeFolderAsync`'s row is
-        // `new InventoryFolderBase(folderID, userID)` (82-85), so the parent is
-        // the zero UUID, the type and the version zero and the name empty, and
-        // only the id reaches the wire (`XInventoryServicesConnector.cs`
-        // 406-411). The handler runs this on the thread pool behind a
-        // `FireAndForget` (709-712) and the inner `try` (724-734) is what an
-        // `Err` here is — 733's line and not an escape, so unlike the two walks
-        // above nothing stops.
-        FolderOp::Purge(folder_id) => {
-            let folder = InvFolder {
-                id: *folder_id,
-                parent_id: Uuid::nil(),
-                name: String::new(),
-                type_code: 0,
-                version: 0,
-                owner: actor,
-            };
-            match inventory.purge_folder(&folder).await {
-                Ok(true) => {
-                    tracing::debug!("[AGENT INVENTORY]: folder {folder_id} purged successfully")
-                }
-                Ok(false) => {
-                    tracing::warn!("[AGENT INVENTORY]: could not purge folder {folder_id}")
-                }
-                Err(error) => tracing::warn!(
-                    "[AGENT INVENTORY]: Exception on async purge folder for user {actor}: {error}"
-                ),
-            }
-        }
+        // 709-712 hands this one to the thread pool behind a `FireAndForget` and
+        // returns, so it is not run here when the worker reached it through
+        // [`PurgePool`]: [`run`] hands a purge to a task of its own under
+        // `region.inventory-purges` (Q911 finding 6) and this arm is the
+        // hand-off's own body. The inner `try` (724-734) is what an `Err` there
+        // is — 733's line and not an escape, so unlike the two walks above
+        // nothing stops.
+        FolderOp::Purge(folder_id) => perform_purge(actor, *folder_id, inventory).await,
+    }
+}
+
+/// The service half of one purge: 722-734's row over `PurgeFolderAsync`
+/// (720-735). Split out of [`perform_folder`] the way [`perform_move`] is split
+/// from `move_job`, so a test drives the call without a frame and without the
+/// other three folder ops behind it, and so the purge task [`PurgePool::hand_off`]
+/// spawns has an entry point of its own.
+///
+/// `PurgeFolderAsync`'s row is `new InventoryFolderBase(folderID, userID)`
+/// (82-85), so the parent is the zero UUID, the type and the version zero and the
+/// name empty, and only the id reaches the wire
+/// (`XInventoryServicesConnector.cs` 406-411).
+async fn perform_purge(actor: Uuid, folder_id: Uuid, inventory: &InventoryClient) {
+    let folder = InvFolder {
+        id: folder_id,
+        parent_id: Uuid::nil(),
+        name: String::new(),
+        type_code: 0,
+        version: 0,
+        owner: actor,
+    };
+    match inventory.purge_folder(&folder).await {
+        Ok(true) => tracing::debug!("[AGENT INVENTORY]: folder {folder_id} purged successfully"),
+        Ok(false) => tracing::warn!("[AGENT INVENTORY]: could not purge folder {folder_id}"),
+        Err(error) => tracing::warn!(
+            "[AGENT INVENTORY]: Exception on async purge folder for user {actor}: {error}"
+        ),
     }
 }
 
@@ -2424,7 +2577,8 @@ mod tests {
     };
     use ferroan_scene::inventory_transfer::GiveCopy;
     use ferroan_scene::{
-        AvatarLook, DeleteRights, Presence, TerrainFrame, ViewerLink, terse::ViewerFeed,
+        AvatarLook, AvatarPacket, DeleteRights, Presence, TerrainFrame, ViewerLink,
+        terse::ViewerFeed,
     };
     use ferroan_services::library::Library;
     use ferroan_types::{
@@ -5211,6 +5365,14 @@ mod tests {
         /// default, which is `AssetService.Store`'s 188 answer on the road where
         /// the database took the document.
         asset_answer: Arc<Mutex<AssetAnswer>>,
+        /// The `PURGEFOLDER` every purge waits for, which is the slow or hung
+        /// inventory store `region.inventory-purges` is for (Q911 finding 6).
+        /// `None` on every test that does not hold one, so the timeline the
+        /// replays below compare against the pin's own call list is unchanged.
+        /// A watch and not the [`Hold`] a read-back uses, because this bound is
+        /// filled by four purges at once and one release has to let all four
+        /// through.
+        purge_hold: Arc<Mutex<Option<tokio::sync::watch::Receiver<bool>>>>,
     }
 
     impl MockCreate {
@@ -5227,7 +5389,17 @@ mod tests {
                 recorded: Arc::new(Mutex::new(Vec::new())),
                 assets: Arc::new(Mutex::new(Vec::new())),
                 asset_answer: Arc::new(Mutex::new(AssetAnswer::Echo)),
+                purge_hold: Arc::new(Mutex::new(None)),
             }
+        }
+
+        /// Hold every `PURGEFOLDER` at the service until the sender flips the
+        /// watch, or drops, which ends the hold the way a process death would
+        /// (Q911 finding 6).
+        fn hold_purges(&self) -> tokio::sync::watch::Sender<bool> {
+            let (send, held) = tokio::sync::watch::channel(false);
+            *lock(&self.purge_hold) = Some(held);
+            send
         }
 
         /// What the asset service answers the landmark's store (Q911 finding 1).
@@ -5379,6 +5551,27 @@ mod tests {
                         }
                         served => {
                             lock(&mock.timeline).push(format!("METHOD={served}"));
+                            // The purge this test holds open at the service
+                            // (Q911 finding 6): the request is on the timeline
+                            // before the wait and its end is marked after it, so
+                            // a test can tell a purge that reached the store from
+                            // one the store has answered. The marker is pushed
+                            // only under a hold, which is why the timeline every
+                            // other test in this module compares carries
+                            // `METHOD=PURGEFOLDER` alone. The guard ends before
+                            // the await, as `MockMove`'s read-back hold ends its
+                            // own, so no other request waits on the mock's cell.
+                            if served == "PURGEFOLDER" {
+                                let held = lock(&mock.purge_hold).clone();
+                                if let Some(mut held) = held {
+                                    while !*held.borrow_and_update() {
+                                        if held.changed().await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    lock(&mock.timeline).push("METHOD=PURGEFOLDER:DONE".to_owned());
+                                }
+                            }
                             // 503 and every other failure the connector's
                             // `MakePostDicRequest` rethrows at 847, against the
                             // 200 a `<RESULT>False</RESULT>` rides. One entry
@@ -6326,6 +6519,359 @@ mod tests {
             mock.bodies(),
             vec![format!("METHOD=PURGEFOLDER&ID={trash}")]
         );
+    }
+
+    /// Q911 finding 6, over the whole worker: a purge held open at the service
+    /// does not hold up another viewer's create.
+    ///
+    /// 709-712 raises `PurgeFolderAsync` on the thread pool behind a
+    /// `FireAndForget` and returns, so the pin's handler is done while the purge
+    /// runs and nothing is ordered against it. Ferroan's region runs every
+    /// admitted inventory job through one worker so that two writes of one agent
+    /// to one folder stay in admission order, and a purge queued with them holds
+    /// every later write of every viewer in the region for the length of one
+    /// `PurgeFolder` call: emptying one agent's trash would stop the region's
+    /// inventory. Only the purge leaves the queue, under
+    /// `region.inventory-purges`, and the create finishes beside it.
+    ///
+    /// The witness is the create's own packet on the creator's feed and not the
+    /// service's timeline alone: a worker that reached the add and then stalled
+    /// before answering would fill the timeline the same way, and the packet is
+    /// the half the viewer sees. The purge's own place in the timeline is the
+    /// schedule and not compared — its task is spawned at the hand-off and makes
+    /// its call before the worker has taken the create, so `PURGEFOLDER` is
+    /// usually first here and not between the two jobs.
+    #[tokio::test]
+    async fn a_held_purge_does_not_hold_up_another_viewers_create() {
+        let purger = Uuid::from_u128(0x911_0320);
+        let trash = Uuid::from_u128(0x911_0131);
+        let callback_id = 0x911_0006;
+        let frame =
+            Arc::new(TerrainFrame::start_without_map().expect("a frame starts without a map"));
+        let _purger_feed = seated(&frame, purger).await;
+        let creator_feed = seated(&frame, creator()).await;
+
+        let mock = MockCreate::new();
+        // 173's read finds the folder the packet names, so the create reaches the
+        // add and the answer it earns is the 267 and not a fallback folder.
+        mock.seed(packet_folder(), creator());
+        let release = mock.hold_purges();
+        let (client, _assets) = create_service(mock.clone()).await;
+
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let _worker = super::spawn(Arc::clone(&frame), inbox, client, None, gates());
+
+        frame
+            .inventory_folder_op(purger, FolderOp::Purge(trash))
+            .expect("the purge is admitted");
+        wait_for_served(&mock, "METHOD=PURGEFOLDER", 1).await;
+
+        frame
+            .inventory_create_item(
+                creator(),
+                CreateItem {
+                    callback_id,
+                    folder_id: packet_folder(),
+                    transaction_id: Uuid::nil(),
+                    next_owner_mask: 0x82_000,
+                    asset_type: 7,
+                    inv_type: 7,
+                    sub_type: 0,
+                    name: "Q911Item".to_owned(),
+                    description: "made-by-Q911".to_owned(),
+                    creation_date: 1_700_000_000,
+                },
+            )
+            .expect("the create is admitted");
+
+        // The create's packet, over a bounded wait: a worker still inside the
+        // purge never sends it, and the assertion below is the reproduction of
+        // finding 6 on the shape the review read.
+        let mut seen = Vec::new();
+        for _ in 0..500 {
+            seen.extend(create_updates(&creator_feed));
+            if !seen.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            seen.len(),
+            1,
+            "the creator is told about its own create once, with the purge still open at the service; the timeline is {:?}",
+            mock.timeline()
+        );
+        let (agent, callback, item) = seen[0];
+        assert_eq!(agent, creator(), "and it is told to the creator");
+        assert_eq!(
+            callback, callback_id,
+            "with the callback id its own packet carried"
+        );
+        // The item the packet names is the item the service was asked for, so the
+        // packet is this create's and not another job's landing on the same feed.
+        let added = mock.of_method("ADDITEM");
+        assert_eq!(added.len(), 1, "the create's add was served once");
+        assert_eq!(
+            values(&form_fields(&added[0]), "ID"),
+            [item.to_string()],
+            "and the packet names the item the service was asked for"
+        );
+
+        // The hold is still open, which is the half that makes the wait above
+        // mean something: a purge the store had already answered would let the
+        // create through on the shape before the fix too.
+        assert!(
+            !mock
+                .timeline()
+                .iter()
+                .any(|entry| entry == "METHOD=PURGEFOLDER:DONE"),
+            "the purge the create ran beside was answered, so this test proved nothing; the timeline is {:?}",
+            mock.timeline()
+        );
+
+        // Released: the purge finishes and gives its place back.
+        drop(release);
+        wait_for_served(&mock, "METHOD=PURGEFOLDER:DONE", 1).await;
+    }
+
+    /// `region.inventory-purges`: the bound of four, the refusal that reads out
+    /// when they are all held, and the place a finished purge gives back.
+    ///
+    /// The pin has no ceiling here — `Util.FireAndForget` (`Util.cs` 193, 3358 ff.)
+    /// hands `PurgeFolderAsync` to an unbounded thread pool — so four is a
+    /// Ferroan bound, and the only question it has to answer is what the fifth
+    /// does. It is dropped: no `PurgeFolder` call is made and the viewer is told
+    /// nothing, which is what the pin's own handler tells them, since 712 has
+    /// already returned. The place the purge held in `region.inventory-op-jobs`
+    /// goes back at the hand-off and not at its end, so the second half below —
+    /// four more purges served once the first four have finished — is the bound's
+    /// own accounting and not a leak.
+    #[tokio::test]
+    async fn a_fifth_purge_is_refused_and_a_finished_one_frees_its_place() {
+        let mock = MockCreate::new();
+        let release = mock.hold_purges();
+        let (client, _assets) = create_service(mock.clone()).await;
+        let mut pool = super::PurgePool::new();
+        let before = purge_refusals();
+
+        for index in 0..super::INVENTORY_PURGES {
+            assert!(
+                pool.hand_off(
+                    creator(),
+                    Uuid::from_u128(0x911_0140 + index as u128),
+                    &client
+                ),
+                "purge {index} of {} takes a place while all four are held open at the service",
+                super::INVENTORY_PURGES
+            );
+        }
+        wait_for_served(&mock, "METHOD=PURGEFOLDER", super::INVENTORY_PURGES).await;
+
+        // The refusal is the witness that all four places were held: the bound is
+        // the only thing that answers false here, and it answers false only when
+        // the counter reached the four.
+        assert!(
+            !pool.hand_off(creator(), Uuid::from_u128(0x911_014F), &client),
+            "the fifth finds all four taken and is refused"
+        );
+        assert_eq!(
+            purge_refusals(),
+            before + 1,
+            "and the refusal is reported once, under this bound and no other"
+        );
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(&format!(
+                "limit {} hard refuse configured={} observed={} route=inventory purges",
+                ferroan_diag::REGION_INVENTORY_PURGES,
+                super::INVENTORY_PURGES,
+                super::INVENTORY_PURGES + 1
+            )),
+            "the readout names the bound, the places held and the route: {report}"
+        );
+
+        // Released and drained: the four finish, their places come back, and the
+        // refused purge was dropped rather than queued — five admissions and four
+        // calls, where a queued fifth would make nine of them at the end.
+        release.send(true).expect("the held purges are released");
+        pool.drain().await;
+        assert_eq!(
+            served_purges(&mock),
+            super::INVENTORY_PURGES,
+            "the refused purge made no call of its own, so five admissions made four calls"
+        );
+
+        // The places came back, and the way that is witnessed is the bound itself
+        // rather than a count read off the pool: four more purges are handed off
+        // and served, which only happens if the four that finished gave theirs
+        // back.
+        for index in 0..super::INVENTORY_PURGES {
+            assert!(
+                pool.hand_off(
+                    creator(),
+                    Uuid::from_u128(0x911_0160 + index as u128),
+                    &client
+                ),
+                "purge {index} of the second four takes a place"
+            );
+        }
+        wait_for_served(&mock, "METHOD=PURGEFOLDER", super::INVENTORY_PURGES * 2).await;
+        pool.drain().await;
+        assert_eq!(
+            served_purges(&mock),
+            super::INVENTORY_PURGES * 2,
+            "and the second four were served, which is the first four's places coming back"
+        );
+    }
+
+    /// Q911 finding 6's other half and the constraint on it: the purge leaves the
+    /// ordered worker and the writes behind it do not. Three writes of one agent
+    /// to one folder stay in admission order with a purge held open between them,
+    /// because all three are still run by the one worker in the order the frame
+    /// admitted them and only the purge is handed off.
+    ///
+    /// This is a guard on the hand-off and not a witness of it: the shape before
+    /// finding 6 keeps the same order, because the three writes were already run
+    /// by one worker in admission order. What it reddens is a later change that
+    /// handed the writes over with the purge, or that let a purge's task reach the
+    /// frame's own queue. The purge's own place in the timeline is not compared —
+    /// its task is spawned at the hand-off and reaches the store whenever the
+    /// runtime schedules it, and the pin does not order a purge against the writes
+    /// behind it either (709-712), so an order across the two is the schedule and
+    /// not the behaviour. That is the same sentence
+    /// `a_row_reaches_the_mover_before_the_next_read_back_is_answered` gives for
+    /// the two threads' interleaving.
+    #[tokio::test]
+    async fn a_purge_between_three_writes_of_one_folder_leaves_those_three_in_order() {
+        let agent = creator();
+        let writes = [
+            Uuid::from_u128(0x911_0170),
+            Uuid::from_u128(0x911_0171),
+            Uuid::from_u128(0x911_0172),
+        ];
+        let trash = Uuid::from_u128(0x911_0173);
+        let parent = packet_folder();
+        let frame =
+            Arc::new(TerrainFrame::start_without_map().expect("a frame starts without a map"));
+        let _feed = seated(&frame, agent).await;
+        let mock = MockCreate::new();
+        for folder in writes {
+            mock.seed(folder, agent);
+        }
+        let release = mock.hold_purges();
+        let (client, _assets) = create_service(mock.clone()).await;
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let _worker = super::spawn(Arc::clone(&frame), inbox, client, None, gates());
+
+        let move_of = |folder: Uuid| {
+            FolderOp::Move(vec![FolderMove {
+                folder_id: folder,
+                parent_id: parent,
+            }])
+        };
+        frame
+            .inventory_folder_op(agent, move_of(writes[0]))
+            .expect("the first write is admitted");
+        frame
+            .inventory_folder_op(agent, FolderOp::Purge(trash))
+            .expect("the purge is admitted");
+        frame
+            .inventory_folder_op(agent, move_of(writes[1]))
+            .expect("the second write is admitted");
+        frame
+            .inventory_folder_op(agent, move_of(writes[2]))
+            .expect("the third write is admitted");
+
+        wait_for_served(&mock, "METHOD=MOVEFOLDER", writes.len()).await;
+        let timeline = mock.timeline();
+        let at = |entry: String| {
+            timeline
+                .iter()
+                .position(|held| *held == entry)
+                .unwrap_or_else(|| panic!("{entry} is not on the timeline, which is {timeline:?}"))
+        };
+        assert!(
+            timeline.iter().any(|entry| entry == "METHOD=PURGEFOLDER"),
+            "the purge was served at all, so the hold was open across the three writes: \
+             {timeline:?}"
+        );
+        // The three writes' own order and nothing else: where the purge's request
+        // lands among them is the runtime's, and comparing it would be comparing
+        // the schedule.
+        let positions: Vec<usize> = writes
+            .iter()
+            .map(|folder| at(format!("METHOD=GETFOLDER:{folder}")))
+            .collect();
+        let mut ordered = positions.clone();
+        ordered.sort_unstable();
+        assert_eq!(
+            positions, ordered,
+            "the three writes of one folder stayed in the order admission put them in, with a \
+             purge held open between the first and the second: {timeline:?}"
+        );
+
+        drop(release);
+        wait_for_served(&mock, "METHOD=PURGEFOLDER:DONE", 1).await;
+    }
+
+    /// The create updates one feed holds, as `(agent, callback id, item id)`. The
+    /// same read `frame.rs`'s reconnect test makes, and the same reason: the
+    /// packet is the half the viewer sees and a timeline entry is not.
+    fn create_updates(feed: &ViewerFeed) -> Vec<(Uuid, u32, Uuid)> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::CreateUpdate(update) => {
+                    let data = update.inventory_data.first()?;
+                    Some((update.agent_data.agent_id, data.callback_id, data.item_id))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Wait until `entry` has been served `count` times, the way
+    /// [`wait_for_entry`] waits for one `MockMove` entry.
+    async fn wait_for_served(mock: &MockCreate, entry: &str, count: usize) {
+        for _ in 0..500 {
+            if mock.timeline().iter().filter(|held| *held == entry).count() >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!(
+            "the mock never served {entry} {count} times; its timeline is {:?}",
+            mock.timeline()
+        );
+    }
+
+    /// The `PURGEFOLDER` calls the service served, which is not the same count as
+    /// the purges admitted: one was refused and one is in flight.
+    fn served_purges(mock: &MockCreate) -> usize {
+        mock.timeline()
+            .iter()
+            .filter(|entry| *entry == "METHOD=PURGEFOLDER")
+            .count()
+    }
+
+    /// This bound's refusal count, read the way `circuit_dispatch`'s wear-post
+    /// test reads its own: the metrics text's one line per (limit, action) pair.
+    /// The route is not a metrics label, so what the count proves is that
+    /// [`PurgePool::hand_off`]'s own `refuse` ran; the readout's text below carries
+    /// the route, the kind and the two numbers the limits row names.
+    fn purge_refusals() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::REGION_INVENTORY_PURGES
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
     }
 
     // ── Q912's three replays ────────────────────────────────────────────────

@@ -1183,6 +1183,24 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// The pin has no queue to fill; a move the inventory service refuses still
 /// answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
 pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
+/// Purges one region runs beside its ordered inventory worker
+/// (`region.inventory-purges`, Q911 finding 6). `PurgeInventoryDescendents`
+/// (285) is the one inventory packet the pin does not run to completion on the
+/// packet's own thread: `Scene.HandlePurgeInventoryDescendents`
+/// (`Scene.PacketHandlers.cs` 703-718) raises `PurgeFolderAsync` on the thread
+/// pool behind a `FireAndForget` (709-712) and returns, so a purge is ordered
+/// against nothing that follows it. Ferroan's region runs every admitted
+/// inventory job through one worker to keep two writes of one agent to one
+/// folder in order, and a purge that joined that queue held every later write of
+/// every viewer in the region for the length of one `PurgeFolder` call. Four
+/// places per region, hard: a purge that finds them all taken is dropped with
+/// this readout and the viewer is told nothing, which is what the pin's own
+/// fire-and-forget tells them. The place in `region.inventory-op-jobs` goes back
+/// when the purge gets one of these, because from that line the purge is no
+/// longer a job waiting on the ordered worker. The pin has no ceiling to compare
+/// with — its thread pool is unbounded — so 4 is a Ferroan bound and not a
+/// ported one, and it is the count of purges in flight and not of folders.
+pub const REGION_INVENTORY_PURGES: &str = "region.inventory-purges";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object
