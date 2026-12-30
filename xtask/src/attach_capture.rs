@@ -295,6 +295,22 @@
 //! concerned, so a difference between them is outside what it can see — the same
 //! class of limit the wholesale exchange below records.
 //!
+//! **One unnamed uuid is not one fact, and the mask carries two values.** The pin
+//! writes the group's *own* part uuid into `AttachItemID` when `FromItemID` is
+//! zero and the inventory item's otherwise (`LLClientView.cs` 7685 and 7687), and
+//! both arrive at the mask unnamed: the naming pass registers an object's own uuid
+//! only after it has sorted, and an item no packet names is unnamed by
+//! construction. A single value collapses the two, so two roots that differ only
+//! in which form they carry tie on their whole digest, take their tokens in
+//! arrival order at the stable sort, and then publish differently — publication
+//! consults the expanded map, where the first root's own uuid *is* registered, so
+//! it leaves as that token and the second leaves as [`UNNAMED_UUID`] — and
+//! reversing the two blocks in one datagram moves the document. A name value that
+//! carries the block's own uuid therefore leaves as [`SELF_UUID`] in the ranking
+//! and as its own token in the body, and [`UNNAMED_UUID`] stays the value for an
+//! item nothing names. The ranking's two forms are distinguishable and the body's
+//! were already; see [`SELF_UUID`].
+//!
 //! **The pass's own limit is a wholesale exchange of content.** Two objects
 //! nothing else in the window has named are ordered by the digest of their
 //! masked blocks, and the digest masks out the very bytes — each one's uuid and
@@ -1244,6 +1260,10 @@ impl Walk {
             // (SceneObjectPart.cs:463, 3248; written into the block at
             // LLClientView.cs:7717). It is a time, so it leaves with the ids.
             block.crc = 0;
+            // Read before [`Tokens::uuid`] overwrites the field with the token: the
+            // mask below asks which uuid the name value carries and needs the id as
+            // the capture carried it to answer.
+            let own = block.full_id;
             block.full_id = self.tokens.uuid(block.full_id);
             block.parent_id = self.tokens.local(block.parent_id);
             block.owner_id = self.alias(block.owner_id);
@@ -1258,7 +1278,18 @@ impl Walk {
             // carries the same value through: [`UNNAMED_UUID`] where the item has
             // no name, and the token it publishes under where it has one, because
             // [`mask_unnamed_uuids`] leaves a registered id for this `scan`.
-            mask_unnamed_uuids(&mut block.name_value, &self.tokens);
+            //
+            // The third argument is the ranking's [`SELF_UUID`] arm and it cannot
+            // fire here: the line above registered the object's own uuid, so the
+            // registered arm answers first and `scan` writes the token. That is the
+            // relationship the review asked publication to preserve rather than to
+            // change — a root the pin wrote its own part uuid into at 7685 publishes
+            // that uuid as its own token, and a root it wrote an unnamed item's into
+            // at 7687 publishes [`UNNAMED_UUID`], so the two forms stay
+            // distinguishable in the body exactly as the ranking now keeps them in
+            // the digest. The argument is passed and not hard-coded nil so that one
+            // function answers the question for both passes.
+            mask_unnamed_uuids(&mut block.name_value, &self.tokens, own);
             for blob in [
                 &mut block.object_data,
                 &mut block.texture_entry,
@@ -1649,6 +1680,12 @@ fn token_or_nil(id: Uuid, tokens: &Tokens) -> Uuid {
 /// walk's masked copy, so the handle and the dilation are out of it too and the
 /// digest is comparable between two runs of one region boot.
 ///
+/// "Out" for the object's own uuid means out as *bytes*, and not out of the
+/// digest's account of it: a name value that carries the object's own uuid leaves
+/// as [`SELF_UUID`], so the ranking can tell a root the pin wrote its own part uuid
+/// into (`LLClientView.cs` 7685) from one it wrote an inventory item's into (7687)
+/// without either raw uuid reaching a rank. See [`mask_unnamed_uuids`].
+///
 /// Three of the values it puts out — the parent, the owner and the sound — are
 /// values the published entry carries as *tokens*, so these bytes alone cannot
 /// tell two blocks of one object that differ in any of them apart. [`RepeatKey`]
@@ -1665,6 +1702,10 @@ fn masked_block(
     block.id = 0;
     // A time, so it leaves with the ids as it does in the published body.
     block.crc = 0;
+    // Read before the field goes out with the ids: [`mask_unnamed_uuids`] below
+    // needs the object's own uuid to tell a name value that names this block from
+    // one that names nothing, and this is the last line that can still read it.
+    let own = block.full_id;
     block.full_id = Uuid::nil();
     block.parent_id = 0;
     // The owner the way [`Walk::alias`] publishes it, and the sound the way
@@ -1678,8 +1719,10 @@ fn masked_block(
     block.sound = token_or_nil(block.sound, tokens);
     // Before [`scan`], while the id is still the id and not the token it may
     // publish under: an item uuid the window has not named leaves as
-    // [`UNNAMED_UUID`] rather than as the bytes it was drawn with.
-    mask_unnamed_uuids(&mut block.name_value, tokens);
+    // [`UNNAMED_UUID`] rather than as the bytes it was drawn with, and a name
+    // value carrying this block's own uuid leaves as [`SELF_UUID`] rather than as
+    // either that or the raw uuid.
+    mask_unnamed_uuids(&mut block.name_value, tokens, own);
     for blob in [
         &mut block.object_data,
         &mut block.texture_entry,
@@ -1779,8 +1822,46 @@ fn find(blob: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 /// what "one stable masked value" asks for and what a per-uuid mask could not be.
 const UNNAMED_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
+/// The one value the ranking gives a uuid a name value carries that is the
+/// block's **own** object uuid.
+///
+/// [`UNNAMED_UUID`] answers "an id nothing in the window has named", and the pin
+/// writes two different kinds of unnamed uuid into the same field: the group's own
+/// part uuid when `FromItemID.IsZero()` (`LLClientView.cs` 7685) and the inventory
+/// item's otherwise (7687), inside `IsAttachment` at 7680 and `IsRoot` at 7682.
+/// Both reach the mask unnamed — the naming pass registers an object's own uuid
+/// only after it has sorted, and an item no packet names is unnamed by
+/// construction — so one value for both collapses the two forms into one digest.
+/// Two roots that differ only in which form they carry then tie, take their names
+/// in arrival order at [`Walk::name`]'s stable sort, and publish *differently*,
+/// because publication consults the expanded map where the first root's own uuid
+/// is registered and leaves as its token while the second leaves as
+/// [`UNNAMED_UUID`]. Reversing the two blocks in one datagram moves the document
+/// on a run that sent every byte of both.
+///
+/// A second fixed value and not the raw uuid, because the raw uuid is drawn per
+/// run and a rank that moves with it is the review's first finding of 29 December;
+/// and not the token the block publishes under, because that token does not exist
+/// while the sort is still deciding the order that would assign it — which is the
+/// whole reason the field is masked at all. Fixed, so every run writes the same
+/// bytes; and the bit complement of [`UNNAMED_UUID`], so the two forms stay
+/// distinguishable in the digest as the body already keeps them.
+///
+/// The same width as [`UNNAMED_UUID`], which [`uuid_run`] reads the field at and
+/// [`mask_unnamed_uuids`] splices over: `the_two_mask_values_are_one_width` holds
+/// it, because a wider value would shift every byte after it in the name value.
+const SELF_UUID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+
 /// Replace every uuid inside a name value that no id in the window has named with
 /// [`UNNAMED_UUID`], and leave every one that has been named for [`scan`].
+///
+/// `own` is the uuid of the object the block belongs to, read before the field
+/// carrying it is masked or nilled, and a name value that carries it takes
+/// [`SELF_UUID`] instead — see that constant. It cannot fire where the id is
+/// already registered, which is where the publishing walk calls this: `Tokens::uuid`
+/// has handed the object's own uuid its token by then, so the registered arm below
+/// answers first and [`scan`] writes the token, which is the form the body has
+/// always carried. A nil `own` — a block naming no object — takes neither arm.
 ///
 /// [`scan`] walks the ids the maps hold and cannot find one it does not hold, so
 /// an item uuid a later packet names would reach the digest raw. A name value is
@@ -1792,7 +1873,7 @@ const UNNAMED_UUID: &str = "00000000-0000-0000-0000-000000000000";
 /// (`crates/ferroan-scene/src/compressed_update.rs` 41), so neither is searched
 /// here: a uuid in one is named by the field that carries it, or it does not
 /// reach the digest.
-fn mask_unnamed_uuids(blob: &mut Vec<u8>, tokens: &Tokens) {
+fn mask_unnamed_uuids(blob: &mut Vec<u8>, tokens: &Tokens, own: Uuid) {
     let mut at = 0;
     while let Some(end) = uuid_run(blob, at) {
         let start = end - UNNAMED_UUID.len();
@@ -1805,7 +1886,15 @@ fn mask_unnamed_uuids(blob: &mut Vec<u8>, tokens: &Tokens) {
             // An id the window has named keeps the token it publishes under.
             continue;
         }
-        blob.splice(start..end, UNNAMED_UUID.as_bytes().iter().copied());
+        // An unnamed id that is this block's own object uuid is a different fact
+        // from an unnamed id that is nothing's, and the two must not share one
+        // value: see [`SELF_UUID`]. A nil `own` names no object and takes neither.
+        let masked = if id == own && !own.is_nil() {
+            SELF_UUID
+        } else {
+            UNNAMED_UUID
+        };
+        blob.splice(start..end, masked.as_bytes().iter().copied());
     }
 }
 
@@ -2088,6 +2177,12 @@ mod tests {
         /// The item uuid that root's name value carries and no packet in the
         /// window announces, so it is a uuid drawn per run and named by nothing.
         unannounced_item: Uuid,
+        /// The two worn roots [`Placement::SelfReference`] places inside the
+        /// window. The first one's name value carries its **own** part uuid and
+        /// the second one's carries [`Ids::unannounced_item`], and nothing else
+        /// about the two blocks differs: both are roots, both carry the same
+        /// state, CRC, pcode, owner and sound.
+        selfref: [Placed; 2],
         handle: u64,
         dilation: u16,
         crc: u32,
@@ -2153,6 +2248,20 @@ mod tests {
             // A salt no decoded field of the window carries, so the one uuid no
             // packet announces is this one.
             unannounced_item: uuid(0x4e),
+            // The two salts do not follow their locals' prefixes the way the
+            // groups above do: 0x4e is `unannounced_item`'s and the second root's
+            // name value has to carry that one and not a uuid of its own, so the
+            // pair moves clear of the 0x4x block rather than continue it.
+            selfref: [
+                Placed {
+                    local: 0x5500_0000 | seed as u32,
+                    uuid: uuid(0x55),
+                },
+                Placed {
+                    local: 0x5700_0000 | seed as u32,
+                    uuid: uuid(0x57),
+                },
+            ],
             handle: (1_u64 << 50) | seed as u64,
             dilation: u16::MAX - seed as u16,
             crc: 0x8000_0000 | seed as u32,
@@ -2200,6 +2309,21 @@ mod tests {
         /// other order: each object's own sequence unchanged, and the two
         /// datagrams the batcher divided them over exchanged.
         ParentTransitionReversed,
+        /// Two worn roots in one datagram, the nil parent and otherwise identical
+        /// blocks, where the first's `AttachItemID` is the root's **own** part
+        /// uuid and the second's is an inventory item no packet in the window
+        /// announces. Those are the pin's two arms on `FromItemID`:
+        /// `LLClientView.cs` 7685 writes `part.UUID` when it is zero and 7687
+        /// writes `part.ParentGroup.FromItemID` when it is not, inside
+        /// `IsAttachment` at 7680 and `IsRoot` at 7682. The naming pass registers
+        /// an object's own uuid only after it has sorted, so at ranking time both
+        /// uuids are unnamed and one mask value put the two roots on one digest.
+        SelfReference,
+        /// [`Placement::SelfReference`], with the two blocks in the other order.
+        /// Each root keeps its own sequence and the two are one datagram either
+        /// way, so the only thing the two runs differ in is which root the
+        /// batcher sent first.
+        SelfReferenceReversed,
     }
 
     /// What a test changes about a run. `point`, `lose`, `permission` and
@@ -2540,6 +2664,36 @@ mod tests {
                 let mut cleared = prim(ids, ids.parented[1].local, ids.parented[1].uuid, 0x50);
                 cleared.parent_id = 0;
                 tape.recv(&update(ids, vec![cleared]));
+            }
+            Placement::SelfReference | Placement::SelfReferenceReversed => {
+                // Two roots: the nil parent is what makes a block a root's and
+                // nothing else about the two blocks differs. The first carries its
+                // own part uuid in the name value, which is the
+                // `FromItemID.IsZero()` arm at `LLClientView.cs` 7685; the second
+                // carries an inventory item the window announces nowhere, which is
+                // 7687's. One block each, so neither root has a repeat for the
+                // comparison's rule to lower out.
+                let mut first = prim_named(
+                    ids,
+                    ids.selfref[0].local,
+                    ids.selfref[0].uuid,
+                    0x50,
+                    ids.selfref[0].uuid,
+                );
+                first.parent_id = 0;
+                let mut second = prim_named(
+                    ids,
+                    ids.selfref[1].local,
+                    ids.selfref[1].uuid,
+                    0x50,
+                    ids.unannounced_item,
+                );
+                second.parent_id = 0;
+                let mut blocks = vec![first, second];
+                if knobs.placement == Placement::SelfReferenceReversed {
+                    blocks.reverse();
+                }
+                tape.recv(&update(ids, blocks));
             }
         }
 
@@ -5134,6 +5288,321 @@ mod tests {
             error.contains("holds 0 more"),
             "the publishing walk holds nothing unnamed, which is what tells this call site from \
              the survey's: {error}"
+        );
+    }
+
+    /// A name value that carries the block's own uuid is a different fact from one
+    /// that carries an item nothing names, and the ranking has to keep the two
+    /// apart.
+    ///
+    /// The review's construction at the field level: two otherwise identical worn
+    /// roots, the first naming itself and the second an inventory item no packet
+    /// announces. Both uuids are unnamed when the survey digests them, because the
+    /// naming pass registers an object's own uuid only after it has sorted, so a
+    /// single mask value gave the two blocks one digest and the tie went to the
+    /// arrival order.
+    ///
+    /// The first assertions are the liveness ones and they are the reason the rest
+    /// can be read as a witness rather than as a green: the two blocks differ in
+    /// nothing but the object's own local id, its own uuid and the name value that
+    /// carries one of them, so the tie the unfixed head made was the name value's
+    /// and not an accident of some other field. On that head the `assert_ne!` below
+    /// is the one that fails and these hold; here they hold and the `assert_ne!`
+    /// holds with them.
+    #[test]
+    fn a_root_that_names_itself_and_a_root_that_names_an_unnamed_item_do_not_tie() {
+        let ids = ids(1);
+        // The region data the survey digests under: the walk's masked copy, so the
+        // handle and the dilation are out of both.
+        let region = object_update::RegionData {
+            region_handle: 0,
+            time_dilation: u16::MAX,
+        };
+        let tokens = Tokens::default();
+        let mut first = prim_named(
+            &ids,
+            ids.selfref[0].local,
+            ids.selfref[0].uuid,
+            0x50,
+            ids.selfref[0].uuid,
+        );
+        first.parent_id = 0;
+        let mut second = prim_named(
+            &ids,
+            ids.selfref[1].local,
+            ids.selfref[1].uuid,
+            0x50,
+            ids.unannounced_item,
+        );
+        second.parent_id = 0;
+        assert_ne!(first.id, second.id, "the two roots are one object");
+        assert_ne!(
+            first.full_id, second.full_id,
+            "the two roots are one object"
+        );
+        assert_ne!(
+            first.name_value, second.name_value,
+            "the two roots carry one name value, so the construction placed nothing"
+        );
+        let mut left = first.clone();
+        let mut right = second.clone();
+        left.id = 0;
+        right.id = 0;
+        left.full_id = Uuid::nil();
+        right.full_id = Uuid::nil();
+        left.name_value = Vec::new();
+        right.name_value = Vec::new();
+        assert_eq!(
+            left, right,
+            "the two blocks differ in something other than the object's own local id, its own \
+             uuid and the name value, so the tie this test closes is not the one the review found"
+        );
+        let masked = |block: &object_update::ObjectData| {
+            String::from_utf8_lossy(
+                &ObjectUpdate::decode(&masked_block(block, &region, &tokens, owner()))
+                    .expect("a masked block decodes")
+                    .object_data[0]
+                    .name_value,
+            )
+            .to_string()
+        };
+        let self_named = masked(&first);
+        let unnamed = masked(&second);
+        assert_ne!(
+            self_named, unnamed,
+            "the two roots mask to one name value, so the tie goes to the arrival order"
+        );
+        assert!(
+            !self_named.contains(&ids.selfref[0].uuid.hyphenated().to_string()),
+            "the ranking's input still carries a uuid the run drew: {self_named:?}"
+        );
+        assert!(
+            !unnamed.contains(&ids.unannounced_item.hyphenated().to_string()),
+            "the ranking's input still carries a uuid the run drew: {unnamed:?}"
+        );
+    }
+
+    /// The two values the ranking gives the two unnamed forms, and the width they
+    /// share.
+    ///
+    /// [`a_root_that_names_itself_and_a_root_that_names_an_unnamed_item_do_not_tie`]
+    /// holds that the two forms do not collapse to one string; this holds *which*
+    /// two strings they are, because the fix is not "distinguish them" but
+    /// "distinguish them with a value that is fixed, that is not the raw uuid and
+    /// that is not the token the block may publish under". [`SELF_UUID`] is spliced
+    /// over a run [`uuid_run`] found at [`UNNAMED_UUID`]'s width, so a value wider
+    /// than that would push every byte after it along the name value and move the
+    /// digest with the push.
+    #[test]
+    fn the_two_unnamed_forms_leave_the_ranking_two_fixed_values() {
+        let ids = ids(1);
+        let region = object_update::RegionData {
+            region_handle: 0,
+            time_dilation: u16::MAX,
+        };
+        let tokens = Tokens::default();
+        let mut first = prim_named(
+            &ids,
+            ids.selfref[0].local,
+            ids.selfref[0].uuid,
+            0x50,
+            ids.selfref[0].uuid,
+        );
+        first.parent_id = 0;
+        let mut second = prim_named(
+            &ids,
+            ids.selfref[1].local,
+            ids.selfref[1].uuid,
+            0x50,
+            ids.unannounced_item,
+        );
+        second.parent_id = 0;
+        let masked = |block: &object_update::ObjectData| {
+            String::from_utf8_lossy(
+                &ObjectUpdate::decode(&masked_block(block, &region, &tokens, owner()))
+                    .expect("a masked block decodes")
+                    .object_data[0]
+                    .name_value,
+            )
+            .to_string()
+        };
+        assert!(
+            masked(&first).contains(SELF_UUID),
+            "a root that names itself does not leave the ranking's own-uuid value: {:?}",
+            masked(&first)
+        );
+        assert!(
+            masked(&second).contains(UNNAMED_UUID),
+            "an item no packet names does not leave the one stable value: {:?}",
+            masked(&second)
+        );
+        assert_eq!(
+            UNNAMED_UUID.len(),
+            36,
+            "a uuid's hyphenated form is thirty-six bytes"
+        );
+        assert_eq!(
+            UNNAMED_UUID.len(),
+            SELF_UUID.len(),
+            "the two mask values are not one width, and the splice shifts the name value"
+        );
+    }
+
+    /// Reversing two worn roots, one of which names itself, does not move a name.
+    ///
+    /// The review's construction of 29 December: two attachment roots in one type
+    /// `12` packet, otherwise identical, the first carrying the pin's
+    /// `FromItemID.IsZero()` form at `LLClientView.cs` 7685 and the second an
+    /// inventory item that appears only in its name value at 7687. Each root has
+    /// exactly one update with identical contents in both runs, so the only thing
+    /// the two runs differ in is the order the batcher sent them.
+    ///
+    /// The reversal is the finding and the sweep is the guard: under either
+    /// placement the window sends the same two blocks in the same order at every
+    /// seed, so a tie between the two roots resolves the same way at every seed
+    /// and the cross-seed half stays green on a comparator that never broke the
+    /// tie. It is kept because a construction that placed nothing is green on both
+    /// halves, and the two together are what say the tie was between these two
+    /// roots.
+    ///
+    /// The third half is the one the review asked for besides the equality: the two
+    /// name-value forms stay distinguishable in the **published** body, read out
+    /// of the datagram the run carried and not out of a re-decode of it. A fix
+    /// that erased the difference would compare green here too.
+    #[test]
+    fn reversing_two_roots_of_which_one_names_itself_does_not_move_a_name() {
+        let forward = Knobs {
+            placement: Placement::SelfReference,
+            ..Knobs::default()
+        };
+        let reversed = Knobs {
+            placement: Placement::SelfReferenceReversed,
+            ..Knobs::default()
+        };
+        assert_ne!(
+            tape(forward, 1),
+            tape(reversed, 1),
+            "the two tapes are the same bytes, so the construction placed nothing"
+        );
+        let first = read_of(forward, 1);
+        for seed in 1..=SEEDS {
+            assert_eq!(
+                read_of(forward, seed),
+                first,
+                "seed {seed}: a root's own uuid is drawn per run, so a document that moves with \
+                 the seed carries one"
+            );
+            assert_eq!(
+                read_of(reversed, seed),
+                first,
+                "seed {seed}: reversing two otherwise identical worn roots moved the comparison \
+                 document on a run that sent every byte of both"
+            );
+        }
+
+        let ids = ids(1);
+        let records = tape(forward, 1);
+        let mut walk = Walk {
+            tokens: Tokens::default(),
+            owner: owner(),
+        };
+        walk.avatar_locals(&records)
+            .expect("the walk reads the capture");
+        let window = super::window(&records);
+        walk.name(&records, &window)
+            .expect("the naming pass reads the capture");
+        assert!(
+            !walk.tokens.uuids.contains_key(&ids.unannounced_item),
+            "the window names the item, so this is not the construction the finding is about"
+        );
+        let found = records
+            .iter()
+            .filter(|record| record.kind == Kind::UdpOut)
+            .filter_map(|record| {
+                parse_packet(&record.bytes)
+                    .ok()
+                    .map(|packet| (record, packet))
+            })
+            .find(|(_, packet)| {
+                packet.id == ObjectUpdate::ID
+                    && packet.decode::<ObjectUpdate>().is_ok_and(|update| {
+                        update
+                            .object_data
+                            .iter()
+                            .any(|block| block.id == ids.selfref[0].local)
+                    })
+            })
+            .expect("the run carried the datagram holding the two roots");
+        let published = walk
+            .received(&found.1, found.0)
+            .expect("an object update is read");
+        assert_eq!(
+            published.len(),
+            2,
+            "the two roots are two blocks of one datagram and both are published"
+        );
+        // Keyed by the token the block's own uuid publishes under, so neither body
+        // is identified by the order the walk returned them in — which is the very
+        // thing under test.
+        let mut bodies: BTreeMap<Uuid, String> = BTreeMap::new();
+        for entry in &published {
+            let body = ObjectUpdate::decode(&entry.body).expect("a published body decodes");
+            let block = &body.object_data[0];
+            bodies.insert(
+                block.full_id,
+                String::from_utf8_lossy(&block.name_value).to_string(),
+            );
+        }
+        assert_eq!(bodies.len(), 2, "the two roots published two bodies");
+        let self_token = *walk
+            .tokens
+            .uuids
+            .get(&ids.selfref[0].uuid)
+            .expect("the naming pass named the root that carries its own uuid");
+        let item_token = *walk
+            .tokens
+            .uuids
+            .get(&ids.selfref[1].uuid)
+            .expect("the naming pass named the second root");
+        let self_named = bodies
+            .get(&self_token)
+            .expect("the root that names itself published a body");
+        let unnamed = bodies
+            .get(&item_token)
+            .expect("the root whose item no packet names published a body");
+        // `LLClientView.cs` 7685's arm: a root whose `FromItemID` is zero names
+        // itself, and the body carries that uuid as the token its own uuid
+        // publishes under. That is the relationship the ranking's mask has to
+        // preserve rather than erase.
+        assert!(
+            self_named.contains(&self_token.hyphenated().to_string()),
+            "the root that names itself does not publish its own token in the name value: \
+             {self_named:?}"
+        );
+        assert!(
+            !self_named.contains(UNNAMED_UUID),
+            "the root that names itself published the unnamed value, so the ranking's mask \
+             reached the body and not only the digest: {self_named:?}"
+        );
+        assert!(
+            !self_named.contains(&ids.selfref[0].uuid.hyphenated().to_string()),
+            "the published name value still carries the uuid the run drew: {self_named:?}"
+        );
+        // `LLClientView.cs` 7687's arm: an item no packet names leaves as the one
+        // stable value, in the body as it does in the digest, and the two forms are
+        // two different strings.
+        assert!(
+            unnamed.contains(UNNAMED_UUID),
+            "the root whose item no packet names does not publish the masked one: {unnamed:?}"
+        );
+        assert!(
+            !unnamed.contains(&ids.unannounced_item.hyphenated().to_string()),
+            "the published name value still carries the uuid the run drew: {unnamed:?}"
+        );
+        assert_ne!(
+            self_named, unnamed,
+            "the two name-value forms are one string in the body, so the fix collapsed the \
+             difference the ranking now keeps"
         );
     }
 }
