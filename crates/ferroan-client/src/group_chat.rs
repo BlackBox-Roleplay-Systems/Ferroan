@@ -68,24 +68,60 @@ pub fn is_session_dialog(dialog: u8) -> bool {
     )
 }
 
-/// One inbound chat-session packet: the four fields the module reads off a
-/// `GridInstantMessage` before it decides anything.
+/// One inbound chat-session packet, as `HandlerImprovedInstantMessage`
+/// (`LLClientView.cs` 9126-9149 at Pin10) builds the `GridInstantMessage` from:
+/// the four fields Q753's (P5.23c) module reads before it decides anything, and
+/// the six Q754's (P5.23g) `SendMessageToGroup` (289-427) and the delivery at
+/// 584 carry to the recipient.
 ///
-/// The line's own text, the sender's name and the grid fields (`fromGroup`,
-/// `RegionID`, the estate, the timestamp, the bucket) are not here, because
-/// this row reads none of them. P5.23g's `SendMessageToGroup` (289-427) reads
-/// the text, the name and the bucket, and P5.23h's `OnGridInstantMessage`
-/// (454-548) reads `fromGroup` and `RegionID`; each widens this packet with the
-/// fields it gates on rather than carrying fields this row never reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The grid fields the pin's own scene constructor stamps are not here, because
+/// the circuit does not know them: `ParentEstateID` and `RegionID`
+/// (`GridInstantMessage.cs` 95-99) and the `timestamp` 9146's `addTimestamp`
+/// writes. The region reads those three where it builds the message.
+/// P5.23h's `OnGridInstantMessage` (454-548) reads `fromGroup` and `RegionID`
+/// and is the row that would add the last of them.
+///
+/// The six are the same six `ferroan_scene`'s `inventory_transfer::ResponsePacket`
+/// carries for the inventory dialogs, read off the same block by the same
+/// switch, and each is cited to the line of 9135-9146 that reads it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Packet {
     /// The dialog byte, one of the four [`is_session_dialog`] admits.
     pub dialog: u8,
-    /// `im.fromAgentID`: the avatar the viewer says sent it.
+    /// `im.fromAgentID`: the avatar the viewer says sent it. Built from
+    /// `AgentData.AgentID` (9136), the id the circuit already matched against
+    /// this connection, and not from a field a sender could put in the block.
     pub from_agent: Uuid,
     /// `im.toAgentID`: for a session packet the session id itself, not an
-    /// avatar — the viewer addresses the group.
+    /// avatar — the viewer addresses the group. `MessageBlock.ToAgentID`
+    /// (9138).
     pub to_agent: Uuid,
     /// `im.imSessionID`: the group whose chat session this is.
+    /// `MessageBlock.ID` (9142).
     pub session: Uuid,
+    /// `im.fromAgentName`: `Util.FieldToString(MessageBlock.FromAgentName)`
+    /// (9132). The fan-out hands it to the recipient at 584 and to the
+    /// invitation's body at 625.
+    pub from_agent_name: String,
+    /// `im.fromGroup`: `MessageBlock.FromGroup` (9140). 327 and 343 assign
+    /// `true` whatever the viewer sent, so the fan-out does not read it — but
+    /// the message it delivers carries it, and 633 hands it to the invitation.
+    pub from_group: bool,
+    /// `im.message`: `Utils.BytesToString(MessageBlock.Message)` (9133). The
+    /// line itself, delivered unchanged at 584 and carried by the invitation
+    /// at 623.
+    pub message: String,
+    /// `im.offline`: `MessageBlock.Offline != 0` (9143), the pin's handler
+    /// reading the byte as the `bool` its constructor takes and that
+    /// constructor writing 1 or 0 (`GridInstantMessage.cs` 88-91) — so this is
+    /// 0 or 1 and never the viewer's raw byte. Nothing in the fan-out reads
+    /// it; 628 does, in the invitation this row builds as `group_chat::invitation`.
+    pub offline: u8,
+    /// `im.Position`: `MessageBlock.Position` (9144), delivered at 584 and
+    /// carried by the invitation at 630.
+    pub position: [f32; 3],
+    /// `im.binaryBucket`: `MessageBlock.BinaryBucket` (9145). 334 tests it and
+    /// 338 fills it from the group's name when it is empty or a lone zero
+    /// byte, so the viewer's own bucket wins whenever it carries one.
+    pub bucket: Vec<u8>,
 }
