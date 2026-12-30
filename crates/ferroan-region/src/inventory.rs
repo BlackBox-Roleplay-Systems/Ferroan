@@ -1061,4 +1061,375 @@ mod tests {
         );
         assert_eq!(count(), before + 3, "each refusal reports");
     }
+
+    /// The recording `query-build-sweep.json` is: one `BuildQueryString` call over
+    /// a value carrying every character U+0000..U+007F, whose `built` is
+    /// `System.Web.HttpUtility.UrlEncode`'s whole answer for that value. The pin
+    /// encodes each term of the query with it (`ServerUtils.cs` 367, 374 and
+    /// 393–395 and the scalar arm below them, at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and `cargo xtask http` wrote
+    /// the row from that C#. `crates/ferroan-http`'s
+    /// `every_http_fixture_matches_serverutils` already re-drives the row through
+    /// the port; what no test re-drives is the one term
+    /// `XInventoryServicesConnector.UpdateFolder` (360–366) encodes at 363 and the
+    /// five it leaves bare, which is what the two tests below do.
+    const ENCODE_SWEEP: &str = include_str!("../../../fixtures/http/query-build-sweep.json");
+
+    /// The non-ASCII character the sweep does not reach, in a row of its own:
+    /// `query-unicode.json` parses `n=%C3%A9` and rebuilds it as `n=%c3%a9`, so
+    /// its value is one character and its answer is the whole term.
+    const UNICODE_ROW: &str = include_str!("../../../fixtures/http/query-unicode.json");
+
+    /// The two-character row that pins the second of the two: `query-bmp-raw.json`
+    /// answers `éü` with `%c3%a9%c3%bc`, which reads as the first row's `é` and
+    /// then `ü` only once the first is known.
+    const BMP_RAW_ROW: &str = include_str!("../../../fixtures/http/query-bmp-raw.json");
+
+    /// The row that says which verb the pin's body is: `BuildQueryString` answers
+    /// an empty term with a bare key, where the pin's interpolation writes `Name=`.
+    const EMPTY_VALUE_ROW: &str =
+        include_str!("../../../fixtures/http/query-build-empty-value.json");
+
+    /// The other .NET encoder, recorded beside this one: `fixtures/webutil-encoding`
+    /// is `System.Net.WebUtility`'s answers on the same runtime, and the two
+    /// differ in the hex case ([docs/found/Q33f.md](../../../../docs/found/Q33f.md)).
+    const WEBCUTIL_ROW: &str = include_str!("../../../fixtures/webutil-encoding/encoding.json");
+
+    /// One answer per character of an ASCII value, read out of one recorded row.
+    ///
+    /// The scan reads the recording's own shape and assumes nothing of the encoder
+    /// beyond it: `%` and two hex digits is one escaped byte, and any other single
+    /// byte is itself. It is checked against the row rather than trusted — every
+    /// character of the value is consumed, every byte of that value's `built` is
+    /// consumed with it, a one-byte answer is either that character or `+` for a
+    /// space, and a three-byte answer starts with `%` and carries two hex digits —
+    /// so a misreading runs out on one side or the other and reddens here instead
+    /// of composing a wrong expectation in the tests below.
+    fn scanned_row(value: &str, built: &str) -> Vec<(char, String)> {
+        let mut answers = Vec::new();
+        let mut rest = built;
+        // A `for` and not `while let Some(..) = source.next()`, which clippy is
+        // right about — and the assertion that shape carried after the loop,
+        // `source.next().is_none()`, is dropped rather than translated, because it
+        // could not fire in either dress: a loop that consumes an iterator to
+        // exhaustion leaves nothing behind to ask, so it read as a check on the
+        // value being fully scanned while witnessing nothing at all. The property
+        // it meant to state has a real witness one caller up, where the answers
+        // land in a `BTreeMap` keyed by the character: there a scan that answered
+        // two characters into one entry collapses them and
+        // `answers.len() == value.chars().count()` reddens, which a `Vec` inside
+        // this function cannot show because one push per character makes the
+        // length structural. What can still move here is the other side, `rest`,
+        // and it is asserted below.
+        for character in value.chars() {
+            let hex = rest.len() >= 3
+                && rest.as_bytes()[1].is_ascii_hexdigit()
+                && rest.as_bytes()[2].is_ascii_hexdigit();
+            let width = if rest.starts_with('%') && hex {
+                3
+            } else {
+                rest.chars()
+                    .next()
+                    .expect("the row's built ran out before its value did")
+                    .len_utf8()
+            };
+            let answer = rest[..width].to_owned();
+            rest = &rest[width..];
+            if answer.chars().count() == 1 {
+                assert!(
+                    answer.starts_with(character) || (character == ' ' && answer == "+"),
+                    "the row answers {character:?} as {answer:?}"
+                );
+            } else {
+                assert!(
+                    answer.starts_with('%') && answer.len() == 3,
+                    "the row answers {character:?} as {answer:?}"
+                );
+            }
+            answers.push((character, answer));
+        }
+        assert!(
+            rest.is_empty(),
+            "the row's built carries {rest:?} past the scan"
+        );
+        answers
+    }
+
+    /// Every character the recording answers, and the two it answers in a row of
+    /// their own.
+    fn recorded_escapes() -> std::collections::BTreeMap<char, String> {
+        let mut answers = std::collections::BTreeMap::new();
+
+        let sweep: serde_json::Value =
+            serde_json::from_str(ENCODE_SWEEP).expect("the sweep parses");
+        assert_eq!(sweep["kind"].as_str(), Some("query-build"));
+        let value = sweep["input"]["s"]["v"]
+            .as_str()
+            .expect("the sweep's value");
+        assert_eq!(
+            value.chars().count(),
+            0x80,
+            "the sweep carries every character below U+0080"
+        );
+        let built = sweep["built"]
+            .as_str()
+            .expect("the sweep's built")
+            .strip_prefix("s=")
+            .expect("the sweep's one term");
+        for (character, answer) in scanned_row(value, built) {
+            assert!(
+                answers.insert(character, answer).is_none(),
+                "the sweep answers {character:?} twice"
+            );
+        }
+        assert_eq!(
+            answers.len(),
+            value.chars().count(),
+            "every character answered"
+        );
+
+        // `é`, alone in its row, so the answer is the whole term and not a scan.
+        let unicode: serde_json::Value =
+            serde_json::from_str(UNICODE_ROW).expect("the unicode row parses");
+        assert_eq!(unicode["kind"].as_str(), Some("query-parse"));
+        let alone = unicode["parsed"]["n"]["v"]
+            .as_str()
+            .expect("the row's value");
+        let mut characters = alone.chars();
+        let accented = characters.next().expect("the row carries a value");
+        assert!(
+            characters.next().is_none(),
+            "the row's value is {alone:?}, which is not one character"
+        );
+        let accented_answer = unicode["built"]
+            .as_str()
+            .expect("the row's built")
+            .strip_prefix("n=")
+            .expect("the row's one term")
+            .to_owned();
+        assert!(
+            answers.insert(accented, accented_answer.clone()).is_none(),
+            "U+{:04X} is answered twice",
+            accented as u32
+        );
+
+        // The other .NET encoder writes the same character in upper-case hex, and
+        // the pin's `UPDATEFOLDER` takes the lower-case one at 363. The two are
+        // told apart by the recordings and not by a note about them, so a port
+        // that reached for `WebUtility`'s spelling — the pair
+        // `crates/ferroan-services/src/groups/change_notice.rs` carries — writes a
+        // body the test below refuses.
+        let web: serde_json::Value =
+            serde_json::from_str(WEBCUTIL_ROW).expect("the webutil recording parses");
+        assert_eq!(web["pin"].as_str(), Some(ferroan_diag::TRANQUILLITY_PIN));
+        let web_answer = web["encode"]
+            .as_array()
+            .expect("the recording's cases")
+            .iter()
+            .find(|case| case["input"].as_str() == Some("é"))
+            .and_then(|case| case["output"].as_str())
+            .expect("the webutil recording answers é")
+            .to_owned();
+        assert_ne!(
+            web_answer, accented_answer,
+            "the two encoders agree on U+{:04X}, so the body test no longer says which one the pin uses",
+            accented as u32
+        );
+
+        // `ü`, after `é`: the two-character row leads with the answer the one-character
+        // row pins, and what follows is the second character's.
+        let bmp: serde_json::Value = serde_json::from_str(BMP_RAW_ROW).expect("the bmp row parses");
+        let pair = bmp["parsed"]["n"]["v"].as_str().expect("the row's value");
+        let pair_built = bmp["built"]
+            .as_str()
+            .expect("the row's built")
+            .strip_prefix("n=")
+            .expect("the row's one term");
+        assert!(
+            pair.starts_with(accented) && pair_built.starts_with(&accented_answer),
+            "the two-character row does not lead with the character the one-character row answers alone: {pair:?} -> {pair_built:?}"
+        );
+        let mut characters = pair.chars();
+        characters.next();
+        let second = characters.next().expect("the row carries two characters");
+        assert!(
+            characters.next().is_none(),
+            "the row carries more than {pair:?}"
+        );
+        answers.insert(second, pair_built[accented_answer.len()..].to_owned());
+
+        answers
+    }
+
+    /// A folder name's spelling, assembled from the recording and refusing any
+    /// character no recorded row answers.
+    fn recorded_name_escape(name: &str) -> String {
+        let answers = recorded_escapes();
+        let mut out = String::new();
+        for character in name.chars() {
+            match answers.get(&character) {
+                Some(answer) => out.push_str(answer),
+                None => panic!(
+                    "U+{:04X} in {name:?} is answered by no recorded row",
+                    character as u32
+                ),
+            }
+        }
+        out
+    }
+
+    /// A loopback `xinventory` stub: every body posted to it is recorded, and
+    /// every reply is the `True` the pin's `CheckReturn` reads as success.
+    async fn stub_inventory_service() -> (std::sync::Arc<Mutex<Vec<String>>>, InventoryClient) {
+        let recorded: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = std::sync::Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = std::sync::Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body);
+                        (
+                            axum::http::StatusCode::OK,
+                            "<ServerResponse><RESULT>True</RESULT></ServerResponse>",
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let client = InventoryClient::new(&base, http).expect("the stub names an endpoint");
+        (recorded, client)
+    }
+
+    /// `UpdateFolder`'s body over a real socket: the name's space, `&`, `=` and
+    /// its non-ASCII character spelled as the recording spells them, and the six
+    /// terms around them left bare.
+    ///
+    /// Expectation source: the four `fixtures/http` rows named above, written by
+    /// `cargo xtask http` from `ServerUtils.cs` at Pin10, which encodes each term
+    /// of the query with `System.Web.HttpUtility.UrlEncode` — the encoder the
+    /// pin's `UpdateFolder` calls on the name alone at 363. Nothing here is
+    /// transcribed: [`recorded_name_escape`] refuses a character no recorded row
+    /// answers, so a name the recording does not cover reddens here rather than
+    /// being spelled by hand.
+    ///
+    /// The mutation this reddens is deleting the call. The raw name puts a space,
+    /// an `&` and an `=` into the body, which both the whole-body comparison and
+    /// the two term counts refuse. Swapping the verb for [`build_query_string`] is
+    /// *not* what this reddens: every other term is a uuid's hex and hyphens or an
+    /// integer's digits, all url-safe, so the dictionary builder writes the same
+    /// bytes here — the empty-name test below is the one that says which verb the
+    /// pin's body came from.
+    #[tokio::test]
+    async fn the_update_folder_body_encodes_the_folder_name_alone() {
+        let (recorded, client) = stub_inventory_service().await;
+        let parent = Uuid::parse_str("00000000-0000-4000-8000-000000000010").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        let id = Uuid::parse_str("00000000-0000-4000-8000-000000000011").unwrap();
+        let name = "Big Region & Co = Café";
+        let folder = InvFolder {
+            id,
+            parent_id: parent,
+            name: name.to_owned(),
+            type_code: 4,
+            version: 7,
+            owner,
+        };
+
+        assert!(
+            client
+                .update_folder(&folder)
+                .await
+                .expect("the stub answers")
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=UPDATEFOLDER&ParentID={parent}&Type=4&Version=7&Name={}&Owner={owner}&ID={id}",
+                recorded_name_escape(name)
+            ),
+            "the pin's seven terms in its own order, the name encoded and the rest bare"
+        );
+        assert_eq!(
+            bodies[0].matches('&').count(),
+            6,
+            "no `&` escaped from the name into a separator: {}",
+            bodies[0]
+        );
+        assert_eq!(
+            bodies[0].matches('=').count(),
+            7,
+            "no `=` escaped from the name into a separator: {}",
+            bodies[0]
+        );
+    }
+
+    /// An empty name still writes the term: `Name=`, and not the bare `Name` the
+    /// dictionary builder writes for an empty term.
+    ///
+    /// This is the verb's witness, and the reason the pin's body is an
+    /// interpolation at all. `fixtures/http/query-build-empty-value.json` records
+    /// `BuildQueryString` answering `a` — a bare key, no `=` and no value — for an
+    /// empty term, while the pin interpolates `&Name={HttpUtility.UrlEncode(folder.Name)}&`
+    /// at 363 and so writes `Name=` for the same empty name. A port that built
+    /// this body with [`build_query_string`] writes the first and reddens here;
+    /// the test above cannot tell the two verbs apart.
+    #[tokio::test]
+    async fn an_empty_folder_name_still_writes_the_term() {
+        let (recorded, client) = stub_inventory_service().await;
+        let parent = Uuid::parse_str("00000000-0000-4000-8000-000000000010").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        let id = Uuid::parse_str("00000000-0000-4000-8000-000000000011").unwrap();
+        let folder = InvFolder {
+            id,
+            parent_id: parent,
+            name: String::new(),
+            type_code: 4,
+            version: 1,
+            owner,
+        };
+
+        assert!(
+            client
+                .update_folder(&folder)
+                .await
+                .expect("the stub answers")
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=UPDATEFOLDER&ParentID={parent}&Type=4&Version=1&Name=&Owner={owner}&ID={id}"
+            ),
+            "the interpolation writes the term an empty name leaves empty"
+        );
+        assert!(
+            !bodies[0].contains("&Name&"),
+            "the bare key the dictionary builder writes for an empty term: {}",
+            bodies[0]
+        );
+        let row: serde_json::Value =
+            serde_json::from_str(EMPTY_VALUE_ROW).expect("the empty-value row parses");
+        assert_eq!(
+            row["built"].as_str(),
+            Some("a"),
+            "the recording's bare key, which this body must not be"
+        );
+    }
 }
