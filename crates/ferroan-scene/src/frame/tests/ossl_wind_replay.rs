@@ -47,8 +47,32 @@
 //! nowhere — the rezzed script item's own owner, which the gate reads at
 //! `OsslGate.cs` 216 and `AddScript` leaves at `UUID.Zero`. [`ow_scene`] gives
 //! the row the part's owner for every section, as the pin's driver does at
-//! `OsslWind.cs` 340, and the recording is the witness that no section's lines
-//! turn on it.
+//! `OsslWind.cs` 340.
+//!
+//! **One section's lines turn on it, and it is `estate-manager`.** The gate
+//! reads the owner at `ossl_gate.rs` 578-582 and no branch before that line
+//! consults it, so nine of the eleven sections never reach it: `master-off`
+//! because the master switch answers before `test` is called (`ossl_gate.rs`
+//! 533-538), and the other eight because they name no `Allow_osSetWindParam`,
+//! which leaves `parse_perms` at `THREATLEVEL` (684-687) and `decide` at the
+//! threat branch (557-567) — and `no-wind-module` is one of the eight, its
+//! script calling the write and its null module being what the section is about,
+//! not a way of skipping the gate.
+//!
+//! The two that do reach it name `ESTATE_MANAGER,ESTATE_OWNER`. `estate-line`
+//! seats nobody, so `is_estate_manager_or_owner` answers false for the part's
+//! owner and for `UUID.Zero` alike and its lines are the refusal's either way;
+//! `estate-manager` seats the caller, which is what that call reads, so a
+//! `UUID.Zero` row reads an unseated caller and is refused where the pin admits.
+//!
+//! Both counts are measurements and not arguments. [`ow_scene`]'s own row set to
+//! nil and the eleven sections' tests re-run: **11 passed, 1 failed**, and the
+//! one that failed is
+//! `the_estate_manager_section_admits_through_the_seated_manager`. `estate-line`
+//! and `god` are the two a claim about the owner would most easily have swept in
+//! beside it, and both stay green — the first refused for want of a seat, the
+//! second admitted by the weather's door, which reads the caller and not the
+//! gate's owner.
 //!
 //! The **handlers**: `OsslWindEstate` subscribes the two `Scene.Permissions`
 //! handlers the pin's own wind tests subscribe, keyed on `h.Prim.OwnerID` — a
@@ -792,9 +816,12 @@ fn ow_scene(section: &OwSection) -> Scene {
     // the pin's own `AddScript` helper leaves at `UUID.Zero`
     // (`TaskInventoryHelpers.cs` 146-150) is a zero owner `AddEstateManager`
     // refuses to seat (`EstateSettings.cs` 363-365). Every section carries it,
-    // because the pin's assignment is unconditional; the recording is the
-    // witness that no section's lines turn on it, and `estate-manager` is the
-    // section that needs it — its grant reads the seat through the item owner.
+    // because the pin's assignment is unconditional. `estate-manager` is the one
+    // section whose lines turn on it: its grant reads the seat through the item
+    // owner, and a zero row reads an unseated caller and is refused where the
+    // pin admits. The other ten match either way — nine never reach the gate's
+    // owner read at all, and `estate-line` reaches it and is refused for want of
+    // a seat — and the module doc above carries the measurement.
     row.owner_id = Uuid::from_u128(OW_OWNER);
     part.items.push(row);
     let group = ObjectGroup {
