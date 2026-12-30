@@ -8088,17 +8088,12 @@ async fn the_force_script_control_release_datagram_posts() {
         "the body is the AgentData block alone: two UUID cells and nothing for \
          a handler to read"
     );
-    for (cell, id) in packet
-        .body
-        .chunks_exact(16)
-        .enumerate()
-        .map(|(cell, chunk)| {
-            let mut raw = [0u8; 16];
-            raw.copy_from_slice(chunk);
-            (cell, Uuid::from_bytes(raw))
-        })
-    {
-        assert_eq!(id, ORACLE_FILL_UUID, "the UUID at body cell {cell}");
+    for (cell, chunk) in packet.body.as_chunks::<16>().0.iter().copied().enumerate() {
+        assert_eq!(
+            Uuid::from_bytes(chunk),
+            ORACLE_FILL_UUID,
+            "the UUID at body cell {cell}"
+        );
     }
 
     let (mut state, seen) = recording_state();
