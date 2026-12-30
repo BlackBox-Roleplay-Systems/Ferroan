@@ -8163,6 +8163,2484 @@
       }
     }
   ],
+  "updates": [
+    {
+      "input": {
+        "name": "update-rename-without-next-mask",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "name": "Renamed",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 0,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Old Name",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Renamed",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-rename-with-next-mask",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "name": "Renamed",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 532480,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Old Name",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c2"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Renamed",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 532480,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-landmark-hg-prefix",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "name": "Renamed",
+            "description": "Elsewhere @ http://example.test/y",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 0,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "HG A Place",
+            "description": "A place @ http://example.test/x",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 3,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "bulkUpdate"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "HG Renamed",
+            "description": "Elsewhere @ http://example.test/y",
+            "assetType": 3,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "HG Renamed",
+            "description": "Elsewhere @ http://example.test/y",
+            "assetType": 3,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "update-landmark-url-tail",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "name": "HG A Place",
+            "description": "A place",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "HG A Place",
+            "description": "A place @ http://example.test/x",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 3,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c3",
+          "bulkUpdate"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "HG A Place",
+            "description": "A place @ http://example.test/x",
+            "assetType": 3,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "HG A Place",
+            "description": "A place @ http://example.test/x",
+            "assetType": 3,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "update-landmark-keeps-a-new-at",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "name": "HG A Place",
+            "description": "Elsewhere @ http://example.test/y",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "HG A Place",
+            "description": "A place @ http://example.test/x",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 3,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c3"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "HG A Place",
+            "description": "Elsewhere @ http://example.test/y",
+            "assetType": 3,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-missing-row",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "name": "Renamed",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem"
+        ],
+        "threw": false,
+        "stored": [],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-one-block-of-another-agent-s-one-block-of-its-own",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "name": "Not Mine",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          },
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "name": "Mine",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000003",
+            "creatorId": "00000000-0000-4000-8000-000000000003",
+            "name": "Theirs",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          },
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Mine",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c3"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000003",
+            "name": "Theirs",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000003",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Mine",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-wearable-folded-nibble",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c4",
+            "name": "Worn",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 18,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 15
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c4",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Worn",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 18,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c4"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c4",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Worn",
+            "description": "",
+            "assetType": 6,
+            "invType": 18,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048591,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-under-a-transaction-id",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "name": "Renamed",
+            "description": "",
+            "transactionId": "00000000-0000-4000-8000-0000000000c9",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "HG A Place",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 3,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c3"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "HG Renamed",
+            "description": "",
+            "assetType": 3,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-export-denied-keeps-export",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c5",
+            "name": "Exported",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 65536,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c5",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000004",
+            "name": "Exported",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 65536,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c5"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c5",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Exported",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000004",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 581632,
+            "everyOnePermissions": 65536,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-export-denied-clears-export",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c5",
+            "name": "Exported",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 65536,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c5",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000004",
+            "name": "Exported",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c5"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c5",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Exported",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000004",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-export-allowed-forces-all",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c5",
+            "name": "Exported",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 65536,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c5",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Exported",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 532480,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c5"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c5",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Exported",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 581632,
+            "everyOnePermissions": 65536,
+            "groupPermissions": 0,
+            "flags": 1572864,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-group-sale-and-a-zero-creation-date",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c4",
+            "name": "Sold",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-4000-8000-0000000000c9",
+            "groupOwned": true,
+            "groupMask": 32768,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 0,
+            "invType": 6,
+            "salePrice": 500,
+            "saleType": 1,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c4",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Sold",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": false
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c4"
+        ],
+        "threw": false,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c4",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Sold",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 32768,
+            "flags": 1314816,
+            "groupId": "00000000-0000-4000-8000-0000000000c9",
+            "groupOwned": true,
+            "saleType": 1,
+            "salePrice": 500,
+            "creationDateIsNow": true,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    },
+    {
+      "input": {
+        "name": "update-a-write-that-throws",
+        "items": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "name": "First",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          },
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "name": "Second",
+            "description": "",
+            "transactionId": "00000000-0000-0000-0000-000000000000",
+            "folderId": "00000000-0000-0000-0000-000000000000",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "groupMask": 0,
+            "nextOwnerMask": 524288,
+            "everyoneMask": 0,
+            "creationDate": 1600000000,
+            "invType": 6,
+            "salePrice": 0,
+            "saleType": 0,
+            "flags": 0
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "First",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          },
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Second",
+            "description": "",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "writeThrows": true
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "updateItem:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000c2"
+        ],
+        "threw": true,
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "First",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 524288,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 1048576,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Second",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "bulkUpdates": []
+      }
+    }
+  ],
+  "copies": [
+    {
+      "input": {
+        "name": "copy-own-item",
+        "items": [
+          {
+            "callbackId": 77,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "A Copy"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "a description",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-4000-8000-0000000000c9",
+            "creatorData": "a profile url;Fixture Creator",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Copy",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "a profile url;Fixture Creator",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-4000-8000-0000000000c9"
+          }
+        ],
+        "callbackIds": [
+          77
+        ],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "a profile url;Fixture Creator",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-4000-8000-0000000000c9"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-own-item-with-an-empty-name",
+        "items": [
+          {
+            "callbackId": 78,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": ""
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          78
+        ],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-an-item-without-the-copy-bit",
+        "items": [
+          {
+            "callbackId": 79,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "A Copy"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 614400,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 614400,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-another-agent-s-transferable-item",
+        "items": [
+          {
+            "callbackId": 80,
+            "oldAgentId": "00000000-0000-4000-8000-000000000003",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c3",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "A Copy"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000003",
+            "creatorId": "00000000-0000-4000-8000-000000000003",
+            "name": "Theirs",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 581632,
+            "everyOnePermissions": 98304,
+            "groupPermissions": 16384,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Copy",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000003",
+            "creatorData": "",
+            "currentPermissions": 581632,
+            "basePermissions": 581632,
+            "nextPermissions": 581632,
+            "everyOnePermissions": 32768,
+            "groupPermissions": 16384,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          80
+        ],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000003",
+            "name": "Theirs",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000003",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 581632,
+            "everyOnePermissions": 98304,
+            "groupPermissions": 16384,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-another-agent-s-item-without-transfer",
+        "items": [
+          {
+            "callbackId": 81,
+            "oldAgentId": "00000000-0000-4000-8000-000000000003",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c3",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "A Copy"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000003",
+            "creatorId": "00000000-0000-4000-8000-000000000003",
+            "name": "Theirs",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 638976,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000003",
+            "name": "Theirs",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000003",
+            "creatorData": "",
+            "currentPermissions": 638976,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-a-source-the-service-has-nothing-for",
+        "items": [
+          {
+            "callbackId": 82,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "A Copy"
+          }
+        ],
+        "stored": [],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "stored": []
+      }
+    },
+    {
+      "input": {
+        "name": "copy-the-service-refuses-the-add",
+        "items": [
+          {
+            "callbackId": 83,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "A Copy"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": true,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "addItem",
+          "folderForType:6",
+          "addItem",
+          "agentAlert"
+        ],
+        "agentAlerts": [
+          "Failed to create item"
+        ],
+        "createUpdates": [],
+        "callbackIds": [],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-into-a-nil-folder",
+        "items": [
+          {
+            "callbackId": 84,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-0000-0000-000000000000",
+            "newName": "A Copy"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "folderForType:6",
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-000000000010",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Copy",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          84
+        ],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-two-blocks",
+        "items": [
+          {
+            "callbackId": 85,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "First"
+          },
+          {
+            "callbackId": 86,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c3",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c1",
+            "newName": "Second"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          },
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c3",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Second",
+            "description": "",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "addItem",
+          "createUpdate",
+          "getItem",
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "First",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c1",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Second",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          85,
+          86
+        ],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "id": "00000000-0000-4000-8000-0000000000c3",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Second",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "copy-a-library-row",
+        "items": [
+          {
+            "callbackId": 87,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c8",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c1",
+            "newName": "A Library Copy"
+          }
+        ],
+        "stored": [],
+        "refuseAdd": false,
+        "libraryOwner": "11111111-1111-0000-0000-000100bba000",
+        "library": {
+          "itemId": "00000000-0000-4000-8000-0000000000c8",
+          "owner": "11111111-1111-0000-0000-000100bba000",
+          "creatorId": "11111111-1111-0000-0000-000100bba000",
+          "name": "Library Row",
+          "description": "A Library Row",
+          "assetId": "00000000-0000-4000-8000-0000000000c6",
+          "experienceId": "00000000-0000-0000-0000-000000000000",
+          "creatorData": "",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "currentPermissions": 614400,
+          "basePermissions": 647168,
+          "nextPermissions": 0,
+          "everyOnePermissions": 0,
+          "groupPermissions": 647168,
+          "flags": 0,
+          "assetType": 6,
+          "invType": 6,
+          "creationDate": 1700000000,
+          "salePrice": 0,
+          "saleType": 0
+        }
+      },
+      "expected": {
+        "calls": [
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c1",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Library Copy",
+            "description": "A Library Row",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "11111111-1111-0000-0000-000100bba000",
+            "creatorData": "",
+            "currentPermissions": 614400,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          87
+        ],
+        "stored": []
+      }
+    },
+    {
+      "input": {
+        "name": "copy-a-library-row-of-another-agent",
+        "items": [
+          {
+            "callbackId": 88,
+            "oldAgentId": "11111111-1111-0000-0000-000100bba000",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c8",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c1",
+            "newName": "A Library Copy"
+          }
+        ],
+        "stored": [],
+        "refuseAdd": false,
+        "libraryOwner": "11111111-1111-0000-0000-000100bba000",
+        "library": {
+          "itemId": "00000000-0000-4000-8000-0000000000c8",
+          "owner": "11111111-1111-0000-0000-000100bba000",
+          "creatorId": "11111111-1111-0000-0000-000100bba000",
+          "name": "Library Row",
+          "description": "A Library Row",
+          "assetId": "00000000-0000-4000-8000-0000000000c6",
+          "experienceId": "00000000-0000-0000-0000-000000000000",
+          "creatorData": "",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "currentPermissions": 606208,
+          "basePermissions": 647168,
+          "nextPermissions": 0,
+          "everyOnePermissions": 0,
+          "groupPermissions": 647168,
+          "flags": 0,
+          "assetType": 6,
+          "invType": 6,
+          "creationDate": 1700000000,
+          "salePrice": 0,
+          "saleType": 0
+        }
+      },
+      "expected": {
+        "calls": [
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c1",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Library Copy",
+            "description": "A Library Row",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "11111111-1111-0000-0000-000100bba000",
+            "creatorData": "",
+            "currentPermissions": 606208,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          88
+        ],
+        "stored": []
+      }
+    }
+  ],
+  "links": [
+    {
+      "input": {
+        "name": "link-a-new-item",
+        "callbackId": 21,
+        "folderId": "00000000-0000-4000-8000-0000000000c1",
+        "oldItemId": "00000000-0000-4000-8000-0000000000c4",
+        "type": 24,
+        "invType": 6,
+        "itemName": "Jacket",
+        "description": "an outfit piece",
+        "transactionId": "00000000-0000-4000-8000-0000000000c9",
+        "present": true,
+        "allowCreate": true
+      },
+      "expected": {
+        "calls": [
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c4",
+            "folder": "00000000-0000-4000-8000-0000000000c1",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Jacket",
+            "description": "an outfit piece",
+            "assetType": 24,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 581632,
+            "groupPermissions": 647168,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          21
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "link-refused-by-the-create-gate",
+        "callbackId": 22,
+        "folderId": "00000000-0000-4000-8000-0000000000c1",
+        "oldItemId": "00000000-0000-4000-8000-0000000000c4",
+        "type": 24,
+        "invType": 6,
+        "itemName": "Jacket",
+        "description": "",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "present": true,
+        "allowCreate": false
+      },
+      "expected": {
+        "calls": [],
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": []
+      }
+    },
+    {
+      "input": {
+        "name": "link-with-no-presence",
+        "callbackId": 23,
+        "folderId": "00000000-0000-4000-8000-0000000000c1",
+        "oldItemId": "00000000-0000-4000-8000-0000000000c4",
+        "type": 24,
+        "invType": 6,
+        "itemName": "Jacket",
+        "description": "",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "present": false,
+        "allowCreate": true
+      },
+      "expected": {
+        "calls": [],
+        "agentAlerts": [],
+        "createUpdates": [],
+        "callbackIds": []
+      }
+    },
+    {
+      "input": {
+        "name": "link-an-animation-set",
+        "callbackId": 24,
+        "folderId": "00000000-0000-4000-8000-0000000000c1",
+        "oldItemId": "00000000-0000-4000-8000-0000000000c4",
+        "type": 6,
+        "invType": 96,
+        "itemName": "An Outfit",
+        "description": "",
+        "transactionId": "00000000-0000-0000-0000-000000000000",
+        "present": true,
+        "allowCreate": true
+      },
+      "expected": {
+        "calls": [
+          "addItem",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c4",
+            "folder": "00000000-0000-4000-8000-0000000000c1",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "An Outfit",
+            "description": "",
+            "assetType": 6,
+            "invType": 96,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 581632,
+            "basePermissions": 581632,
+            "nextPermissions": 49152,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          24
+        ]
+      }
+    }
+  ],
   "inventorySubscriptions": [
     "OnCopyInventoryItem",
     "OnCreateNewInventoryFolder",

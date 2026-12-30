@@ -1977,14 +1977,15 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
-        // The inventory-operations worker (Q854). An admitted move the viewer
-        // itself queued waits here for the inventory service's `MoveItems` and
-        // its read-backs; the frame holds the admit and the worker is the queue's
-        // one receiver. A closed queue — no inventory-operations worker holds the
-        // receiver, a missing inventory URI, or an inbox already taken — is not
-        // the bound: the job drops with its own log line instead and nothing
-        // moves or is sent. Only a full queue reports `region.inventory-op-jobs`
-        // (docs/LIMITS.md).
+        // The inventory-operations worker (Q854, its removals Q855, its three
+        // edits Q912). An admitted move the viewer itself queued waits here for
+        // the inventory service's `MoveItems` and its read-backs, and an admitted
+        // edit waits for its reads and writes; the frame holds the admit and the
+        // worker is the queue's one receiver. A closed queue — no
+        // inventory-operations worker holds the receiver, a missing inventory URI,
+        // or an inbox already taken — is not the bound: the job drops with its own
+        // log line instead and nothing moves, is edited or is sent. Only a full
+        // queue reports `region.inventory-op-jobs` (docs/LIMITS.md).
         match frame.inventory_op_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -1997,14 +1998,28 @@ async fn stage_workers(
                 });
                 match inventory {
                     Some(inventory) => {
+                        // Q912's three edits read what the inventory service does
+                        // not answer: the permissions module's two gates, the
+                        // staff gate behind the second of them, and the
+                        // in-process library the copy reads first (1599-1601).
+                        // The bypass resolves the same way the rez, buy and save
+                        // workers resolve it, and `simulation.staff_gate()` is the
+                        // gate `fetch.bind_staff` already bound at 228.
+                        let gates = ferroan_region::inventory_ops_drive::EditGates {
+                            bypass: config.staff_permissions != StaffPermissions::Enforce,
+                            script_creators_admins_only: config.script_creators_admins_only,
+                            staff: Some(simulation.staff_gate()),
+                            library: fetch.library().clone(),
+                        };
                         inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn(
                             Arc::clone(frame),
                             inbox,
                             inventory,
+                            gates,
                         ));
                     }
                     None => tracing::warn!(
-                        "ferroan-region: inventory moves will not run; the inventory service URI is missing"
+                        "ferroan-region: inventory moves and edits will not run; the inventory service URI is missing"
                     ),
                 }
             }

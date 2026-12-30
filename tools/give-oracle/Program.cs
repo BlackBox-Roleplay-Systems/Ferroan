@@ -640,6 +640,598 @@ static class Program
         new("remove-no-ids", [], []),
     ];
 
+    /// <summary>
+    /// Q912 (P5.117): the three edits a viewer makes to an item it already has —
+    /// `UpdateInventoryItem` (266), `CopyInventoryItem` (269) and
+    /// `LinkInventoryItem` (426) — recorded at the scene's own methods, which is
+    /// where the pin's packet handlers end.
+    ///
+    /// The recording starts where those handlers end.
+    /// `LLClientView.HandleUpdateInventoryItem`
+    /// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs`
+    /// 10479-10509), `HandleCopyInventoryItem` (10511-10523) and
+    /// `HandleLinkInventoryItem` (10429-10442) have already read the packet's
+    /// blocks and raised the events; the decode from the wire to those arguments
+    /// is Ferroan's circuit's and is proved by its own tests, not here. What
+    /// follows is the scene's half, which is the half Ferroan's region ports:
+    /// `Scene.UpdateInventoryItem` (`Scene.Inventory.cs` 1016-1166),
+    /// `Scene.CopyInventoryItem` (1592-1645) and the private
+    /// `Scene.HandleLinkInventoryItem` (1804-1848), each over a fake inventory
+    /// service and a fake viewer.
+    ///
+    /// `ChangeInventoryItemFlags` (271) is not among the three. The pin subscribes
+    /// no handler for its event — <see cref="InventorySubscriptions"/> records the
+    /// eighteen that are subscribed — so the packet is dead there and Ferroan
+    /// answers it with no arm.
+    /// </summary>
+    record UpdateCase(
+        string Name,
+        /// The packet's `InventoryData` blocks, in packet order. The handler loops
+        /// them (10485) and raises the event once per block, so the scene method
+        /// runs once per block.
+        UpdateBlock[] Items,
+        /// What the fake inventory service holds, by id. A row absent from this
+        /// list is one `GetItem` answers null for.
+        EditRow[] Stored,
+        /// The write on the first block that reaches it throws. The pin's connector
+        /// catches nothing (`XInventoryServicesConnector.cs` 448-485), so the throw
+        /// escapes 1141 and out of the handler's loop at 10485, which carries no
+        /// `try`: the blocks behind it are neither written nor answered.
+        bool WriteThrows = false);
+
+    /// <summary>
+    /// One `UpdateInventoryItemPacket.InventoryData` block, as
+    /// `LLClientView.HandleUpdateInventoryItem` (10479-10509) reads it. The
+    /// fourteen assignments at 10489-10502 are the whole of it; `CallbackID`,
+    /// `CreatorID`, `OwnerID`, `BaseMask` and `CRC` are on the wire and the
+    /// handler reads none of them, so no case carries them.
+    /// </summary>
+    record UpdateBlock(
+        string ItemId,
+        string Name,
+        string Description = "",
+        string TransactionId = NoUuid,
+        string FolderId = NoUuid,
+        string GroupId = NoUuid,
+        bool GroupOwned = false,
+        uint GroupMask = 0,
+        uint NextOwnerMask = 0,
+        uint EveryoneMask = 0,
+        /// Zero is the viewer's "newly created" and 1120-1121 stamps the run's own
+        /// time for it; a non-zero one is assigned over the stored item's at 1123,
+        /// the line 1117 also assigns and is then overwritten by.
+        int CreationDate = EditFixedDate,
+        /// Assigned over the stored item's at 1127, whatever it was.
+        sbyte InvType = (sbyte)InventoryType.Object,
+        int SalePrice = 0,
+        byte SaleType = 0,
+        /// The low byte is merged into the stored item's flags at 1035 for every
+        /// block; the rest is read only inside the `NextPermissions != 0` block.
+        uint Flags = 0);
+
+    /// <summary>
+    /// One `CopyInventoryItemPacket.InventoryData` block, as
+    /// `LLClientView.HandleCopyInventoryItem` (10511-10523) raises it: the five
+    /// arguments the event carries and nothing else, one invocation per block.
+    /// </summary>
+    record CopyBlock(
+        uint CallbackId,
+        /// `OldAgentID`. Compared with the circuit's agent at 1620 and with the
+        /// library root's owner at 1621-1623, and never trusted: the read at 1605
+        /// uses the circuit's own agent.
+        string OldAgentId,
+        string OldItemId,
+        string NewFolderId,
+        /// `NewName` through `Util.FieldToString`. Empty means the source's name:
+        /// 1617-1618 replaces it before anything is built.
+        string NewName);
+
+    record CopyCase(
+        string Name,
+        /// The packet's blocks, in packet order.
+        CopyBlock[] Items,
+        EditRow[] Stored,
+        /// The fake's `AddItem` answers false on every call, so
+        /// `Scene.AddInventoryItem` (614-672) walks its fallback and comes back
+        /// false too and 1779-1785 raises the dialog module's alert.
+        bool RefuseAdd = false,
+        /// When set, a library service is registered whose root folder is owned by
+        /// this agent and holds `Library` as its one row. That is what 1599-1601
+        /// reads before the agent's own inventory and 1621-1623 reads to choose
+        /// the arm. Null registers none, and `Scene.LibraryService` then answers
+        /// null (`Scene.cs` 693-699 over `SceneBase.cs` 493-499) and both legs are
+        /// skipped, as they are in a region with no library module.
+        string LibraryOwner = null,
+        EditRow Library = null);
+
+    record LinkCase(
+        string Name,
+        uint CallbackId,
+        string FolderId,
+        /// `InventoryBlock.OldItemID`. The linked item's id, which travels as the
+        /// new item's **asset** id (1839); the pin's own `<remarks>` at 1791-1793
+        /// records that this is what the viewer expects.
+        string OldItemId,
+        /// `InventoryBlock.Type`, the new item's asset type (1839).
+        sbyte Type,
+        /// `InventoryBlock.InvType`, the new item's inventory type (1839) and the
+        /// argument 1812's gate tests.
+        sbyte InvType,
+        /// `InventoryBlock.Name` through `Util.FieldToString` (10436), which is the
+        /// new item's name and not this case's own name — the two cannot share the
+        /// field.
+        string ItemName,
+        string Description = "",
+        /// Carried to the scene method (10434) and read by nothing: the private
+        /// core at 1745-1786 takes no transaction argument.
+        string TransactionId = NoUuid,
+        /// Whether a scene presence is installed for the linker, which is what
+        /// 1815's `TryGetScenePresence` answers.
+        bool Present = true,
+        /// What the permissions hub's create handler answers, which is what 1812's
+        /// `CanCreateUserInventory` reads. With no handler subscribed the hub
+        /// answers true (`Scene.Permissions.cs` 1185-1197), which is what a region
+        /// with no `DefaultPermissionsModule` sees; a region with one has
+        /// `PermissionsModule` subscribed at 315, whose handler is
+        /// `PermissionsModule.cs` 2478-2488. The rig subscribes this handler
+        /// directly rather than registering the module, so what is recorded is the
+        /// gate's effect and not the module's own LSL rule.
+        bool AllowCreate = true);
+
+    /// <summary>
+    /// A row's default asset type, named because a record's parameter shadows the
+    /// type of the same name inside its own default expression, so
+    /// `int AssetType = (int)AssetType.Object` cannot resolve `AssetType`. The
+    /// inventory type's default does not have that problem: no parameter of the
+    /// record is named `InventoryType`.
+    /// </summary>
+    const int EditObjectAssetType = (int)AssetType.Object;
+
+    /// <summary>
+    /// One item the fake inventory service holds: an update's stored row
+    /// (`Scene.Inventory.cs` 1027's `GetItem`), a copy's source (1605's) or a
+    /// library's row (1601's). Every field is one the scene reads, so each is a
+    /// case's own choice. `Owner` is the agent whose inventory holds the row and
+    /// the one 1030-1031 compares with the viewer's; `CreatorId` is the text
+    /// 1071's third clause reads through `CreatorIdAsUuid` and 1626 copies onto
+    /// the new item.
+    /// </summary>
+    record EditRow(
+        string ItemId,
+        string Owner,
+        string CreatorId,
+        string Name,
+        string Description = "",
+        string AssetId = NoUuid,
+        string ExperienceId = NoUuid,
+        string CreatorData = "",
+        string GroupId = NoUuid,
+        uint CurrentPermissions = FullPerm,
+        uint BasePermissions = FullPerm,
+        uint NextPermissions = 0,
+        uint EveryOnePermissions = 0,
+        uint GroupPermissions = 0,
+        uint Flags = 0,
+        int AssetType = EditObjectAssetType,
+        int InvType = (int)InventoryType.Object,
+        int CreationDate = FixedDate,
+        int SalePrice = 0,
+        byte SaleType = 0);
+
+    // Q912's ids, declared above the three case arrays for the reason `MoveAsset`
+    // and `RemoveFolderA` above record: a static field's initialiser runs before
+    // the next one's in textual order, so an id declared below an array would read
+    // as `UUID.Zero` inside it. `C0`-`CC` and not the next free run after Q855's
+    // `B0`-`B3`: `UUID.Parse` is case-insensitive, so a lowercase run would have
+    // been the same ids as the rig's own, and `90`-`94`, `B0`-`B3` and `900` are
+    // Q854's, Q855's and the folder walk's.
+    static readonly UUID EditFolderA = new("00000000-0000-4000-8000-0000000000C0");
+    static readonly UUID EditFolderB = new("00000000-0000-4000-8000-0000000000C1");
+    static readonly UUID EditItemA = new("00000000-0000-4000-8000-0000000000C2");
+    static readonly UUID EditItemB = new("00000000-0000-4000-8000-0000000000C3");
+    static readonly UUID EditItemC = new("00000000-0000-4000-8000-0000000000C4");
+    static readonly UUID EditItemD = new("00000000-0000-4000-8000-0000000000C5");
+    static readonly UUID EditAsset = new("00000000-0000-4000-8000-0000000000C6");
+    static readonly UUID EditLibraryRoot = new("00000000-0000-4000-8000-0000000000C7");
+    static readonly UUID EditLibraryItem = new("00000000-0000-4000-8000-0000000000C8");
+    static readonly UUID EditGroup = new("00000000-0000-4000-8000-0000000000C9");
+
+    /// <summary>The id a packet's nil fields carry, written out because a record's
+    /// default has to be a compile-time constant and a `UUID` is not one.</summary>
+    const string NoUuid = "00000000-0000-0000-0000-000000000000";
+
+    /// <summary>
+    /// The creation date an update block carries when a case is not testing 1120's
+    /// zero. A block's date is assigned over the stored item's at 1117, so the
+    /// default has to be a value the recording can name and that is not the run's
+    /// own clock.
+    /// </summary>
+    const int EditFixedDate = 1_600_000_000;
+
+    /// <summary>
+    /// The masks 1638-1642 hand a copy of another agent's transferable item: the
+    /// source's next-owner mask four times, the source's everyone mask narrowed by
+    /// it, and its group mask. `All` carries no export bit
+    /// (`PermissionMask`: `All` is 0x8e000, `AllAndExport` 0x9e000), so the
+    /// everyone narrowing keeps `Copy` and drops `Export`.
+    /// </summary>
+    const uint EditTransferableNext = (uint)(Mask.Move | Mask.Copy | Mask.Modify | Mask.Transfer);
+
+    /// <summary>
+    /// Q912: the owner and the creator a library row carries, which is Ferroan's
+    /// library uuid and not any agent's.
+    ///
+    /// Ferroan's library reader stamps every row it reads with the library's own
+    /// uuid — `crates/ferroan-services/src/library.rs` 72's `OWNER_TEXT` at 407
+    /// and 409 — and the Nini tree it reads carries no creator key, so a library
+    /// row created by anybody else is not representable there. The pin's fake
+    /// lets a case choose the root's owner and the row's creator freely; choosing
+    /// this uuid for both is what makes the two library rows replayable, and it
+    /// is the value a shipped `DefaultLibrary` archive has. `docs/found/Q912.md`
+    /// records the narrowing: the pin copies whatever its row's `CreatorId` says
+    /// and Ferroan copies the library's own.
+    /// </summary>
+    const string EditLibraryOwner = "11111111-1111-0000-0000-000100bba000";
+
+    static readonly UpdateCase[] Updates =
+    [
+        // A rename whose block carries no next-owner mask. 1062's own comment is
+        // the pin's — "Use this to determine validity. Can never be 0 if valid" —
+        // so 1035 merges the block's low byte into the flags, 1054-1055 copy the
+        // name, and nothing else happens: no write and no reply. The stored row
+        // carries the new name because the pin mutates the object it read and
+        // never tells the service, which is what a fake handing back the same
+        // instance records.
+        new(
+            "update-rename-without-next-mask",
+            [new(EditItemA.ToString(), "Renamed")],
+            [new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Old Name")]),
+        // The same rename with a next-owner mask, which opens 1062-1142: the write
+        // happens and `sendUpdate` stays false, so 1156 sends nothing. 1103's
+        // comparison differs from the row's zero next mask, so the item takes
+        // `ObjectOverwriteNextOwner` (1048576).
+        new(
+            "update-rename-with-next-mask",
+            [new(EditItemA.ToString(), "Renamed", NextOwnerMask: (uint)(Mask.Move | Mask.Transfer))],
+            [new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Old Name")]),
+        // 1038-1042: a landmark whose name lost the `"HG "` prefix gets it back,
+        // and that is what makes 1157 fire for an edit that touched no permission.
+        // The block's description carries an `'@'`, so 1047 is false and the tail
+        // below is not restored twice over.
+        new(
+            "update-landmark-hg-prefix",
+            [new(EditItemB.ToString(), "Renamed", Description: "Elsewhere @ http://example.test/y")],
+            [new(
+                EditItemB.ToString(), Sender.ToString(), Sender.ToString(), "HG A Place",
+                Description: "A place @ http://example.test/x",
+                AssetType: (int)AssetType.Landmark)]),
+        // 1044-1052: the `"@ htt…"` tail of a landmark description is restored when
+        // the new one carries no `'@'` at all, which is the viewer's way of saying
+        // it did not mean to drop it. The name keeps its prefix, so only this rule
+        // fires. The block carries a next-owner mask, so the write happens too and
+        // the reply and the write are witnessed in one row.
+        new(
+            "update-landmark-url-tail",
+            [new(EditItemB.ToString(), "HG A Place", Description: "A place", NextOwnerMask: (uint)Mask.Move)],
+            [new(
+                EditItemB.ToString(), Sender.ToString(), Sender.ToString(), "HG A Place",
+                Description: "A place @ http://example.test/x",
+                AssetType: (int)AssetType.Landmark)]),
+        // The same landmark with a new description that does carry an `'@'`: 1047's
+        // test is false, the tail is not restored and `sendUpdate` stays false, so
+        // there is a write and no reply. This is the row that tells the tail rule
+        // apart from one that restores whenever a tail is there.
+        new(
+            "update-landmark-keeps-a-new-at",
+            [new(EditItemB.ToString(), "HG A Place", Description: "Elsewhere @ http://example.test/y", NextOwnerMask: (uint)Mask.Move)],
+            [new(
+                EditItemB.ToString(), Sender.ToString(), Sender.ToString(), "HG A Place",
+                Description: "A place @ http://example.test/x",
+                AssetType: (int)AssetType.Landmark)]),
+        // 1028 false: the service has nothing for the id, so 1160-1165 logs one
+        // line and the block is skipped. Nothing is written and nothing is sent.
+        new(
+            "update-missing-row",
+            [new(EditItemA.ToString(), "Renamed", NextOwnerMask: (uint)Mask.Move)],
+            []),
+        // 1030-1031: an item the viewer does not own is refused by a bare `return`,
+        // and the pin raises the scene method **once per block** inside the
+        // handler's loop (10485-10508, which carries no `try`), so the refusal is
+        // this block's and not the packet's. Two blocks, the first owned by another
+        // agent: the second is still written. Nothing is logged on the refusal, as
+        // the pin logs nothing there.
+        new(
+            "update-one-block-of-another-agent-s-one-block-of-its-own",
+            [
+                new(EditItemA.ToString(), "Not Mine", NextOwnerMask: (uint)Mask.Move),
+                new(EditItemB.ToString(), "Mine", NextOwnerMask: (uint)Mask.Move),
+            ],
+            [
+                new(EditItemA.ToString(), Other.ToString(), Other.ToString(), "Theirs"),
+                new(EditItemB.ToString(), Sender.ToString(), Sender.ToString(), "Mine"),
+            ]),
+        // 1135-1139's wearable rule is unreachable at the pin, and this row is the
+        // witness. 1035 has already put the block's low byte — and so its low
+        // nibble — on the stored item, so by 1135 `(item.Flags & 0xf) == 0` and
+        // `(itemUpd.Flags & 0xf) != 0` cannot both hold: the folded nibble the block
+        // fills is merged in whole and `sendUpdate` stays false. An implementation
+        // that fires the reply here differs from the recording.
+        new(
+            "update-wearable-folded-nibble",
+            [new(
+                EditItemC.ToString(), "Worn", NextOwnerMask: (uint)Mask.Move,
+                Flags: (uint)(Mask.FoldedTransfer | Mask.FoldedModify | Mask.FoldedCopy | Mask.FoldedExport),
+                InvType: (sbyte)InventoryType.Wearable)],
+            [new(
+                EditItemC.ToString(), Sender.ToString(), Sender.ToString(), "Worn",
+                InvType: (int)InventoryType.Wearable)]),
+        // 1144-1147: a non-zero transaction id takes the pin's other branch, so the
+        // item is stored and nothing is sent — even here, where the landmark rules
+        // made `sendUpdate` true. The next-owner mask is set because 1062 gates the
+        // write at 1141 and a block without one is stored by neither branch;
+        // `update-rename-without-next-mask` is that case, and the pair is what tells
+        // the two doors apart. `AgentTransactionsModule` is null in the rig and the
+        // pin's `?.` at 1146 makes that a no-op. Ferroan has no
+        // asset-transaction machinery at all and takes the same observable;
+        // docs/found/Q912.md records it.
+        new(
+            "update-under-a-transaction-id",
+            [new(
+                EditItemB.ToString(), "Renamed", NextOwnerMask: (uint)Mask.Move,
+                TransactionId: EditGroup.ToString())],
+            [new(
+                EditItemB.ToString(), Sender.ToString(), Sender.ToString(), "HG A Place",
+                AssetType: (int)AssetType.Landmark)]),
+        // 1071's third clause: the viewer is not the item's creator, so export may
+        // not be changed. 1083 finds export already on the stored item's everyone
+        // mask, so 1085-1086 force the next-owner mask to `All` (581632 — which
+        // carries no export bit of its own) and put export back on everyone's.
+        new(
+            "update-export-denied-keeps-export",
+            [new(
+                EditItemD.ToString(), "Exported", NextOwnerMask: (uint)Mask.Move,
+                EveryoneMask: (uint)Mask.Export)],
+            [new(
+                EditItemD.ToString(), Sender.ToString(), Creator.ToString(), "Exported",
+                EveryOnePermissions: (uint)Mask.Export)]),
+        // The deny arm's other branch: export was not on the stored item, so 1090
+        // takes it off what the viewer asked for and 1109 leaves everyone's mask
+        // where it was. The block asked for export and the item has none.
+        new(
+            "update-export-denied-clears-export",
+            [new(
+                EditItemD.ToString(), "Exported", NextOwnerMask: (uint)Mask.Move,
+                EveryoneMask: (uint)Mask.Export)],
+            [new(EditItemD.ToString(), Sender.ToString(), Creator.ToString(), "Exported")]),
+        // 1071's three clauses all false — the base mask carries `All | Export`,
+        // the current mask carries export and the viewer is the creator — so the
+        // allow arm runs and 1096-1099 force full permissions when the new state is
+        // exportable. 1103 and 1107 then differ from what the row held and set
+        // `ObjectOverwriteNextOwner` (1048576) and `ObjectOverwriteEveryone`
+        // (524288).
+        new(
+            "update-export-allowed-forces-all",
+            [new(
+                EditItemD.ToString(), "Exported", NextOwnerMask: (uint)Mask.Move,
+                EveryoneMask: (uint)Mask.Export)],
+            [new(
+                EditItemD.ToString(), Sender.ToString(), Sender.ToString(), "Exported",
+                NextPermissions: (uint)(Mask.Move | Mask.Transfer),
+                BasePermissions: FullPerm,
+                CurrentPermissions: FullPerm)]),
+        // The group, the sale and the creation date, all inside 1062's block. 1111's
+        // comparison differs so the item takes `ObjectOverwriteGroup` (262144);
+        // 1115-1116 take the block's group; 1120-1121 stamp a zero creation date
+        // with the run's own time, which the recording carries as a fact and not a
+        // value; 1129's comparison differs so the item takes `ObjectSlamSale`
+        // (4096); and 1135's wearable test is false because the type is not one.
+        new(
+            "update-group-sale-and-a-zero-creation-date",
+            [new(
+                EditItemC.ToString(), "Sold", GroupId: EditGroup.ToString(), GroupOwned: true,
+                GroupMask: (uint)Mask.Copy, CreationDate: 0, SalePrice: 500, SaleType: 1,
+                NextOwnerMask: (uint)Mask.Move)],
+            [new(EditItemC.ToString(), Sender.ToString(), Sender.ToString(), "Sold")]),
+        // A write that throws on the first block. The connector catches nothing, so
+        // the throw escapes 1141 and out of the handler's loop at 10485: the second
+        // block is never read, never written and never answered. This is the second
+        // of the two failures 266 has, and the other — a row the service has
+        // nothing for — skips one block and carries on, as `update-missing-row`
+        // records.
+        new(
+            "update-a-write-that-throws",
+            [
+                new(EditItemA.ToString(), "First", NextOwnerMask: (uint)Mask.Move),
+                new(EditItemB.ToString(), "Second", NextOwnerMask: (uint)Mask.Move),
+            ],
+            [
+                new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "First"),
+                new(EditItemB.ToString(), Sender.ToString(), Sender.ToString(), "Second"),
+            ],
+            WriteThrows: true),
+    ];
+
+    static readonly CopyCase[] Copies =
+    [
+        // The copier's own item, so 1620-1629's arm: every mask the source has,
+        // carried over whole. The source's creator text, creator data and
+        // experience id travel with it (1626, 1629), and the reply carries the
+        // block's own callback id.
+        new(
+            "copy-own-item",
+            [new(77, Sender.ToString(), EditItemA.ToString(), EditFolderA.ToString(), "A Copy")],
+            [new(
+                EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Source",
+                Description: "a description", AssetId: EditAsset.ToString(),
+                ExperienceId: EditGroup.ToString(), CreatorData: "a profile url;Fixture Creator")]),
+        // 1617-1618: an empty new name is the source's.
+        new(
+            "copy-own-item-with-an-empty-name",
+            [new(78, Sender.ToString(), EditItemA.ToString(), EditFolderA.ToString(), "")],
+            [new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Source", AssetId: EditAsset.ToString())]),
+        // 1613-1614: an item without the copy bit is refused, and the refusal is a
+        // bare `return` — no add, no reply, and the next block would still run.
+        new(
+            "copy-an-item-without-the-copy-bit",
+            [new(79, Sender.ToString(), EditItemA.ToString(), EditFolderA.ToString(), "A Copy")],
+            [new(
+                EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Source",
+                CurrentPermissions: FullPerm & ~(uint)Mask.Copy, AssetId: EditAsset.ToString())]),
+        // 1631-1642's other arm, reached because the packet named another agent. The
+        // read at 1605 still used the circuit's own agent, so the viewer is told
+        // nothing about an item it does not own and gets the stricter of the two
+        // mask sets: the source's next-owner mask four times, its everyone mask
+        // narrowed by it and its group mask. 1635-1636's second clause reads no gate
+        // that can move it in any of the three region states, so the arm reduces to
+        // the transfer bit and docs/found/Q912.md records why.
+        new(
+            "copy-another-agent-s-transferable-item",
+            [new(80, Other.ToString(), EditItemB.ToString(), EditFolderA.ToString(), "A Copy")],
+            [new(
+                EditItemB.ToString(), Other.ToString(), Other.ToString(), "Theirs",
+                AssetId: EditAsset.ToString(), NextPermissions: EditTransferableNext,
+                EveryOnePermissions: (uint)(Mask.Copy | Mask.Export),
+                GroupPermissions: (uint)Mask.Modify)]),
+        // The pin's missing `else` at 1644: an item that is not transferable and
+        // not the viewer's falls out of the method, so there is no add and no reply.
+        new(
+            "copy-another-agent-s-item-without-transfer",
+            [new(81, Other.ToString(), EditItemB.ToString(), EditFolderA.ToString(), "A Copy")],
+            [new(
+                EditItemB.ToString(), Other.ToString(), Other.ToString(), "Theirs",
+                AssetId: EditAsset.ToString(),
+                CurrentPermissions: FullPerm & ~(uint)Mask.Transfer)]),
+        // 1607-1611: `GetItem` answered null, the pin logs one line and falls out.
+        new(
+            "copy-a-source-the-service-has-nothing-for",
+            [new(82, Sender.ToString(), EditItemA.ToString(), EditFolderA.ToString(), "A Copy")],
+            []),
+        // `AddInventoryItem` refused twice, so 1779-1785 raises the dialog module's
+        // alert and sends no create-update. The two `addItem` calls are 616 and
+        // 652 and the `folderForType` between them is 629, reached because
+        // `Enum.IsDefined(typeof(FolderType), (sbyte)6)` holds.
+        new(
+            "copy-the-service-refuses-the-add",
+            [new(83, Sender.ToString(), EditItemA.ToString(), EditFolderA.ToString(), "A Copy")],
+            [new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Source", AssetId: EditAsset.ToString())],
+            RefuseAdd: true),
+        // A nil folder id, which 616's `IsNotZero` refuses before the add: the
+        // fallback resolves one (628-636) and the copy lands there. 658's test is
+        // false because the original folder was nil, so no `ChangePlacement` packets
+        // and no placement alert — the reply carries the folder the item actually
+        // went to and not the one the packet named.
+        new(
+            "copy-into-a-nil-folder",
+            [new(84, Sender.ToString(), EditItemA.ToString(), NoUuid, "A Copy")],
+            [new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Source", AssetId: EditAsset.ToString())]),
+        // Two blocks in one packet: the handler raises the event per block
+        // (10517-10522), so both are copied in packet order and each reply carries
+        // its own callback id.
+        new(
+            "copy-two-blocks",
+            [
+                new(85, Sender.ToString(), EditItemA.ToString(), EditFolderA.ToString(), "First"),
+                new(86, Sender.ToString(), EditItemB.ToString(), EditFolderB.ToString(), "Second"),
+            ],
+            [
+                new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Source", AssetId: EditAsset.ToString()),
+                new(EditItemB.ToString(), Sender.ToString(), Sender.ToString(), "Second", AssetId: EditAsset.ToString()),
+            ]),
+        // 1599-1601: the library first. The row is there and the agent's own
+        // inventory has nothing for it, so `calls` carries no `getItem` at all —
+        // and because 1613's copy test sits inside the `item is null` block, a
+        // library row is copied whatever its current permissions say. The packet
+        // names the viewer, so 1620 is true and the arm is the source's own masks.
+        //
+        // The row's owner and creator are the library's own uuid and not an
+        // agent's, for the reason `EditLibraryOwner` records: Ferroan's library
+        // reader stamps both with that uuid and reads no creator key from the
+        // tree, so a row created by anybody else is not representable there. Its
+        // description is spelled out rather than left at the empty default for
+        // the same reason — Ferroan's reader falls back to the row's name when
+        // the tree carries no description, and the empty string has to survive
+        // the archive rather than depend on which side spells it.
+        //
+        // `GroupPermissions` is spelled out at `BasePermissions` because that is
+        // what the pin's own reader gives a row: `LibraryService.ReadItemFromConfig`
+        // (`Source/OpenSim.Services.InventoryService/LibraryService.cs` 213) reads
+        // the tree's `basePermissions` key into `GroupPermissions`, so no tree
+        // produces a row whose group mask differs from its base mask. The default
+        // of 0 would be a row the pin's reader cannot have read, and Ferroan's
+        // reader (`crates/ferroan-services/src/library.rs` 392-394, the same
+        // quirk) would then answer a different group mask from the recorded one.
+        new(
+            "copy-a-library-row",
+            [new(87, Sender.ToString(), EditLibraryItem.ToString(), EditFolderB.ToString(), "A Library Copy")],
+            [],
+            LibraryOwner: EditLibraryOwner,
+            Library: new(
+                EditLibraryItem.ToString(), EditLibraryOwner, EditLibraryOwner, "Library Row",
+                Description: "A Library Row", AssetId: EditAsset.ToString(),
+                CurrentPermissions: FullPerm & ~(uint)Mask.Copy,
+                GroupPermissions: FullPerm)),
+        // 1621-1623: the packet names the library root's owner and not the viewer,
+        // and the arm is still the source's own. The row has neither the copy bit
+        // nor the transfer bit, so 1634 is never reached and this is the row that
+        // tells the library-owner clause apart from the transfer test.
+        //
+        // `GroupPermissions` at `BasePermissions` for the reason
+        // `copy-a-library-row` records: 213 reads the tree's `basePermissions`
+        // key into the group mask.
+        new(
+            "copy-a-library-row-of-another-agent",
+            [new(88, EditLibraryOwner, EditLibraryItem.ToString(), EditFolderB.ToString(), "A Library Copy")],
+            [],
+            LibraryOwner: EditLibraryOwner,
+            Library: new(
+                EditLibraryItem.ToString(), EditLibraryOwner, EditLibraryOwner, "Library Row",
+                Description: "A Library Row", AssetId: EditAsset.ToString(),
+                CurrentPermissions: FullPerm & ~(uint)(Mask.Copy | Mask.Transfer),
+                GroupPermissions: FullPerm)),
+    ];
+
+    static readonly LinkCase[] Links =
+    [
+        // A new item, and the shape a link has: the linked item's id in the **asset**
+        // id slot (1839, and the `<remarks>` at 1791-1793), the packet's type and
+        // inventory type, no flags, and five masks the pin sets to `All | Export`
+        // four times and `All` once. The creator is the linking agent's own id and
+        // the creator data is empty (1838, 1840). The transaction id is non-zero and
+        // is carried to the scene method (10434) and read by nothing.
+        new(
+            "link-a-new-item",
+            21, EditFolderB.ToString(), EditItemC.ToString(),
+            (sbyte)AssetType.Link, (sbyte)InventoryType.Object,
+            "Jacket", Description: "an outfit piece", TransactionId: EditGroup.ToString()),
+        // 1812-1813: the create gate refused, so nothing is added and nothing is
+        // answered. The rig subscribes the hub's handler rather than registering a
+        // `PermissionsModule`, so what is recorded is the gate's effect.
+        new(
+            "link-refused-by-the-create-gate",
+            22, EditFolderB.ToString(), EditItemC.ToString(),
+            (sbyte)AssetType.Link, (sbyte)InventoryType.Object, "Jacket",
+            AllowCreate: false),
+        // 1815 and 1844-1847: no presence for the linking agent, so the method logs
+        // and falls out. The packet is refused before any folder is read, because
+        // 1817-1835's duplicate-link check is commented out at the pin.
+        new(
+            "link-with-no-presence",
+            23, EditFolderB.ToString(), EditItemC.ToString(),
+            (sbyte)AssetType.Link, (sbyte)InventoryType.Object, "Jacket",
+            Present: false),
+        // 1772-1774: an animation set. `AnimationSet.enforceItemPermitions(item,
+        // true)` (`Source/OpenSim.Framework/AnimationSet.cs` 59-85) takes the base
+        // and current masks down to `createBasePermitions` (39, `All` = 581632,
+        // which carries no export bit), the next-owner mask down to
+        // `createNextPermitions` (40, `Copy | Modify` = 49152) and clears the group
+        // and everyone masks. The three are `&=` and not assignments, so a mask the
+        // caller built narrower than those stays narrower.
+        new(
+            "link-an-animation-set",
+            24, EditFolderB.ToString(), EditItemC.ToString(),
+            (sbyte)AssetType.Object, (sbyte)CustomInventoryType.AnimationSet, "An Outfit"),
+    ];
+
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
     static readonly int Now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -664,6 +1256,12 @@ static class Program
         // Q855: the viewer's own inventory removals. Neither scene method sends
         // the viewer anything, so these leave `Crc()` below untouched.
         var removeRows = Removals.Select(input => new { input, expected = ObserveRemove(input) }).ToArray();
+        // Q912: the viewer's own edits to items it already has. These answer
+        // `Rig.RecordElements` false and so enqueue no element, which leaves
+        // `Crc()` below counting exactly what it counted before Q912.
+        var updateRows = Updates.Select(input => new { input, expected = ObserveUpdate(input) }).ToArray();
+        var copyRows = Copies.Select(input => new { input, expected = ObserveCopy(input) }).ToArray();
+        var linkRows = Links.Select(input => new { input, expected = ObserveLink(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -694,6 +1292,22 @@ static class Program
                     // Q855: the viewer's own inventory removals, each an input
                     // case beside what the pinned scene produced.
                     removals = removeRows,
+                    // Q912: the viewer's own edits to items it already has, each an
+                    // input case beside what the pinned scene produced. An update
+                    // answers the viewer only when `sendUpdate` is set, which two of
+                    // the landmark rules at 1041 and 1050 set outside the
+                    // `NextPermissions != 0` block and nothing else does, so its
+                    // recording is the calls, what the stored row became, the bulk
+                    // updates the viewer was sent and whether a write threw.
+                    updates = updateRows,
+                    // Q912: the copies. Each row's `createUpdates` is the reply the
+                    // viewer got, and its `callbackIds` are the block's own callback
+                    // ids in packet order; `agentAlerts` carries 1781's text when the
+                    // service refused the add.
+                    copies = copyRows,
+                    // Q912: the links. One case per packet, because 426's
+                    // `InventoryBlock` is a `Single` and not a variable list.
+                    links = linkRows,
                     // Q854: the inventory events the pinned scene subscribes a
                     // client's, which is what tells the move packet's live
                     // handler from the flags packet's dead one.
@@ -731,7 +1345,8 @@ static class Program
             }
         }
         Console.WriteLine(
-            $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves + {removeRows.Length} removals {args[0]} passed");
+            $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves + {removeRows.Length} removals"
+            + $" + {updateRows.Length} updates + {copyRows.Length} copies + {linkRows.Length} links {args[0]} passed");
         return 0;
     }
 
@@ -750,13 +1365,21 @@ static class Program
                 if (!observed.TryGetProperty(field.Name, out _)) return $"{path}.{field.Name} (extra)";
             return null;
         }
-        if (path is "fixture.cases" or "fixture.responses" or "fixture.moves")
+        // Q855's `removals` is not among these: it was added before the case-naming
+        // branch and a reader comparing a removal reads the path from the `deep
+        // equals` fall-through below. Q912's three are, so a differing update, copy
+        // or link names its own case instead of reporting the whole array.
+        if (path is "fixture.cases" or "fixture.responses" or "fixture.moves"
+            or "fixture.updates" or "fixture.copies" or "fixture.links")
         {
             string kind = path switch
             {
                 "fixture.cases" => "case",
                 "fixture.responses" => "response case",
-                _ => "move case",
+                "fixture.moves" => "move case",
+                "fixture.updates" => "update case",
+                "fixture.copies" => "copy case",
+                _ => "link case",
             };
             int index = 0;
             foreach (var row in observed.EnumerateArray())
@@ -772,7 +1395,7 @@ static class Program
     }
 
     /// <summary>
-    /// The rig's scene, and the one field the rig has to install by hand.
+    /// The rig's scene, and the two fields the rig has to install by hand.
     ///
     /// A region builds its scene through the six-argument
     /// <c>Scene(regionInfo, circuitManager, simDataService, estateDataService,
@@ -791,6 +1414,12 @@ static class Program
     /// <c>AsyncInventorySender</c>'s constructor
     /// (<c>AsyncInventorySender.cs</c> 87-90) stores the scene and starts no
     /// thread, and nothing in this recording fetches inventory.
+    ///
+    /// <see cref="FixtureScene.SeedDialogModule"/> installs the second, 1702's,
+    /// for the same reason and the same kind of cost: a Q912 row whose add the
+    /// service refuses reaches 1781's alert, and the field is null on a scene
+    /// built through the one-argument constructor. Its doc records that the rig
+    /// does not call <c>SetModuleInterfaces</c>.
     /// </summary>
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
     {
@@ -799,6 +1428,18 @@ static class Program
         /// <summary>Install the <c>Scene.cs</c> 885 field on the rig's scene.</summary>
         public void SeedAsyncInventorySender() =>
             m_asyncInventorySender = new AsyncInventorySender(this);
+
+        /// <summary>
+        /// Install the <c>Scene.cs</c> 1702 field on the rig's scene, the way
+        /// <c>SetModuleInterfaces</c> (1694-1708) does. Q912: a copy or a link the
+        /// inventory service refuses reaches 1781's
+        /// <c>m_dialogModule.SendAlertToUser</c>, and the field is null on a scene
+        /// built through the one-argument constructor, so without this the alert is
+        /// a <c>NullReferenceException</c> rather than a recording. The rig does not
+        /// call <c>SetModuleInterfaces</c>, which would also assign the seven
+        /// fields beside it, so this installs the one and leaves the rest.
+        /// </summary>
+        public void SeedDialogModule(IDialogModule module) => m_dialogModule = module;
     }
 
     /// <summary>What one offer produced, and the fakes it ran against.</summary>
@@ -851,6 +1492,22 @@ static class Program
         // Q666: what the rig's `IMessageTransferModule` fake answers the
         // off-region branch's callback with (265-269).
         public bool TransferFails;
+
+        // Q912 (P5.117): whether a bulk update is handed to the event queue as
+        // well as recorded. The give's rows answer true and their elements are
+        // what `Crc()` counts, so a row that answers false leaves that block
+        // untouched. Q912's update rows carry masks of their own choosing and
+        // `ObserveElementCrc` (2207-2233) recomputes the element's CRC over
+        // `BulkFullMask` for all five of them, so an element built from one would
+        // land in `crc.mismatched` and stale what that block witnesses. The
+        // element writer itself is pinned by the give's rows and by Q213's take
+        // oracle, and what Q912 records is which item the reply carried and
+        // whether there was one.
+        public bool RecordElements = true;
+
+        // Q912: whether a block's write threw, which ends the pin's handler loop at
+        // 10485 and leaves the blocks behind it unread.
+        public bool Threw;
     }
 
     /// <summary>One folder's items and subfolders, in storage order.</summary>
@@ -1282,6 +1939,453 @@ static class Program
     }
 
     /// <summary>
+    /// Q912 (P5.117): what <c>Scene.UpdateInventoryItem</c>
+    /// (<c>Scene.Inventory.cs</c> 1016-1166) does with the arguments
+    /// <c>LLClientView.HandleUpdateInventoryItem</c> (10479-10509) raises, over a
+    /// fake inventory service and a fake viewer.
+    ///
+    /// The scene method is called once per block, in packet order, which is what
+    /// the handler's loop does (10485-10508). This loop carries the `try` the
+    /// handler does not: a write that throws ends it, as a throw escaping 1141
+    /// would, and `threw` records that the blocks behind it were never raised.
+    ///
+    /// The fake's <c>GetItem</c> hands back the same instance the scene mutates,
+    /// which no service behind a connector can do, and that is what makes `stored`
+    /// a witness of the in-memory edits and not only of the write: a row whose
+    /// block carried no next-owner mask shows its new name here with no
+    /// `updateItem` call beside it, exactly as the pin's own row does.
+    /// </summary>
+    static object ObserveUpdate(UpdateCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        var items = new Dictionary<UUID, InventoryItemBase>();
+        foreach (var row in c.Stored)
+            items[UUID.Parse(row.ItemId)] = EditItem(row);
+
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "GetItem" => GetItem(rig, items, (UUID)a[1]),
+            "UpdateItem" => UpdateItemCall(rig, (InventoryItemBase)a[0], c.WriteThrows),
+            _ => Unexpected(rig, m),
+        });
+        rig.Inventory = inventoryService;
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        // The editor. The scene method reads `remoteClient.AgentId` (1027, 1030)
+        // and sends the reply to that same client (1157), so the agent the
+        // recording carries is the circuit's and not one the packet named: the
+        // handler reads no agent id at all, and `NeedValidateIDs` dropped a
+        // mismatched packet before it ran.
+        var editor = Client(rig, Sender, "Fixture Editor", "Fixture");
+
+        foreach (var block in c.Items)
+        {
+            // 10487-10503's fourteen assignments, in the handler's own order and
+            // over the block's own fields. `new()` and not the two-argument
+            // constructor, because that is what the handler writes and because
+            // neither `ID` nor `Owner` is read below: the item to update travels
+            // as the third argument (10506) and the owner belongs to the row.
+            var itemUpd = new InventoryItemBase
+            {
+                Name = block.Name,
+                Description = block.Description,
+                GroupID = UUID.Parse(block.GroupId),
+                GroupOwned = block.GroupOwned,
+                GroupPermissions = block.GroupMask,
+                NextPermissions = block.NextOwnerMask,
+                EveryOnePermissions = block.EveryoneMask,
+                CreationDate = block.CreationDate,
+                Folder = UUID.Parse(block.FolderId),
+                InvType = block.InvType,
+                SalePrice = block.SalePrice,
+                SaleType = block.SaleType,
+                Flags = block.Flags,
+            };
+            try
+            {
+                scene.UpdateInventoryItem(
+                    editor, UUID.Parse(block.TransactionId), UUID.Parse(block.ItemId), itemUpd);
+            }
+            catch (Exception)
+            {
+                rig.Threw = true;
+                break;
+            }
+        }
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            threw = rig.Threw,
+            stored = c.Stored
+                .Select(row => DescribeStored(items[UUID.Parse(row.ItemId)]))
+                .ToArray(),
+            bulkUpdates = rig.BulkUpdates.Select(DescribeStored).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Q912: what <c>Scene.CopyInventoryItem</c> (1592-1645) does with the blocks
+    /// <c>LLClientView.HandleCopyInventoryItem</c> (10511-10523) raises, over a
+    /// fake inventory service, a fake viewer and — when a case asks for one — a fake
+    /// library service.
+    ///
+    /// Each block is one invocation of the public method, in packet order, which is
+    /// what the handler's `foreach` does. A block the method refuses (1610, 1614,
+    /// or the missing `else` at 1644) sends nothing and the next one still runs.
+    /// </summary>
+    static object ObserveCopy(CopyCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        var items = new Dictionary<UUID, InventoryItemBase>();
+        foreach (var row in c.Stored)
+            items[UUID.Parse(row.ItemId)] = EditItem(row);
+
+        if (c.LibraryOwner is not null || c.Library is not null)
+        {
+            if (c.LibraryOwner is null || c.Library is null)
+            {
+                throw new InvalidOperationException(
+                    "a copy case names a library owner without a library row, or a row without an owner");
+            }
+            scene.RegisterModuleInterface<ILibraryService>(
+                EditLibrary(rig, UUID.Parse(c.LibraryOwner), c.Library));
+        }
+
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "GetItem" => GetItem(rig, items, (UUID)a[1]),
+            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], c.RefuseAdd),
+            "GetFolderForType" => EditFolderForType(rig, (UUID)a[0], (FolderType)a[1]),
+            "GetRootFolder" => EditRootFolder(rig, (UUID)a[0]),
+            _ => Unexpected(rig, m),
+        });
+        rig.Inventory = inventoryService;
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        // 1781's alert, reached when the add was refused.
+        scene.SeedDialogModule(EditDialog(rig));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        var copier = Client(rig, Sender, "Fixture Copier", "Fixture");
+
+        foreach (var block in c.Items)
+        {
+            scene.CopyInventoryItem(
+                copier, block.CallbackId, UUID.Parse(block.OldAgentId), UUID.Parse(block.OldItemId),
+                UUID.Parse(block.NewFolderId), block.NewName);
+        }
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            createUpdates = rig.CreateUpdates.Select(DescribeNew).ToArray(),
+            callbackIds = rig.CallbackIds.ToArray(),
+            stored = c.Stored
+                .Select(row => DescribeStored(items[UUID.Parse(row.ItemId)]))
+                .ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Q912: what the pin's private <c>Scene.HandleLinkInventoryItem</c>
+    /// (1804-1848) does with the arguments
+    /// <c>LLClientView.HandleLinkInventoryItem</c> (10429-10442) raises, over a fake
+    /// inventory service, a fake viewer and a real presence.
+    ///
+    /// 426's `InventoryBlock` is a `Single` and not a variable list
+    /// (`message_template.msg` 9133), so one packet is one invocation and this
+    /// takes one case and not a loop.
+    /// </summary>
+    static object ObserveLink(LinkCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        var items = new Dictionary<UUID, InventoryItemBase>();
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], false),
+            "GetFolderForType" => EditFolderForType(rig, (UUID)a[0], (FolderType)a[1]),
+            "GetRootFolder" => EditRootFolder(rig, (UUID)a[0]),
+            _ => Unexpected(rig, m),
+        });
+        rig.Inventory = inventoryService;
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        scene.SeedDialogModule(EditDialog(rig));
+        // The presence constructor's own read, `ScenePresence.cs` 1208, which
+        // throws a `NullReferenceException` on a scene with no user account
+        // service. The two observers that install a presence already register
+        // one (1563, 2967); this is the same fake answering null, so the
+        // presence is built with no account and no god controller.
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+        {
+            "GetUserAccount" => null,
+            _ => Unexpected(rig, m),
+        }));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        if (!c.AllowCreate)
+        {
+            // 1812's gate. The hub walks subscribed handlers and answers true when
+            // none is subscribed (`Scene.Permissions.cs` 1185-1197), so this is the
+            // handler that turns the answer to false; `Rig`'s doc on
+            // `LinkCase.AllowCreate` records what a real region subscribes here.
+            scene.Permissions.OnCreateUserInventory += (int _, UUID _) => false;
+        }
+
+        var linker = Client(rig, Sender, "Fixture Linker", "Fixture");
+        if (c.Present) AddPresence(scene, linker);
+
+        LinkSceneMethod(
+            scene, linker, UUID.Parse(c.TransactionId), UUID.Parse(c.FolderId), c.CallbackId,
+            c.Description, c.ItemName, c.InvType, c.Type, UUID.Parse(c.OldItemId));
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            createUpdates = rig.CreateUpdates.Select(DescribeNew).ToArray(),
+            callbackIds = rig.CallbackIds.ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Invoke the pin's private <c>HandleLinkInventoryItem</c> (1804-1848) with the
+    /// nine arguments <c>LLClientView.HandleLinkInventoryItem</c> (10429-10442)
+    /// raises the event with. The lookup is over <c>Scene</c> and not over
+    /// <see cref="FixtureScene"/>, as <see cref="RemoveSceneMethod"/> records, and
+    /// the throw is the point: a pin move that renames, removes or makes the method
+    /// public stops the recording instead of recording an empty one that every
+    /// Ferroan replay would then match.
+    /// </summary>
+    static void LinkSceneMethod(
+        Scene scene, IClientAPI linker, UUID transactionId, UUID folderId, uint callbackId,
+        string description, string name, sbyte invType, sbyte type, UUID oldItemId)
+    {
+        var found = typeof(Scene).GetMethod(
+                "HandleLinkInventoryItem",
+                BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException(
+                "the pinned Scene declares no private HandleLinkInventoryItem(IClientAPI, UUID, UUID, uint, string, string, sbyte, sbyte, UUID)");
+        found.Invoke(scene, [linker, transactionId, folderId, callbackId, description, name, invType, type, oldItemId]);
+    }
+
+    /// <summary>
+    /// <c>InventoryService.UpdateItem(item)</c> (1141): the pin discards the answer,
+    /// so a refusal is a log line and nothing else, and this records the call and
+    /// the row it was handed. The connector behind it
+    /// (<c>Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs</c>
+    /// 448-485) catches nothing and sends <c>item.Owner</c> as the principal at 457,
+    /// which is why the call carries it; a case whose write throws stands for an
+    /// unreachable service, and the throw escapes 1141 and out of the handler's loop
+    /// at 10485.
+    /// </summary>
+    static bool UpdateItemCall(Rig rig, InventoryItemBase item, bool throws)
+    {
+        rig.Calls.Add($"updateItem:{item.Owner}:{item.ID}");
+        if (throws) throw new InvalidOperationException("the fixture's write failed");
+        return true;
+    }
+
+    /// <summary>
+    /// Q912: <c>InventoryService.AddItem(item)</c> (616, 652). A row that is
+    /// refused is recorded as the call and stored nowhere, because at the pin the
+    /// refusal is the whole of the answer and 1779-1785 turns it into the dialog
+    /// module's alert; the give's own fake seats a copy and keeps it, which is what
+    /// its walk reads back.
+    /// </summary>
+    static bool EditAddItem(Rig rig, Dictionary<UUID, InventoryItemBase> items, InventoryItemBase item, bool refuse)
+    {
+        rig.Calls.Add("addItem");
+        if (refuse) return false;
+        rig.Added.Add(item);
+        items[item.ID] = item;
+        return true;
+    }
+
+    /// <summary>
+    /// Q912: <c>Scene.AddInventoryItem</c>'s two folder lookups (628-650), which a
+    /// copy or a link reaches when the packet's folder is nil or the service refused
+    /// the add. The give's own two carry a <c>Case</c>'s refusal flags and are left
+    /// alone; these answer a folder every time, because no Q912 case refuses both,
+    /// and the call string is the give's so a reader can compare the two.
+    /// </summary>
+    static InventoryFolderBase EditFolderForType(Rig rig, UUID principal, FolderType type)
+    {
+        rig.Calls.Add($"folderForType:{(int)type}");
+        return new InventoryFolderBase(ObjectFolder, "objects", principal, UUID.Zero);
+    }
+
+    static InventoryFolderBase EditRootFolder(Rig rig, UUID principal)
+    {
+        rig.Calls.Add("rootFolder");
+        return new InventoryFolderBase(RootFolder, "root", principal, UUID.Zero);
+    }
+
+    /// <summary>
+    /// Q912: the rig's <c>IDialogModule</c>, which 1781 reaches when
+    /// <c>AddInventoryItem</c> answered false. The real
+    /// <c>DialogModule.SendAlertToUser(IClientAPI, string)</c> forwards to
+    /// <c>SendAgentAlertMessage(text, false)</c>, which is the door Ferroan's viewer
+    /// alert takes, so the recording carries the alert's own text under the same
+    /// name the viewer's alerts are recorded under.
+    /// </summary>
+    static IDialogModule EditDialog(Rig rig) => InputProxy.For<IDialogModule>((m, a) => m switch
+    {
+        "SendAlertToUser" => Note(rig.AgentAlerts, rig.Calls, "agentAlert", (string)a[1]),
+        _ => Unexpected(rig, m),
+    });
+
+    /// <summary>
+    /// Q912: the rig's <c>ILibraryService</c>. <c>Scene.CopyInventoryItem</c> reads
+    /// it at 1599-1601 before the agent's own inventory and at 1621-1623 to choose
+    /// the arm. The walk is the pin's own <c>InventoryFolderImpl.FindItem</c>
+    /// (<c>Source/OpenSim.Framework/InventoryFolderImpl.cs</c> 171-189), so the row
+    /// is seated in the root folder's <c>Items</c> and the real method finds it. The
+    /// three property reads are not service calls and are not recorded in `calls`.
+    /// </summary>
+    static ILibraryService EditLibrary(Rig rig, UUID owner, EditRow row)
+    {
+        var root = new InventoryFolderImpl(
+            new InventoryFolderBase(EditLibraryRoot, "Library", owner, (short)FolderType.Root, UUID.Zero, 1));
+        var item = EditItem(row);
+        root.Items[item.ID] = item;
+        return InputProxy.For<ILibraryService>((m, a) => m switch
+        {
+            "get_LibraryRootFolder" => root,
+            "GetItem" => item.ID.Equals((UUID)a[0]) ? item : null,
+            "GetAllFolders" => new Dictionary<UUID, InventoryFolderImpl> { [EditLibraryRoot] = root },
+            "GetMultipleItems" => null,
+            _ => Unexpected(rig, m),
+        });
+    }
+
+    /// <summary>
+    /// One row of the fake's store, or of the library's. Its folder is a constant
+    /// because no Q912 path reads a source's folder: an update's folder move is
+    /// commented out at 1125-1126 and a copy's and a link's folder comes from the
+    /// packet (1626, 1639, 1838).
+    /// </summary>
+    static InventoryItemBase EditItem(EditRow row) => new(UUID.Parse(row.ItemId), UUID.Parse(row.Owner))
+    {
+        AssetID = UUID.Parse(row.AssetId),
+        AssetType = row.AssetType,
+        InvType = row.InvType,
+        Folder = EditFolderA,
+        Name = row.Name,
+        Description = row.Description,
+        CurrentPermissions = row.CurrentPermissions,
+        BasePermissions = row.BasePermissions,
+        NextPermissions = row.NextPermissions,
+        EveryOnePermissions = row.EveryOnePermissions,
+        GroupPermissions = row.GroupPermissions,
+        Flags = row.Flags,
+        SaleType = row.SaleType,
+        SalePrice = row.SalePrice,
+        CreatorId = row.CreatorId,
+        CreatorData = row.CreatorData,
+        ExperienceID = UUID.Parse(row.ExperienceId),
+        CreationDate = row.CreationDate,
+        GroupID = UUID.Parse(row.GroupId),
+        GroupOwned = false,
+    };
+
+    /// <summary>
+    /// One item the fake holds after the call, under the names
+    /// <c>GenerateBulkUpdateItemDataBlock</c> (2804-2841) and the Rust replay use.
+    /// The id is the row's own and not a generated one, so this carries it where
+    /// <c>DescribeItem</c> carries the fact that the give's is not.
+    /// </summary>
+    static object DescribeStored(InventoryItemBase item) => new
+    {
+        id = item.ID.ToString(),
+        assetId = item.AssetID.ToString(),
+        folder = item.Folder.ToString(),
+        owner = item.Owner.ToString(),
+        name = item.Name,
+        description = item.Description,
+        assetType = item.AssetType,
+        invType = item.InvType,
+        creatorId = item.CreatorId,
+        creatorData = item.CreatorData,
+        currentPermissions = item.CurrentPermissions,
+        basePermissions = item.BasePermissions,
+        nextPermissions = item.NextPermissions,
+        everyOnePermissions = item.EveryOnePermissions,
+        groupPermissions = item.GroupPermissions,
+        flags = item.Flags,
+        groupId = item.GroupID.ToString(),
+        groupOwned = item.GroupOwned,
+        saleType = (int)item.SaleType,
+        salePrice = item.SalePrice,
+        // The two the run's clock decides, as `DescribeItem` records them: 1121
+        // stamps a zero creation date with the run's own time, so neither this nor
+        // a raw value survives a second run.
+        creationDateIsNow = Math.Abs(item.CreationDate - Now) <= 5,
+        creationDateFromSource = item.CreationDate == FixedDate,
+        experienceId = item.ExperienceID.ToString(),
+    };
+
+    /// <summary>
+    /// One item <c>CreateNewInventoryItem</c>'s private core (1745-1786) built, for
+    /// a copy's or a link's reply. Its id is <c>UUID.Random()</c> at 1756, so — as
+    /// the give's copies' are — the recording carries the fact that it is a fresh
+    /// version 4 and not the value, and the creation date is
+    /// <c>Util.UnixTimeSinceEpoch()</c> at 1629, 1642 and 1841 and so is a fact too.
+    /// </summary>
+    static object DescribeNew(InventoryItemBase item) => new
+    {
+        idGenerated = item.ID.Guid.Version == 4,
+        assetId = item.AssetID.ToString(),
+        folder = item.Folder.ToString(),
+        owner = item.Owner.ToString(),
+        name = item.Name,
+        description = item.Description,
+        assetType = item.AssetType,
+        invType = item.InvType,
+        creatorId = item.CreatorId,
+        creatorData = item.CreatorData,
+        currentPermissions = item.CurrentPermissions,
+        basePermissions = item.BasePermissions,
+        nextPermissions = item.NextPermissions,
+        everyOnePermissions = item.EveryOnePermissions,
+        groupPermissions = item.GroupPermissions,
+        flags = item.Flags,
+        // 1751-1771's initializer names none of these four, so a copy or a link
+        // carries the type's own zeros whatever its source had.
+        groupId = item.GroupID.ToString(),
+        groupOwned = item.GroupOwned,
+        saleType = (int)item.SaleType,
+        salePrice = item.SalePrice,
+        creationDateIsNow = Math.Abs(item.CreationDate - Now) <= 5,
+        experienceId = item.ExperienceID.ToString(),
+    };
+
+    /// <summary>
     /// Q854 (P5.101): the events <c>Scene.SubscribeToClientInventoryEvents</c>
     /// (<c>Source/OpenSim.Region.Framework/Scenes/Scene.cs</c> 3670-3690) binds a
     /// client's inventory handlers to, sorted, each without its <c>add_</c>
@@ -1633,6 +2737,9 @@ static class Program
             // LLClientView.SendBulkUpdateInventoryItem (2855-2859) hands the
             // item to the event queue with the viewer's own agent id and no
             // transaction id, which the queue then replaces with a random one.
+            // Q912's update rows answer `RecordElements` false and stop here, for
+            // the reason `Rig.RecordElements` records.
+            if (!rig.RecordElements) return null;
             rig.Events.SendBulkUpdateInventoryItem(item, agent, null);
             while (rig.Queue.Count > 0)
             {

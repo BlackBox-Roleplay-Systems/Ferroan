@@ -733,6 +733,14 @@ mod scene_engine_identity;
 mod scene_forced_link_counts;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
+// Q912's own module, written into it from the start as Q795c's split asks of a
+// feature: the three viewer inventory edits of P5.117 — `UpdateInventoryItem`
+// (266), `CopyInventoryItem` (269) and `LinkInventoryItem` (426) — which ride
+// the queue and the bound Q854's move and Q855's removals already hold. As with
+// `scene_forced_link_counts` above, this file carries the module line, the two
+// `Request` declarations and their two dispatch arms below, the three arms
+// `enqueue_inventory_op`'s job match grows, and no body.
+mod scene_inventory_ops;
 // Q878's own module, written into it from the start as Q795c's split asks of a
 // feature: `PhloxEngine.SetItemRunningFlag` (1000-1008) and the frame's entry
 // to the store's write of the item's Running flag. As `scene_forced_link_counts`
@@ -4438,6 +4446,25 @@ pub(crate) enum Request {
     /// [`Self::GiveDone`] is not answered.
     OffRegionUndelivered {
         giver: Uuid,
+    },
+    /// One answer a viewer inventory edit's worker made (Q912): the
+    /// `UpdateInventoryItem` (266) block's bulk element or a copy's or a
+    /// link's new item's create-update, posted by the region's inventory
+    /// worker once it has written the item. The frame seats it on the editor's
+    /// own viewer, as [`Self::MoveItemDone`] seats a move's row, and the worker
+    /// does not wait.
+    OpDelivery {
+        actor: Uuid,
+        delivery: crate::inventory_ops::OpDelivery,
+    },
+    /// One admitted inventory operation's last delivery, posted by the region's
+    /// inventory worker once it has posted the job's answers (Q912). The frame
+    /// applies it and frees the job's place in [`INVENTORY_OP_JOBS`], as
+    /// [`Self::MoveJobDone`] does for a move, so the bound counts operations
+    /// the region has admitted and not yet answered. It carries no payload and
+    /// seats nothing.
+    OpJobDone {
+        slot: crate::inventory_ops::MoveSlot,
     },
     /// One owner identity's answer, posted by the region's owner-name worker
     /// with the job it took (Q368). The frame sends the text box that job
@@ -8951,6 +8978,16 @@ impl TerrainFrame {
                 "removals",
                 remove_job.folders.len() + remove_job.items.len(),
             ),
+            // Q912's three. The count is the packet's blocks, as a move's is,
+            // and a link carries one block whatever the packet held: its
+            // `InventoryBlock` is a `Single` (message_template.msg 9133).
+            crate::inventory_ops::OpJob::Update(update_job) => {
+                (update_job.actor, "edits", update_job.items.len())
+            }
+            crate::inventory_ops::OpJob::Copy(copy_job) => {
+                (copy_job.actor, "copies", copy_job.items.len())
+            }
+            crate::inventory_ops::OpJob::Link(link_job) => (link_job.actor, "links", 1),
         };
         match self.inventory_op_tx.try_send(job) {
             Ok(()) => {}
@@ -14401,6 +14438,14 @@ fn answer(
                 AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
             );
         }
+        Request::OpDelivery { actor, delivery } => {
+            scene.deliver_op_delivery(actor, delivery);
+        }
+        // The job's place in the bound, freed here and not when the worker took
+        // the job, as `MoveJobDone`'s is: applying the job's last delivery is
+        // what releases the capacity. The slot carries no payload and seats
+        // nothing (Q912).
+        Request::OpJobDone { slot: _slot } => {}
         Request::OwnerNameFetched { job, answer } => {
             scene.deliver_text_box_owner_name(job, answer);
         }
@@ -88558,6 +88603,381 @@ mod tests {
             crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
             before + 1,
             "the dropped job's place is free, and the bound reports once more"
+        );
+    }
+
+    /// Q912 (P5.117): the three viewer inventory edits at the frame — each
+    /// packet admitted as **one** job carrying the circuit's agent on the one
+    /// queue and under the one bound Q854's move and Q855's removals already
+    /// hold, the update's bulk answer seated on the editor's own queue as one
+    /// `BulkUpdateInventory` element with a transaction the frame draws, and the
+    /// job's end freeing its place.
+    ///
+    /// The decode from the wire packet is
+    /// `crates/ferroan-client/src/circuit_tests.rs`'s, the worker's calls and
+    /// its two answers are `crates/ferroan-region/src/inventory_ops_drive.rs`'s,
+    /// the recording is `every_recorded_update_replays` and the whole chain over
+    /// a real circuit and a real viewer's socket is `main.rs`'s
+    /// `the_three_edit_packets_over_a_real_circuit_are_spent_by_a_running_inventory_worker`.
+    /// None of the four reaches this wiring — the three arms
+    /// `TerrainFrame::inventory_update_items`, `inventory_copy_items` and
+    /// `inventory_link_items`, the three arms `enqueue_inventory_op`'s job match
+    /// grows, `Request::OpDelivery`'s arm and `deliver_op_delivery`'s `Bulk`
+    /// arm — so this is the test that reddens when any of them is deleted.
+    ///
+    /// The `CreateUpdate` arm is not seated here, and the reason is that another
+    /// test holds it better: it needs an attached viewer to send to, and
+    /// `main.rs`'s live test decodes the two 267 packets a copy's and a link's
+    /// answer write off the viewer's own socket and reads each callback id back
+    /// out of them. A frame test would seat the packet on a feed and stop short
+    /// of the wire.
+    ///
+    /// The editor is attached to nothing and logs in nowhere, as the move's test
+    /// has its mover: an element's destination is the agent id alone and the
+    /// sink is the whole of the witness.
+    #[test]
+    fn an_inventory_edit_is_admitted_and_its_bulk_answer_seated() {
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
+
+        let editor = Uuid::from_u128(0x912_0001);
+        let stranger = Uuid::from_u128(0x912_0002);
+        let item = Uuid::from_u128(0x912_0040);
+        let second_item = Uuid::from_u128(0x912_0041);
+        let folder = Uuid::from_u128(0x912_0010);
+        let asset_id = Uuid::from_u128(0x912_0042);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(editor)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let queued = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, Vec<u8>)>::new()));
+        let sink = Arc::clone(&queued);
+        // Kept as a handle so the sink can be re-installed below: a second
+        // `set_give_sender` is another request on the frame's own channel, and
+        // the frame answers it only after everything posted before it.
+        let sender: GiveSender = Arc::new(move |agent, bytes| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((agent, bytes.to_vec()));
+        });
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // 10479-10509: two blocks, each one `InventoryItemBase` built from the
+        // fourteen fields the handler assigns, and the circuit's agent as the
+        // editor. No block carries an agent id of its own.
+        let updates = || crate::inventory_ops::UpdateItems {
+            items: vec![
+                crate::inventory_ops::UpdateItem {
+                    id: item,
+                    transaction_id: Uuid::nil(),
+                    folder,
+                    name: "Renamed".to_owned(),
+                    description: "an item".to_owned(),
+                    group_id: Uuid::nil(),
+                    group_owned: false,
+                    group_permissions: 0,
+                    next_permissions: 49_152,
+                    everyone_permissions: 0,
+                    creation_date: 1_600_000_000,
+                    inv_type: 6,
+                    sale_price: 0,
+                    sale_type: 0,
+                    flags: 0,
+                },
+                crate::inventory_ops::UpdateItem {
+                    id: second_item,
+                    transaction_id: Uuid::from_u128(0x912_0050),
+                    folder,
+                    name: String::new(),
+                    description: String::new(),
+                    group_id: Uuid::nil(),
+                    group_owned: true,
+                    group_permissions: 33,
+                    next_permissions: 0,
+                    everyone_permissions: 65,
+                    creation_date: 0,
+                    inv_type: -1,
+                    sale_price: -500,
+                    sale_type: 255,
+                    flags: 7,
+                },
+            ],
+        };
+        // 10511-10523: two blocks, each the five arguments the handler raises,
+        // and `OldAgentID` carried to be compared by the worker and never read
+        // here as an agent. The second names a stranger.
+        let copies = || crate::inventory_ops::CopyItems {
+            items: vec![
+                crate::inventory_ops::CopyItem {
+                    callback_id: 31,
+                    old_agent_id: editor,
+                    old_item_id: item,
+                    new_folder_id: folder,
+                    new_name: "A Copy".to_owned(),
+                },
+                crate::inventory_ops::CopyItem {
+                    callback_id: 32,
+                    old_agent_id: stranger,
+                    old_item_id: second_item,
+                    new_folder_id: folder,
+                    new_name: String::new(),
+                },
+            ],
+        };
+        // 10429-10442: one block whatever the packet held, the `Single` at
+        // `message_template.msg` 9133, and the two type fields that are not the
+        // same field — a link's asset id slot holds the item it links to.
+        let links = || crate::inventory_ops::LinkItem {
+            callback_id: 33,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            old_item_id: item,
+            item_type: 24,
+            inv_type: 6,
+            name: "Jacket".to_owned(),
+            description: "an outfit piece".to_owned(),
+        };
+
+        frame.inventory_update_items(editor, updates()).unwrap();
+        frame.inventory_copy_items(editor, copies()).unwrap();
+        frame.inventory_link_items(editor, links()).unwrap();
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let mut jobs: Vec<crate::inventory_ops::OpJob> = (0..3)
+            .map(|_| inbox.try_recv().expect("three admitted edits are queued"))
+            .collect();
+        let crate::inventory_ops::OpJob::Update(update_job) = jobs.remove(0) else {
+            panic!("an update packet queues an update job");
+        };
+        let crate::inventory_ops::OpJob::Copy(copy_job) = jobs.remove(0) else {
+            panic!("a copy packet queues a copy job");
+        };
+        let crate::inventory_ops::OpJob::Link(link_job) = jobs.remove(0) else {
+            panic!("a link packet queues a link job");
+        };
+        for (what, actor) in [
+            ("the update", update_job.actor),
+            ("the copy", copy_job.actor),
+            ("the link", link_job.actor),
+        ] {
+            assert_eq!(
+                actor, editor,
+                "{what} carries the circuit's authenticated agent"
+            );
+            assert_ne!(actor, stranger, "{what} and not some other agent");
+        }
+        assert_eq!(
+            update_job
+                .items
+                .iter()
+                .map(|block| block.id)
+                .collect::<Vec<_>>(),
+            vec![item, second_item],
+            "the blocks in packet order"
+        );
+        assert_eq!(
+            update_job.items[1].everyone_permissions, 65,
+            "the frame decides nothing about the masks it carries"
+        );
+        assert_eq!(
+            update_job.items[1].transaction_id,
+            Uuid::from_u128(0x912_0050),
+            "the transaction id travels whether or not the block will be written"
+        );
+        assert_eq!(
+            copy_job
+                .items
+                .iter()
+                .map(|b| b.callback_id)
+                .collect::<Vec<_>>(),
+            vec![31, 32],
+            "each block keeps the callback id the viewer will match its reply by"
+        );
+        assert_eq!(
+            copy_job.items[1].old_agent_id, stranger,
+            "the other agent's id is carried to be compared and not dropped here"
+        );
+        assert_eq!(
+            link_job.link.item_type, 24,
+            "426's `Type` is the asset type the new item's asset id slot will hold"
+        );
+        assert_eq!(
+            link_job.link.inv_type, 6,
+            "and `InvType` is a different field"
+        );
+        assert_eq!(
+            link_job.link.name, "Jacket",
+            "the block's own name, cut by the circuit and not here"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "one packet is one job and not one per block"
+        );
+        assert!(
+            frame.inventory_op_inbox().is_none(),
+            "the region's worker takes the inbox once"
+        );
+
+        // Sixteen jobs admitted and not yet answered — an edit among a move, a
+        // removal and the other two edits, so the bound is the one the other
+        // three share and not a second one — and the seventeenth refused and
+        // reported.
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        assert_eq!(
+            INVENTORY_OP_JOBS, 16,
+            "the bound moved off the number docs/limits/region.inventory-op-jobs.md documents"
+        );
+        let moves = || crate::inventory_ops::MoveItems {
+            items: vec![crate::inventory_ops::MoveItem {
+                id: item,
+                folder,
+                name: String::new(),
+            }],
+        };
+        let removals = || crate::inventory_ops::RemoveItems {
+            folders: vec![folder],
+            items: vec![item],
+            folder_event: true,
+            item_event: true,
+        };
+        for index in 0..INVENTORY_OP_JOBS - 3 {
+            let admitted = match index % 5 {
+                0 => frame.inventory_update_items(stranger, updates()),
+                1 => frame.inventory_copy_items(stranger, copies()),
+                2 => frame.inventory_link_items(stranger, links()),
+                3 => frame.inventory_move_items(stranger, moves()),
+                _ => frame.inventory_remove_items(stranger, removals()),
+            };
+            admitted.unwrap();
+        }
+        frame.inventory_link_items(stranger, links()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the bound reports `region.inventory-op-jobs` once for the seventeenth"
+        );
+        assert!(
+            queued.lock().unwrap().is_empty(),
+            "a refused edit sends nothing"
+        );
+
+        // 1157: the editor is told the item changed, one element per answer and
+        // not the job's in a loop — the pin sends each where it decides to send
+        // it, so an editor renaming two landmark blocks is told about the first
+        // while the second is still being written.
+        let row = |id: Uuid, name: &str| crate::inventory_transfer::GiveCopy {
+            id,
+            owner: editor,
+            asset_id,
+            name: name.to_owned(),
+            description: "an item".to_owned(),
+            asset_type: 6,
+            inv_type: 6,
+            folder,
+            flags: 0,
+            creator_id: editor.to_string(),
+            creator_data: String::new(),
+            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            creation_date: 1_600_000_000,
+        };
+        let answered = [row(item, "Renamed"), row(second_item, "Second")];
+        for update in &answered {
+            frame
+                .op_delivery(
+                    editor,
+                    crate::inventory_ops::OpDelivery::Bulk(update.clone()),
+                )
+                .unwrap();
+        }
+        let update_slot = update_job.slot;
+        frame.op_job_done(update_slot).unwrap();
+
+        let mut transactions = Vec::new();
+        for (index, update) in answered.iter().enumerate() {
+            let (agent, bytes) = wait_for_give("an edit element", || {
+                let held = queued.lock().unwrap_or_else(|poison| poison.into_inner());
+                held.get(index).cloned()
+            });
+            assert_eq!(agent, editor, "the editor's own queue");
+            let element = String::from_utf8(bytes).expect("the element is text");
+            assert!(
+                element.contains("<key>message</key><string>BulkUpdateInventory</string>"),
+                "the element is a bulk update: {element}"
+            );
+            for (key, id) in [
+                ("AgentID", editor),
+                ("ItemID", update.id),
+                ("FolderID", update.folder),
+            ] {
+                assert!(
+                    element.contains(&format!("<key>{key}</key><uuid>{id}</uuid>")),
+                    "the element names {key} {id}: {element}"
+                );
+            }
+            // 474: `transationID ?? UUID.Random()` and
+            // `SendBulkUpdateInventoryItem` is handed no transaction id, so the
+            // element is compared with the draw read back out of it and not with
+            // a fixed id.
+            let at = element
+                .find("<key>TransactionID</key><uuid>")
+                .expect("the element carries a transaction id");
+            let from = at + "<key>TransactionID</key><uuid>".len();
+            let transaction =
+                Uuid::parse_str(&element[from..from + 36]).expect("a transaction uuid");
+            assert_eq!(
+                element,
+                crate::inventory_transfer::bulk_update_element(editor, transaction, update),
+                "the frame queued exactly the element the module builds"
+            );
+            transactions.push(transaction);
+        }
+        assert_ne!(
+            transactions[0], transactions[1],
+            "the queue drew a transaction per element and not one for the job"
+        );
+        assert_eq!(
+            queued.lock().unwrap().len(),
+            2,
+            "an edit answers with the elements it answered with and nothing else"
+        );
+
+        // The place came back through delivery, as a move's does and a removal's
+        // does not: re-installing the sink is another request on the frame's
+        // channel and the frame answers it only after it has applied the job's
+        // end above, so the fifteen other jobs are the only places left held.
+        // An `OpJobDone` arm that forgot to free its slot leaves sixteen held
+        // here and refuses the first admission instead, which reads as two
+        // reports and not one.
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        frame.inventory_copy_items(stranger, copies()).unwrap();
+        frame.inventory_copy_items(stranger, copies()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the answered job's place is free, and the bound reports once more"
         );
     }
 

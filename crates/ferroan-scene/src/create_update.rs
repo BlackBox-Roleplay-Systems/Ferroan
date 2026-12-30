@@ -176,12 +176,38 @@ pub struct CreateUpdateItem {
 }
 
 /// `SendInventoryItemCreateUpdate` (2867–2920) for `agent`, the recipient the
-/// frame resolved. One `InventoryData` block: C# allocates a one-block array
-/// and writes the item into it. The header is reliable and zero-coded, as the
-/// packet class's constructor and the template say.
+/// frame resolved, with the two-argument form's fixed zero callback id
+/// (2861-2865): `SendInventoryItemCreateUpdate(item, callbackId)` passes
+/// `UUID.Zero` as the transaction and the caller's id as the block's
+/// `CallbackID`, and the three callers that predate Q912 pass no id of their
+/// own — Q665's accept reply (371, 325) and Q213's copy reply both take the
+/// zero the pin's own two-argument call takes.
 pub fn create_update_packet(
     agent: Uuid,
     item: &CreateUpdateItem,
+) -> ferroan_protocol::msgs::UpdateCreateInventoryItem {
+    create_update_packet_with(agent, item, 0)
+}
+
+/// `SendInventoryItemCreateUpdate` (2867-2918) for `agent`, the recipient the
+/// frame resolved, with the viewer's own callback id in the block. One
+/// `InventoryData` block: C# allocates a one-block array and writes the item
+/// into it. The header is reliable and zero-coded, as the packet class's
+/// constructor and the template say.
+///
+/// Q912's copy and link answers are the first callers with an id to carry:
+/// `Scene.CreateNewInventoryItem` (`Scene.Inventory.cs` 1777) passes the
+/// `callbackID` its packet's `InventoryData`/`InventoryBlock` carried
+/// (`LLClientView.cs` 10519 and 10436), and the viewer matches the reply to the
+/// request by it. The transaction id stays zero on this packet, as the pin's
+/// own does: `CreateNewInventoryItem` reaches the two-argument form at
+/// 2861-2864, which passes `UUID.Zero` and delegates to the three-argument form
+/// at 2867. Only the asset-transaction route calls that three-argument form with
+/// an id of its own, and Ferroan has no asset transactions.
+pub fn create_update_packet_with(
+    agent: Uuid,
+    item: &CreateUpdateItem,
+    callback_id: u32,
 ) -> ferroan_protocol::msgs::UpdateCreateInventoryItem {
     use ferroan_protocol::msgs::update_create_inventory_item::{AgentData, InventoryData};
     let crc = inventory_crc(
@@ -204,7 +230,7 @@ pub fn create_update_packet(
         inventory_data: vec![InventoryData {
             item_id: item.item_id,
             folder_id: item.folder,
-            callback_id: 0,
+            callback_id,
             creator_id: item.creator_id,
             owner_id: item.owner_id,
             group_id: item.group_id,
