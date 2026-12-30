@@ -3202,3 +3202,82 @@ fn an_unchanged_volume_detect_write_leaves_a_phantom_root_spinning() {
          comparison would answer against a figure the body no longer holds"
     );
 }
+
+/// The fifth round's review FIX: a **flexible** volume detector keeps spinning
+/// when its script requests phantom off, and the pin stops it. On a nonphysical
+/// flexible root, `llVolumeDetect(TRUE)` turns detection on and 4947 forces
+/// phantom on; `llTargetOmega` writes a Z spin of 1 to the part's cache; then
+/// `llSetPrimitiveParams` PRIM_PHANTOM FALSE reaches the group's
+/// `ScriptSetPhantomStatus` (`LSLSystemAPI.cs` 8029) and `UpdatePrimFlags` the
+/// group's own four states — physics false, temporary false, phantom **false**
+/// as requested, volume detect **true** as the part holds it.
+///
+/// 4937's compare is no longer all equal: phantom is requested off against
+/// phantom stored on, so the run continues past 4940. 4947 then forces phantom
+/// back on with volume detection and the stored flag word ends exactly as it
+/// began — but 4974's `Flexible` term holds, so 4977's `Stop()` runs and 5951
+/// zeroes `AngularVelocity`. The pin reads Z=0 after the last call.
+///
+/// Ferroan read Z=1. The fourth round gated this branch on
+/// [`crate::StoredScene::flag_edit_changes`], the stored flags before and after
+/// the call, and those are identical once 4947 has put phantom back, so the gate
+/// answered false and the spin the pin takes away stayed. The gate now reads
+/// 4937's own answer — [`crate::prim_flags::update_prim_flags`]'s return, carried
+/// per part in `FlagEffect::requested_change` — which says "differs" however the
+/// flag word lands. This is the case the unchanged-call test above preserves and
+/// this one stops, and the two stay apart on the same gate.
+#[test]
+fn a_flexible_volume_detector_stops_its_spin_when_the_script_requests_phantom_off() {
+    let mut group = velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0]);
+    // The flexible path curve, 4974's last term and the one the review's probe
+    // stands on: `Extrusion.Flexible` is 0x80, which `actor_clamps_scale` reads
+    // so the part keeps no actor and takes the removal branch the gate sits in.
+    group.parts[0].shape.path_curve = crate::prim_appearance::PATH_FLEXIBLE;
+    let mut rig = velocity_mass_rig(vec![group]);
+    settle(&rig);
+    let root = rig.root;
+
+    // Detection on. 4937 differs (volume detect was off), 4947 forces phantom on
+    // and the flexible term stops the part — but it stands at rest here, so the
+    // stop is not yet observable. What it leaves is phantom on and detection on,
+    // the state the last call requests phantom off against.
+    let call = rig.volume_detect(root, 1);
+    assert_void(
+        "llVolumeDetect(TRUE) on a nonphysical flexible root",
+        &rig.ask(&call),
+    );
+
+    // The spin the last call has to take away: 11223's visual branch writes
+    // `axis * spinrate`, `<0,0,1>` at rate 1, to the part's cache. The actor is
+    // gone, so 1113 takes it and 1116's root test gates no body.
+    let call = rig.target_omega(root, [0.0, 0.0, 1.0], 1.0, 1.0);
+    assert_void("llTargetOmega on a flexible phantom root", &rig.ask(&call));
+    assert_eq!(
+        rig.stored(root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take 11223's `axis * spinrate`, so the figure the last \
+         call has to stop is not the figure this test set"
+    );
+
+    // The last call, and the one the review measured. Phantom is requested off
+    // against phantom stored on, 4937 differs and the run continues; 4947 puts
+    // phantom back, the stored word does not move, and 4974's flexible term takes
+    // 4977's `Stop()` and 5951's zero.
+    let call = params(
+        root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHANTOM),
+            ListValue::Int(0),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHANTOM, FALSE on a flexible volume detector",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(root).1,
+        [0.0, 0.0, 0.0],
+        "the flexible detector kept its spin where 4977's `Stop()` and 5951's \
+         zero take it, so 4937's compare was not read as the transition it was"
+    );
+}

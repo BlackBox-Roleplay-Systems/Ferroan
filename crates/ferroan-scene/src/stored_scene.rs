@@ -3585,7 +3585,12 @@ impl StoredScene {
     /// a part in a region that runs no physics answers here on the removal path
     /// only where 4974's own terms hold, [`prim_flags_stops`] answering them, and
     /// not because [`actor_clamps_scale`] refused it.
-    fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) -> Vec<u32> {
+    fn track_actor_edits(
+        &self,
+        before: &[ObjectPart],
+        after: &[ObjectPart],
+        requested_change: &[u32],
+    ) -> Vec<u32> {
         let mut stopped = Vec::new();
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
             return stopped;
@@ -3655,24 +3660,46 @@ impl StoredScene {
                 if is_root {
                     self.runtime().owed_spin.remove(&id);
                 }
-                // Q889's review FIX 5 (30 December, fourth round): the clear is a
+                // Q889's review FIX 5 (30 December, fourth round), re-pointed by
+                // the review of 30 December's fifth round: the clear is a
                 // **transition**'s, and 4937's four-way compare is what says which
-                // edits are transitions. `llVolumeDetect` on a root reaches
-                // `UpdatePrimFlags` through `SceneObjectGroup.cs` 3621–3624 with
-                // the group's own physics, temporary and phantom words and the
-                // requested detect flag (`LSLSystemAPI.cs` 11362), so asking for
-                // the detect state the part already holds compares equal on all
-                // four at 4937 and returns at 4940 — ahead of 4974's test, ahead
-                // of 4977's `Stop()`, and ahead of 5951's zeroing.
-                // [`flag_edit_changes`] is that compare: 4937's three flag terms
-                // and `VolumeDetectActive`, which 4943 sets from the parameter.
-                // The `keeps_actor` path below consults it at the same point of
-                // the pin's order. Without it a repeat of an unchanged setting
-                // still took this branch — `keeps_actor` is 2356–2358 and answers
-                // false for a phantom nonphysical part — and zeroed a spin the
-                // pin preserves, so the part read Z=0 under a cache holding
-                // `<0,0,1>` and the explicit repeat of that spin then met an
-                // equality at 1081 and wrote nothing.
+                // edits are transitions. The gate reads that compare's own answer
+                // for the part. [`prim_flags::update_prim_flags`] returns whether
+                // 4937 found the four requested states different from the current
+                // ones, `apply_group` collects the parts that ran past 4940 into
+                // `FlagEffect::requested_change`, and this branch tests it.
+                //
+                // The fourth round gated on [`flag_edit_changes`], the stored
+                // flags before and after the call, and that is **not** 4937 once
+                // volume detection is in the picture. 4947 forces phantom back on
+                // with volume detection *after* 4937 compares, so
+                // `llSetPrimitiveParams` PRIM_PHANTOM false on a flexible volume
+                // detector (`LSLSystemAPI.cs` 8029 into the group's
+                // `ScriptSetPhantomStatus`) requests phantom off against phantom
+                // stored on: 4937 differs and the run continues to 4974, whose
+                // `Flexible` term takes `Stop()` at 4977 and the zero at 5951 —
+                // yet 4947 has put the Phantom bit back, so the stored word is
+                // identical before and after and `flag_edit_changes` answers
+                // false. The part kept spinning where the pin stops it, reading
+                // Z=1 for Z=0. 4937's answer says "differs" however the flag word
+                // lands, and that is what 4974 reads.
+                //
+                // The unchanged call the fourth round preserved still works. A
+                // repeat of the detect state the part already holds compares equal
+                // on all four at 4937, `update_prim_flags` returns false, the part
+                // is not in `requested_change`, and this branch does not run — the
+                // spin the pin preserves at 4940's return stays. Without a gate a
+                // repeat would still take this branch, `keeps_actor` being
+                // 2356–2358 and answering false for a phantom nonphysical part,
+                // and zero a spin the pin keeps.
+                //
+                // The `keeps_actor` path below still consults
+                // [`flag_edit_changes`] and not `requested_change`: it asks
+                // whether an actor **transition** ran, and an edit whose stored
+                // flags did not move has no transition to record whatever 4937
+                // compared. The two questions part company only for the flexible
+                // detector above, whose `keeps_actor` is false and which never
+                // reaches that path.
                 //
                 // The two statements above stay ungated, as the review names the
                 // cache clear and not them, and neither is one an unchanged call
@@ -3686,7 +3713,7 @@ impl StoredScene {
                 // carry — `CollidablePrims` and the registry's attachment
                 // property — and that residue is recorded in docs/found/Q889.md
                 // rather than answered here.
-                if flag_edit_changes(previous, part)
+                if requested_change.contains(&id)
                     && prim_flags_stops(part, after_root.flags, attached)
                 {
                     stopped.push(id);
@@ -8628,7 +8655,7 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
-        let stopped = self.track_actor_edits(&before, &parts);
+        let stopped = self.track_actor_edits(&before, &parts, &effect.requested_change);
         self.note_temporary_storage(&parts, edit);
         self.note_temporary_expiry(&before, &parts);
         if effect.stored || !effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
