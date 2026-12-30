@@ -24,7 +24,7 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Framework/InstantMessageDialog.cs (via the deployed OpenMetaverse assembly; see the note on each constant)
+//   OpenMetaverse.InstantMessageDialog, measured by reflection on the UtopiaSkye.OpenMetaverse 1.2.9 assembly the pin links (version 1.2.0.0), whose source is not copied; the pin declares no InstantMessageDialog.cs and no file of that name is under its Source/ (see the note on each constant, and notice/q914-friends-module-and-connector.md)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (HandlerImprovedInstantMessage 9126-9149; HandlerAcceptFriendship 9151-9167; HandlerDeclineFriendship 9169-9173)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
