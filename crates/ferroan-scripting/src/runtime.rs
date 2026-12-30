@@ -10,10 +10,50 @@
 // pattern as the HTTP release hook below, though the pin keeps them in
 // `PhloxEngine.m_LetGo` and they are still not the VM's state.
 //
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite PhloxExecutionScheduler.cs 1-2 and 4-28. The full Halcyon terms are
+// also in licenses/Halcyon.txt.
+//
+// This file is drawn from two sources and lists both. The Apache-2.0 provenance
+// above is the one the marks are ported under. The BSD-3-Clause notice is for
+// the one passage of C# text the file reproduces, the scheduler's own
+// `m_PendingEnable` comment at PhloxExecutionScheduler.cs 135-137, quoted on
+// `SharedRuntime::publish_pending_running`; Q509a added that quote and nothing
+// else from that source, and the two licences are not interchangeable.
+//
 // Ported to Rust for Ferroan from
 //   Source/InWorldz.Phlox/VM/RuntimeState.cs 139-151 (ProfilingMemory,
 //     PeakMemoryUsed, SampleMemoryPeak), 284-302 (StartTimeOnSimulator,
 //     OtherRuntime, TotalRuntime), 403 (Reset) and 565-569 (ResetRuntime)
+//   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs 134-138 (the
+//     `m_PendingEnable` comment `publish_pending_running` quotes)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -134,6 +174,7 @@ use crate::detect::DetectVars;
 #[cfg(test)]
 use crate::detect::DetectRecord;
 use crate::scene::SessionId;
+use crate::thread::ScriptLifecycle;
 // The frame's end of the pin's `PhloxUnloadRequest`: one item's end and the
 // marking decision `SharedRuntime::let_go` answered for it, which both carriers
 // of an end read — the batch's `finally` and the sweep's owed figure
@@ -352,6 +393,18 @@ pub struct SharedRuntime {
     /// published where a drive hands an `on_damage` or `final_damage` head to
     /// its handler and read by the handler's `llAdjustDamage`.
     damage: Mutex<HashMap<SessionId, DamageHandoff>>,
+    /// The held sessions' lifecycles (Q509a), published by the script thread
+    /// wherever the four figures behind [`ScriptLifecycle`] change and read by
+    /// the frame's `llGetScriptState` and `llResetOtherScript` handlers inside
+    /// the call a *second* script's drive is running. The other three maps
+    /// here are keyed by the calling session and read by the call that session
+    /// is making; this one is keyed by the session a scene call *names*, which
+    /// is another script's, and the pin reads all four of its figures under one
+    /// lock on the calling thread (`GetScriptRunning`
+    /// `PhloxExecutionScheduler.cs` 924-939, `IsTerminated` 942-946 at Pin10
+    /// `7dbaf74dd6`). The frame cannot ask the blocked thread for them, so the
+    /// thread publishes them the way it publishes the marks (D181).
+    lifecycles: Mutex<HashMap<SessionId, ScriptLifecycle>>,
     /// The items the region has let go and whose unload has not run yet
     /// (Q841): the pin's `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874 at
     /// Pin10 `7dbaf74dd6`), the one cell here the region frame writes and the
@@ -699,6 +752,7 @@ impl SharedRuntime {
             detects: Mutex::new(HashMap::new()),
             http_release: Mutex::new(None),
             damage: Mutex::new(HashMap::new()),
+            lifecycles: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             posted: Mutex::new(HashMap::new()),
             retire_owed: AtomicBool::new(false),
@@ -1041,6 +1095,12 @@ impl SharedRuntime {
         // the same reason: the three hold the same session ids.
         self.lock_detects().remove(&id);
         self.lock_damage().remove(&id);
+        // Q509a's published lifecycle goes with them for the same reason and
+        // for the one of its own that matters here: `llGetScriptState` falls
+        // back to the stored `ScriptRunning` flag where the thread holds no
+        // session, so a lifecycle left standing past a retire would answer for
+        // an item the engine no longer runs.
+        self.lock_lifecycles().remove(&id);
     }
 
     /// Record one end of `item`: the region has ended its scripts and the
@@ -1536,6 +1596,138 @@ impl SharedRuntime {
         self.lock_damage().get(&id).cloned()
     }
 
+    /// Publish a session's lifecycle (Q509a): the thread calls this wherever
+    /// one of the four figures [`ScriptLifecycle`] carries moves, and the
+    /// frame's `llGetScriptState` and `llResetOtherScript` handlers read the
+    /// item they name from it inside the call a *second* script's drive is
+    /// running. The thread is blocked in that call and cannot be asked, so the
+    /// thread publishes here the way it publishes the marks and the depths.
+    ///
+    /// The kinds of site are the ones that move a figure and no more, and
+    /// there are seven of them over five kinds; this crate's entry file
+    /// `entries/script-state-p4-g12-12b-q509a.md` names each with the
+    /// function it belongs to. An admission inserts a fresh lifecycle (the
+    /// region start's and the second admission's), a reset clears the
+    /// termination and rewrites the owner's flag, a faulted script publishes
+    /// its held-with-reason pair, a restored session publishes the row's own
+    /// enable and termination, and one queued `ChangeEnabledStatus`
+    /// publishes twice: the request recorded under the session's own
+    /// sequence, and the applied figure once the pass has taken it up.
+    /// [`Self::publish_pending_running`] is the frame's half of that last
+    /// one, writing the figure the thread's apply republishes.
+    /// `RegionHeld::paused` is written only where a session is constructed, so
+    /// no per-drive publication is needed for it and the map holds one entry
+    /// per held session however long that session runs. Bounded by
+    /// `script.region-held`, the bound the held-session maps mirror.
+    pub fn publish_lifecycle(&self, id: SessionId, lifecycle: ScriptLifecycle) {
+        let mut lifecycles = self.lock_lifecycles();
+        lifecycles.insert(id, lifecycle);
+    }
+
+    /// The lifecycle the thread published for `id`, or `None` when it holds no
+    /// session for the item. That absence is the pin's own `HasScript`
+    /// (`PhloxEngine.cs` 2185-2192, over `m_AllScripts.TryGetValue` at
+    /// `PhloxExecutionScheduler.cs` 928-930), and `llGetScriptState` answers
+    /// the item's stored `ScriptRunning` flag where it is false
+    /// (`LSLSystemAPI.cs` 2934-2938), which is the fallback the frame's handler
+    /// takes.
+    pub fn lifecycle(&self, id: SessionId) -> Option<ScriptLifecycle> {
+        self.lock_lifecycles().get(&id).cloned()
+    }
+
+    /// Record a start or stop the frame has queued for `id` and the thread has
+    /// not applied yet (Q509a) — the pin's `m_PendingEnable`
+    /// (`PhloxExecutionScheduler.cs` 134-138), whose own comment states the
+    /// window this closes: "The latest start or stop asked for each script and
+    /// not yet applied, under the m_EnableDisableQueue lock. Once
+    /// llSetScriptState returns, the script is in the state it set
+    /// (llGetScriptState answers it, and llResetOtherScript ignores a script it
+    /// just stopped), though this thread applies the request later."
+    /// `GetScriptRunning` reads it ahead of the owner's flag (931-936) and
+    /// `ProcessEnableDisable` retires it in the request's `finally` once that
+    /// request's own `Seq` has been applied (2030-2034).
+    ///
+    /// Ferroan's queued door cannot open the window on the thread's side — the
+    /// command is already in the channel when the frame answers the call that
+    /// queued it — so the frame writes the requested value here and the
+    /// thread's apply republishes the same one, which is what retires it as the
+    /// pin's `finally` does. A refusal writes nothing, so a stop the queue
+    /// dropped leaves no pending value standing behind it. An id with no
+    /// published lifecycle writes nothing either: the frame's stored-flag
+    /// fallback answers there, as the pin's no-engine arm does.
+    pub fn publish_pending_running(&self, id: SessionId, running: bool) {
+        let mut lifecycles = self.lock_lifecycles();
+        if let Some(lifecycle) = lifecycles.get_mut(&id) {
+            lifecycle.running = running;
+        }
+    }
+
+    /// Record a reset the frame has queued for `id` and the thread has not
+    /// applied yet (Q509a's review FIX 2): the figures `ResetNow`
+    /// (`PhloxExecutionScheduler.cs` 841-903) leaves behind, published at the
+    /// moment the call that queued it is answered.
+    ///
+    /// The pin runs `ResetNow` inside the API call and clears the termination
+    /// before returning (`LSLSystemAPI.cs` 2852 → `PhloxEngine.cs`
+    /// 2401-2405 → 861-867), so a crash monitor that reads a script, resets it
+    /// and reads again in the same handler sees `0/1`. Ferroan's door is queued:
+    /// `Scene::scene_reset_other_script` answers as soon as the command is in
+    /// the channel, and a read made there would still see the terminated
+    /// session. The frame cannot wait for the apply — the reset runs the
+    /// engine's listen release and permission end back through the same bridge,
+    /// so a frame that blocked would wait behind its own answer — which leaves
+    /// the frame writing the figures here and the thread's apply republishing
+    /// the applied ones, the same shape [`Self::publish_pending_running`] takes
+    /// for a start or stop.
+    ///
+    /// What is written is `ResetNow`'s own two arms and nothing more. A crashed
+    /// script comes back fresh and running: the reason is cleared, the owner's
+    /// flag is turned on and `running` answers it (861-867). A script that was
+    /// not crashed keeps both figures — `RuntimeState.Reset` turns the flag back
+    /// on and the `wasStopped` arm (855-858) puts it back off, so the flag and
+    /// the answer over it are what they were, and a reset of a running script
+    /// leaves it running. An id with no published lifecycle writes nothing: the
+    /// thread holds no session for it, which is `ResetNow`'s own `false` at 844
+    /// and the frame's stored-flag fallback.
+    ///
+    /// The two arms are disjoint, and that is why the `wasStopped` arm is not
+    /// mirrored here: 857 reads `wasStopped = !wasCrashed && !GeneralEnable`,
+    /// so a session carrying a reason can never take it, and the guard above is
+    /// that same `wasCrashed`. Testing the owner's flag instead would be wrong
+    /// and not merely redundant — `TerminateWithError` puts `GeneralEnable` off
+    /// on the crash itself (3460), so the flag is not a witness of an owner's
+    /// stop, and a reset gated on it would leave a crashed script stopped where
+    /// 861-867 revives it.
+    ///
+    /// One figure the pin answers and this record cannot carry is recorded as a
+    /// gap and not smoothed over. `GetScriptRunning` (924-939) answers
+    /// `m_PendingEnable` ahead of the owner's flag, and `ResetNow` leaves that
+    /// entry standing — `ProcessEnableDisable`'s `finally` retires it on the
+    /// request's own `Seq` (2030-2034), on a later `DoWork` pass. So a caller
+    /// that stops a crashed script and resets it in the same handler reads `0`
+    /// at the pin where the figure written here is `1`, and the end state
+    /// differs with it: the pin's request lands after the revival and leaves the
+    /// script stopped, while Ferroan's usually lands before it, where a crashed
+    /// session's flag is already off and there is nothing to stop. Both shapes
+    /// arrive in this record as `running = false`, `general_enable = false`,
+    /// `terminated = true`, so no figure written here can tell them apart; the
+    /// measurement and what closing the gap would take are in
+    /// `crates/ferroan-scripting/entries/script-state-p4-g12-12b-q509a.md`. No
+    /// pin test covers the sequence — `StoppedScriptResetTests.cs` 291-318 stops
+    /// `Target` (35-40), a script that is running — and neither does the row's
+    /// recording.
+    pub fn publish_reset(&self, id: SessionId) {
+        let mut lifecycles = self.lock_lifecycles();
+        let Some(lifecycle) = lifecycles.get_mut(&id) else {
+            return;
+        };
+        if lifecycle.terminated {
+            lifecycle.terminated = false;
+            lifecycle.general_enable = true;
+            lifecycle.running = true;
+        }
+    }
+
     /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
     /// past the loop's closing brace, which covers every other route the loop
     /// leaves by breaking — the three breaks in the command select where the
@@ -1549,6 +1741,7 @@ impl SharedRuntime {
         depths.clear();
         self.lock_detects().clear();
         self.lock_damage().clear();
+        self.lock_lifecycles().clear();
         // Q841's let-go record goes with the sessions: a thread that has stopped
         // runs no timeslice and answers no call, so nothing reads them again,
         // and the frame's own drain takes `StatsError::Closed` on a post to one.
@@ -1860,6 +2053,12 @@ impl SharedRuntime {
 
     fn lock_damage(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, DamageHandoff>> {
         self.damage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_lifecycles(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, ScriptLifecycle>> {
+        self.lifecycles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
