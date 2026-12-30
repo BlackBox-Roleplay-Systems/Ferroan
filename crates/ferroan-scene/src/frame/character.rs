@@ -859,6 +859,11 @@ pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
 /// does not carry: the managed `CharacterState` (`IPhysicsBackend.cs` 375-391)
 /// has no ground-state enum, so the two sides' shared support class is `sup`,
 /// `slide` and `terr`, and `ground` is Ferroan's extra reading of the same fact.
+/// It goes last for that reason. The two servers' lines then share a
+/// byte-for-byte prefix from `step=` through `normal=`, and the one field only
+/// one side has is the tail, so a reader holding the two logs side by side can
+/// diff them column by column and read the difference off the field that changed
+/// rather than off a column that shifted.
 fn log_step(
     step: u64,
     local_id: u32,
@@ -871,7 +876,7 @@ fn log_step(
         target: "ferroan::physics-step",
         "[PHYSICS STEP] ferroan step={step} id={local_id} \
          pos={:.4} {:.4} {:.4} moved={:.4} {:.4} {:.4} want={:.4} {:.4} {:.4} \
-         ground={} sup={} slide={} terr={} normal={:.6} {:.6} {:.6}",
+         sup={} slide={} terr={} normal={:.6} {:.6} {:.6} ground={}",
         position[0],
         position[1],
         position[2],
@@ -881,13 +886,13 @@ fn log_step(
         asked[0],
         asked[1],
         asked[2],
-        ground_state_name(state.ground_state),
         state.supported,
         state.sliding,
         state.ground_is_terrain,
         state.ground_normal[0],
         state.ground_normal[1],
         state.ground_normal[2],
+        ground_state_name(state.ground_state),
     );
 }
 

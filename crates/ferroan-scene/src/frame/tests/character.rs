@@ -3669,12 +3669,17 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
          one: {step}"
     );
     assert!(
-        step.contains("ground=steep sup=true slide=true terr=true"),
-        "the support class by name, then the three flags: {step}"
+        step.contains("sup=true slide=true terr=true"),
+        "the three flags the C# line also carries, in the same order: {step}"
     );
     assert!(
         step.contains("normal=0.000000 1.000000 0.000000"),
         "the ground normal at the precision the pair of logs is read at: {step}"
+    );
+    assert!(
+        step.contains("ground=steep"),
+        "the support class by name, last of all so the two sides' lines share a \
+         prefix through `normal=`: {step}"
     );
 
     // The same two drains with the switch off, which is every run but the
