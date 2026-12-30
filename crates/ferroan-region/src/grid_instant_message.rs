@@ -780,10 +780,16 @@ fn bind(members: &[(String, Value)]) -> InboundFields {
 #[cfg(test)]
 mod tests {
     use super::{ControlPlaneAccess, Handler, TerrainFrame, refusal};
-    use crate::incoming_message::GRID_INFLIGHT;
-    use ferroan_scene::ObjectGroup;
+    use crate::incoming_message::{Dispatch, GRID_INFLIGHT, TextSubscriber};
+    use ferroan_scene::terse::ViewerFeed;
+    use ferroan_scene::{
+        AvatarLook, AvatarPacket, DeleteRights, GodController, ObjectGroup, Presence, ViewerLink,
+    };
     use std::net::IpAddr;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use uuid::Uuid;
 
     /// Q868's finding 6: the handler's own frame round trip is inside the bound,
     /// so a request the bound turns away is answered `FALSE` and posts nothing.
@@ -829,5 +835,256 @@ mod tests {
             GRID_INFLIGHT,
             "the turned-away request posted nothing and holds nothing"
         );
+    }
+
+    /// The recipient who is here: seated, logged in and arrived, which is the
+    /// shape the search at `MessageTransferModule.cs` 402-411 raises on.
+    const RECIPIENT: Uuid = Uuid::from_u128(0x868_0011);
+    /// The sender in the region that posted, which is neither recipient.
+    const SENDER: Uuid = Uuid::from_u128(0x868_0012);
+    /// The session id, not nil, so a packet's `id` is it and not the XOR
+    /// `LLClientView.cs` 1197-1200 writes for a nil one.
+    const SESSION: Uuid = Uuid::from_u128(0x868_0013);
+    /// The region the *sending* region named.
+    const REMOTE_REGION: Uuid = Uuid::from_u128(0x868_0014);
+    /// The window that proves nothing was delivered. The post is refused and not
+    /// delayed, so the window is for the frame's own delivery thread and it is the
+    /// one `tests/grid_instant_message.rs` gives the same question.
+    const QUIET: Duration = Duration::from_millis(1_500);
+
+    /// A `grid_instant_message` call carrying the fifteen members
+    /// `MessageTransferModule.cs` 243-251 tests with `ContainsKey` and casts
+    /// none of them, in the pin's order, as the integration rig's `call` builds
+    /// it. A unit test of the handler carries its own body: the two cannot share
+    /// one across the crate boundary, and the fifteen members are what the
+    /// deserializer's own guards read.
+    fn body() -> String {
+        let members = [
+            ("from_agent_id", SENDER.to_string()),
+            ("to_agent_id", RECIPIENT.to_string()),
+            ("im_session_id", SESSION.to_string()),
+            ("timestamp", "1710000000".to_owned()),
+            ("from_agent_name", "Remote Sender".to_owned()),
+            ("message", "hello from the next region over".to_owned()),
+            ("dialog", "AA==".to_owned()),
+            ("from_group", "TRUE".to_owned()),
+            ("offline", "AA==".to_owned()),
+            ("parent_estate_id", "4".to_owned()),
+            ("position_x", "1".to_owned()),
+            ("position_y", "2".to_owned()),
+            ("position_z", "3".to_owned()),
+            ("region_id", REMOTE_REGION.to_string()),
+            ("binary_bucket", "Bw==".to_owned()),
+        ];
+        let mut out = String::from(
+            "<methodCall><methodName>grid_instant_message</methodName><params><param>\
+             <value><struct>",
+        );
+        for (name, value) in members {
+            out.push_str("<member><name>");
+            out.push_str(name);
+            out.push_str("</name><value><string>");
+            out.push_str(&value);
+            out.push_str("</string></value></member>");
+        }
+        out.push_str("</struct></value></param></params></methodCall>");
+        out
+    }
+
+    /// The fmt lines a captured run writes, under a lock, as `attachment_save.rs`
+    /// and `remote_admin.rs`'s own tests carry them.
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            CapturedLines(Arc::clone(&self.0))
+        }
+    }
+
+    /// A running frame with [`RECIPIENT`] attached, logged in and arrived, and the
+    /// feed its viewer reads.
+    ///
+    /// The arrival is not decoration. `ScenePresence` sets `IsChildAgent` true in
+    /// its constructor (1185) and only `MakeRootAgent` (1484), which
+    /// `CompleteMovement` reaches (2375), clears it, so a presence the frame holds
+    /// between the two is a child to the search at 402-411, the raise count is
+    /// zero and the arm this file's next test drives is never reached.
+    async fn seated() -> (Arc<TerrainFrame>, Arc<ViewerFeed>) {
+        let frame = Arc::new(
+            TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None)
+                .expect("a frame with no stored objects"),
+        );
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                RECIPIENT,
+                ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Rita".into(),
+                        last_name: "Receiver".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+                    rights: DeleteRights::default(),
+                    god: GodController::default(),
+                },
+            )
+            .expect("the frame takes the attach")
+            .wait()
+            .await
+            .expect("the attach answered");
+        let pose = Presence {
+            position: [96.0, 96.0, 20.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(RECIPIENT, pose, Uuid::nil())
+            .expect("the frame takes the login")
+            .wait()
+            .await
+            .expect("the login answered");
+        frame
+            .arrive(RECIPIENT, pose, [1.0, 0.0, 0.0])
+            .expect("the frame takes the arrival")
+            .wait()
+            .await
+            .expect("the arrival answered");
+        (frame, feed)
+    }
+
+    /// Stop a frame and wait until it refuses a post. `stop` hands the request to
+    /// the worker and answers nothing, so the refusal is not immediate; the probe
+    /// is the frame's own door and the thousand-millisecond bound is the test's
+    /// own, reported as a panic rather than waited out.
+    async fn stopped(frame: &Arc<TerrainFrame>) {
+        frame.stop();
+        for _ in 0..1_000 {
+            if frame.presence_rows(None).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("the frame never refused a post");
+    }
+
+    /// Q868's fourth self-review round, finding 2: the arm that answers `FALSE`
+    /// when the raise reports a subscription took the message and no delivery
+    /// entered the frame. Without this test that arm could be deleted and the
+    /// whole suite would stay green, which is the finding.
+    ///
+    /// Production reaches it one way and the way is a race. The presence read at
+    /// `MessageTransferModule.cs` 402-411 answers, the region stops before
+    /// `InstantMessageModule.cs` 165-188's post reaches the frame, and `deliver`
+    /// finds its permit and a closed channel and answers [`Outcome::Undelivered`]
+    /// at `incoming_message.rs` 451-464. No test can time that without a seam, and
+    /// the seam here is the one the arm reads: the dispatch the handler raises on
+    /// is replaced with one carrying a real [`TextSubscriber`] built over a frame
+    /// that has stopped, while the handler keeps the live frame its own presence
+    /// search reads. [`Handler::new`] 225 gives the subscription the handler's own
+    /// frame, so the pair this test builds is one production does not build. What
+    /// it drives is the production arm and the production subscription's refusal;
+    /// what it witnesses is the reply and not the race that reaches it.
+    ///
+    /// `FALSE` is not the pin's answer for this state — the pin has no delivery of
+    /// its own to fail, 402-411 raises and 409 answers from the presence search —
+    /// so the expectation is the pin's own catch at 425-429, the answer a request
+    /// the pin could not finish gets, and the sending region is then told to look
+    /// the recipient up again rather than to believe the text arrived.
+    #[tokio::test]
+    async fn a_message_a_subscription_took_and_never_posted_answers_false() {
+        let (frame, feed) = seated().await;
+        let closed = Arc::new(
+            TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None)
+                .expect("a frame with no stored objects"),
+        );
+        stopped(&closed).await;
+
+        let mut handler = Handler::new(
+            Some(Arc::clone(&frame)),
+            ControlPlaneAccess::default(),
+            String::new(),
+            true,
+            true,
+        );
+        let mut dispatch = Dispatch::new();
+        dispatch.subscribe(Arc::new(TextSubscriber::new(Some(closed))));
+        handler.dispatch = Arc::new(dispatch);
+
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+
+        let body = body();
+        let reply = handler
+            .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]).into())
+            .await;
+        assert_eq!(
+            reply,
+            refusal(),
+            "the raise took the message and nothing entered the frame, so the \
+             sender is told the text did not arrive"
+        );
+
+        let mut delivered = false;
+        let deadline = Instant::now() + QUIET;
+        while Instant::now() < deadline {
+            for packet in feed.take_avatar_packets(64) {
+                if matches!(packet, AvatarPacket::InstantMessage(_)) {
+                    delivered = true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            !delivered,
+            "a message the frame refused the post for reached the recipient's viewer"
+        );
+
+        // Two lines and both are the arm's: the subscription's own record that the
+        // post was refused, and the handler's that the sender is answered FALSE
+        // for it. The second is the line the deleted arm used to write, and
+        // requiring it is what makes this test fail when that arm goes.
+        let captured =
+            String::from_utf8_lossy(&lines.lock().unwrap_or_else(|poison| poison.into_inner()))
+                .to_string();
+        for wanted in [
+            "was not posted to the frame",
+            "reached the frame and was not posted",
+        ] {
+            assert!(
+                captured.contains(wanted),
+                "the capture carries no line containing {wanted:?}: {captured:?}"
+            );
+        }
     }
 }
