@@ -867,7 +867,7 @@ fn pmm_frame(section: &PmmSection) -> (TerrainFrame, Vec<PmmViewer>) {
             seeds_sent: Arc::clone(&seeds),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -1844,7 +1844,7 @@ fn the_group_membership_leg_admits_a_holder_and_refuses_the_rest() {
             seeds_sent: Arc::clone(&seeds),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(name),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights {
                 groups: match held {
                     Some(power) => {
