@@ -10441,4 +10441,144 @@ mod p576a4_rules {
         );
         assert_eq!(held(&cache), ACCOUNT_CACHE_ENTRIES, "the cap is a cap");
     }
+
+    /// The row the stub answers, carrying the three cells `Program.cs`
+    /// 5380–5389 writes and `crate::grid::account_row_by_name` reads.
+    fn recorded_row(first: &str, last: &str, seed: u128) -> String {
+        format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{principal}</PrincipalID>\
+             <FirstName>{first}</FirstName><LastName>{last}</LastName></result></ServerResponse>",
+            principal = Uuid::from_u128(seed)
+        )
+    }
+
+    /// A loopback accounts service answering every `getaccount` with one row and
+    /// holding the forms it was given, the stub `crate::grid`'s own account tests
+    /// stand up.
+    async fn accounts_stub(
+        reply: String,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&posts);
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move |body: String| {
+                seen.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(body);
+                let reply = reply.clone();
+                async move { (axum::http::StatusCode::OK, reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free loopback port");
+        let base = format!("http://{}", socket.local_addr().expect("the bound address"));
+        let serving =
+            tokio::spawn(async move { axum::serve(socket, app).await.expect("the stub served") });
+        (base, serving, posts)
+    }
+
+    /// The services `AdminServices::account_named` reads. Every client but the
+    /// account one stands on the same URI and is never reached: the override posts
+    /// to `accounts_uri` and touches nothing else.
+    fn body_services(base: &str, scope: Uuid) -> AdminServices {
+        AdminServices {
+            accounts_uri: base.to_owned(),
+            scope_id: scope,
+            grid_user: crate::grid::GridUserClient::new(base),
+            auth: None,
+            grid: crate::grid::GridClient::from_base(base),
+            inventory: None,
+            region_id: Uuid::nil(),
+            region_handle: 0,
+            map_image: crate::map_upload::MapImageService::off(),
+            accounts_cache: Arc::new(AccountNameCache::new()),
+        }
+    }
+
+    /// The entry is keyed on the **reply's** own name and not on the request's,
+    /// which is `UserAccountCache.Cache`'s key — `account.Name` spells
+    /// `FirstName + " " + LastName` (`IUserAccountService.cs` 102–105) and `Cache`
+    /// lowercases that spelling (`UserAccountCache.cs` 86 and 91) — and the reason
+    /// the oracle's row carries the two name cells beside the principal
+    /// (`Program.cs` 5369–5389).
+    ///
+    /// Every recorded case answers the name the request asked for, so a port that
+    /// stored under the requested name instead would leave all 23 replays, the
+    /// production mount and the four tests above green while diverging from the pin
+    /// whenever a service answers a different name: the pin's next read of the
+    /// requested pair misses and posts, and this one would answer from a cache the
+    /// pin never filled. The mismatched half is therefore the witness, and the
+    /// matching half is the control the fixture already carries.
+    #[tokio::test]
+    async fn the_entry_is_keyed_on_the_reply_s_name_and_a_different_one_costs_a_post() {
+        let scope = Uuid::from_u128(19);
+
+        // The control: the service answers the name the request asked for, so the
+        // second lookup of the pair — the one `ChangeUserPassword` makes at 2643 —
+        // is a hit and the two make one post between them.
+        let (base, serving, posts) = accounts_stub(recorded_row("Alpha", "Avatar", 1)).await;
+        let services = body_services(&base, scope);
+        let asked = Uuid::from_u128(1);
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the row"),
+            Some(asked)
+        );
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the hit"),
+            Some(asked)
+        );
+        assert_eq!(
+            posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            1,
+            "one form for the two lookups"
+        );
+        assert_eq!(services.accounts_cache.get("alpha avatar"), Some(asked));
+        serving.abort();
+
+        // A service answering another name keys the entry somewhere the next read
+        // of the requested pair never looks, and the pin posts again.
+        let (base, serving, posts) = accounts_stub(recorded_row("Beta", "Body", 2)).await;
+        let services = body_services(&base, scope);
+        let answered = Uuid::from_u128(2);
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the row"),
+            Some(answered)
+        );
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the miss"),
+            Some(answered)
+        );
+        assert_eq!(
+            posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            2,
+            "the pin's cache holds `Beta Body`, so the requested pair posts again"
+        );
+        assert_eq!(services.accounts_cache.get("beta body"), Some(answered));
+        assert_eq!(
+            services.accounts_cache.get("alpha avatar"),
+            None,
+            "the requested name was never keyed"
+        );
+        serving.abort();
+    }
 }
