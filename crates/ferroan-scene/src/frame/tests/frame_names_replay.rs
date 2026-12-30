@@ -412,7 +412,7 @@ fn frame_names_link(feed: &Arc<ViewerFeed>, first: &str, last: &str) -> ViewerLi
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     }

@@ -86,6 +86,8 @@
 //! estate call is pending under P5.13b whatever the caller, and the report's
 //! `estate_pending` counts it.
 
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, atomic::Ordering};
 
 use ferroan_client::{CapsRegistry, windlight_refresh_event};
@@ -700,7 +702,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {

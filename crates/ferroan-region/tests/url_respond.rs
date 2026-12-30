@@ -91,6 +91,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -868,7 +869,7 @@ async fn login(frame: &TerrainFrame, agent: Uuid) {
                     height: 1.8,
                     hover: 0.0,
                 }),
-                teleport_flags: 1 << 7,
+                teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                 rights: DeleteRights::default(),
                 god: ferroan_scene::GodController::default(),
             },
