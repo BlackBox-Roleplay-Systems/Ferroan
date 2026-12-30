@@ -113,18 +113,18 @@ use ferroan_protocol::msgs::{
     AvatarInterestsReply, AvatarNotesUpdate, AvatarPropertiesReply, AvatarPropertiesRequest,
     ChatFromViewer, ClassifiedDelete, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket,
     CopyInventoryItem, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
-    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
-    GenericMessage, GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
-    GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupProfileReply,
-    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
-    ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest,
-    MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
-    MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
-    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
-    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
-    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect,
+    ForceScriptControlRelease, FreezeUser, GenericMessage, GetScriptRunning,
+    GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
+    GroupActiveProposalsRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
+    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
+    LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest,
+    ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate, ObjectAdd,
+    ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription,
+    ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate,
+    ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop,
+    ObjectSpinUpdate, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
     ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
     ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
     ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
@@ -1757,6 +1757,25 @@ pub enum SceneCall {
     /// the estate connector's all-users home to the estate's other regions.
     /// Awaited, as [`SceneCall::EstateTeleportHomeOne`]'s is.
     EstateTeleportHomeAll,
+    /// `ForceScriptControlRelease` (Q930, LLClientView.cs 8572 and
+    /// 9614-9617): the viewer's "Release Keys" button. The pin's handler takes
+    /// the packet as `_`, reads no field of it and acts on the client's own
+    /// `m_agentId`, so the post carries the agent the circuit already
+    /// authenticated and nothing else. The ids were checked like every other
+    /// `AgentData`-bearing message: the template gives this one both of them and
+    /// the pin registers it with id validation, so `valid_packet_ids` above
+    /// dropped a mismatched packet.
+    ///
+    /// One post, no answer: the region's arm is the frame's
+    /// `force_script_control_release`, which runs
+    /// `ScenePresence.HandleForceReleaseControls` (6542-6576) — every
+    /// registration dropped, one `ScriptControlChange` of `int.MaxValue` back to
+    /// the viewer, the take-control bit off this presence's own script grants,
+    /// and an avatar holding an object seat stood up — `IsSatOnObject` (1019)
+    /// and not `IsSitting` (1020), so a ground sitter keeps its seat. A refused
+    /// post waits on the circuit like the others, because the button is the
+    /// viewer's only way to ask.
+    ForceScriptControlRelease,
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -7848,6 +7867,26 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ForceScriptControlRelease::ID {
+            // `HandleForceScriptControlRelease` (`LLClientView.cs` 9614-9617)
+            // takes the packet as `_`: it reads no field of it and invokes
+            // `OnForceReleaseControls` with the client and the client's own
+            // `m_agentId`, whose one subscriber is the agent's own
+            // `ScenePresence` (1372). The decode here is the pin's cast
+            // discipline and nothing more — a body that does not decode posts
+            // nothing, as a packet the pin could not deserialize never reaches
+            // its handler. The ids were already checked: the template gives this
+            // message both of them and the pin registers it with id validation
+            // (8572), so `valid_packet_ids` above dropped a mismatched packet.
+            //
+            // The table's second argument is `Async` (13416), not id validation,
+            // and so puts the handler on `m_asyncPacketProcess` (776-800)
+            // instead of the circuit's task; the post rides to the frame thread
+            // either way, and as with `AbortXfer` above the distinction carries
+            // nothing observable.
+            if let Ok(_release) = packet.decode::<ForceScriptControlRelease>() {
+                self.post_scene(expect.agent_id, SceneCall::ForceScriptControlRelease);
+            }
         }
         Ok(false)
     }
@@ -12851,6 +12890,10 @@ mod tests {
                 // presences: it answers the way a region whose scene holds no such
                 // bot answers, and the arm sends nothing.
                 SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+                // Q930's Release Keys is one post and no answer, as the region's
+                // own `queued` gives a post that took, and this stub holds no
+                // presence for the frame to act on either way.
+                SceneCall::ForceScriptControlRelease => Ok(SceneReply::Applied),
                 // Q865's `ViewerEffect` is the frame's walk and not this
                 // stub's poses: the pin's `ProcessViewerEffect`
                 // (`Scene.PacketHandlers.cs` 493-529) returns void.

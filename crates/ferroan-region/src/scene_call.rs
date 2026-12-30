@@ -561,6 +561,17 @@ pub(super) fn scene_call_with_address(
         SceneCall::ScriptReset { object_id, item_id } => {
             queued(frame.reset_script(agent, object_id, item_id))
         }
+        // Q930: the viewer's "Release Keys". `HandleForceScriptControlRelease`
+        // (`LLClientView.cs` 9614-9617) reads no field of the packet and its one
+        // subscriber is the agent's own `ScenePresence` (1372), so the arm is
+        // the frame's post and nothing else: the presence's
+        // `HandleForceReleaseControls` (6542-6576) drops every registration,
+        // sends one `ScriptControlChange` of `int.MaxValue` back, clears the
+        // take-control bit off this presence's own script grants, and stands
+        // an object sitter up while a ground sitter keeps its seat. A full
+        // inbound queue refuses the post, which at the pin is the same silence
+        // a refusal produces.
+        SceneCall::ForceScriptControlRelease => queued(frame.force_script_control_release(agent)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -4068,6 +4079,31 @@ mod tests {
                 super::SceneAnswer::Ready(Ok(super::SceneReply::Missing))
             ));
         }
+    }
+
+    /// Q930 (P5.112): the release arm is the frame's post and nothing else.
+    /// `HandleForceScriptControlRelease` (`LLClientView.cs` 9614-9617) takes the
+    /// packet as `_`, and its one subscriber is the agent's own `ScenePresence`
+    /// (1372), so there is no gate, no permission and no reply for the region to
+    /// add between the circuit's post and the frame's thread. The answer is the
+    /// post's and no other: `Applied` once the frame took it, `SceneRefused`
+    /// when the inbound queue was full — which at the pin is the same silence a
+    /// refusal produces, the button simply not having worked. The behavior the
+    /// post reaches is `crates/ferroan-scene`'s, and two of its test modules
+    /// carry it: `frame/tests/controls_state.rs` over the recording's driven
+    /// rows, and `frame/tests/force_release_stand_up.rs` over the stand-up at
+    /// 6574-6575, which the recording cannot drive.
+    #[test]
+    fn the_force_script_control_release_arm_posts_the_frames_door() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let agent = uuid::Uuid::from_u128(0x930_0001);
+        assert!(
+            matches!(
+                super::scene_call(&frame, agent, super::SceneCall::ForceScriptControlRelease),
+                super::SceneAnswer::Ready(Ok(super::SceneReply::Applied))
+            ),
+            "the arm posts the frame's door and answers with the post"
+        );
     }
 
     /// Q855 (P5.102): the removal arm carries the circuit's agent and both of
