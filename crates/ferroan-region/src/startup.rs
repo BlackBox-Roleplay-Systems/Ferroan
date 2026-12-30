@@ -1885,7 +1885,7 @@ async fn stage_workers(
         // it for want of an endpoint would discard every later New Script packet
         // at the frame (`scene_rez_new_script.rs` 125-130) — and the owner would
         // lose the requested inventory item, even with scripts disabled. An empty
-        // `asset_server_uri` is a supported configuration (`config.rs` 447-449),
+        // `asset_server_uri` is a supported configuration (`config.rs` 460-461),
         // and the pin stores the row at `Scene.Inventory.cs` 2731 before it
         // tests `DisableScripts` (`SceneObjectPartInventory.cs` 494) or handles
         // an absent asset (534-543). So the client is optional and the worker

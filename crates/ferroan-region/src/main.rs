@@ -20984,7 +20984,7 @@ mod tests {
     /// and still writes the row (Q897, P5.103a's fourth FIX).
     ///
     /// An empty `asset_server_uri` is a supported configuration (`config.rs`
-    /// 447-449), and the worker is the queue's one receiver: a region that skipped
+    /// 460-461), and the worker is the queue's one receiver: a region that skipped
     /// spawning it for want of an endpoint closed the queue, so every later New
     /// Script request was discarded at the frame (`scene_rez_new_script.rs`
     /// 125-130) and the owner lost the requested inventory item, even with scripts

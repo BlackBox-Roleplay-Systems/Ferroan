@@ -58,7 +58,7 @@ use crate::remote_asset::AssetClient;
 /// has no asset-service URI.
 ///
 /// `None` is a supported configuration and not a reason to skip the worker
-/// (`config.rs` 447-449: "Empty when this region has no asset service"). The
+/// (`config.rs` 460-461: "Empty when this region has no asset service"). The
 /// worker is the queue's one receiver, so not spawning it closes the queue and
 /// every later New Script packet is discarded at the frame
 /// (`scene_rez_new_script.rs` 125-130) — and the owner loses the requested
@@ -185,7 +185,7 @@ async fn start_new_script(
         None => Box::new(|_| {}),
     };
     // The fetch, or the record that there is none to make. An empty
-    // asset-service URI is a supported configuration (`config.rs` 447-449), and
+    // asset-service URI is a supported configuration (`config.rs` 460-461), and
     // the pin's answer for an asset it cannot get is the null at 533 and the
     // refusal at 534-543, so the outcome is `MissingAsset` either way; what is
     // specific to the configuration is named here, because the row the frame
