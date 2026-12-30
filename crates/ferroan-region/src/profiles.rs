@@ -58,12 +58,27 @@
 //! `GetUserProfileServerURI` (1918-1934) has two halves. The local one returns
 //! the configured `ProfileServerUri` and `false`; the foreign one asks the user
 //! management module for the avatar's own `ProfileServerURI` and returns `true`.
-//! Ferroan reads the local half only — `IsLocalGridUser` and `GetUserServerURL`
-//! are the user management module's, and that module is not ported for profiles
-//! — so [`ProfilesClient::server_uri`] is the configured endpoint and
-//! [`ProfilesClient::is_local`] is true while the connector is registered.
-//! [docs/found/Q860.md](../../../docs/found/Q860.md) records the split, and the
-//! hypergrid leg of `PickInfoRequest` (1071-1107) is on the far side of it.
+//! This connector reads the local half only, so [`ProfilesClient::server_uri`] is
+//! the configured endpoint and [`ProfilesClient::is_local`] is true while the
+//! connector is registered. The four profile writes read **both** halves:
+//! `profile_writes.rs`'s `Services::endpoint` is 1920's `IsLocalGridUser`
+//! (`UserManagementModule.cs` 1312-1335) read over `grid::account_name`, the call
+//! 1326 makes, with 1323-1324's empty-URI answer as its empty-URI branch, beside
+//! 1922-1926's resolution. The foreign half's URI is the sender's own arriving
+//! circuit's: `SimulationState::circuit_service_url` reads the `ProfileServerURI`
+//! the arrival retained and `ferroan_config::grid_info::HostUri` runs it through
+//! the pin's `OSHHTPHost` grammar, because 1922's `GetUserServerURL` would fetch
+//! from the home grid's user-agent service the very dictionary
+//! `LLLoginService.cs` 1107-1133 put on the circuit on the way here. A stranger
+//! whose circuit carried no such key, or carried one `OSHHTPHost` refuses, is
+//! blank and silent as before; one that resolved gets its three writes posted to
+//! its home grid and 834-838's modal instead of a classified delete.
+//! `UserManagementModule` is itself still not ported — neither the pin's
+//! `m_userCacheByID` nor its `UserAgentServiceConnector` is — and
+//! [docs/found/Q861.md](../../../docs/found/Q861.md) records the two divergences
+//! that leaves; [docs/found/Q860.md](../../../docs/found/Q860.md) records the
+//! split as this row left it. The hypergrid leg of `PickInfoRequest` (1071-1107)
+//! is on the far side of it.
 //!
 //! The cache is the pin's, with two bounds the pin does not have.
 //! `ExpiringCacheOS`'s constructor argument is a **purge interval in
@@ -420,6 +435,40 @@ impl ProfileCache {
         self.insert(id, entry, now);
     }
 
+    /// 851-859's flush: the entry's classified list cleared **where it lies**. The
+    /// pin's `UserProfileCacheEntry` is a class, so its two-argument `TryGetValue`
+    /// (`ExpiringCacheOS.cs` 286-294, no purge and no expiry test) hands back a
+    /// reference into the cache and nulling two fields there moves nothing but the
+    /// fields. A re-insert of the edited copy would do the pin's work and more:
+    /// [`ProfileCache::insert`] sets the expiry to now plus
+    /// [`PROFILE_CACHE_EXPIRE`], so a classified delete would keep whatever picks
+    /// the entry holds alive for five minutes past its own deadline.
+    ///
+    /// The charge is committed here rather than left to the next insert. The text
+    /// the list held is gone, and a bound that counts bytes it no longer holds
+    /// would refuse a later insert the cap could have taken; [`entry_charge`]
+    /// measures both sides so the commit and the measure cannot disagree.
+    /// [`PROFILE_CACHE_TEXT_CAP`] is the bound this lowers and it can only go down,
+    /// so no refusal changes and nothing new is reported.
+    ///
+    /// The sweep runs as it does at the head of [`ProfileCache::get`], standing in
+    /// for the pin's sixty-second timer, which would have purged an expired entry
+    /// before this one could clear it. `false` when the key holds nothing, which
+    /// 854's failed `TryGetValue` answers the same way and its `if` skips.
+    pub fn clear_classifieds(&mut self, id: Uuid, now: Instant) -> bool {
+        self.sweep(now);
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        let before = entry_charge(&entry.value);
+        entry.value.classifieds_lists = None;
+        let after = entry_charge(&entry.value);
+        if before != after {
+            self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        }
+        true
+    }
+
     /// The bound an insert would hit, as `(limit, observed)`, or `None` when the
     /// insert lands: the entry cap first — a new key at the cap — then the text
     /// bound's total.
@@ -687,7 +736,45 @@ impl ProfilesClient {
         params: &Osd,
         json_id: &str,
     ) -> Result<Osd, ProfileError> {
-        let response = self.call(method, params, json_id).await?;
+        self.request_osd_to(None, method, params, json_id).await
+    }
+
+    /// [`Self::request_osd`] with the `uri` `GetUserProfileServerURI` resolved for
+    /// this sender rather than the connector's own.
+    ///
+    /// `JsonRpcRequest`'s third argument is that per-sender URI and nothing else
+    /// differs: it reaches `WebUtil.PostToService(uri, request, 10000, true)`
+    /// (`JsonRpcRequestManager.cs` 158) into `ServiceOSDRequest(url, …)`
+    /// (`WebUtil.cs` 511-514 into 584), which posts the one envelope to `url`.
+    /// `UserProfileModule.cs` 844 and 1362 both pass the URI 1918-1934
+    /// answered — 1930's `ProfileServerUri` for a local sender and 1922's
+    /// `GetUserServerURL` for a foreign one — but only 1362 is reached with a
+    /// foreign one. `ClassifiedDelete` 834-838 raises the four writes' one modal
+    /// and returns before 844, so 844 runs only on the local answer and the port
+    /// reaches it through [`Self::request_osd`]'s `None`. A foreign sender's
+    /// pick delete therefore reaches **their** home grid's profile service and
+    /// not this region's, and a foreign sender's classified delete reaches no
+    /// service at all.
+    ///
+    /// `None` is the configured endpoint, which is 1930's answer and what every
+    /// read and every local write posts to. `Some` is 1922's, already through the
+    /// `OSHHTPHost` grammar `GetUserServerURL` runs it through at 915-917 and
+    /// 952-954 — [`ferroan_config::grid_info::HostUri`] is that constructor, and
+    /// its `URI` always carries a scheme, a host and a port and never a path, a
+    /// query or credentials, so what arrives here is a post target and not text.
+    /// The client is the connector's own, so the timeout and the redirect rule
+    /// (`profile_redirects`, and with it
+    /// [region.profile-redirects](../../../docs/limits/region.profile-redirects.md)
+    /// and [region.profile-redirect-scheme](../../../docs/limits/region.profile-redirect-scheme.md))
+    /// are the ones a local call runs under; only the URL differs.
+    pub async fn request_osd_to(
+        &self,
+        endpoint: Option<&str>,
+        method: &str,
+        params: &Osd,
+        json_id: &str,
+    ) -> Result<Osd, ProfileError> {
+        let response = self.call(endpoint, method, params, json_id).await?;
         if response.contains_key("error") {
             return Err(ProfileError::Remote);
         }
@@ -713,7 +800,23 @@ impl ProfilesClient {
         params: &T,
         json_id: &str,
     ) -> Result<T, ProfileError> {
-        let response = self.call(method, &params.to_osd(), json_id).await?;
+        self.request_members_to(None, method, params, json_id).await
+    }
+
+    /// [`Self::request_members`] with the `uri` `GetUserProfileServerURI` resolved
+    /// for this sender rather than the connector's own, on the same reading
+    /// [`Self::request_osd_to`] carries. 1464 and 1501 are the two calls that reach
+    /// it, both passing the URI 1918-1934 answered.
+    pub async fn request_members_to<T: OsdMembers + Clone>(
+        &self,
+        endpoint: Option<&str>,
+        method: &str,
+        params: &T,
+        json_id: &str,
+    ) -> Result<T, ProfileError> {
+        let response = self
+            .call(endpoint, method, &params.to_osd(), json_id)
+            .await?;
         if response.contains_key("error") {
             return Err(ProfileError::Remote);
         }
@@ -730,10 +833,23 @@ impl ProfilesClient {
     /// `PostToService` (`WebUtil.cs` 511-514) into `ServiceOSDRequest` (584-696),
     /// `CanonicalizeResults` (706-743), then `_Result` must be a map
     /// (`JsonRpcRequestManager.cs` 99-104 and 167-172).
-    async fn call(&self, method: &str, params: &Osd, json_id: &str) -> Result<Osd, ProfileError> {
+    ///
+    /// `endpoint` is `JsonRpcRequest`'s `uri` argument and not the connector's own
+    /// endpoint: `None` posts to the configured `Source`'s `endpoint` field, which
+    /// is 1930's `ProfileServerUri`, and `Some` posts to the URI 1922 resolved for
+    /// a foreign sender. An unregistered connector has neither, and the `false` the
+    /// pin's transport answers is [`ProfileError::Transport`] here as it is below.
+    async fn call(
+        &self,
+        endpoint: Option<&str>,
+        method: &str,
+        params: &Osd,
+        json_id: &str,
+    ) -> Result<Osd, ProfileError> {
         let Some(source) = self.source.as_ref() else {
             return Err(ProfileError::Transport);
         };
+        let target = endpoint.unwrap_or(source.endpoint.as_str());
         let mut request = Osd::map();
         request.insert("jsonrpc", Osd::String("2.0".to_owned()));
         request.insert("id", Osd::String(json_id.to_owned()));
@@ -742,7 +858,7 @@ impl ProfilesClient {
         let body = serialize_json_string(&request).into_bytes();
         let response = source
             .http
-            .post(&source.endpoint)
+            .post(target)
             .header(reqwest::header::CONTENT_TYPE, "application/json-rpc")
             .header(reqwest::header::CONNECTION, "close")
             .header(OPENSIM_REQUEST_ID, request_number().to_string())

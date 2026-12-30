@@ -7,6 +7,7 @@
 mod animations;
 mod bakes;
 pub use animations::steps as animation_steps;
+mod attach;
 pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
@@ -246,6 +247,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(Bot::ObjectCross) => object_cross::run(&http, harness).await,
+        Some(Bot::Attach) => attach::run(&http, harness).await,
         Some(Bot::SeatedCross) => seated_cross::run(&http, harness).await,
         Some(Bot::SeatedSit) => seeded_sit::run(&http, harness).await,
         Some(Bot::PrimArrival) => prim_arrival::run(&http, harness).await,
