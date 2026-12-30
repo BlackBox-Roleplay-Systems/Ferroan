@@ -13,9 +13,11 @@ registered (636–670) and the two that answer null (713 and 731), and
 `regionCoord << 8` the position lookup shifts by; and, for the two caches the
 connectors the shipped configuration selects hold,
 `Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/RemoteUserAccountServiceConnector.cs`
-(the by-name override 145–158 over the base 89–102),
+(the by-name override 145–158, over the base
+`Source/OpenSim.Services.Connectors/UserAccounts/UserAccountServicesConnector.cs`
+89–102),
 `Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/UserAccountCache.cs`
-(the name-keyed store at 86 and 91, read lowercased at 111–121, and the three
+(the name-keyed store at 86 and 91, read lowercased at 116, and the three
 expiries at 37–39),
 `Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs`
 (`AddRegion` 144–157 caching the running scene and the cache read at 262–265 that
@@ -101,9 +103,12 @@ bound is the account name cache the connector `Grid.ini` 19 ships keeps across
 requests, which
 [remote-admin.account-cache-entries](../docs/limits/remote-admin.account-cache-entries.md)
 records at 4096 entries and reports through `drop_bound`. The outgoing service
-calls carry the pin's own 30 s transport deadline, as
-[region.account-lookup-jobs](../docs/limits/region.account-lookup-jobs.md) records,
-and the request's own size stays under
+calls carry the pin's own 30 s transport deadline
+(`crates/ferroan-region/src/grid.rs` 570 and 799, over `WebUtil.cs` 297, which
+the connector's own post at `UserAccountServicesConnector.cs` 150–153 reaches
+with no timeout argument), and no limit id carries it: an overrun is an error the
+body answers where the pin's catch answers one, and not a drop the diagnostics
+reports. The request's own size stays under
 [remote-admin.request-body](../docs/limits/remote-admin.request-body.md). The
 password the update sets is in two kinds of cell in the
 fixture and in no others: the recorded `request`, which it has to be because the
@@ -137,6 +142,6 @@ counted rather than trusted. The divergences the port carries —
 `UpdateUserAppearance` 1442 left to Q695, the un-taken request lock, the two
 discarded answers, the warning with no home fallback, the two password steps'
 disagreement about a null authentication service, `RegionInfoCache.addToInner`
-502–527 not carried, and the account cache living for one request rather than for
-the pin's 3600 s — are in
+502–527 not carried, and the name cache serving this body's two by-name reads
+only, where the pin's connector serves every by-name read — are in
 [docs/found/Q694d.md](../docs/found/Q694d.md).
