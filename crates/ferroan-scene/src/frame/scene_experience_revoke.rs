@@ -468,13 +468,26 @@ mod tests {
 
     /// The capture reads the numbers this crate carries, which is the half of the
     /// match a literal cannot witness: every other test here holds them against a
-    /// number typed in this file, so a pin move that changed 674's mask or 704's
-    /// two ints would move the fixture and leave all of them green. Five of the
-    /// fixture's six `facts` are compared across this test and the one beside it;
-    /// the sixth, `ordinary_mask`, is not, because this crate carries no constant
-    /// for it — 22 is three bits of `LSL_Constants.cs` 77–80 in an assembly the
-    /// oracle does not link, and 682's row reaches it by reflection rather than by
-    /// a constant.
+    /// number typed in this file, or against what `denial_reason` answers. Five of
+    /// the fixture's six `facts` are compared across this test and the one beside
+    /// it; the sixth, `ordinary_mask`, is not, because this crate carries no
+    /// constant for it — 22 is three bits of `LSL_Constants.cs` 77–80 in an
+    /// assembly the oracle does not link, and 682's row reaches it by reflection
+    /// rather than by a constant.
+    ///
+    /// Only two of those five are readings of the pin, so this is not pin-move
+    /// protection for all of them. `access_list_allowed` and the `AccessList`
+    /// members come out of the assemblies the pin links, and a move of 649's const
+    /// or of that enum moves the fixture and reddens these two cases; `grant_mask`,
+    /// `reason_block` and `reason_parcel` are the oracle's own literals —
+    /// `RevokeRows.GrantMask` and the two ints `Facts()` writes — so a pin move
+    /// that changed 674's mask or 704's ints would leave all three green and the
+    /// document still carrying 408628, 4 and 17. What catches that move is
+    /// `revoke-verify`, on the rows and not on `facts`: the rows inject the
+    /// oracle's mask against 675's own literal and the post carries the reason 704
+    /// computed, so a moved 675 would record no revocation and a moved 704 a
+    /// different reason. That reading is of 675, 704 and the recorded rows, and no
+    /// pin move has been driven.
     #[test]
     fn the_capture_reads_the_constants_this_crate_carries() {
         let fixture = revoke_fixture();
