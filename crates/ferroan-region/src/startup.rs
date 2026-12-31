@@ -4395,22 +4395,28 @@ mod tests {
              parameter, so the driver holds `None` for the whole run and the \
              shutdown stage has nothing to close"
         );
-        // Q869: the offline module is built from the ini and handed to the install
+        // Q869: the offline arm is built from the ini and handed to the install
         // above the walk, so the door's third arm exists before the first script
         // can call. Deleting the `let` leaves every other test green, because the
         // integration tests install the door themselves.
+        //
+        // The needles are the arm's own names and not the store's. The stage builds
+        // `OfflineArm`, which holds the store *and* the presence connector the pin's
+        // 519 lookup answers through, so a needle reading `OfflineMessages::from_config`
+        // matches nothing here however the stage is written: the guard would pass on a
+        // stage that built no arm at all, or panic on one that built the right thing.
         let offline_at = flat
-            .find("OfflineMessages::from_config(&config.server,")
-            .expect("the stage does not build the offline-message module");
+            .find("OfflineArm::from_config(&config,")
+            .expect("the stage does not build the offline arm");
         assert!(
             offline_at < install_at,
-            "the offline module is built after the door installs, so the door's \
+            "the offline arm is built after the door installs, so the door's \
              third arm is `None` for the whole run and an undelivered message is \
              counted and dropped as Q847 shipped it"
         );
         assert!(
-            flat.contains("install(frame,offline_messages,)"),
-            "the stage builds the offline module and does not pass it to the \
+            flat.contains("install(frame,offline_arm,)"),
+            "the stage builds the offline arm and does not pass it to the \
              install, so the delivery thread holds `None` and the third arm never \
              runs however the ini reads"
         );
