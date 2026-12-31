@@ -1208,15 +1208,20 @@ mod tests {
     /// `FixedSun` is the fourteenth boolean the writer emits and is absent here
     /// on purpose. The pin's `RegionSettings.cs` 397-401 is `get { return false; }
     /// set { }`, so the property is inert: no case can move it and the recorded
-    /// text reads `<FixedSun>False</FixedSun>` down all four. `SunPosition` at
-    /// 403-407 is inert the same way, and [`settings_body`] writes both from the
-    /// struct it is given, so the four cases pass the values the pin's own object
-    /// answers — `false` and `0.0`. `SunVector` at 377-381 is a third inert
-    /// property but not a third element: `<Terrain>` writes six at 327-332, the
-    /// reader takes back the same three sun elements at 194-201, and neither
-    /// names `SunVector`, so it is not part of the member and no value exists
-    /// for the writer to emit. The divergence the two do leave for a caller that
-    /// hands over a loaded struct is recorded in `docs/found/Q681.md`.
+    /// text reads `<FixedSun>False</FixedSun>` down all four.
+    /// `SunPosition` at 403-407 is inert the same way, and
+    /// [`settings_body`] writes both from the struct it is given. The
+    /// oracle assigns `rs.SunPosition = 2.75` and leaves `FixedSun`
+    /// unassigned; the empty setter swallows the first, so the object
+    /// answers `false` and `0` whatever a caller hands over, and the
+    /// four cases read those two elements the same down all four.
+    /// `SunVector` at 377-381 is a third inert property but not a third
+    /// element: `<Terrain>` writes six at 327-332, the reader takes back
+    /// the same three sun elements at 194-201, and neither names
+    /// `SunVector`, so it is not part of the member and no value exists
+    /// for the writer to emit. The divergence the two do leave for a
+    /// caller that hands over a loaded struct is recorded in
+    /// `docs/found/Q681.md`.
     #[derive(Clone, Copy)]
     struct DistinctFlags {
         allow_damage: bool,

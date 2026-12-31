@@ -508,12 +508,15 @@ static class Program
         // `UseEstateSun` are `RegionSettings` properties and the last two are
         // `EstateSettings`', read at 352-353 and from nowhere else.
         //
-        // `FixedSun` is a `RegionSettings` property the serializer writes but the
-        // case cannot move: 397-401 is `get { return false; } set { }`. Neither
-        // can `SunPosition` at 403-407, nor `SunVector` at 377-381. The recorded
-        // text therefore reads `<FixedSun>False</FixedSun>` and
-        // `<SunPosition>0</SunPosition>` down all four cases, which is the pin's
-        // answer and not a gap in this design.
+        // `FixedSun` is a `RegionSettings` property the serializer writes
+        // but the case cannot move: 397-401 is `get { return false; }
+        // set { }`. Neither can the case move `SunPosition` at 403-407,
+        // and `SunVector` at 377-381 is inert too but the serializer names
+        // it nowhere, so it is not a member of the text and no element is
+        // recorded for it. The recorded text therefore reads
+        // `<FixedSun>False</FixedSun>` and `<SunPosition>0</SunPosition>`
+        // down all four cases, which is the pin's answer and not a gap in
+        // this design.
         var distinctBooleans = new (bool AllowDamage, bool AllowLandResell, bool AllowLandJoinDivide,
             bool BlockFly, bool BlockLandShowInSearch, bool BlockTerraform, bool DisableCollisions,
             bool DisablePhysics, bool DisableScripts, bool RestrictPushing, bool UseEstateSun,
@@ -742,12 +745,15 @@ static class Program
     // or wrote `ElevationHighNE` from the NW corner, or wrote any of those three
     // as a constant, answered all three.
     //
-    // `SunPosition` is deliberately absent. 403-407 is `get { return 0; } set { }`
-    // and `FixedSun` at 397-401 is `get { return false; } set { }`: both are
-    // inert, the value never reaches the object and the serializer writes the
-    // constant whatever was assigned. Assigning one here would record nothing,
-    // and the four cases read `<FixedSun>False</FixedSun>` and
-    // `<SunPosition>0</SunPosition>` in every case for that reason.
+    // `SunPosition` is assigned at 790; `FixedSun` is never
+    // assigned. The two are equivalent, because 403-407 is
+    // `get { return 0; } set { }` and 397-401 is
+    // `get { return false; } set { }`: both are inert, the value never
+    // reaches the object and the serializer writes the constant
+    // whatever was assigned. `2.75` is assigned to show that rather
+    // than because the recording carries it, and the four cases read
+    // `<FixedSun>False</FixedSun>` and `<SunPosition>0</SunPosition>`
+    // in every case for that reason.
     //
     // The eight ids are eight and not four pairs, the eight corners are eight
     // and not four pairs, and the two limits differ from each other and from the
