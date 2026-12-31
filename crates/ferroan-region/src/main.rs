@@ -983,10 +983,13 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         }
     };
     let objects = load_stored_objects(config).await?;
-    // Q153c: the region's own ini, so `[Startup] physics = Jolt` selects the Jolt
-    // characters as an avatar's position writer. Every other door keeps D38's
-    // stand-in whatever config it is handed, because the rigs' default config
-    // already carries the production default for that key.
+    // Q153c: the region's own ini, so `[Startup] physics` selects an avatar's
+    // position writer. Q924 widened what it reads: a value the pin's modules
+    // answer to whose avatars collide - Jolt, ubODE, BulletSim - selects the Jolt
+    // characters, and `[Ferroan] AvatarPhysics = standin` takes them back off for
+    // one release. Every other door keeps D38's stand-in whatever config it is
+    // handed, because the rigs' default config already carries the production
+    // default for that key.
     let frame = TerrainFrame::with_region_ini(
         map,
         parcels,
