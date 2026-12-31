@@ -1299,7 +1299,8 @@ sealed class SendWire : IDisposable
     /// The window between the probe and the listener's own bind is why the probe
     /// tries the bind itself and why the caller's listener is started once, not
     /// why a bind can never fail: six attempts is a great many for a machine with
-    /// one process on it, and a seventh failure is worth stopping the run over.
+    /// one process on it, and the filter below absorbs five of them and lets the
+    /// sixth through, so a bind that fails six times stops the run over.
     static int FreePort()
     {
         for (int attempt = 0; ; attempt++)
