@@ -1208,7 +1208,10 @@ fn the_exit_outcomes_match_the_exit_oracle() {
                 .expect("the presence")
                 .appearance_attachments
                 .detach_attachment(worn_item());
-            assert!(lifted, "the seeded appearance record is the worn one");
+            assert!(
+                lifted.is_some(),
+                "the seeded appearance record is the worn one"
+            );
         }
         let witness = witness();
         let witness_feed = seat_viewer(&mut scene, witness);
