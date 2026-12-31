@@ -6547,4 +6547,98 @@ mod tests {
     fn drop_bits(line: &str, key: &str) -> u32 {
         u32::from_str_radix(drop_token(line, key), 16).expect("hex")
     }
+
+    /// The contact-subscription batch admits at most the scene's box slots
+    /// (`physics.contact-batch`, Q932): a batch past it is refused before any
+    /// setter runs and stores nothing, a batch at the cap runs and counts every
+    /// entry that found its prim, and an entry naming a local the scene does not
+    /// hold is not counted.
+    ///
+    /// C# has no batch API to bound — `JoltPrim.SubscribeEvents` and
+    /// `UnSubscribeEvents` (`JoltPrim.cs` 2286–2296 at Pin9 `41f18f983b`) are
+    /// per-prim and one call moves one prim, from
+    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` — so the batch is
+    /// Ferroan's own surface and the bound is its own. It is also a bound the
+    /// region cannot reach: the frame's batch is the parts whose gate moved, a
+    /// subset of the placed set `physics.scene-bodies` caps, so nothing in a
+    /// region ever trips it and this is the only execution it gets. The
+    /// reasoning is [`Physics::set_scene_prim_contact_events`]'s and the shape
+    /// is `the_material_batches_stop_at_the_scene_box_slots` in `materials.rs`,
+    /// which the five setter batches share one admission with.
+    #[test]
+    fn the_contact_subscription_batch_stops_at_the_scene_box_slots() {
+        // `MaxBodies = 4`: terrain holds one slot, so the box slots are 3, as
+        // the material batch's own test reads them from the same table.
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 4\n",
+        )
+        .expect("ini");
+        let physics = Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        let static_prim = |local: u32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.5, 0.5, 0.5],
+            }),
+            position: [10.0, 40.0, 30.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: local,
+            friction: 0.7,
+            restitution: 0.3,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![static_prim(7001), static_prim(7002)])
+                .expect("sync"),
+            2
+        );
+        let slots = 3usize;
+
+        // One entry past the cap: refused before any setter runs, and the
+        // readout names the route that tripped it rather than the material one
+        // beside it, which shares the admission.
+        let refused = physics
+            .set_scene_prim_contact_events(vec![(7001u32, true); slots + 1])
+            .expect_err("oversized contact batch");
+        assert!(
+            matches!(refused, crate::native::NativeError::Bounds),
+            "{refused:?}"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("physics.contact-batch"),
+            "the refusal left no readout under its own id"
+        );
+
+        // At the cap the batch runs, and an entry whose gate already stood at
+        // the value asked for counts as found: most of a refresh pass is those,
+        // the frame's own diff having run first.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![
+                    (7001u32, true),
+                    (7002u32, true),
+                    (7001u32, true),
+                ])
+                .expect("contact batch at the cap"),
+            slots,
+            "three entries, two prims, every one of them found"
+        );
+
+        // A local the scene holds neither as a part nor as a welded child is
+        // not counted, and the one it does hold is.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(9999u32, true), (7001u32, false)])
+                .expect("contact batch"),
+            1,
+            "9999 is in no table, so only 7001's flip is answered"
+        );
+    }
 }
