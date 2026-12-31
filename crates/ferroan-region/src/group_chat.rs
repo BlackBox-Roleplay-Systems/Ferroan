@@ -760,9 +760,13 @@ pub trait GridSender: Send + Sync {
 /// arm 2 not installed.
 ///
 /// So every forward this module makes answers `Delivery::None`, [`Self::lost`]
-/// counts it, and the log names the recipient. The count is the readout of what
-/// the row leaves open and is not a bound: the pin's module bounds nothing on
-/// this path either. What Q755 does add is the hand-off itself — the once-per-region
+/// counts it, and the log names the recipient. The count is not a bound — the
+/// pin's module bounds nothing on this path either — and it is not yet an
+/// operator readout: the seam hands the sender over as an `Arc<dyn GridSender>`
+/// and nothing keeps the concrete one, so [`Self::lost`] is readable from a test,
+/// the per-forward log line is the only readout of a missing forward, and a
+/// surface for the count comes with the transport that makes it a number worth
+/// reading. What Q755 does add is the hand-off itself — the once-per-region
 /// dedup at 394-403, the copy at 405-408 and the call at 410 — which is the row's
 /// closing clause, and which the outbound transport will find waiting for it.
 ///
@@ -787,7 +791,8 @@ pub struct TransferSender {
     /// messages: that is a divergence, and the one this row cannot close is the
     /// transport, not the cache. Whoever installs a real region table fills these
     /// per forward and reads [`Self::lost`] as the count of what the empty one
-    /// costs.
+    /// costs; that reader is the installer and not an operator, because no
+    /// surface today reaches the concrete sender.
     transfer: Mutex<MessageTransfer>,
     lost: AtomicU64,
 }
@@ -798,6 +803,12 @@ impl TransferSender {
     }
 
     /// Forwards the sender found nobody to take, since the region started.
+    ///
+    /// No surface in a running region reads it: `GroupChat` holds the sender as
+    /// an `Arc<dyn GridSender>` and keeps no concrete handle, so this is the unit
+    /// test's and the future installer's readout, and the per-forward log line
+    /// `send` writes is the only one an operator sees until the outbound
+    /// transport Q868 owns lands.
     pub fn lost(&self) -> u64 {
         self.lost.load(Ordering::Relaxed)
     }
