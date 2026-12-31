@@ -603,6 +603,15 @@ impl GridSendRoute {
 /// `JoinSet` holds that count without a channel per worker. A send that panics
 /// is logged and the next job is taken, because one message's failure is not
 /// the route's.
+///
+/// The wait at the bottom is on the queue *and* on the sends, and not on the
+/// sends alone. Waiting on the sends only is the shape this had first, and it
+/// holds exactly one send at a time whenever a send is slow: the first job is
+/// spawned, the queue is then empty, and `join_next` does not return until that
+/// job does — so every message queued behind it waits on a post that is still
+/// outstanding and the three the pin's `ObjectJobEngine` runs side by side
+/// collapse to one. Slow sends are the only case the concurrency is worth
+/// anything in, which is why the narrow shape was worth catching.
 async fn run_worker(mut rx: mpsc::Receiver<GridSendJob>, route: Arc<GridSendRoute>) {
     let mut in_flight = tokio::task::JoinSet::new();
     loop {
@@ -612,16 +621,7 @@ async fn run_worker(mut rx: mpsc::Receiver<GridSendJob>, route: Arc<GridSendRout
                     in_flight.spawn(deliver_one(Arc::clone(&route), job));
                 }
                 Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    // Nothing more will be queued: finish what is in flight and
-                    // end, so no send outlives the route.
-                    while let Some(joined) = in_flight.join_next().await {
-                        if let Err(error) = joined {
-                            tracing::warn!("ferroan-region: grid send: a send died: {error}");
-                        }
-                    }
-                    return;
-                }
+                Err(mpsc::error::TryRecvError::Disconnected) => return drain(in_flight).await,
             }
         }
         if in_flight.is_empty() {
@@ -633,8 +633,31 @@ async fn run_worker(mut rx: mpsc::Receiver<GridSendJob>, route: Arc<GridSendRout
             }
             continue;
         }
-        // One finished; the loop refills from the queue with the slot it freed.
-        if let Some(Err(error)) = in_flight.join_next().await {
+        tokio::select! {
+            received = rx.recv() => {
+                let Some(job) = received else {
+                    // Nothing more will be queued, so this is the same ending
+                    // as the disconnected arm above.
+                    return drain(in_flight).await;
+                };
+                in_flight.spawn(deliver_one(Arc::clone(&route), job));
+            }
+            // One finished; the loop refills from the queue with the slot it
+            // freed, which is what keeps the three in flight while the queue
+            // still holds messages.
+            joined = in_flight.join_next() => {
+                if let Some(Err(error)) = joined {
+                    tracing::warn!("ferroan-region: grid send: a send died: {error}");
+                }
+            }
+        }
+    }
+}
+
+/// Finish what is in flight and end, so that no send outlives the route.
+async fn drain(mut in_flight: tokio::task::JoinSet<()>) {
+    while let Some(joined) = in_flight.join_next().await {
+        if let Err(error) = joined {
             tracing::warn!("ferroan-region: grid send: a send died: {error}");
         }
     }
