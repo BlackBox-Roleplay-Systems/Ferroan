@@ -6236,6 +6236,49 @@ mod tests {
                 "{what}: Ferroan's calls are the pin's, in the order the pin made them"
             );
 
+            // Q941 FIX 5: the ordered delivery sequence against the recording's
+            // own call list, which interleaves the viewer messages with the
+            // service calls in the pin's order. The timeline above compares the
+            // service calls alone — 681 and 682 stand in no `served` entry — and
+            // the counts and wording below compare each delivery kind separately,
+            // so a worker posting 1777's reply ahead of 661's trio passed all of
+            // them: the inversion the review drove, against this test and the
+            // circuit session test in `main.rs`. One `OpDelivery::Placement` is
+            // the recording's `removeInventoryItems`, `bulkUpdateArrays` and
+            // `agentAlert` in that order — 681, 682 and 686 ride the one notice,
+            // as they do at the pin — `OpDelivery::FailedToCreate` is 1781's
+            // alert and `OpDelivery::CreateUpdate` is 1777's reply.
+            let delivered_names: Vec<&str> = delivered
+                .iter()
+                .flat_map(|delivery| match delivery {
+                    OpDelivery::Placement(_) => {
+                        vec!["removeInventoryItems", "bulkUpdateArrays", "agentAlert"]
+                    }
+                    OpDelivery::FailedToCreate => vec!["agentAlert"],
+                    OpDelivery::CreateUpdate { .. } => vec!["createUpdate"],
+                    // A give-road delivery shape; `perform_link` sends none.
+                    OpDelivery::Bulk(_) => {
+                        unreachable!("{what}: a link's deliveries are the three kinds above")
+                    }
+                })
+                .collect();
+            let recorded_calls = fixture_array(&case["expected"], "calls", &what);
+            let recorded_names: Vec<&str> = recorded_calls
+                .iter()
+                .filter_map(|call| call.as_str())
+                .filter(|call| {
+                    matches!(
+                        *call,
+                        "removeInventoryItems" | "bulkUpdateArrays" | "agentAlert" | "createUpdate"
+                    )
+                })
+                .collect();
+            assert_eq!(
+                delivered_names, recorded_names,
+                "{what}: the deliveries in the pin's own order, so a reply posted ahead of \
+                 661's trio reddens here even where every count below still holds"
+            );
+
             // Q941: 661's three messages and the alert 1781 raises, both counted and
             // worded off the recording. 680's `getFolder` is a service call and is
             // already in the timeline above; 681 and 682 are viewer messages and stand

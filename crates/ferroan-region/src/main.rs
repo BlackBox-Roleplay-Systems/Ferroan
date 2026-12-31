@@ -21409,9 +21409,12 @@ mod tests {
     /// 614–672 and 674–688, `LLClientView.cs` 13574's `SessionId` off `m_sessionId`
     /// (404) and 13575's element, and 1753/1756 for the link's own item and owner.
     /// The rig is Q912's; the stub service differs only in refusing the first add
-    /// and answering the two folder reads the fallback (641) and 680 make. The
-    /// order ahead of 267 is not what this case witnesses — the two worker cases do
-    /// that off the feed — it witnesses the session's source.
+    /// and answering the two folder reads the fallback (641) and 680 make. It
+    /// witnesses the session's source, and since the review's FIX 5 the socket's
+    /// arrival order as well: 686's alert datagram is recorded ahead of 1777's
+    /// 267, a pair `wait_decoded` alone cannot order because it discards every
+    /// packet whose id is not the one it waits for. The two worker cases witness
+    /// the order off the feed instead.
     #[tokio::test]
     async fn the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session() {
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
@@ -21534,12 +21537,31 @@ mod tests {
              by a nil on both sides"
         );
         // Whatever the arrival queued, from here on every element is the refused
-        // add's.
+        // add's. The socket is drained beside the sink for the same reason and
+        // one sharper: the ordered read below records every `AgentAlertMessage`
+        // datagram it finds, and an alert the arrival left in the buffer would
+        // ride ahead of 661's and read as a stray for the trio's. A short quiet
+        // window and a generous cap end the drain; every packet that is not one
+        // of the two ids is skipped by the read below in any case.
         tokio::time::sleep(Duration::from_millis(200)).await;
         elements
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
+        let mut drain = [0; 4096];
+        let mut drained = 0;
+        loop {
+            match tokio::time::timeout(Duration::from_millis(150), socket.recv(&mut drain)).await {
+                Ok(Ok(_)) => {
+                    drained += 1;
+                    if drained >= 256 {
+                        break;
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored during the drain: {error}"),
+                Err(_) => break,
+            }
+        }
 
         let item = Uuid::from_u128(0x941_0301);
         let folder = Uuid::from_u128(0x941_03f1);
@@ -21565,8 +21587,50 @@ mod tests {
 
         // The chain ran to the end: 1777's reply still arrives, so 658's add was
         // stored and 664's `true` was returned and 1775's caller answered.
-        let reply =
-            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        //
+        // Q941 FIX 5: and the arrival order the reply and the alert ride in.
+        // 686's alert is the third of 661's trio — the removal and bulk asserted
+        // below are the other two, on the frame's own channel — and the worker
+        // posts the placement before the reply, so the frame applies them in that
+        // order and the alert datagram reaches this socket ahead of the 267, as
+        // 661-inside-the-add gives. `wait_decoded` cannot witness that: it
+        // discards every packet whose id is not the one it waits for, so a worker
+        // posting the reply first passes it exactly as the pin's order does. This
+        // loop records the two ids in arrival order — the drain above emptied the
+        // buffer, so the only alert in the window is 661's — and stops at the
+        // reply, which is the packet the assertions below read.
+        let (order, reply) = tokio::time::timeout(Duration::from_secs(20), async {
+            use ferroan_protocol::msgs::AgentAlertMessage;
+            let mut order: Vec<&'static str> = Vec::new();
+            let mut reply = None;
+            let mut bytes = [0; 4096];
+            while reply.is_none() {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AgentAlertMessage::ID {
+                    order.push("alert");
+                } else if packet.id == ferroan_protocol::msgs::UpdateCreateInventoryItem::ID {
+                    order.push("reply");
+                    reply = Some(
+                        packet
+                            .decode::<ferroan_protocol::msgs::UpdateCreateInventoryItem>()
+                            .unwrap(),
+                    );
+                }
+            }
+            (order, reply)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("neither 661's alert nor 1777's reply reached the viewer within 20 s")
+        });
+        let reply = reply.expect("the loop above ran to the reply");
+        assert_eq!(
+            order,
+            vec!["alert", "reply"],
+            "661's trio rides ahead of 1777's reply: the alert datagram is this socket's \
+             first new arrival and the 267 follows, as the pin's order gives"
+        );
         assert_eq!(
             reply.inventory_data[0].callback_id, 41,
             "the link's own callback id, so the reply is this packet's and not another's"

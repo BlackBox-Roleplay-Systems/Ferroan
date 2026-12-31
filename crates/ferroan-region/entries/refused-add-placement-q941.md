@@ -139,3 +139,22 @@ the pre-fix behaviour. The 2069 removal is the frame's `move_task_item_done`,
 posted after the reply on the same channel; over the test's bare frame the
 completion finds no part and returns silently, and the removal over a real part is
 Q915's own witness.
+
+The review's FIX 5 made the order itself a witness. Its isolated mutation — posting
+1777's create reply immediately before 661's trio on the moved arm — passed both
+`every_recorded_link_replays` and
+`the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session`:
+the replay filtered placements, alerts and create replies into three separate lists
+whose counts each held under the inversion, and `wait_decoded` discards every packet
+whose id is not the one it waits for, so a reply posted first passes it exactly as
+the pin's order does. Both now compare against the recording's own order. The replay
+maps each `OpDelivery` to the viewer-message names the recording interleaves with
+its service calls — one `Placement` is `removeInventoryItems`, `bulkUpdateArrays`
+and `agentAlert` in that order, 681, 682 and 686 riding the one notice,
+`FailedToCreate` is 1781's alert and `CreateUpdate` is 1777's reply — and compares
+the sequence against the recorded calls, so the inversion reddens at
+`link-the-first-add-is-refused` even where every count below still holds. The
+circuit test drains the socket after its sink clear and then reads 686's
+`AgentAlertMessage` and 1777's 267 in arrival order, asserting the alert is first.
+The mutation check behind both: the inverted arm reddens each at its own order
+assert and neither at any count.
