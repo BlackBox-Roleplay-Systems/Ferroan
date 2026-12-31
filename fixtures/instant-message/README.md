@@ -18,11 +18,26 @@ and `MapToIPv4`, the same normalization as `ControlPlaneAccess.NormalizeAddress`
 what Q868's finding 7 asked for. The recorder builds `OpenSim.Region.CoreModules`
 at that revision and drives `MessageTransferModule.processXMLRPCGridInstantMessage`
 213-434 over bare `Scene`s holding seated presences, subscribes
-`InstantMessageModule` to each scene's event manager the way `RegionLoaded`
-76-97 does, and puts a recording `IClientAPI` on every seated root, so a
-`SendInstantMessage` that reaches 168 or 177 is heard. Nothing here overrides
-`SendInstantMessage`: wrapping it would put a test double between the pin's own
-subscription and the pin's own delivery, which is the chain `filter` witnesses.
+`InstantMessageModule`, `InventoryTransferModule` and `LureModule` to each scene's
+event manager the way each one's own `RegionLoaded` does, and puts a recording
+`IClientAPI` on every seated root, so a `SendInstantMessage` that reaches 168 or
+177 is heard. Nothing here overrides `SendInstantMessage`: wrapping it would put a
+test double between the pin's own subscription and the pin's own delivery, which
+is the chain `filter` witnesses.
+
+Q907 added the last two subscriptions and seven cases. The four answers
+`del-answer-accepted` and its siblings are what `InventoryTransferModule` 507-512
+posts unchanged, and `del-invite-teleport`, `del-invite-god` and `del-invite-lure`
+are what `LureModule` 203-213 forwards for dialogs 22, 25 and 26. Two behaviours
+of the pin are no cases here, and both are for the same reason: the replay has to
+recompute every line from the port, so a case the port has no code for would put
+a disagreement in the digest that reads like an agreement. `InventoryTransferModule`
+429-471 returns without delivering an offer when the inventory read answers null
+while 472-506 delivers one whatever it answered, and the port has no arm for
+either; a `[Messaging]` module gate moves `filter` alone, and the rule that reads
+it lives in the region's config and is driven by its own tests. The two offers, and
+the row each unbuilt subscriber belongs to, are named in
+[docs/found/Q907.md](../../docs/found/Q907.md).
 
 An `IPresenceService` proxy stands behind every case, answering `GetAgents` with
 no presence and failing on any other method. The one case that reaches the grid
@@ -30,10 +45,13 @@ branch then runs deterministically to `HandleUndeliverableMessage` 186-205
 instead of throwing a null reference into the catch at 475-478, and that branch's
 own outcome is recorded nowhere.
 
-Two controls run before any case and stop the run on failure. One says the
-pinned dispatch, the pinned subscription and the recording client all ran; the
-other says the subscription's switch at 146-156 refused a dialog the raise loop
-402-411 still raised on. They are not decoration. The handler's catch-all at
+Four controls run before any case and stop the run on failure. One says the
+pinned dispatch, the pinned subscription and the recording client all ran; one
+says the subscription's switch at 146-156 refused a dialog the raise loop
+402-411 still raised on; and two say Q907's modules are subscribed and reach that
+client, dialog 5 through `InventoryTransferModule` 507-512 and dialog 22 through
+`LureModule` 203-213, so that a digest whose new cases all read `filter=none`
+cannot be mistaken for a harness that never wired either. They are not decoration. The handler's catch-all at
 425-429 answers `{"success":"FALSE"}` for a wiring failure exactly as it answers
 a refusal, and `EventManager` 2136-2140 swallows a delegate that throws, so a
 harness that proved nothing would still write a digest that reads like a record.
@@ -41,7 +59,7 @@ A control failure means the harness broke, not that the pin refused.
 
 Regenerate from the repository root. `FERROAN_REF` names the directory holding
 the reference checkouts; `RequireFerroanRef` in the project file errors when the
-three files behind the recorded kinds are missing from it.
+five files behind the recorded kinds are missing from it.
 
 The run measures the pin it labels the digest with rather than asserting it.
 `ReferenceCheck` in `Program.cs` binds three things — the assembly's `FerroanRef`
@@ -89,5 +107,9 @@ beside the digest. The Rust replay reads the same variable, so two digests that
 differ can be diffed line by line instead of guessed at from two hashes.
 
 `position_bits` `1325400064` is the float made from `uint` `4294967295`.
-The oracle checks `InstantMessageDialog.MessageFromObject` is 19,
-`MessageFromAgent` is 0 and `GodLikeRequestTeleport` is 25.
+The oracle checks the eleven `InstantMessageDialog` casts it names against the
+pin's enum, which is declared in the OpenMetaverse assembly and not anywhere in
+the pin's `Source/`, so a dialog number typed by hand into a case or into an
+assertion would be a guess the digest could not check. `InventoryOffered` is 4
+and `TaskInventoryOffered` is 9, and `digest.json`'s `dialogs` string carries all
+eleven although no case here reaches the two offers.
