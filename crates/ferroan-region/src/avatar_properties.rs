@@ -753,10 +753,10 @@ async fn is_friend_online(services: &Services, asker: Uuid, target: Uuid) -> boo
     // `PresenceRow` carries no `IsDeleted` — a presence in the frame's own list is
     // one the frame has not deleted — so the two tests that survive are the id and
     // the child flag.
-    if let Ok(pending) = services.frame.presence_rows()
+    if let Ok(pending) = services.frame.presence_rows(None)
         && matches!(
             pending.wait().await,
-            Ok(rows) if rows.iter().any(|row| row.uuid == target && !row.child)
+            Ok(read) if read.rows.iter().any(|row| row.uuid == target && !row.child)
         )
     {
         return true;
