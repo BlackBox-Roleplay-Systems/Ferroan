@@ -2769,20 +2769,20 @@ fn cycle_group_uuid(index: usize) -> Uuid {
     Uuid::from_u128(ATTACH_TEST_TAIL + (index as u128) * 2)
 }
 
+/// The inventory item id group `index` of a run carries, which is also the id
+/// its record names: a take-off's change is built from the item the lift found
+/// and not from the point it sat at.
+fn cycle_group_item(index: usize) -> Uuid {
+    Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_0000 | (0x200 + index as u128))
+}
+
 /// A wear-and-drop run of `count` groups, each with its own inventory item id.
 /// A run cannot reuse one group: a ground drop clears the group's `FromItemID`
 /// at 866, and re-wearing it would take the copy path at 1327 and derez the
 /// resident's own object.
 fn cycle_groups(count: usize) -> Vec<crate::ObjectGroup> {
     (0..count)
-        .map(|index| {
-            attach_group(
-                cycle_group_uuid(index).as_u128(),
-                Uuid::from_u128(
-                    0x571c_0000_0000_4000_8000_0000_0000_0000 | (0x200 + index as u128),
-                ),
-            )
-        })
+        .map(|index| attach_group(cycle_group_uuid(index).as_u128(), cycle_group_item(index)))
         .collect()
 }
 
@@ -2848,6 +2848,106 @@ fn the_wear_past_the_change_bound_is_refused_before_it_changes_the_outfit() {
         crate::frame::attachment_changes::ATTACHMENT_CHANGES,
         "and the 128 changes the wearer did make still ride, so the worker \
          writes what the resident asked for and not the rows it read back"
+    );
+}
+
+/// The bound's refusal at the two take-off doors, which the wear case above does
+/// not reach: a wear it cannot carry leaves the group on the ground it arrived
+/// on, but a take-off it cannot carry would lift the item *off* the wearer and
+/// leave the model saying "off" while the stored row still says "on" — the
+/// divergence this record exists to close, met at the resident's next login. So
+/// the ground form and the inventory form each leave their group on the wearer,
+/// the model still holds both items, and the two refusals record nothing.
+///
+/// The run is one cycle shorter than half the bound and the last two groups are
+/// worn rather than worn and dropped, because a take-off needs something to lift
+/// and a whole run of cycles leaves nothing on.
+#[test]
+fn both_take_off_doors_at_the_bound_leave_the_item_on() {
+    let (mut scene, mut save_rx) = unread_scene(cycle_groups(65));
+    let cycles = crate::frame::attachment_changes::ATTACHMENT_CHANGES / 2 - 1;
+
+    for index in 0..cycles {
+        wear_and_drop_cycle(&mut scene, index);
+    }
+    assert_eq!(
+        scene.presences[&wearer()]
+            .attachment_changes
+            .snapshot()
+            .len(),
+        cycles * 2,
+        "each cycle is a wear and a drop, and nothing is worn between them"
+    );
+
+    // The two wears that fill the bound, at their own points so both are on at
+    // once and each door has a group of its own to lift.
+    let grounded = root_of_uuid(&scene, cycle_group_uuid(cycles));
+    let inventoried = root_of_uuid(&scene, cycle_group_uuid(cycles + 1));
+    attach_post(&mut scene, wearer(), grounded, 1);
+    attach_post(&mut scene, wearer(), inventoried, 2);
+
+    let mut worn = worn_rows(&scene, wearer());
+    worn.sort_unstable();
+    assert_eq!(
+        worn,
+        vec![
+            (1, cycle_group_item(cycles), Uuid::nil()),
+            (2, cycle_group_item(cycles + 1), Uuid::nil()),
+        ],
+        "both wears rode, so each door has an item to lift"
+    );
+    assert_eq!(
+        scene.presences[&wearer()]
+            .attachment_changes
+            .snapshot()
+            .len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "the stretch is at the bound"
+    );
+
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: grounded,
+        },
+        &mut scene,
+    );
+    apply(
+        Inbound::ObjectDetach {
+            agent: wearer(),
+            local_id: inventoried,
+        },
+        &mut scene,
+    );
+
+    let mut worn_after = worn_rows(&scene, wearer());
+    worn_after.sort_unstable();
+    assert_eq!(
+        worn_after, worn,
+        "neither door lifted: the model still holds what the wearer wore"
+    );
+    assert!(
+        scene.objects.is_attachment(grounded) && scene.objects.attachment_point(grounded) == 1,
+        "the ground form refused before its lift, so the group is still on the \
+         wearer at the point it was worn at"
+    );
+    assert!(
+        scene.objects.is_attachment(inventoried)
+            && scene.objects.attachment_point(inventoried) == 2,
+        "and so did the inventory form"
+    );
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        2,
+        "the wearer's own attachment list still holds both groups"
+    );
+
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.changes.len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "and the two refusals recorded nothing, so the job carries the 128 the \
+         wearer made and not a take-off that never lifted"
     );
 }
 
