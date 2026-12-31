@@ -5810,6 +5810,15 @@ mod tests {
     /// `OnInstantMessage` clears it at 158-159 even though the viewer sent 2,
     /// and `ID` is the session the sender named (9142) rather than a fresh xor.
     ///
+    /// `Timestamp` is the region's and not the sender's, and the block does carry
+    /// one on the wire (`message_template.msg` 5664's `{ Timestamp U32 }`), so the
+    /// sender puts a stale value in it and what the recipient decodes has to be
+    /// neither that value nor anything outside an interval this test measures with
+    /// `SystemTime` directly. Measured through the helper production stamps with,
+    /// both ends of that interval move with a wrong clock and the check passes on
+    /// yesterday's stamp, which is what the review found; the module's own stamp
+    /// test measures the same way for the same reason.
+    ///
     /// The sender's own socket is then watched for three seconds: a delivered
     /// message is answered with nothing, and the pin's "not logged in" reply is
     /// for the recipient who is not here.
@@ -5854,11 +5863,37 @@ mod tests {
         packet.message_block.position.y = 128.0;
         packet.message_block.position.z = 20.0;
         packet.message_block.binary_bucket = b"Object Mail\0".to_vec();
+        // The viewer's own timestamp field, sent as a value no server stamp could
+        // be (Q943's review FIX 2): `HandlerImprovedInstantMessage` builds the
+        // `GridInstantMessage` with `addTimestamp: true`
+        // (`LLClientView.cs` 9135-9146), `GridInstantMessage.cs` 101-102 stamps
+        // `(uint)Util.UnixTimeSinceEpoch()` there and `LLClientView.cs` 1204 writes
+        // it four bytes into the datagram, so the field the sender put in the block
+        // is never carried through. The field is on the wire — `message_template.msg`
+        // 5664's `{ Timestamp U32 }`, written and read by the generated block — so
+        // the stale value really does arrive at the circuit and is really dropped
+        // there. One second past midnight on the first of January 2000 is old
+        // enough to be unmistakable and off by one from a round number, so nothing
+        // else in this test can produce it by accident.
+        const STALE_WIRE_STAMP: u32 = 946_684_801;
+        packet.message_block.timestamp = STALE_WIRE_STAMP;
+
+        // Both ends of the interval are read from `SystemTime` directly and not
+        // through either crate's `unix_seconds`, so they do not move with a clock
+        // the production code reads through a helper.
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32
+        };
+        let before_send = now();
         send(&sender_socket, &packet, 3).await;
 
         let received =
             only_packet::<ImprovedInstantMessage>(&recipient_socket, ImprovedInstantMessage::ID)
                 .await;
+        let after_recv = now();
         let block = received.message_block;
         assert_eq!(
             received.agent_data.agent_id, sender.agent_id,
@@ -5918,6 +5953,18 @@ mod tests {
             block.region_id, sender.region_id,
             "the region stamps its own id, as GridInstantMessage.cs 96-99 does \
              from the scene the message came from"
+        );
+        assert_ne!(
+            block.timestamp, STALE_WIRE_STAMP,
+            "the timestamp the sender put in the block was carried through to the \
+             recipient, and the handler stamps the region's own instead"
+        );
+        assert!(
+            (before_send..=after_recv).contains(&block.timestamp),
+            "the recipient was given {}, outside the {before_send}..{after_recv} \
+             interval the delivery ran in, so the stamp is not this region's clock \
+             at the moment the message was built",
+            block.timestamp
         );
         assert_eq!(
             received.estate_block.estate_id, 0,

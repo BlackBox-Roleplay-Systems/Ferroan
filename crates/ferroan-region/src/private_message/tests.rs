@@ -39,7 +39,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
     DIALOG_BUSY_AUTO_RESPONSE, DIALOG_MESSAGE_FROM_AGENT, DIALOG_MESSAGE_FROM_OBJECT,
@@ -240,6 +240,20 @@ async fn poll(feed: &ViewerFeed, want: usize, window: Duration) -> Vec<ImprovedI
 fn xor(left: Uuid, right: Uuid) -> Uuid {
     let (left, right) = (left.as_bytes(), right.as_bytes());
     Uuid::from_bytes(std::array::from_fn(|index| left[index] ^ right[index]))
+}
+
+/// Seconds past the Unix epoch, read from `SystemTime` here and not through
+/// [`super::unix_seconds`], the helper production stamps with.
+///
+/// A check whose expected interval is measured with the same function the code
+/// under test calls has no fixed point: change that function and both ends of the
+/// interval move with it, so the check passes on a stamp it should have refused.
+/// The region's own socket test measures the same way for the same reason.
+fn wall_seconds() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32
 }
 
 /// How many times a limit id has reported in this process, read from
@@ -1566,6 +1580,13 @@ async fn the_place_comes_back_once_the_packet_is_on_the_recipient_s_feed() {
 /// one stamped after the delivery would fall above it. The recording's own cases
 /// cannot carry this, because the rig injects the timestamp so the pin's stamp is
 /// reproducible and `match_fields` deliberately does not compare it.
+///
+/// Both ends of that interval are read with `SystemTime` directly and not with
+/// [`super::unix_seconds`], the helper production stamps with (Q943's review
+/// FIX 2). Measured with the same function, a clock that is wrong moves the
+/// interval with it and the check passes on the wrong stamp: the review
+/// subtracted a day from that helper alone in its own worktree and the recipient
+/// got yesterday's timestamp and this test stayed green.
 #[tokio::test]
 async fn the_recipient_gets_the_server_s_stamp_and_not_a_zero_or_an_older_one() {
     let frame = frame();
@@ -1576,7 +1597,7 @@ async fn the_recipient_gets_the_server_s_stamp_and_not_a_zero_or_an_older_one() 
     // read: the stamp is taken inside `deliver` at 162's own site, before the
     // seat lookup and before the frame posts the packet, so anything the frame
     // does afterwards is outside the interval by construction.
-    let before = super::unix_seconds();
+    let before = wall_seconds();
     let accepted = module
         .accept(packet(RECIPIENT, DIALOG_MESSAGE_FROM_AGENT))
         .expect("a free place is taken");
@@ -1584,7 +1605,7 @@ async fn the_recipient_gets_the_server_s_stamp_and_not_a_zero_or_an_older_one() 
         accepted.deliver().await,
         Outcome::Delivered { child: false }
     );
-    let after = super::unix_seconds();
+    let after = wall_seconds();
 
     let heard = heard(&recipient, 1).await;
     assert_eq!(
