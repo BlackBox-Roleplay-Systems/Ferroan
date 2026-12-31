@@ -44535,6 +44535,12 @@ mod tests {
             pose_owner: crate::frame::character::PoseOwner::StandIn,
             characters: HashMap::new(),
             character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
+            // Q909's per-step physics record, off as it is in every run but the
+            // physics course. A test that wants the lines sets
+            // `physics_step_log` on the scene it holds, as it sets `pose_owner`
+            // above.
+            physics_step_log: false,
+            physics_steps: 0,
         }
     }
 
@@ -69971,6 +69977,12 @@ mod tests {
             pose_owner: crate::frame::character::PoseOwner::StandIn,
             characters: HashMap::new(),
             character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
+            // Q909's per-step physics record, off as it is in every run but the
+            // physics course. A test that wants the lines sets
+            // `physics_step_log` on the scene it holds, as it sets `pose_owner`
+            // above.
+            physics_step_log: false,
+            physics_steps: 0,
         }
     }
 
