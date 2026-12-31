@@ -1688,7 +1688,7 @@ static class Program
             // Q896's object arm, the notecard half: `UpdateNotecardTaskInventory`
             // (254) and the `task_id` branch of `UpdateInventoryItemAsset`
             // (66-104) are one handler and one delegate, and the scene call is
-            // `Scene.CapsUpdateItemAsset`'s second branch (750-860). The script
+            // `Scene.CapsUpdateItemAsset`'s second branch (760-859). The script
             // half of the same row is the open remainder and records nothing.
             SaveCase(obj, new()
             {

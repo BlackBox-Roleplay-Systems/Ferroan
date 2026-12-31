@@ -1372,7 +1372,7 @@ impl FetchCaps {
         if !task_id.is_nil() {
             // 66-104 sends a `task_id` into the object's task inventory: the
             // same handler, the same `ItemUpdater`, and a second branch of
-            // `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs` 750-860) that
+            // `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs` 760-859) that
             // reads the row out of the prim's inventory instead of the
             // agent's. Q896's `UpdateNotecardTaskInventory` (254) is the same
             // handler under a second name, so the two arrive here and the arm
@@ -2000,7 +2000,7 @@ impl FetchCaps {
 
     /// The object arm's completion: `ItemUpdater.process` (416-465) with
     /// `OnUpLoad` reaching the second branch of `Scene.CapsUpdateItemAsset`
-    /// (750-860) rather than the inventory module's.
+    /// (760-859) rather than the inventory module's.
     ///
     /// Everything the transport answers has already run above — the path's
     /// `Stop()`, the 401, the empty body's 400 and the 413 past `MaxDataSize`
@@ -6983,7 +6983,7 @@ mod tests {
     static SAVE_TASK_REQUEST_PROOF: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// A `task_id` belongs to the object arm (`UpdateItemAsset.cs` 66-104 and
-    /// `Scene.Inventory.cs` 750-770), and Q896 serves its notecard half. The
+    /// `Scene.Inventory.cs` 760-772), and Q896 serves its notecard half. The
     /// rig's frame holds no such prim, so the gate answers the refusal the pin
     /// answers for one it cannot find: "object not found" with a zero
     /// identifier, a 200 and not a miss, because the pin answers every one of
