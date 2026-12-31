@@ -286,6 +286,7 @@ default
         llSay(0, "dm-nan " + DMNan());
         llSay(0, "om-unit " + OM(<0.0, 0.0, 1.0>, 2.0, 3.0));
         llSay(0, "om-long-axis " + OM(<3.0, 0.0, 0.0>, 2.0, 0.5));
+        llSay(0, "om-neg-rate " + OM(<0.0, 0.0, 1.0>, -2.0, 0.5));
         llSay(0, "om-stop " + OM(<1.0, 0.0, 0.0>, 5.0, 0.0));
         llSay(0, "cs-key " + CS("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35", 0.5));
         llSay(0, "cs-zero " + CS("00000000-0000-0000-0000-000000000000", 0.0));

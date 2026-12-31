@@ -113,14 +113,43 @@ pub(super) enum Inbound {
     /// The region's own crossing state for one avatar, raised when the hop
     /// starts and cleared when it settles (Q511c). Neither event is a viewer's
     /// packet: the pin raises `IsInTransit` inside
-    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
-    /// exit of that transfer, and `osLocalTeleportAgent` reads the flag at
-    /// `LSLSystemAPI.cs` 13127 in the window between the two. A viewer that
-    /// stops moving leaves that window open, so the word cannot ride the
-    /// movement update alone.
+    /// `EntityTransferModule.DoTeleportInternal` (926) at 1007 and clears it at
+    /// every exit of that transfer (1103-1494), and `osLocalTeleportAgent` reads
+    /// the flag at `LSLSystemAPI.cs` 13127 in the window between the two. A
+    /// viewer that stops moving leaves that window open, so the word cannot ride
+    /// the movement update alone. (The citation here named
+    /// `TeleportAgentWithinRegion` until Q762: that method at 703 is the
+    /// within-region path and never writes either word.)
+    ///
+    /// `local_transit` is `ScenePresence.IsInLocalTransit` (1137), the second
+    /// half of the guard `BunchOfCaps.GroupMemberData` reads at 2188-2189 and
+    /// the only reader the frame has of that word (Q762). The two travel on one
+    /// post because 1006-1007 is the only raise that can separate them, and the
+    /// writers after it either set both (`Cross`, 1851-1852) or clear
+    /// `IsInTransit` alone and leave `IsInLocalTransit` where that raise put it
+    /// (1866, 2164, and the settle paths). A guard needs `IsInTransit` to hold
+    /// before the second word is read at all, so the two agree on every guard
+    /// the frame has. A forwarded `AgentUpdate` carries `IsInTransit` and not
+    /// this: the wire packet has no field for it, and the pin's
+    /// `HandleAgentUpdate` reads the flag off the presence, not off the update
+    /// (8833-8835).
     InTransit {
         agent: Uuid,
         transit: bool,
+        local_transit: bool,
+    },
+    /// `LLClientView.SendAgentDataUpdate` (3164-3168) caching the active group
+    /// into `m_activeGroupID` on its way out (Q762). The region posts this when
+    /// it builds a (386) for the agent, and the cap's zero-id fallback at
+    /// `BunchOfCaps.cs` 2210 reads it back through [`Seat::active_group`]. The
+    /// value is the store's active membership's group and `Uuid::nil()` when the
+    /// store holds none, which is what `SendDataUpdate` computes before it calls
+    /// the send (`GroupsModule.cs` 1658-1672). A missing avatar is left alone, as
+    /// the pin's `agentid.Equals(m_agentId)` test leaves a different agent's
+    /// cache alone.
+    ActiveGroup {
+        agent: Uuid,
+        group: Uuid,
     },
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
     /// the viewer asks for. Applied to the look, then the deferred broadcast and
@@ -656,6 +685,22 @@ pub(super) enum Inbound {
     /// hand-off, which no row has wired yet; the tests drive the real
     /// `ActorSets::dispatch` output through this post.
     CollisionSound(ferroan_physics::Delivery),
+    /// `SceneObjectPart.SendCollisionEvent` (2937-2961) for one struck part and
+    /// one collider list (Q928, P4.20d3d): the detect array `CreateColliderArgs`
+    /// builds for the struck part and for its root, posted to the scripts of
+    /// both through the route `ferroan-scripting`'s `SendCollisionEvent` rule
+    /// runs. One inbound slot, no answer, as the delivery above.
+    ///
+    /// Nothing posts it yet: the row that does is Q932, which keeps
+    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
+    /// three calls per delivery with them. The production producer is
+    /// [`super::TerrainFrame::collision_events`], and the tests drive it
+    /// directly.
+    CollisionEvents {
+        event: ObjectEvent,
+        prim: u32,
+        colliders: Vec<u32>,
+    },
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
     /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
     /// `osLoopSound`).
@@ -875,6 +920,38 @@ pub(super) enum Inbound {
         item_id: Uuid,
         folder_id: Uuid,
         generation: Uuid,
+    },
+    /// The viewer's `TransferRequest` (153, Q939): the viewer opened a notecard
+    /// or a script and asked for the asset behind it. `HandleTransferRequest`
+    /// (`LLClientView.cs` 10192-10221 at Pin10) is registered at 8520 and reads
+    /// `TransferInfo.SourceType` off the packet, branching on the three sources
+    /// it names; the circuit hands over the packet's own four fields and the
+    /// frame reads the ids out of `params` at the offsets 10225-10227 names.
+    /// One post, and the answer is a `TransferInfo` and one or more
+    /// `TransferPacket`s on the asking viewer's feed, or silence — every refusal
+    /// in `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) is a
+    /// bare `return`, and the one that answers is
+    /// `CanGetAgentInventoryItem`'s agent alert (1366, 1374). `agent` is the
+    /// client the packet arrived on and the only one answered.
+    TransferRequest {
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
+        source_type: i32,
+        params: Vec<u8>,
+    },
+    /// The viewer's `TransferAbort` (155, Q939). `HandleTransferAbort`
+    /// (`LLClientView.cs` 11586-11588 at Pin10) is registered at 8530 and is
+    /// **empty**, and `SendTransferAbort` (3318-3325) — the one method that
+    /// builds a `TransferAbortPacket` — has no caller anywhere in the tree, a
+    /// missing asset going through `SendAssetNotFound` (3810-3821) instead. This
+    /// post exists so that emptiness is a fact the frame answers rather than an
+    /// absence to be read as an oversight; [`Scene::apply_transfer_abort`]
+    /// sends nothing, logs nothing and changes nothing.
+    TransferAbort {
+        agent: Uuid,
+        transfer_id: Uuid,
+        channel_type: i32,
     },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
@@ -1258,6 +1335,50 @@ pub(super) struct Avatar {
     /// which is what keeps a transfer that ends without a settle from
     /// outliving itself. Q511c.
     pub(super) in_transit: bool,
+    /// `ScenePresence.IsInLocalTransit` (1137), under the pin's own three-line
+    /// comment: "this is is only valid if IsInTransit is true", "only false on
+    /// HG tps" and "used work arounf viewers asking source region about
+    /// destination user". One guard reads it, and it reads the two together:
+    /// `BunchOfCaps.GroupMemberData` refuses a member list for an agent that is
+    /// `IsInTransit && !IsInLocalTransit` (2188-2189, Q762).
+    ///
+    /// The constructor sets it at 1206, so a fresh presence starts at `true`
+    /// where `m_inTransit` carries no initialiser and starts at `false`. The
+    /// circuit is the only writer, as the pin's transfer module is, and it posts
+    /// both words together: the one raise that can separate them reads the
+    /// *destination* region's `RegionLocY` (`EntityTransferModule.cs` 1006), and
+    /// every writer after it either sets both (`Cross` at 1851-1852) or clears
+    /// `IsInTransit` alone and leaves this where that raise put it (1866, 2164,
+    /// and the settle paths at 1103-1494). A forwarded `AgentUpdate` does not
+    /// touch it, the wire packet carrying no field for it.
+    pub(super) in_local_transit: bool,
+    /// `LLClientView.m_activeGroupID`, the session's cached active group, which
+    /// the pin's `GroupMemberData` cap reads at 2210 as
+    /// `sp.ControllingClient.ActiveGroupId` when the request names no group
+    /// (Q762). It lives on the client and not on the presence, and Ferroan's
+    /// frame holds no client, so the word rides on the presence record here and
+    /// [`TerrainFrame::set_active_group`] writes it: the two readers the cap has
+    /// -- the presence guard at 2186-2189 and this cache -- then come off one
+    /// record, as `sp.ControllingClient` reaches one from the other.
+    ///
+    /// The field carries no initialiser at `LLClientView.cs` 418 and so starts
+    /// at `UUID.Zero`, which is what this does. Three writers fill it and all
+    /// three are the pin's: `SendAgentDataUpdate` (3164-3168) writes the store's
+    /// active membership into it on every (386) it sends for this agent, zero
+    /// included when the store holds none; the constructor's
+    /// `RefreshGroupMembership` (`ScenePresence.cs` 1253, whose
+    /// active-membership leg is `LLClientView.cs` 13218-13237) resolves it at
+    /// the arrival; and the crossing arrival at `ScenePresence.cs` 5468 restores
+    /// it from the arriving agent's crossing record when the client is a member
+    /// of it. Ferroan carries all three (Q762). The first goes through
+    /// [`TerrainFrame::set_active_group`] on the circuit's send. The other two
+    /// are the region's, because only it reads the group store: the arrival
+    /// posts `ferroan_client::ArrivalConfig::active_group` after the `Arrive`
+    /// that builds this record, and a crossing rides
+    /// [`HopReturn::active_group`] into the frame's `Complete` arm, which
+    /// overwrites this only when the hop carried a group. `docs/found/Q762.md`
+    /// records the three.
+    pub(super) active_group: Uuid,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1292,6 +1413,15 @@ pub(super) struct Avatar {
     /// presence never saw. A successful post clears it, so a re-arrival that
     /// reads the rows wears them and saves them.
     pub(super) attachments_unread: bool,
+    /// The explicit attachment changes this presence made while
+    /// `attachments_unread` held (Q887): one record per wear and per take-off,
+    /// in the order the wearer made them, which the save job carries so the
+    /// region's worker can merge them into the rows it read back before it
+    /// writes. A presence whose rows were read records nothing, because its own
+    /// appearance model already carries the change and its save writes the
+    /// model. The record, its bound and the refusal the bound reports are
+    /// `super::attachment_changes`.
+    pub(super) attachment_changes: super::attachment_changes::AttachmentChanges,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -1328,7 +1458,30 @@ pub(super) fn apply(post: Inbound, scene: &mut Scene) {
 /// One inbound post, with or without the frame's heightmap. The map rides
 /// only the posts that write terrain (Q624's `ModifyTerrain`); the tests'
 /// posts do not, and [`apply`] is their two-argument entry.
+///
+/// No worker rides this entry. The one post that reads one is
+/// [`Inbound::CollisionEvents`], whose detect records take the colliders'
+/// actor values from the region's worker (Q928's first finding), and a post a
+/// test applies on its own has no region's worker to ask. The frame's own
+/// drain goes through [`apply_inbound_with_physics`], the entry that carries
+/// it; a test that wants the actor leg places a worker and asks through the
+/// door instead.
+#[cfg(test)]
 pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) {
+    apply_inbound_with_physics(post, scene, map, None);
+}
+
+/// `apply_inbound` with the region's physics worker, which is what the
+/// frame's drain has and the tests' posts do not. The worker reaches exactly
+/// one arm, [`Inbound::CollisionEvents`], and one method with it. The plain
+/// code span and not a link is deliberate: `apply_inbound` is a test entry and
+/// a doc build without `cfg(test)` would resolve no target for it.
+pub(super) fn apply_inbound_with_physics(
+    post: Inbound,
+    scene: &mut Scene,
+    map: Option<&mut Heightmap>,
+    physics: Option<&ferroan_physics::Physics>,
+) {
     let presences = &mut scene.presences;
     match post {
         Inbound::Child { agent, child } => {
@@ -1445,7 +1598,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 // behind any update the circuit is still holding and carrying
                 // the same word read at post time, so the two agree, the
                 // region's own is the later of them, and the flag does not wait
-                // on an update the viewer may never send (Q511c).
+                // on an update the viewer may never send (Q511c). `IsInLocalTransit`
+                // is not written here: the packet has no field for it, so the
+                // presence keeps the word the region's own transition posted.
                 avatar.in_transit = update.in_transit;
                 avatar.body.apply(&update, ignored, &mut avatar.pose)
             });
@@ -1492,9 +1647,19 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 avatar.body.set_always_run(always_run);
             }
         }
-        Inbound::InTransit { agent, transit } => {
+        Inbound::InTransit {
+            agent,
+            transit,
+            local_transit,
+        } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.in_transit = transit;
+                avatar.in_local_transit = local_transit;
+            }
+        }
+        Inbound::ActiveGroup { agent, group } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.active_group = group;
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
@@ -1713,6 +1878,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
+        Inbound::CollisionEvents {
+            event,
+            prim,
+            colliders,
+        } => scene.send_collision_event(event, prim, &colliders, physics),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
@@ -1905,6 +2075,21 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             folder_id,
             generation,
         } => scene.apply_move_task_inventory(agent, local_id, item_id, folder_id, generation),
+        // Q939's asset transfer: the viewer opened a notecard or a script and
+        // asked for the asset behind it, or sent the (155) packet the pin
+        // registers an empty handler for.
+        Inbound::TransferRequest {
+            agent,
+            transfer_id,
+            channel_type,
+            source_type,
+            params,
+        } => scene.apply_transfer_request(agent, transfer_id, channel_type, source_type, params),
+        Inbound::TransferAbort {
+            agent,
+            transfer_id,
+            channel_type,
+        } => scene.apply_transfer_abort(agent, transfer_id, channel_type),
         Inbound::TerrainDecoded {
             agent,
             name,
@@ -1976,12 +2161,27 @@ impl Avatar {
             // starts at `false` as the pin's does, and the first update this
             // presence receives is what writes it.
             in_transit: false,
+            // 1206 sets `IsInLocalTransit = true` in the constructor, so a fresh
+            // presence starts at the opposite of the `false` above: the word the
+            // cap's guard needs to be false is the one the pin's constructor
+            // turns on. Q762.
+            in_local_transit: true,
+            // `LLClientView.m_activeGroupID` has no initialiser at 418, so a
+            // fresh session's cached active group is `UUID.Zero` and the cap's
+            // zero-id fallback at 2210 breaks rather than reading the store.
+            // The region posts the constructor's `RefreshGroupMembership`
+            // result (`ScenePresence.cs` 1253) right after this `Arrive`, so the
+            // fallback reads the resolved group from the first request on. A
+            // zero posts nothing, which leaves this the value a region with no
+            // active group — or one whose lookup failed — leaves it (Q762).
+            active_group: Uuid::nil(),
             interest,
             owner: Uuid::nil(),
             seat: None,
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             attachments_unread: false,
+            attachment_changes: super::attachment_changes::AttachmentChanges::default(),
             got_attachments_data: false,
             viewer_address: None,
         }

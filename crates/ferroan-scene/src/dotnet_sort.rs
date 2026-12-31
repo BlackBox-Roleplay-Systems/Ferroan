@@ -15,7 +15,8 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! .NET's introspective sort, the order `Array.Sort<T>(T[])` gives.
+//! .NET's introspective sort, the order `Array.Sort<T>(T[])` and
+//! `List<T>.Sort(Comparison<T>)` give.
 //!
 //! `LLRAW.SaveStream` (`FileLoaders/LLRAW.cs` 71) orders its lookup table with
 //! `Array.Sort<HeightmapLookupValue>`, and the order is not cosmetic: several
@@ -29,21 +30,39 @@
 //! compared against ([docs/found/Q731.md](../../../docs/found/Q731.md) records
 //! the measurement).
 //!
+//! Q762's `GroupMemberData` cap is the second caller, and it reaches the engine
+//! from `ferroan-region`: `BunchOfCaps.cs` 2229 at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` sorts a group's roles with
+//! `roles.Sort(CompareRolesByMembersDesc)`, the comparator at 2085-2088 being
+//! `-(x.Members.CompareTo(y.Members))`, and a stable sort answers a different
+//! document from the pin's on a mixed tie. The cap's own recording row
+//! `titles-mixed-tie` measures that, and
+//! [fixtures/dotnet-sort/battery.txt](../../../fixtures/dotnet-sort/battery.txt)
+//! records the runtime's order over 305 deterministic inputs under the same
+//! comparator, which [`tests::the_recorded_orders_are_replayed`] compares this
+//! port against. The module is public for that caller and for no other; the
+//! region already depends on this crate, so the second caller added no edge to
+//! the graph.
+//!
 //! This is the same engine [`ferroan_scripting`]'s `functions::dotnet_sort`
 //! carries for `llListSort`, ported from the same runtime file at the same
 //! revision; the scripting port keeps a `SortFailure` because its comparators
-//! derive from script data and the C# scans are unbounded. This module's only
-//! comparator is `float.CompareTo` over the table's finite heights, which is a
-//! total preorder, and the scans below stay inside the partition because of
-//! it: an element compares Equal against itself, so the left scan stops at the
-//! parked pivot's own slot at the latest, and the median of the three leaves
-//! the smallest of them at slot 0, which antisymmetry orders against the
-//! pivot, so the right scan stops at slot 0 at the latest. The C# scans carry
-//! no bounds check either; a comparator that is not a total preorder walks one
-//! of them off the end there, and this port would panic on it instead of
-//! answering the `ArgumentException` .NET rethrows. Carrying the two ports
-//! rather than sharing one engine, and what would revisit it, is
-//! [D-Q731](../../../docs/decisions/D-Q731-scene-carries-its-own-introsort.md).
+//! derive from script data and the C# scans are unbounded. Both of this
+//! module's comparators are total preorders — `float.CompareTo` over the
+//! table's finite heights, and `i32::cmp` over the cap's member counts — and
+//! the scans below stay inside the partition because of that: an element
+//! compares Equal against itself, so the left scan stops at the parked pivot's
+//! own slot at the latest, and the median of the three leaves the smallest of
+//! them at slot 0, which antisymmetry orders against the pivot, so the right
+//! scan stops at slot 0 at the latest. The C# scans carry no bounds check
+//! either; a comparator that is not a total preorder walks one of them off the
+//! end there, and this port would panic on it instead of answering the
+//! `ArgumentException` .NET rethrows. A caller whose comparator is not a total
+//! preorder gets a panic and not a wrong order, which is the contract this
+//! module asks of a second caller; [D-Q731](../../../docs/decisions/D-Q731-scene-carries-its-own-introsort.md)
+//! deferred unification until one arrived, and
+//! [D-Q762](../../../docs/decisions/D-Q762-region-shares-the-scenes-introsort.md)
+//! records what the arrival cost.
 //!
 //! # The shape it keeps
 //!
@@ -68,8 +87,13 @@
 //!   instability comes from.
 //!
 //! Insertion and heap sort move an element out of a hole, which Rust expresses
-//! with [`Clone`]. The lookup entries are two scalars, so no element is ever
-//! copied expensively.
+//! with [`Clone`], and so this engine asks its elements for that bound. The
+//! lookup entries are two scalars and the cap's roles are a handful of strings
+//! over a few dozen at most, so neither caller copies an element expensively. A
+//! caller whose elements are large can be served by a port that moves them with
+//! `slice::swap` instead of out of a hole; that reaches the same permutation,
+//! since at every step both hold the same value at the same index and compare
+//! the same pair, and it drops the bound.
 
 use std::cmp::Ordering;
 
@@ -82,7 +106,18 @@ const INTROSORT_SIZE_THRESHOLD: usize = 16;
 /// `compare` is the C# `Comparison<T>` delegate: it answers Less, Equal or
 /// Greater for two elements, and it takes them by reference so the caller can
 /// borrow the elements it sorts.
-pub(crate) fn sort<T, F>(keys: &mut [T], mut compare: F)
+///
+/// # Contract
+///
+/// `compare` must be a total preorder, as the module docs argue: reflexive,
+/// antisymmetric and transitive, so that an element compares Equal against
+/// itself. The C# scans carry no bounds check, and neither do these; a
+/// comparator that breaks the preorder walks one of them off the end of the
+/// partition, which here panics on the slice index and in .NET throws the
+/// `ArgumentException` the runtime's own `try` rethrows. Both callers this
+/// module has answer that: `float.CompareTo` over finite heights, and
+/// `i32::cmp` over the `GroupMemberData` cap's member counts.
+pub fn sort<T, F>(keys: &mut [T], mut compare: F)
 where
     T: Clone,
     F: FnMut(&T, &T) -> Ordering,
@@ -514,6 +549,104 @@ mod tests {
         assert!(
             sorted.windows(2).all(|w| w[0].0 <= w[1].0),
             "the keys are sorted"
+        );
+    }
+
+    /// One side of a recorded line: every three-character role, as its index in
+    /// the input and its member count.
+    fn recorded_roles(text: &str) -> Vec<(usize, i32)> {
+        assert!(
+            text.len().is_multiple_of(3),
+            "a role is three characters, its two-digit index and its one-digit \
+             member count: {text:?}"
+        );
+        text.as_bytes()
+            .chunks(3)
+            .map(|role| {
+                let index = std::str::from_utf8(&role[..2])
+                    .ok()
+                    .and_then(|text| text.parse::<usize>().ok())
+                    .unwrap_or_else(|| panic!("a role's index is two digits: {text:?}"));
+                // The count is refused rather than subtracted, so a regenerated
+                // battery that carries a byte outside `0`..=`9` panics under
+                // every profile and not only under the two that check. Debug and
+                // `-C overflow-checks=on` trap the subtraction below; a plain
+                // release wraps it, and a byte above `9` never traps at all, so
+                // the same file could read as a pass on one profile and a
+                // different order on another. `a_non_digit_member_count_is_refused`
+                // pins the guard.
+                let count = role[2];
+                assert!(
+                    count.is_ascii_digit(),
+                    "a role's member count is one digit: {text:?}"
+                );
+                (index, (count - b'0') as i32)
+            })
+            .collect()
+    }
+
+    /// The guard above is what keeps the battery's own bytes from deciding
+    /// which profile the replay is read under. `/` is the byte just below `0`,
+    /// so it is the one that underflows the subtraction by the least and is
+    /// closest to passing as a digit; it is refused here rather than trapped.
+    #[test]
+    #[should_panic(expected = "a role's member count is one digit")]
+    fn a_non_digit_member_count_is_refused() {
+        let _ = recorded_roles("01/");
+    }
+
+    /// Every order the installed runtime recorded, replayed through this port
+    /// under the comparator the `GroupMemberData` cap's roles are sorted with.
+    ///
+    /// The two rows above pin this engine for `float.CompareTo` over the LLRAW
+    /// table's ascending finite heights. This one pins the other shape the engine
+    /// has in the tree: a descending comparator over member counts, on inputs of
+    /// every length from none to ninety-nine and across every tie structure a
+    /// group's roles can present — including the all-equal run either side of the
+    /// threshold, where the small-case networks leave the input alone and the
+    /// partition does not.
+    ///
+    /// The recording is
+    /// [fixtures/dotnet-sort/battery.txt](../../../fixtures/dotnet-sort/battery.txt),
+    /// written by [tools/sort-oracle](../../../tools/sort-oracle/README.md) from
+    /// `List<Role>.Sort(CompareRolesByMembersDesc)` on the .NET 10.0.15 runtime
+    /// this port names, which refuses to record over any other runtime the way
+    /// `tools/culture-oracle` pins its own. A move of the runtime's threshold, its
+    /// pivot choice or its depth limit moves a line here, and the cap's own
+    /// `titles-mixed-tie` row — three roles at 2, 2 and 3 members, which the pin
+    /// answers M, A, Z and a stable sort answers M, Z, A — is the one the
+    /// reviewer measured.
+    #[test]
+    fn the_recorded_orders_are_replayed() {
+        let document = include_str!("../../../fixtures/dotnet-sort/battery.txt");
+        let mut replayed = 0;
+        for line in document.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let length: usize = line
+                .split(' ')
+                .find_map(|field| field.strip_prefix("n="))
+                .and_then(|field| field.parse().ok())
+                .unwrap_or_else(|| panic!("a line names its length: {line}"));
+            let at_input = line
+                .find(" in=")
+                .unwrap_or_else(|| panic!("a line names its input: {line}"));
+            let at_output = line
+                .find(" out=")
+                .unwrap_or_else(|| panic!("a line names its result: {line}"));
+            let input = recorded_roles(&line[at_input + 4..at_output]);
+            let want = recorded_roles(&line[at_output + 5..]);
+            assert_eq!(input.len(), length, "the length {line}");
+            let mut sorted = input.clone();
+            sort(&mut sorted, |left, right| right.1.cmp(&left.1));
+            assert_eq!(sorted, want, "the port left a different order than {line}");
+            replayed += 1;
+        }
+        assert!(
+            replayed > 300,
+            "the recording carries the whole battery and {replayed} lines is not \
+             it, so a truncation would pass"
         );
     }
 }

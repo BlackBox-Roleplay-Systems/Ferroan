@@ -26,6 +26,21 @@ pub enum TerrainError {
     /// from elsewhere is still refused there, under the same limit id.
     #[error("link message text exceeds the byte cap")]
     LinkMessageText,
+    /// A collision event's collider list is longer than
+    /// `COLLIDER_LIST_CAP` in `frame::scene_collision_detect`, 32,768 ids —
+    /// the contact ring's own ceiling, which is the most one struck part's
+    /// delivered set can name. Refused at the door
+    /// `TerrainFrame::collision_events` before the detect array is reserved,
+    /// on the same reasoning as [`TerrainError::LinkMessageText`]:
+    /// `CreateColliderArgs` reserves the array to the list's full length and
+    /// walks it twice, once for the struck part and once for its root, and the
+    /// only cap downstream, `script.object-post-detect`, refuses at the script
+    /// thread once every record has been built. It reports on
+    /// `physics.collider-list`, and the two caps are not the same bound — the
+    /// script thread counts records after the filter has dropped colliders,
+    /// this counts the ids the list names (Q928).
+    #[error("collision event's collider list exceeds the cap")]
+    ColliderList,
     #[error("terrain revision {0} is not Variable2D (22) or Variable2DGzip (23)")]
     Revision(i32),
     #[error("terrain blob is truncated or not gzip")]

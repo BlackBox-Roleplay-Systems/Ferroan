@@ -70,6 +70,8 @@
 //! The avatar `ObjectUpdate` and
 //! `AvatarAppearance` ride on `avatar` when the region has one.
 
+use uuid::Uuid;
+
 use ferroan_protocol::msgs::AgentMovementComplete;
 
 use crate::CircuitExpect;
@@ -113,6 +115,17 @@ pub struct ArrivalConfig {
     pub teleport_flags: u32,
     /// `CrossingFlags` from agent data. Zero until a crossing update arrives.
     pub crossing_flags: u32,
+    /// The session's cached active group at the arrival, the value
+    /// `RefreshGroupMembership`'s active-membership leg resolves
+    /// (`LLClientView.cs` 13218–13237): the group the grid reports active when
+    /// the agent is a member of it, and [`Uuid::nil`] when it is not, when no
+    /// row answers, or when the lookup failed. `ScenePresence.cs` 1253 runs that
+    /// at the tail of the presence constructor, so the `GroupMemberData` cap's
+    /// zero-id fallback (`BunchOfCaps.cs` 2208–2213) reads a real group from the
+    /// first request on. Zero posts nothing: the presence the frame builds for
+    /// this arrival already holds zero, and a zero post could land after a
+    /// crossing's restore and take a group the agent holds (Q762).
+    pub active_group: Uuid,
     /// Avatar full update and appearance. Absent on tests that only check arrival.
     pub avatar: Option<crate::AvatarWire>,
     /// Local teleport. Absent until the region installs its rectangle and ground.
@@ -167,6 +180,7 @@ impl Default for ArrivalConfig {
             overlay: Vec::new(),
             teleport_flags: VIA_LOGIN,
             crossing_flags: 0,
+            active_group: Uuid::nil(),
             avatar: None,
             teleport: None,
             source_hop: None,

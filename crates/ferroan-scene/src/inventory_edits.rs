@@ -47,6 +47,10 @@
 //   Source/Phlox.ScriptEngine/SlConst.cs (MASK_BASE..MASK_NEXT 150-154,
 //      PERM_ALL 204, PERM_COPY 205, PERM_MODIFY 206, PERM_MOVE 207 and
 //      PERM_TRANSFER 208)
+//   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
+//     (GenerateLandmark 304-313 — the landmark asset text a viewer's
+//      CreateInventoryItem (305) makes for a new landmark, the writer of the
+//      format `parse_landmark_text` below reads; Q911, P5.117)
 //   at OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // This file was changed: the pin's `Vector3` is the OpenMetaverse one
@@ -58,6 +62,11 @@
 // source, as docs/found/Q448.md records. The landmark parse keeps the pin's
 // line walk, its four- and two-part splits and its whole-document throw, and
 // refuses a token .NET's `float.Parse` would refuse where Rust's would not.
+// Q911's `generate_landmark_text` keeps the pin's format string line for
+// line; its three float slots run through `dotnet_single`, because the pin's
+// `String.Format(CultureInfo.InvariantCulture.NumberFormat, ...)` calls .NET's
+// invariant `float.ToString()`, which is that formatter, and its UUID and
+// handle slots are plain decimal in both languages.
 // Ferroan changes:
 // Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -69,7 +78,10 @@
 //! `llSetInventoryPermMask` runs, the landmark text the pin parses out of the
 //! asset, and the `Vector3` spelling its `dataserver` answer carries. Each is
 //! here rather than in `frame.rs` so a unit test can hold it without a scene,
-//! and each cites the pin's own lines.
+//! and each cites the pin's own lines. Q911 (P5.117) added a fifth:
+//! `generate_landmark_text`, the writer of the landmark asset text a viewer's
+//! `CreateInventoryItem` makes for a new landmark, beside the parser that
+//! reads it back.
 
 use ferroan_types::{PERM_COPY, PERM_MODIFY, PERM_MOVE, PERM_TRANSFER};
 use uuid::Uuid;
@@ -381,6 +393,37 @@ pub fn landmark_answer_text(parsed: &LandmarkText, here: [f32; 3]) -> Option<Str
         dotnet_single(pos[1]),
         dotnet_single(pos[2])
     ))
+}
+
+/// `InventoryAccessModule.GenerateLandmark` (304–313 at Pin10): the landmark
+/// asset text a viewer's `CreateInventoryItem` (305) makes when it asks for a
+/// new landmark of the place where the avatar stands (205–222's branch calls
+/// it at 207). The format string is the pin's line for line —
+/// `Landmark version 2\nregion_id {0}\nlocal_pos {1} {2} {3}\nregion_handle
+/// {4}\n` — and its five arguments are the presence's scene's
+/// `RegionInfo.RegionID`, the presence's `AbsolutePosition` and the
+/// presence's `RegionHandle`.
+///
+/// The three float slots run through [`dotnet_single`], because the pin's
+/// `String.Format(CultureInfo.InvariantCulture.NumberFormat, ...)` calls .NET's
+/// invariant `float.ToString()`, which is that formatter (`docs/found/
+/// Q448.md` measured it). A region position never reaches the formatter's
+/// scientific branch, but the formatter is the pin's and not an approximation
+/// of it. The UUID and the handle are plain decimal in both languages: C#'s
+/// `UUID.ToString()` is the `d` format Rust's `Display` spells the same, and
+/// a `ulong` under that format carries no group separators.
+///
+/// The method's two `out` parameters are both `string.Empty` (306–307), so
+/// the branch's `name = prefix + name; description += suffix;` (209–210) are
+/// both no-ops and the text carries no prefix or suffix.
+#[must_use]
+pub fn generate_landmark_text(region_id: Uuid, position: [f32; 3], region_handle: u64) -> String {
+    format!(
+        "Landmark version 2\nregion_id {region_id}\nlocal_pos {} {} {}\nregion_handle {region_handle}\n",
+        dotnet_single(position[0]),
+        dotnet_single(position[1]),
+        dotnet_single(position[2])
+    )
 }
 
 /// .NET's `float.ToString()` under the invariant culture, the spelling
