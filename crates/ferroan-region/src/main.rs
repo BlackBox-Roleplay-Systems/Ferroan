@@ -21401,8 +21401,7 @@ mod tests {
     /// order ahead of 267 is not what this case witnesses — the two worker cases do
     /// that off the feed — it witnesses the session's source.
     #[tokio::test]
-    async fn the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session()
-    {
+    async fn the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session() {
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let inbox = frame
             .inventory_op_inbox()
@@ -21513,7 +21512,9 @@ mod tests {
             Option::is_some,
         )
         .await;
-        *folder_owner.lock().unwrap_or_else(|poison| poison.into_inner()) = expect.agent_id;
+        *folder_owner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = expect.agent_id;
         assert_ne!(
             expect.session_id,
             Uuid::nil(),
@@ -21608,8 +21609,7 @@ mod tests {
         );
         for (to, _) in &owed {
             assert_eq!(
-                *to,
-                expect.agent_id,
+                *to, expect.agent_id,
                 "both elements go to the item owner's own seated viewer, 676's read"
             );
         }
@@ -21619,7 +21619,10 @@ mod tests {
             "the first element is 13575's removal and not the bulk: {removal}"
         );
         assert!(
-            removal.contains(&format!("<key>ItemID</key><uuid>{}</uuid>", posted_term(&stored, "ID"))),
+            removal.contains(&format!(
+                "<key>ItemID</key><uuid>{}</uuid>",
+                posted_term(&stored, "ID")
+            )),
             "the element is about the item this packet's add stored: {removal}"
         );
         assert!(

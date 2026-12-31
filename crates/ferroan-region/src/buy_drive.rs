@@ -1234,8 +1234,8 @@ mod tests {
     }
 
     /// [`attach_buyer`] over a feed that carries `session`, the value
-    /// `TerrainFrame::new_feed_for` stamps at the region's attach site
-    /// (`circuit_dispatch.rs` 1135). Q941's case seats one of those because 13574
+    /// `TerrainFrame::new_feed_for` stamps at the region's attach site in
+    /// `circuit_dispatch.rs`. Q941's case seats one of those because 13574
     /// writes the session into 681's element, and a nil there is the seam's
     /// default and not a circuit's.
     async fn attach_buyer_seated(
@@ -3494,8 +3494,8 @@ mod tests {
         };
 
         let root_folder_id = Uuid::from_u128(0xF3);
-        // The seat's own session, the value `circuit_dispatch.rs` 1135 stamps at
-        // attach and 13574 writes into 681's element.
+        // The seat's own session, the value `circuit_dispatch.rs`'s attach
+        // site stamps and 13574 writes into 681's element.
         let session = Uuid::from_u128(0x942);
         let (base, services) = mock_services_first_add_refused(root_folder_id, 1).await;
         let (inventory, assets) = mock_clients(&base);
@@ -3744,8 +3744,7 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(
-            !stored.is_empty()
-                && bulk.contains(&format!("<key>ItemID</key><uuid>{stored}</uuid>")),
+            !stored.is_empty() && bulk.contains(&format!("<key>ItemID</key><uuid>{stored}</uuid>")),
             "682's element carries the one item 658's add stored: {bulk}"
         );
         let new_folder = fields_of(&services.of_method("ADDFOLDER")[0])

@@ -564,8 +564,8 @@ pub struct ViewerFeed {
     /// The nil is the seam's and the tests': [`ViewerFeed::sharing`] builds one
     /// with no circuit behind it, and the production feed is built by
     /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for), which
-    /// stamps the circuit's session at the region's attach site
-    /// (`circuit_dispatch.rs` 1135). A writer that takes the session as an
+    /// stamps the circuit's session at the region's attach site in
+    /// `circuit_dispatch.rs`. A writer that takes the session as an
     /// argument cannot reach this field's default by accident.
     session: Uuid,
     queue: Mutex<EntityUpdateQueue>,
@@ -1645,24 +1645,23 @@ mod tests {
     /// and a feed carries what its builder was handed. [`ViewerFeed::sharing`]
     /// alone leaves the nil; the production builder
     /// [`TerrainFrame::new_feed_for`](crate::TerrainFrame::new_feed_for) stamps the
-    /// session over it, and the region's attach site
-    /// (`circuit_dispatch.rs` 1135) is what hands that builder the arriving
-    /// circuit's `session_id`.
+    /// session over it, and the region's attach site in `circuit_dispatch.rs`
+    /// is what hands that builder the arriving circuit's `session_id`.
     ///
     /// **This is the feed's half of the carry and no more.** The body builds feeds
-    /// directly, so reverting 1135 to `new_feed()` leaves it green, and so does
-    /// every case in `circuit_dispatch.rs`'s own test module: its three tests are
-    /// the wear-post cap and none of them attaches a viewer. The seat-to-removal
-    /// half is witnessed one crate over, by `take_drive.rs`'s
+    /// directly, so reverting the attach site to `new_feed()` leaves it green,
+    /// and so does every case in `circuit_dispatch.rs`'s own test module: its
+    /// three tests are the wear-post cap and none attaches a viewer. The
+    /// seat-to-removal half is witnessed one crate over, by `take_drive.rs`'s
     /// `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply` and
     /// `buy_drive.rs`'s `a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply`
     /// and `a_refused_first_contents_add_tells_the_buyer_and_answers_no_item`,
     /// which build the seat with `new_feed_for` and read the session back out of
     /// 681's element. None of those three is seated by a login, so none witnesses
-    /// 1135's own argument either; `main.rs`'s
+    /// the attach site's own argument either; `main.rs`'s
     /// `the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session`
     /// walks a refused add over a production circuit with nothing in it naming a
-    /// session, and is the case reverting 1135 reddens.
+    /// session, and is the case reverting the attach site reddens.
     #[test]
     fn a_feed_carries_the_circuit_session_and_nothing_else_sets_it() {
         let session = Uuid::from_u128(0x0941_0000_0000_0000_0000_0000_0000_0000);

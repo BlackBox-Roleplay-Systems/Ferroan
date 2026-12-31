@@ -1860,9 +1860,10 @@ mod tests {
         // another's object is the road that moves the owner off the deleter, and
         // no case drives that road's fallback.
         let agent = Uuid::from_u128(1);
-        // The seat's own session: the value `circuit_dispatch.rs` 1135 hands
-        // `TerrainFrame::new_feed_for` at attach and 13574 writes at 13574. Not
-        // nil, which is the seam's default and not a circuit's.
+        // The seat's own session: the value `circuit_dispatch.rs`'s attach
+        // site hands `TerrainFrame::new_feed_for` and 13574 writes into
+        // 681's element. Not nil, which is the seam's default and not a
+        // circuit's.
         let session = Uuid::from_u128(0x941);
         let mut bundle = bundle(1);
         let explicit = Uuid::from_u128(0x30);
