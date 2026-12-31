@@ -1348,11 +1348,23 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
          moment nothing was in flight, and the table still held {idle_slots} idle \
          and {busy_slots} busy slot(s) after every thread was joined"
     );
+    // The four counts are the whole of the loop's outcomes: every round it
+    // attempted ended as a short one, a busy reading, a clean one or a leak, and
+    // `busy` is zero by the assertion above. So this is not a claim about the run
+    // — the three above are — but the claim those four add up to, and it has to be
+    // the one that holds. An assertion that `clean + leaked.len()` equals
+    // `rounds` would require `short` to be zero, which is the very thing the
+    // tolerance above declares acceptable: a host too busy to run a thread inside
+    // `WAIT` would then fail the test on a number its own author said it would
+    // tolerate, and would fail it on a message blaming the readings. What the
+    // identity still catches is an edit that adds a `continue` and counts nothing,
+    // which would make the leak count and the tolerance describe different runs.
     assert_eq!(
-        clean + leaked.len(),
+        short + busy + clean + leaked.len(),
         rounds,
-        "{clean} clean and {leaked_count} leaked readings against {rounds} round(s) \
-         run, and {short} round(s) that did not complete",
+        "{short} short, {busy} busy, {clean} clean and {leaked_count} leaked reading(s) \
+         against {rounds} round(s) the loop attempted, which is a round counted twice \
+         or not at all",
         leaked_count = leaked.len(),
     );
 }
