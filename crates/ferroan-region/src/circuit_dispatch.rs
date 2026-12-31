@@ -19,6 +19,7 @@
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
 use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
 use super::scene_call::{scene_call, scene_call_with_address};
@@ -386,6 +387,20 @@ pub(super) async fn dispatch_circuits(
             }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);
+            }
+            // Q767: the two group notice packets join the same bridge shape —
+            // each answered from the connector and not from the frame, as
+            // `GroupsModule` answers them — and the (60) additionally hands the
+            // message it builds to the instant-message door Q847 installed,
+            // because that is what `OutgoingInstantMessage` (1656-1665) does
+            // with the root client it finds. Both are registered `doAsync` at
+            // Pin10 (8691, 8692), like the four above. The (370) is not here:
+            // P5.24c (Q759) owns `HandleSetGroupAcceptNotices`.
+            if let SceneCall::GroupNoticesList(group) = call {
+                return group_notices_list(groups.clone(), agent, group);
+            }
+            if let SceneCall::GroupNotice(notice) = call {
+                return group_notice_request(groups.clone(), Arc::clone(&frame), agent, notice);
             }
             // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
             // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)

@@ -386,7 +386,10 @@ pub fn lay_over(
 ) -> Vec<ferroan_services::avatar::WearableLayers> {
     let mut laid = stored.to_vec();
     if retained.len() > laid.len() {
-        laid.resize_with(retained.len(), ferroan_services::avatar::WearableLayers::default);
+        laid.resize_with(
+            retained.len(),
+            ferroan_services::avatar::WearableLayers::default,
+        );
     }
     for (slot, layer) in retained.iter().enumerate() {
         laid[slot] = layer.clone();

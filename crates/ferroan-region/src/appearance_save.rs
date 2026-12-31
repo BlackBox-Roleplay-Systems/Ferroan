@@ -1804,11 +1804,7 @@ mod tests {
 
     /// Poll until the frame holds nothing for `agent` (Q917 finding 6): the
     /// retained entry going when the save worker settled the job that held it.
-    async fn wait_for_gone(
-        frame: &ferroan_scene::TerrainFrame,
-        agent: uuid::Uuid,
-        what: &str,
-    ) {
+    async fn wait_for_gone(frame: &ferroan_scene::TerrainFrame, agent: uuid::Uuid, what: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while frame.outfit_window().held(agent).is_some() {
             assert!(
@@ -2705,8 +2701,7 @@ mod tests {
             }
             wait_for_gone(&frame, agent, name).await;
             assert_eq!(
-                stub
-                    .lock()
+                stub.lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .posts
                     .len(),
@@ -2808,9 +2803,7 @@ mod tests {
             item: shirt,
             asset: uuid::Uuid::nil(),
         });
-        frame
-            .stored_wearables(agent, vec![layer], false)
-            .unwrap();
+        frame.stored_wearables(agent, vec![layer], false).unwrap();
         frame.frames().unwrap().wait().await.unwrap();
         assert!(
             frame.outfit_window().retained(agent).is_none(),

@@ -912,6 +912,15 @@ pub use scene_grab::GrabSurface;
 // `docs/found/Q863.md` names what the row leaves out — `StartLure` (70),
 // `TeleportCancel` (72) and `TeleportProgress`.
 mod scene_lure;
+// Q930's small viewer signals (P5.112), not a Q795 move: the viewer's
+// "Release Keys" button, `ForceScriptControlRelease` (192). The pin's two
+// halves — `LLClientView.HandleForceScriptControlRelease` (9614-9617), which
+// ignores the packet, and `ScenePresence.HandleForceReleaseControls`
+// (6542-6576), its one subscriber — are in this file; `frame.rs` carries the
+// `mod` line, the [`Scene::force_script_control_release`] door and the
+// `Inbound` arm, per the busy-file rule. The row's other eight signals are
+// read and recorded in `docs/found/Q930.md`, seven of them building nothing.
+mod scene_force_release;
 // Q858's god row (P5.105), not a Q795 move: the viewer's own
 // `RequestGodlikePowers` and the (258) `GrantGodlikePowers` it answers. The
 // handler, the three gates the pin's method has and the two sends are in their
@@ -1010,6 +1019,16 @@ mod scene_url_response;
 // leaves the scene, `StoredScene::remove_group`, and the second place, a
 // script item leaving a prim's contents, record the ends in `stored_scene`.
 mod script_ends;
+
+// Q929's own module: the two gesture packets' doors onto the frame and the job
+// each posts, the pin's `GesturesModule` upper half (`ActivateGesture` 82-95 and
+// `DeactivateGesture` 97-110) split the way every other inventory write is
+// split — the circuit decodes and posts, the frame admits one job onto the
+// bounded queue, and the region's inventory worker makes the service calls (D39:
+// the frame thread does no I/O). The lower half is
+// `ferroan_region::gesture_save::perform_gesture`, which `inventory_ops_drive`'s
+// `gesture_job` runs.
+mod scene_gestures;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -11567,9 +11586,15 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// An arrival. An existing record keeps its position and gets a physics
-    /// actor at rest. With no record, `pose` is stored with an actor. Either
-    /// way the actor exists after this one call.
+    /// An arrival. An existing record keeps its x and y and gets a physics actor
+    /// at rest; with no record, `pose` is stored with one. Either way the record's
+    /// own z ends it as the arrival centre where the region lifts one -- or, where
+    /// the landing ray raised the newcomer above that centre, at the height the
+    /// ray gave it, because `ArrivalCentreZ` answers the higher of the two and
+    /// never lowers one (`JoltScene.cs` 1216-1217 at Pin10, and
+    /// `character::arrival_seated`'s doc). Two cases keep the z they hold: the
+    /// stand-in's region lifts neither, and an already-root presence casts nothing
+    /// and creates no character, 1441 returning above the ground read. Q910.
     pub fn arrive(
         &self,
         agent: Uuid,
@@ -11797,6 +11822,16 @@ impl TerrainFrame {
             item_id,
             running,
         })
+    }
+
+    /// One `ForceScriptControlRelease` (Q930): the viewer's "Release Keys"
+    /// button. The pin's handler takes the packet as `_` and acts on its own
+    /// agent (`LLClientView.cs` 9614-9617), so the post carries the agent alone.
+    /// One inbound slot, no answer: the body is
+    /// [`Scene::force_script_control_release`] in `scene_force_release`, which
+    /// runs `ScenePresence.HandleForceReleaseControls` (6542-6576).
+    pub fn force_script_control_release(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ForceScriptControlRelease { agent })
     }
 
     /// One `ScriptReset` (Q846): the script editor's reset. The body is
@@ -13265,6 +13300,14 @@ fn send_inventory_op(
             (copy_job.actor, "copies", copy_job.items.len())
         }
         crate::inventory_ops::OpJob::Link(link_job) => (link_job.actor, "links", 1),
+        // Q929's two. The count is the packet's blocks, as a move's is: the job
+        // carries every `Data.ItemID` the packet named and the walk makes two
+        // service calls per id inside it.
+        crate::inventory_ops::OpJob::Gesture(gesture_job) => (
+            gesture_job.actor,
+            "gesture toggles",
+            gesture_job.items.len(),
+        ),
     };
     match tx.try_send(job) {
         Ok(()) => {}
@@ -13297,7 +13340,7 @@ impl Drop for TerrainFrame {
 /// Q876 deleted this helper: its twelve handlers went through
 /// [`Scene::permission_facts`], whose `friend_grant` reads
 /// `DeleteRights::friend_roots` — a set the region's attach leaves empty in
-/// production (`frame.rs` 2815 and 2879), so the answer is the same one today
+/// production (`frame.rs` 2868 and 2935), so the answer is the same one today
 /// and the door's is the one that will change when a friendship service is
 /// wired. `Scene::allows_script_reset` and `Scene::allows_script_edit` arrived
 /// on `main` after that deletion (Q846) and still construct their own actor, so
@@ -13709,15 +13752,60 @@ fn answer(
             // replaces the whole `Viewer` record and so the flags with it. A
             // presence with no viewer reads as `TeleportFlags.Default`
             // (`Constants.cs` 112), which is what 4549 leaves on an untouched
-            // one, and takes the crossing branch below.
+            // one, and takes the crossing branch below. Q910's FIX 1 reads the
+            // same word for the landing block's own flag gate, and the two are
+            // one load: nothing between here and the lift writes the cell.
             let promoted = presences
                 .get(&agent)
                 .is_some_and(|avatar| avatar.body.is_child());
+            // The same 1441 line read for the other half, and Q910's review FIX 2
+            // is what gives it a reader. `MakeRootAgent` opens with
+            // `if (!IsChildAgent) return false;` (`ScenePresence.cs` 1441-1442 at
+            // Pin10), which sits **above** the ground read at 1536, the first lift
+            // at 1548-1550, the landing ray at 1552-1613, the write-back at 1615
+            // and `AddToPhysicalScene` at 1628-1633, so an agent the region
+            // already holds as root gets none of them and keeps the position it
+            // holds. `promoted` above is that predicate read as "was a child";
+            // this is it read as "was not one and was there to be read", which is
+            // not the same as `!promoted` -- an arrival for an agent the scene
+            // does not hold has neither, and that is the newcomer the landing
+            // block below exists for.
+            //
+            // Ferroan does not port the abort itself (2376-2381), for the reason
+            // the comment below the `entry` gives: a re-arrival still seats,
+            // announces and answers here. What it ports is the half of 1441 that
+            // writes a number, and the number it would have written is the
+            // self-hit height -- a resident's own capsule is under its own
+            // landing ray, so the cast answers the top of the body it is cast
+            // from and the arm raised it 2.09 m onto itself. The review measured
+            // `[128, 128, 28.142712]` over a resident at `[128, 128, 26.050009]`
+            // in an otherwise empty region.
+            let already_root = presences
+                .get(&agent)
+                .is_some_and(|avatar| !avatar.body.is_child());
             let teleport_flags = scene
                 .viewers
                 .get(&agent)
                 .map(|viewer| viewer.link.teleport_flags.load(Ordering::Acquire))
                 .unwrap_or(0);
+            // Q910 read this `entry` as the row's second suspect and left it
+            // alone, because the pin does the same. `CompleteMovement` takes no
+            // position parameter (`ScenePresence.cs` 2325 at Pin10) and hands
+            // `MakeRootAgent` the presence's own `AbsolutePosition` (2375), and
+            // `MakeRootAgent` returns false for an agent that is already root
+            // (1441-1442), at which point `CompleteMovement` logs "Aborting
+            // CompleteMovement call ... as they are already root" and returns
+            // without seating, announcing or answering (2376-2381). There is no
+            // incoming pose for the pin to take here, and `TerrainFrame::arrive`'s
+            // own doc keeps the record's x and y (11451). The pose this arm
+            // lifts is the record's, and Q910 puts the lift on it below. Q865's
+            // `promoted` above is the same 1441 line read for the other half of
+            // it, and the two do not contradict: Ferroan ports the camera the
+            // abort would have skipped and not the abort, so a re-arrival still
+            // seats, announces and answers here and 1441 answers the camera gate
+            // alone -- which is what
+            // `a_rearrival_on_a_root_presence_keeps_the_camera_the_viewer_sent`
+            // witnesses.
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
@@ -13770,6 +13858,155 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
+            // The answer is `AbsolutePosition`: the pin logs it while
+            // `PhysicsActor` is still null and so logs `StartPos`, hands that
+            // to `MakeRootAgent`, and then re-reads it for
+            // `MoveAgentIntoRegion`, by which time the getter has written
+            // `m_pos = PhysicsActor.Position` and returned it
+            // (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so
+            // on a region whose character is Jolt's the packet carries the
+            // centre `CreateAvatar` spawns the actor at, which is the number the
+            // create loop derives from the pose the frame keeps. A region that
+            // seats the avatar before it serves the login holds that seat here,
+            // and the packet has to carry the centre or the wire and `GridUser`
+            // report two numbers (Q829).
+            //
+            // Q910: the lift lands on the record and not on a copy of it, because
+            // on the pin's side the record, the spawn and the packet are already
+            // one number and there is no window in which they part.
+            //
+            // The field the bystander's block reads is a cache, and Q910's fourth
+            // FIX corrects an account this comment used to give. The encoder writes
+            // `data.OffsetPosition` (`LLClientView.cs` 7529, inside
+            // `CreateAvatarUpdateBlock` at 7507), the property returns the cached
+            // `m_pos` and nothing else (`ScenePresence.cs` 856-858), and
+            // `SendEntityFullUpdateImmediate` (`LLClientView.cs` 4766-4789) reads
+            // no position of its own. The cache is written by a read of
+            // `AbsolutePosition` alone (784-790), which takes
+            // `m_pos = PhysicsActor.Position` once `AddToPhysicalScene` has
+            // published the actor (5548-5560).
+            //
+            // The last such read before the broadcast is **not** 2451, and the
+            // account this comment used to give said it was. `CompleteMovement`
+            // calls the land channel at 2485 — `landch?.sendClientInitialLandInfo`
+            // inside `if (!IsNPC)` — which delegates at `LandChannel.cs` 213 and
+            // reaches `LandManagementModule.cs` 499, where the root avatar's parcel
+            // lookup reads `avatar.AbsolutePosition` **twice**, once for the X and
+            // once for the Y of `GetLandObject`. Each read refreshes `m_pos` from
+            // the actor at 790. `SendInitialAvatarDataToAllAgents` follows at 2492
+            // and the send at 4493 encodes what those two reads left, so the number
+            // a bystander is sent is the actor's position as of the parcel lookup
+            // and not as of the reply at 2451: a step landing between the two moves
+            // it. The window is real rather than theoretical, because the step
+            // thread writes the actor's `_position` and not the cache
+            // (`JoltScene.cs` 3214 into `JoltCharacter.cs` 186) and the arrival hold
+            // preserves the carry velocity and takes no lock across the sends
+            // (`JoltPhysicsBackend.cs` 3991-3996). The spawn the actor was created
+            // at (`JoltScene.cs` 1164-1204, published at 1196) is therefore the
+            // bystander's first block only while no step has landed in that window.
+            //
+            // `SendInitialData` does read the getter again (4362, 4397, 4411), but
+            // that path sends the *other* presences' blocks to the newcomer and not
+            // the newcomer's to a bystander. The recording that shows the cache
+            // moving is `fixtures/avatars/avatars.cap`, witnessed by
+            // `the_csharp_bystander_block_is_a_cache_that_moves` in
+            // `xtask/src/avatars_capture.rs`: one avatar's blocks 0.056 m and
+            // 0.172 m apart, every one of them with a zero velocity.
+            //
+            // `MakeRootAgent` writes the lifted position back over `m_pos` (1615),
+            // `AddToPhysicalScene` reads it back (5548) and `CreateAvatar` spawns
+            // the actor from it (`JoltScene.cs` 1189-1190) — all on the login
+            // thread, which is where `CreateAvatar` runs and not on a frame
+            // (`JoltScene.cs` 1180-1186). Lifting a copy left the record at the
+            // seat for the whole window between the arrival and the first drain,
+            // and readers were there for it: `announce` sends `full_of` to every
+            // other open viewer with the record's position in a standing block,
+            // `send_initial_data` reads the same record for a newcomer, and the
+            // `GridUser` row is written from it too. Measured on a 25.0 m cell,
+            // the arriving viewer's packet said `26.06` and every other viewer's
+            // first block said `0.0`.
+            //
+            // The lift is idempotent over its own answer — `arrival_centre` never
+            // lowers, as `ArrivalCentreZ` does not (`JoltScene.cs` 1210,
+            // 1218-1220) — so the create loop's re-derivation from the record
+            // (`frame/character.rs` 944) is the identity over a record no tick
+            // has moved, and the spawn is the centre on every order the loop can
+            // reach.
+            //
+            // The window this used to name is closed, by Q910's third FIX and not
+            // by this arm. A tick that ran before the first heartbeat used to move
+            // the spawn, because `step_avatars` stepped a presence that held no
+            // seat with the stand-in and `walk::integrate` sets
+            // `position[2] = terrain + AVATAR_SIZE_Z` on its standing branch
+            // (`walk.rs` 82, 94) — 27.1 over a 25.0 cell — and nothing lowered it back, so the
+            // create loop re-derived the spawn from the moved record and the
+            // character was born a metre above the centre. `step_avatars` now
+            // takes the pose owner and skips every presence a characters region
+            // owns, seat or no seat, so the record the arrival lifted survives the
+            // refused post and the tick, and the descriptor carries the centre.
+            // The order the loop cannot reach on its own — the heartbeat at
+            // `frame/run.rs` 627 runs before the tick at 641 in the
+            // `wait.is_zero()` branch, and the other branch never ticks — is
+            // reached only after a **refused** heartbeat (630), and it is now the
+            // same order as the one the loop runs.
+            //
+            // The gate is the pose owner and not the heightmap, and it is the
+            // same one the region's own ask goes through: `ArrivalCentreZ` has
+            // one production caller, inside the Jolt module's `CreateAvatar`, so
+            // a region the stand-in owns answers the seat its record keeps and
+            // the packet, the row and the step stay one number. Lifting on the
+            // map alone put the centre in this packet while chat read the seat
+            // out of the record, which is what the merge queue's chat leg
+            // refused (Q829); with the lift on the record the two are the same
+            // number, and a stand-in region still answers the seat at both doors
+            // because the gate refuses it there.
+            //
+            // Q829's clause that "the record keeps its own pose and the next
+            // drain writes the actor onto it" is the one this reverses, and
+            // P3.15f on `fix/q829-arrival-with-physics` still carries it. The
+            // drain still writes the actor onto the record; what changes is that
+            // the record is already at the centre when it does, so that write
+            // moves it the settled centimetre and not the distance between the
+            // seat and the centre.
+            //
+            // And the centre is not the whole of what `MakeRootAgent` does to a
+            // pose. Before `AddToPhysicalScene` ever runs it, the landing block
+            // casts down from `physTestHeight` with the agent-inclusive filter
+            // and raises the newcomer onto whatever it hit
+            // (`ScenePresence.cs` 1552-1560, 1608-1610 at Pin10), so a second
+            // login over a settled one comes to rest on top of it and the two
+            // capsules never share a centre. Q910's FIX 1: this arm ran no ray,
+            // so the two started interpenetrating and the first step depenetrated
+            // them, the older one taking 0.489 m. `character::arrival_seated` is
+            // the block and then the centre, in the pin's order, and its doc
+            // names what Ferroan reads in place of each pin input.
+            //
+            // The teleport word both gates below read is Q865's load above. The
+            // circuit attached the viewer and carried that word on the link
+            // before it raised this arrival (`ferroan-region`
+            // `circuit_dispatch.rs` 1071, then `serve_login` below it), so the
+            // gate reads the login it is; an agent with no viewer -- a created
+            // NPC -- reads 0 and casts nothing, which is what the pin's own flag
+            // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
+            // Q910's review FIX 2 gates this on the presence the region already
+            // holds. The block reads `carried` and `position_changed` off an
+            // arrival that has not happened yet and casts at the world under a
+            // newcomer, and 1441 keeps both away from an agent already root --
+            // above the ground read at 1536, so the pin does not even lift here.
+            // `arrival_centre_lifted` is inside `CreateAvatar`'s `ArrivalCentreZ`
+            // (`JoltScene.cs` 1189), which is reached only from
+            // `AddToPhysicalScene` at 1628, so the centre goes with it. The
+            // record keeps the position it holds and the reply, the parcel
+            // stamp, the broadcast and the spawn all carry that one number.
+            if !already_root {
+                avatar.pose.position = character::arrival_seated(
+                    scene.pose_owner,
+                    map,
+                    physics,
+                    teleport_flags,
+                    avatar.pose.position,
+                );
+            }
             // Q865: `MakeRootAgent`'s branch on the flags, after
             // `AbsolutePosition = pos` (1615) has run and with `pos` the landing
             // position the record now holds. A teleport that is not
@@ -13786,34 +14023,53 @@ fn answer(
             // `MakeRootAgent`, and a return stays a child agent there exactly as
             // `IsChildAgent` keeps it, which is why `promoted` above is still
             // true by the time this arm runs.
+            //
+            // **Q910's FIX 1 moved this reset below the lift, and the merge of
+            // Q865 into this arm is where that happened.** The pin runs the
+            // landing block, writes `pos` over `m_pos` at 1615 and only then
+            // reaches 1636, so the camera is reset to the **landed** position and
+            // never to the seat: above the lift this arm read a record no lift had
+            // touched, which is a number the pin does not write. Below it the
+            // camera gets the seat, which is `pos` exactly when the ray raised the
+            // newcomer -- `ArrivalCentreZ` answers the higher of the two
+            // (`JoltScene.cs` 1216-1217, as [`character::arrival_seated`]'s own doc
+            // records) -- and the seat alone when it did not, there the pin's `pos`
+            // being the arrival's own position because `ArrivalCentreZ` moves the
+            // actor inside `AddToPhysicalScene` (1633) and not `pos`. The residual
+            // is the arrival centre's own centimetres, inside the ten metres 533
+            // measures, and no test of either row reaches it: Q865's two camera
+            // tests run on `start_without_map()`, where the lift answers the pose
+            // it was given, and every Q910 rig arrives on a presence the scene does
+            // not already hold -- the one that logs out and logs back in is removed
+            // first -- so `promoted` reads false there too.
             if promoted && teleport_flags != 0 {
                 avatar.body.set_camera_center(avatar.pose.position);
             }
-            let mut pose = avatar.pose;
-            // The answer is `AbsolutePosition`: the pin logs it while
-            // `PhysicsActor` is still null and so logs `StartPos`, hands that
-            // to `MakeRootAgent`, and then re-reads it for
-            // `MoveAgentIntoRegion`, by which time the getter has written
-            // `m_pos = PhysicsActor.Position` and returned it
-            // (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so
-            // on a region whose character is Jolt's the packet carries the
-            // centre `CreateAvatar` spawns the actor at, which is the number the
-            // create loop derives from the pose the frame keeps. A region that
-            // seats the avatar before it serves the login holds that seat here,
-            // and the packet has to carry the centre or the wire and `GridUser`
-            // report two numbers (Q829). The record keeps its own pose and the
-            // next drain writes the actor onto it, as the getter writes the
-            // actor onto `m_pos` at that same re-read.
+            let pose = avatar.pose;
+            // Q910's review FIX 1, and the pin's own order: `AddToPhysicalScene`
+            // runs at `ScenePresence.cs` 1628 and 1633, inside `MakeRootAgent`
+            // and after `AbsolutePosition = pos` at 1615, so the character and
+            // its query marker are in the scene before the parcel lookup reads
+            // the position back at 2485 and before any send at 2492. Ferroan
+            // deferred the create to the next heartbeat, which is a frame
+            // boundary the pin does not have, and a second login answering the
+            // first's reply cast its landing ray at a worker that did not yet
+            // know the first avatar was there.
             //
-            // The gate is the pose owner and not the heightmap, and it is the
-            // same one the region's own ask goes through: `ArrivalCentreZ` has
-            // one production caller, inside the Jolt module's `CreateAvatar`, so
-            // a region the stand-in owns answers the seat its record keeps and
-            // the packet, the row and the step stay one number. Lifting on the
-            // map alone put the centre in this packet while chat read the seat
-            // out of the record, which is what the merge queue's chat leg
-            // refused.
-            pose.position = character::arrival_centre_lifted(scene.pose_owner, map, pose.position);
+            // FIX 2's gate is here too, and for the pin's reason rather than
+            // Ferroan's: 1441 returns before 1628, so an agent already root is
+            // not added to the physical scene by this path either. A presence
+            // the reconcile had already seated is refused inside
+            // `character::create_at_arrival` on its own, so the only case this
+            // gate closes is the one 1441 closes -- a root whose character is
+            // gone, which the next heartbeat's reconcile asks for anyway.
+            //
+            // After `let pose` and not before it because the create takes
+            // `&mut Scene` and `avatar` borrows it; `stamp_arrival_parcel` below
+            // does the same, so the borrow has ended here either way.
+            if !already_root {
+                character::create_at_arrival(physics, scene, map, agent);
+            }
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
@@ -15584,7 +15840,8 @@ fn answer(
             // retained exactly while an agent has a job on the save queue, and
             // those are the jobs `region.appearance-saves` bounds at 64. The
             // guarantee is withdrawn for that window and for no longer.
-            scene.now_wearing
+            scene
+                .now_wearing
                 .depart(agent, scene.pending_writes.queued(agent) > 0);
             // The departure releases the sitter's claim with the presence, as
             // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
@@ -43311,17 +43568,39 @@ fn note_parcel_crossings(scene: &mut Scene) {
 }
 
 /// The stand-in's leg of the tick: one [`Body::step_physics`] for every
-/// presence that holds no character seat.
+/// presence the character leg does not own.
 ///
-/// `seats` is the pose owner's other half (Q153c). A presence that holds one had
-/// its position, its velocity and its ground contact written from the worker's
-/// drain in the heartbeat this frame's post answered, so the stand-in must not
-/// write it again; a presence that holds none is the character leg's to ignore.
-/// That is the whole of the exclusivity: the two writers never meet on one
-/// presence, because the seat is what says which one owns it. A seat the worker
-/// refused is still a seat, and its avatar holds its last pose, as the pin's
+/// The pose owner is the first half of the exclusivity and `seats` the second
+/// (Q153c). In a region the character leg owns it owns **every** presence that
+/// steps, whether or not a seat exists yet, and that is what Q910's third FIX
+/// settles. A seat is a record of what the worker was told, not of who owns the
+/// avatar: [`character::work_for`] creates one for each stepping presence that
+/// holds none on the next heartbeat (`frame/character.rs` 924-964), and a
+/// refused post drops the unplaced ones again so the reconcile asks
+/// (`frame.rs` 17588, [`character::forget_unplaced`]). Gating on the seat alone
+/// therefore left the window between an arrival and its first heartbeat to the
+/// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
+/// on its standing branch (`walk.rs` 82, 94) — 27.1 over a 25.0 m cell against the 26.06
+/// the arrival answered — with nothing lowering it back, so the create loop's
+/// re-derivation from the moved record (`frame/character.rs` 944) spawned a
+/// character a metre above the centre the region had announced.
+///
+/// The seat half still stands, and it is the one that does the work in a region
+/// the pose owner leaves to the stand-in: a presence that holds a seat had its
+/// position, its velocity and its ground contact written from the worker's drain
+/// in the heartbeat this frame's post answered, so the stand-in must not write it
+/// again. `scene.characters` stays empty in such a region, because
+/// [`character::heartbeat_work`] answers default work without reconciling, so
+/// the check costs a hash lookup per avatar and buys the case where a test or a
+/// later row populates the map without the pose owner. A seat the worker refused
+/// is still a seat, and its avatar holds its last pose, as the pin's
 /// `PhysicsActor.Null` avatar does (`JoltScene.cs` 1166-1168).
+///
+/// Physics off leaves a characters region holding its last pose, which is what
+/// `frame/run.rs` 620-625 already says it does: no state arrives, and falling
+/// back to the stand-in there would be two writers on one presence.
 fn step_avatars(
+    pose_owner: character::PoseOwner,
     presences: &mut HashMap<Uuid, Avatar>,
     map: Option<&Heightmap>,
     seats: &HashMap<Uuid, character::CharacterSeat>,
@@ -43329,8 +43608,9 @@ fn step_avatars(
     // The same monotonic clock the circuit stamps each AgentUpdate with.
     let now = clock_ms(Instant::now());
     let (extent_x, extent_y) = character::region_extent(map);
+    let characters = pose_owner.uses_characters();
     for (agent, avatar) in presences.iter_mut() {
-        if seats.contains_key(agent) {
+        if characters || seats.contains_key(agent) {
             continue;
         }
         let terrain = walk::terrain_height(map, avatar.pose.position, extent_x, extent_y);
@@ -43405,6 +43685,7 @@ mod tests {
     mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
+    mod force_release_stand_up;
     mod forced_link_refusals;
     mod forced_link_replay;
     mod forces;
@@ -43974,6 +44255,45 @@ mod tests {
             height,
             hover: 0.0,
         })
+    }
+
+    /// `open_stored_viewer` with an explicit `teleportFlags` word.
+    ///
+    /// The default `1 << 7` is `ViaLogin` alone and is not what a login sends.
+    /// The login service's default branch joins `ViaRegionID` onto
+    /// `ViaLogin` (`LLLoginService.cs` 737, 747, 768, 777-778 at Pin10), and
+    /// `MakeRootAgent`'s landing gate reads both bits together
+    /// (`ScenePresence.cs` 1556-1558), so a rig that means to reproduce a login
+    /// has to carry the word a login carries. Q910's FIX 1.
+    fn open_stored_viewer_with_flags(
+        scene: &mut Scene,
+        agent: Uuid,
+        flags: u32,
+    ) -> Arc<ViewerFeed> {
+        let feed = Arc::new(ViewerFeed::with_objects(
+            scene.board.clone(),
+            Arc::clone(&scene.objects),
+        ));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(&agent.as_u128().to_string()),
+            teleport_flags: Arc::new(AtomicU32::new(flags)),
+            rights: DeleteRights::default(),
+            god: crate::GodController::default(),
+        };
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Attach { agent, link, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        feed
     }
 
     /// `open_stored_viewer` with an explicit look height.
@@ -65024,7 +65344,7 @@ mod tests {
     /// map carries. The stand is also what makes the second sit land. Without
     /// it the second `SendSitResponse` still writes the new occupancy (3528,
     /// `AddSittingAvatar`) but `HandleAgentSit`'s own already-sitting gate
-    /// (3797–3801, which `frame.rs` 7335–7341 ports) returns before it moves
+    /// (3797–3801, which `frame.rs` 21448–21460 ports) returns before it moves
     /// the seat, so the presence stays on the first part and the map holds both
     /// entries. The other half of 3585–3600 — the same-part "already sitting
     /// here, ignore" return at 3586–3588 — is not observable in this port and
@@ -79461,7 +79781,12 @@ mod tests {
         );
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None, &scene.characters);
+            step_avatars(
+                scene.pose_owner,
+                &mut scene.presences,
+                None,
+                &scene.characters,
+            );
         }
         let avatar = scene.presences.get(&child).unwrap();
         assert_eq!(avatar.pose.position, start);
@@ -79596,7 +79921,12 @@ mod tests {
         let (_child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None, &scene.characters);
+            step_avatars(
+                scene.pose_owner,
+                &mut scene.presences,
+                None,
+                &scene.characters,
+            );
         }
         assert!(
             packet_kinds(&staying_feed)
