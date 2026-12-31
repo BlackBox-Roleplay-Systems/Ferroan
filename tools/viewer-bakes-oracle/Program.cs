@@ -1596,6 +1596,14 @@ static class Program
         SaveRig numericEditors = SaveRig.Open(true, false, 0x857_6000, "1", 0);
         SaveRig noEngineChoice = SaveRig.Open(true, false, 0x857_7000, engineChoice: false);
         SaveRig hypergrid = SaveRig.Open(true, false, 0x857_8000, inventoryModule: "HGInventoryAccessModule");
+        // The two rigs Q896's object arm needs. Both are seated and both run with
+        // permissions enforced, because `CanEditObjectInventory` (1390-1403) is
+        // the gate that decides the object cases and a bypassing region cannot
+        // refuse one. The second's prim belongs to a stranger, which needs a prim
+        // of its own: a rig mints one and every object case in it saves into that
+        // one, so a case that needs a different owner needs a different rig.
+        SaveRig obj = SaveRig.Open(true, false, 0x857_9000);
+        SaveRig objStranger = SaveRig.Open(true, false, 0x857_A000);
         var cases = new JsonArray
         {
             SaveCase(seated, new() { Name = "notecard" }),
@@ -1631,6 +1639,41 @@ static class Program
             SaveCase(seated, new() { Name = "no-such-item", ItemId = MissingItem }),
             SaveCase(seated, new() { Name = "no-item-id", ItemId = UUID.Zero }),
             SaveCase(seated, new() { Name = "a-task-item", TaskId = SavedObject }),
+            // Q896's object arm, the notecard half: `UpdateNotecardTaskInventory`
+            // (254) and the `task_id` branch of `UpdateInventoryItemAsset`
+            // (66-104) are one handler and one delegate, and the scene call is
+            // `Scene.CapsUpdateItemAsset`'s second branch (750-860). The script
+            // half of the same row is the open remainder and records nothing.
+            SaveCase(obj, new()
+            {
+                Name = "an-object-notecard", Cap = "UpdateNotecardTaskInventory", InPrim = true
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-that-is-not-there", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, ItemId = MissingItem
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-of-another-type", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, InvType = InventoryType.Texture, Asset = AssetType.Texture
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-that-is-not-there", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, ItemId = MissingItem, TaskId = SavedObject
+            }),
+            SaveCase(objStranger, new()
+            {
+                Name = "an-object-a-stranger-owns", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, PrimOwner = Stranger
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-notecard-the-item-bits-refuse",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
             SaveCase(seated, new()
             {
                 Name = "an-item-without-modify-or-copy",
@@ -1992,6 +2035,22 @@ static class Program
         public UUID ItemId = SavedItem;
         public UUID TaskId = UUID.Zero;
         public string Target;
+
+        /// <summary>
+        /// Q896's object arm: the item lives in a prim's task inventory and not
+        /// in the agent's, and the case runs under a name whose handler is
+        /// `UpdateNotecardItemAsset` on the prim's side
+        /// (`BunchOfCaps.cs` 254). `SeedPrim` mints the prim and puts the row in
+        /// it, and names the prim as `task_id` when the case did not already.
+        /// </summary>
+        public bool InPrim;
+
+        /// <summary>
+        /// Who owns the prim an object-arm case seeds. The agent's own, which
+        /// `PermissionsModule.CanEditObjectInventory` (1390-1403) reads through
+        /// `GetObjectPermissions`, admits; a stranger's is the case that refuses.
+        /// </summary>
+        public UUID PrimOwner = Agent;
         public string OfferMethod = "POST";
         public string OfferFrom = "127.0.0.1";
         public string UploadMethod = "POST";
@@ -2201,6 +2260,12 @@ static class Program
     static JsonObject SaveCase(SaveRig rig, SaveSettings s)
     {
         rig.Seed(s);
+        // The row as it was seeded, read before the offer runs. The object arm
+        // saves into a prim's task inventory and never touches the agent's, so
+        // the recording carries that row in the same nine keys `Describe` gives
+        // for an agent's item: a replay seeds what the save found from the
+        // recording and not from a figure it chose itself.
+        TaskInventoryItem primRow = s.InPrim ? rig.ReadPrimRow(s) : null;
         Dictionary<string, string> paths = rig.Caps.CapsHandlers.GetCapsLocalPaths();
         if (!paths.TryGetValue(s.Cap, out string capPath))
             throw new InvalidOperationException(s.Name + ": " + s.Cap + " is not registered");
@@ -2229,7 +2294,25 @@ static class Program
             ["script_engine_choice"] = rig.ScriptEngineChoice,
             ["asset_store"] = s.AssetStore,
             ["request"] = s.Raw ?? Encoding.UTF8.GetString(request),
-            ["item"] = rig.Item is null ? null : rig.Describe(rig.Item),
+            ["item"] = primRow is not null
+                ? rig.DescribePrimRow(primRow)
+                : rig.Item is null
+                    ? null
+                    : rig.Describe(rig.Item),
+            // Q896's arm, so a replay knows to read the row out of a prim and
+            // not out of the agent's inventory.
+            ["in_prim"] = s.InPrim,
+            ["prim_id"] = s.InPrim && s.TaskId != UUID.Zero ? s.TaskId.ToString() : null,
+            // Who holds that prim, and `null` where the scene holds no such prim
+            // at all. `CanEditObjectInventory` (1390-1403) asks
+            // `GetObjectPermissions(userID, sog, true)` of the **prim** and reads
+            // nothing off the row, so a replay cannot tell an owner's prim from a
+            // stranger's by anything the row carries: `an-object-a-stranger-owns`
+            // is recorded on the rig whose prim a stranger owns and the row's own
+            // owner is the saving agent in every case.
+            ["prim_owner"] = s.InPrim && s.TaskId != UUID.Zero && s.TaskId == rig.PrimId
+                ? s.PrimOwner.ToString()
+                : null,
             ["offer_method"] = s.OfferMethod,
             ["offer_from"] = s.OfferFrom,
             ["upload_method"] = s.UploadMethod,
@@ -2325,12 +2408,20 @@ static class Program
         // `another-agents-item` the agent lookup finds nothing, which is the
         // pin's own reason for answering `item not found`, and this is the only
         // way to record that the stranger's item was left alone.
-        InventoryItemBase after = rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
-        bool saved = after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
+        // The object arm's row is read out of the prim and not out of the
+        // service, because 856 writes it there and the service never saw it.
+        InventoryItemBase after = s.InPrim
+            ? null
+            : rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
+        TaskInventoryItem row = s.InPrim ? rig.ReadPrimRow(s) : null;
+        bool saved = s.InPrim
+            ? row != null && row.AssetID != UUID.Zero && row.AssetID != rig.OldAssetId
+            : after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
+        UUID repointed = s.InPrim ? row?.AssetID ?? UUID.Zero : after?.AssetID ?? UUID.Zero;
         string complete = uploadReply.RawBuffer == null
             ? null
             : Encoding.UTF8.GetString(uploadReply.RawBuffer)
-                .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
+                .Replace((saved ? repointed : rig.OldAssetId).ToString(),
                     saved ? NewAsset : OldAsset);
         if (complete != null
             && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
@@ -2338,7 +2429,10 @@ static class Program
             throw new InvalidOperationException(s.Name + ": the completion does not name the stored asset");
         result["upload_body"] = complete;
         result["item_after"] = after is null ? null : rig.Describe(after);
-        result["stored"] = saved ? SaveRig.Stored(rig.Scene, after.AssetID) : null;
+        result["object_after"] = s.InPrim ? rig.DescribePrim(s, row) : null;
+        result["stored"] = !s.InPrim && saved
+            ? SaveRig.Stored(rig.Scene, after.AssetID)
+            : null;
         result["alerts"] = rig.AlertFacts();
         return result;
     }
@@ -2377,6 +2471,8 @@ static class Program
         public InventoryItemBase Item;
         public UUID OldAssetId;
         public UUID Folder;
+        /// <summary>The one prim the rig's object-arm cases save into, minted on the first.</summary>
+        public UUID PrimId;
         public bool Seated;
         public bool Bypass;
         public long Base;
@@ -2501,6 +2597,8 @@ static class Program
         /// </summary>
         public UUID Seed(SaveSettings s)
         {
+            if (s.InPrim)
+                return SeedPrim(s);
             if (s.ItemId == UUID.Zero || s.ItemId == MissingItem)
             {
                 Item = null;
@@ -2539,6 +2637,134 @@ static class Program
         }
 
         /// <summary>
+        /// The object arm's seed (Q896): a prim of the rig's own, in the rig's
+        /// scene, with the case's row in its task inventory and nowhere else.
+        /// `Scene.GetSceneObjectPart` (Scene.cs 5894) finds the prim through
+        /// `SceneGraph.m_scenePartsByID`, which `AddNewSceneObject` fills
+        /// (SceneGraph.cs 444-509), and `Scene.CapsUpdateItemAsset`'s object
+        /// branch reads the row with `group.GetInventoryItem(part.LocalId,
+        /// itemID)` (Scene.Inventory.cs 904), so both have to be in the scene
+        /// before the offer runs. The asset behind the row is stored for real,
+        /// because 852 reads `item.Name` and `item.Description` off the row and
+        /// 853 stores a document under the name and description it found there.
+        /// </summary>
+        UUID SeedPrim(SaveSettings s)
+        {
+            if (PrimId == UUID.Zero)
+            {
+                PrimId = ItemIdAt(0);
+                var root = new SceneObjectPart(
+                    s.PrimOwner, PrimitiveBaseShape.Default, new Vector3(128, 128, 25),
+                    Quaternion.Identity, Vector3.Zero)
+                {
+                    UUID = PrimId,
+                    Name = "the prim",
+                    Description = "what it holds",
+                };
+                var group = new SceneObjectGroup(root);
+                group.InvalidateDeepEffectivePerms();
+                Scene.AddNewSceneObject(group, false);
+            }
+            // The case names no prim of its own, so it names this rig's. A case
+            // that names one the scene does not hold keeps what it named, which
+            // is how `an-object-that-is-not-there` is built.
+            if (s.TaskId == UUID.Zero)
+                s.TaskId = PrimId;
+            if (s.ItemId == UUID.Zero || s.ItemId == MissingItem)
+            {
+                // The prim is in the scene and the row in it is not, which is the
+                // object arm's own `item not found`: `ItemAssetType` (145-155)
+                // answers `sbyte.MinValue` for a row the prim does not hold and
+                // 110 turns that one value into that text, where a row of another
+                // type keeps its own. The prim is built and named first, because
+                // a case that named no prim would take the agent arm at 82 and
+                // record the inventory service's answer instead.
+                Item = null;
+                return s.ItemId;
+            }
+            // A name of its own per case. `AddInventoryItem` runs the name through
+            // `FindAvailableInventoryName` (1011-1025, called at 1074) and
+            // rewrites the row with what it found, so two cases seeding the same
+            // prim under one name would record the second as "the notecard 2" and
+            // the figure would be the rig's and not the save's.
+            int nth = Serial;
+            s.ItemId = ItemIdAt(Serial++);
+            AssetBase asset = new(UUID.Random(), "the notecard", (sbyte)s.Asset, Agent.ToString())
+            {
+                Data = Encoding.UTF8.GetBytes("what it says")
+            };
+            Scene.AssetService.Store(asset);
+            // The agent's own inventory holds nothing: 324-334's read is the
+            // agent arm's and this arm never reaches it, so a case that left a
+            // row here would be recording a save of an item the save cannot see.
+            Item = null;
+            OldAssetId = asset.FullID;
+            SceneObjectPart part = Scene.GetSceneObjectPart(PrimId);
+            part.Inventory.AddInventoryItem(new TaskInventoryItem
+            {
+                ItemID = s.ItemId,
+                AssetID = asset.FullID,
+                Name = $"the notecard {nth}",
+                Description = "what it says",
+                InvType = (int)s.InvType,
+                Type = (int)s.Asset,
+                OwnerID = s.Owner,
+                CreatorID = s.Owner,
+                // The row's own bits, not `TaskInventoryItem`'s default of
+                // 2147483647: `CanEditNotecard`'s prim branch (1513-1515) asks
+                // Modify and Copy of the row and not of the prim, so a case that
+                // names neither is refused here and only here — the offer's three
+                // gates (84-114) never read the row's bits, and the refusal is
+                // therefore an upload's and not an offer's.
+                CurrentPermissions = s.Permissions,
+                // `ScriptRunning` is left alone and so records `true` on a
+                // notecard, because `TaskInventoryItem`'s own constructor sets it
+                // (`TaskInventoryItem.cs` 172-176) whatever the item's type, and
+                // the property's remark (141-145) says it cannot be relied on at
+                // other times. The object arm's save writes `item.AssetID` and
+                // nothing else (Scene.Inventory.cs 852-856), so what the record
+                // carries after it is what the constructor put there before it.
+            }, false);
+            return s.ItemId;
+        }
+
+        /// <summary>
+        /// The row the prim's inventory holds after the save, read the way
+        /// `Scene.CapsUpdateItemAsset`'s object branch reads it (Scene.Inventory.cs
+        /// 904) and writes it back (856).
+        /// </summary>
+        public TaskInventoryItem ReadPrimRow(SaveSettings s)
+        {
+            if (PrimId == UUID.Zero)
+                return null;
+            SceneObjectPart part = Scene.GetSceneObjectPart(PrimId);
+            return part is null ? null : part.ParentGroup.GetInventoryItem(part.LocalId, s.ItemId);
+        }
+
+        /// <summary>
+        /// What the prim's row looks like to the record. The asset id is a label
+        /// and never the id itself, for the reason `Describe` gives.
+        /// </summary>
+        public JsonObject DescribePrim(SaveSettings s, TaskInventoryItem row)
+        {
+            if (row is null)
+                return null;
+            return new JsonObject
+            {
+                ["asset_id"] = row.AssetID == OldAssetId
+                    ? OldAsset
+                    : row.AssetID == UUID.Zero ? "NO-ASSET" : NewAsset,
+                ["running"] = row.ScriptRunning,
+                ["flags"] = row.Flags,
+                ["name"] = row.Name,
+                ["description"] = row.Description,
+                ["inv_type"] = row.InvType,
+                ["type"] = row.Type,
+                ["experience_id"] = row.ExperienceID.ToString(),
+            };
+        }
+
+        /// <summary>
         /// A fixed id per case, so the recorded document is the same on every
         /// run and no two cases share an item. The base is the rig's, because
         /// the three rigs hold three inventories and the same id in two of them
@@ -2557,6 +2783,29 @@ static class Program
         /// never the id itself: both are random per run, and a random id in the
         /// document would make `verify` fail on the next run.
         /// </summary>
+        /// <summary>
+        /// The prim's own row in the nine keys <see cref="Describe"/> gives for an
+        /// agent's item, so that one replay reads both arms the same way. The
+        /// asset id is the label and not the id, for the reason that method gives,
+        /// and `asset_type` is the row's `Type` and not its `InvType`, because
+        /// `ItemAssetType` (145-155) reads `taskItem.Type` and the cap compares
+        /// its own asset type against that one value.
+        /// </summary>
+        public JsonObject DescribePrimRow(TaskInventoryItem item) => new()
+        {
+            ["id"] = item.ItemID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description,
+            ["inv_type"] = item.InvType,
+            ["asset_type"] = item.Type,
+            ["owner"] = item.OwnerID.ToString(),
+            ["permissions"] = item.CurrentPermissions,
+            ["asset_id"] = item.AssetID == UUID.Zero || item.AssetID == OldAssetId
+                ? OldAsset
+                : NewAsset,
+            ["flags"] = item.Flags
+        };
+
         public JsonObject Describe(InventoryItemBase item) => new()
         {
             ["id"] = item.ID.ToString(),
