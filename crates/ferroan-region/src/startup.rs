@@ -796,6 +796,24 @@ async fn stage_environment(
                 "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
             );
         }
+        // Q869: the offline store the door's third arm reaches, and the presence
+        // connector that decides whether the pin would have stored, built before
+        // the door because the pin's `RegionLoaded` 109 subscribes the module to
+        // the transfer module before the region serves anything. The store is read
+        // off the same ini `config.messaging` and `config.hg_arrival` read and the
+        // presence connector off `config.presence_server_uri`, which every other
+        // grid connector is built from. `None` is a region that did not select
+        // `Offline Message Module V2`, which is every shipped region's answer —
+        // `RegionServerDefaults.ini` 1057-1058 carries both keys commented out —
+        // and then no presence connector is built either, since a region that
+        // opens no store has no lookup to answer. A malformed
+        // `ForwardOfflineGroupMessages` stops startup as every other boolean reader
+        // in this crate does, and only once the module is selected, so the stock
+        // configuration never reads it.
+        let offline_arm = ferroan_region::instant_message_door::OfflineArm::from_config(
+            &config,
+            tokio::runtime::Handle::current(),
+        )?;
         // Q847: the instant-message door, installed over the same window as the
         // chat sink's and for the same reason — the walk's first started item
         // can call `llInstantMessage` on its first drive. A refusal leaves the
@@ -803,7 +821,12 @@ async fn stage_environment(
         // answers the pin's null-module return (`LSLSystemAPI.cs` 1684-1685),
         // which is the state Q369 shipped, so no recipient can tell a dropped
         // message from one the grid took.
-        match ferroan_region::instant_message_door::ScriptInstantMessage::install(frame).await {
+        match ferroan_region::instant_message_door::ScriptInstantMessage::install(
+            frame,
+            offline_arm,
+        )
+        .await
+        {
             Ok(route) => *instant_message = Some(route),
             Err(error) => tracing::warn!(
                 "ferroan-region: region start: instant-message door not installed; llInstantMessage is computed and dropped: {error}"
@@ -4423,10 +4446,14 @@ mod tests {
         let close = below.find("\n}\n").expect("the stage's close");
         let stage = &below[..close + 3];
 
-        let install_at = stage
-            .find("ScriptInstantMessage::install(frame).await")
+        // Every needle below is whitespace-free and read off the squashed stage:
+        // rustfmt decides where a broken call's arguments begin, and a needle that
+        // spans that break matches nothing in the raw text at all.
+        let flat = squash(stage);
+        let install_at = flat
+            .find("ScriptInstantMessage::install(")
             .expect("the stage does not install the instant-message door");
-        let walk_at = stage
+        let walk_at = flat
             .find("region_scripts::start_loaded_scripts(")
             .expect("the stage does not start the script walk");
         assert!(
@@ -4437,12 +4464,35 @@ mod tests {
              return on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10)"
         );
         assert!(
-            squash(stage).contains(
-                "ScriptInstantMessage::install(frame).await{Ok(route)=>*instant_message=Some(route),"
-            ),
+            flat.contains("*instant_message=Some(route),"),
             "the stage installs the door and does not put the route in its out \
              parameter, so the driver holds `None` for the whole run and the \
              shutdown stage has nothing to close"
+        );
+        // Q869: the offline arm is built from the ini and handed to the install
+        // above the walk, so the door's third arm exists before the first script
+        // can call. Deleting the `let` leaves every other test green, because the
+        // integration tests install the door themselves.
+        //
+        // The needles are the arm's own names and not the store's. The stage builds
+        // `OfflineArm`, which holds the store *and* the presence connector the pin's
+        // 519 lookup answers through, so a needle reading `OfflineMessages::from_config`
+        // matches nothing here however the stage is written: the guard would pass on a
+        // stage that built no arm at all, or panic on one that built the right thing.
+        let offline_at = flat
+            .find("OfflineArm::from_config(&config,")
+            .expect("the stage does not build the offline arm");
+        assert!(
+            offline_at < install_at,
+            "the offline arm is built after the door installs, so the door's \
+             third arm is `None` for the whole run and an undelivered message is \
+             counted and dropped as Q847 shipped it"
+        );
+        assert!(
+            flat.contains("install(frame,offline_arm,)"),
+            "the stage builds the offline arm and does not pass it to the \
+             install, so the delivery thread holds `None` and the third arm never \
+             runs however the ini reads"
         );
 
         // The driver: both calls carry the route, so what the install built lives

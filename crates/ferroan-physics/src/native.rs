@@ -110,7 +110,7 @@ mod shapes;
 
 pub use shapes::{CompoundChild, ShapeId, ShapeStore};
 
-pub use avatar::SceneCharacterState;
+pub use avatar::{SceneCharacterState, StepRecord};
 
 use std::cell::Cell;
 use std::error::Error;
@@ -1916,6 +1916,20 @@ pub struct ScenePrimState {
     pub body: bool,
     /// `IsWeldedChild`: the part is a sub-shape of its root's compound.
     pub welded: bool,
+    /// `IsPhysical` (`JoltPrim.cs` 1368-1370, Pin10 `7dbaf74dd6`): the actor's
+    /// `_isPhysical`, which is the part's `PrimFlags.Physics` bit from the
+    /// descriptor it was placed with (229) and which a toggle writes (1371-1400,
+    /// mirrored onto the descriptor by `set_prim_physical`).
+    ///
+    /// It gates **one** read and no other, and a consumer that takes the pose and
+    /// the motion out of one readout has to carry the bit to apply the right rule
+    /// to each. `SceneObjectPart.GroupPosition` (882) and `RotationOffset` (1007)
+    /// take the actor's whenever `PhysActor != null` and say nothing about
+    /// physicality; `Velocity` (1055) takes `actor.Velocity` **only** while
+    /// `actor.IsPhysical` and answers the part's own `m_velocity` otherwise - a
+    /// non-physical prim keeps the velocity it was stored with, and the actor's
+    /// copy is the zero its setter writes on the way out (1387).
+    pub physical: bool,
     /// `_position`, in region coordinates.
     pub position: [f32; 3],
     /// `_orientation`, XYZW: the prim rotation, a cylinder's axis correction
@@ -3274,6 +3288,18 @@ pub(crate) struct RegionScene {
     /// shorter than the heartbeat (3116). 1 while the region does not
     /// substep — the single-step path (2818) never writes it.
     push_force_scale: f32,
+    /// Q909's second FIX: whether [`Self::advance`] captures each step it runs
+    /// for the per-step record. Set by [`Self::set_step_record`] before every
+    /// advance, so it never outlives the heartbeat that asked for it.
+    step_record: bool,
+    /// The steps the last recording advance captured, in step order. Emptied by
+    /// [`Self::take_step_records`] and by the top of every advance, and bounded
+    /// by the two bounds the record already lives under — `physics.steps-per-frame`
+    /// (`substep.rs` 30, hard, 16) and `physics.scene-characters`
+    /// (`docs/limits/physics.scene-characters.md`, hard, 256) — so at most 4096
+    /// readouts and, on a heartbeat that records one step, nothing at all: the
+    /// capture skips the last step, whose readout is the drain's.
+    step_records: Vec<StepRecord>,
     deterministic: bool,
     calls: Vec<String>,
 }
@@ -3412,6 +3438,8 @@ impl RegionScene {
             // `0.0909f` is the field's literal, not `float(1/11)`.
             last_time_step: 0.0909,
             push_force_scale: 1.0,
+            step_record: false,
+            step_records: Vec::new(),
             deterministic: created.deterministic,
             calls: Vec::new(),
         };
@@ -3684,6 +3712,11 @@ impl RegionScene {
         dt: f32,
         collision_steps: i32,
     ) -> Result<(), NativeError> {
+        // The record's buffer holds this advance's steps and nothing before
+        // them. An advance that failed answered its heartbeat a refusal, so
+        // nothing took what it captured, and the next advance must not number
+        // its own steps after those.
+        self.step_records.clear();
         self.drain_dirty_linksets();
         self.activate_more();
         // Q195 (P3.75): the moving supports take the poses their parts last
@@ -3692,7 +3725,7 @@ impl RegionScene {
         // step that consumes the moves (`JoltScene.cs` 2806–2834): the pin's
         // `timeStep` at rate 0, `n * dt` on the substepping path (3119).
         self.step_supports(steps as f32 * dt);
-        for _ in 0..steps {
+        for index in 0..steps {
             // `Simulate`'s order (`JoltScene.cs` 2818–2822, Pin9): the
             // script forces arm and apply once per heartbeat, after the drains
             // and before the backend step, so the provider runs in every
@@ -3700,6 +3733,15 @@ impl RegionScene {
             // body before `Update2` accumulates it.
             self.step_script_forces(dt);
             self.update(dt, collision_steps)?;
+            // Q909's second FIX: a heartbeat that runs more than one backend
+            // step records each of them but the last, which is the one
+            // `SimulateSubsteps` gives the character buffer and therefore the one
+            // the drain reports (`JoltScene.cs` 3288 and 3300 at Pin10). The
+            // last step's readout is taken after this returns, so capturing it
+            // here too would write one character twice under two numbers.
+            if self.step_record && index + 1 < steps {
+                self.capture_step_record(index);
+            }
         }
         Ok(())
     }
@@ -9801,6 +9843,14 @@ impl RegionScene {
                 return Some(ScenePrimState {
                     body: false,
                     welded: true,
+                    // The root's bit, and the child's by construction: a group is
+                    // physical or it is not, because `scene_prim` writes every
+                    // member from the root's `PrimFlags.Physics` and the weld
+                    // takes the child out of `prims` without touching the root's
+                    // descriptor. A child has no actor of its own to ask
+                    // (`JoltPrim.cs` 183's `IsPhysicalBody` is per part, and a
+                    // welded part's body is its root's compound).
+                    physical: held.prim.physical,
                     position,
                     rotation,
                     velocity: child.part.linear,
@@ -9922,6 +9972,11 @@ impl RegionScene {
             Some(ScenePrimState {
                 body: true,
                 welded: false,
+                // The placed descriptor's own bit, which is the actor's
+                // `_isPhysical` (229) and which a toggle mirrors back onto it
+                // (`set_prim_physical`), so this stays the actor's answer across
+                // an `llSetStatus(STATUS_PHYSICS)` and not the store's.
+                physical: held.prim.physical,
                 position,
                 rotation,
                 velocity: linear,
@@ -45846,6 +45901,137 @@ mod tests {
         // vertical down and it falls.
         assert!(states[1].asked_velocity[2] < 0.0, "the walker falls");
         assert!(states[1].position[2] < 30.0);
+    }
+
+    /// Q909's third FIX, and the reason the per-step record carries two velocity
+    /// readings and not one: the held command and the solved velocity are
+    /// different quantities, and a record that logged the solved one under `want`
+    /// made the two servers' columns unreadable against each other.
+    ///
+    /// The command is `rec.DesiredVelocity` (`JoltPhysicsBackend.cs` 5565 at
+    /// Pin10), stored by `SetCharacterMovement` (3935) from
+    /// `JoltCharacter.DesiredVelocity()` and read at the top of `StepCharacter`
+    /// (4108); the C# side logs the same product, so both `want` columns are the
+    /// same quantity. The solved one is `rec.StepVelocity` (5579) — "the velocity
+    /// the avatar moved with in its last step" — and `StepCharacter` applies
+    /// gravity, the ground's velocity, the jump, the pushes and the carry to the
+    /// command before it writes that field.
+    ///
+    /// Ferroan leg 2 of the first measurement logged the solved one and reported
+    /// `-0.1090` m/s of vertical `want` on a forward-only walk (`region.log` 181):
+    /// a command with no vertical term in it, read back with gravity in it. This
+    /// test is the witness that the two stay distinguishable exactly where the
+    /// step changes the command, in both shapes the review names — a fall, where
+    /// gravity moves the solved one and not the command, and a push, where
+    /// `ApplyPushes` folds an impulse into the solved one the command never knew
+    /// about.
+    #[test]
+    fn the_command_and_the_solved_velocity_stay_apart_in_a_fall_and_a_push() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let descriptor = |position: [f32; 3], user_data: u32| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data,
+        };
+        // One avatar 5 m over the field with a forward-only command, one settled
+        // on it with no command at all. Each carries its own `user_data`, which
+        // is what tells the two drained states apart below: the handle a create
+        // returns and the id the state carries are different numbers.
+        let (faller_id, pushed_id) = (7, 8);
+        let faller = physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0], faller_id))
+            .expect("faller");
+        let pushed = physics
+            .add_scene_character(descriptor([96.0, 64.0, 26.06], pushed_id))
+            .expect("pushed");
+        let command = [1.0, -2.0, 0.0];
+        physics
+            .set_scene_character_movement(faller, command, false, false)
+            .expect("fall movement");
+        physics
+            .set_scene_character_movement(pushed, [0.0; 3], false, false)
+            .expect("push movement");
+        // Three heartbeats stand the second one on the field, the way
+        // `a_jump_lifts_the_avatar_and_clears_its_latch` settles its own.
+        for _ in 0..3 {
+            physics.heartbeat(f64::from(dt)).expect("settle beat");
+        }
+
+        // The push, between two steps: an impulse as a velocity change, spent
+        // against the allowance and folded into the next step by `ApplyPushes`.
+        physics
+            .add_scene_character_impulse(pushed, [0.0, 0.0, PUSH_AVATAR_SPEED])
+            .expect("the impulse");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 2);
+        let falling = states
+            .iter()
+            .find(|state| state.user_data == faller_id)
+            .expect("the faller drained");
+        let shoved = states
+            .iter()
+            .find(|state| state.user_data == pushed_id)
+            .expect("the pushed drained");
+
+        // The fall: the command keeps the vertical term it was given — zero —
+        // while the step's own velocity has gone under it.
+        assert_eq!(
+            falling.desired_velocity, command,
+            "a fall does not touch the held command: {:?}",
+            falling.desired_velocity
+        );
+        assert!(
+            falling.asked_velocity[2] < 0.0 && !falling.supported,
+            "the step is in the air and gained gravity the command never asked \
+             for: {:?}",
+            falling.asked_velocity
+        );
+        assert_ne!(
+            falling.asked_velocity[2], falling.desired_velocity[2],
+            "the fall left the two readings identical, so a record cannot tell \
+             which one it wrote: {:?}",
+            falling
+        );
+
+        // The push: the command is still nothing at all, and the step is moving
+        // up at the impulse's speed. `ApplyPushes` folds the impulse into the
+        // solved velocity and the command never knew (4225's neighbour), which is
+        // the second shape the two differ in.
+        assert_eq!(
+            shoved.desired_velocity,
+            [0.0, 0.0, 0.0],
+            "a push does not touch the held command either: {:?}",
+            shoved.desired_velocity
+        );
+        assert!(
+            shoved.asked_velocity[2] > 1.0,
+            "the impulse did not reach the step's own velocity: {:?}",
+            shoved.asked_velocity
+        );
+        assert_ne!(
+            shoved.asked_velocity, shoved.desired_velocity,
+            "the push left the two readings identical: {:?}",
+            shoved
+        );
     }
 
     /// The jump branch (4185-4187): a jump starts only from walkable ground

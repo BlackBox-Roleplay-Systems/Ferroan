@@ -239,6 +239,11 @@ pub(super) async fn dispatch_circuits(
             Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
                 &frame,
             ))),
+            // Q755: `RegionLoaded` 169-175's `IMessageTransferModule`, which 410
+            // hands the grid forward to. Q331's core, reached through the seam;
+            // the grid walk behind it is empty until the outbound transport Q868
+            // owns lands, and `TransferSender::lost` counts what that costs.
+            Arc::new(ferroan_region::group_chat::TransferSender::new()),
             ferroan_region::group_chat::Identity {
                 region_id: config.id,
             },
@@ -1819,6 +1824,11 @@ mod tests {
     /// region's outbound calls are not reached either way.
     #[tokio::test]
     async fn a_wear_post_past_the_cap_is_refused_at_both_packets_and_reports_it() {
+        // The count is a delta over a store this binary's other tests *clear*, so
+        // the binary's one gate is held for the whole body (Q958).
+        // `crate::diag_serial` says why one gate and not this module's own.
+        let _diag = crate::diag_serial::hold();
+
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let posts = Arc::new(AtomicUsize::new(MAX_WEAR_POSTS));
         let before = wear_post_refusals();

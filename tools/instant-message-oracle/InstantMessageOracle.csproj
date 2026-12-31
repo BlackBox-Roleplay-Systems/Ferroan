@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.InstantMessageOracle</RootNamespace>
     <AssemblyName>InstantMessageOracle</AssemblyName>
-    <Description>Instant-message wire fields and outbound transfer decisions from .NET 10.0.14, and the inbound grid handler, its dispatch point and the three subscriptions of it -- text, inventory transfer and lure -- recorded from the pinned assemblies.</Description>
+    <Description>Instant-message wire fields and outbound transfer decisions from .NET 10.0.14, and the inbound grid handler, its dispatch point and the four subscriptions of it -- text, inventory transfer, lure and the offline addon's arm -- recorded from the pinned assemblies.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -42,12 +42,12 @@
     <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
   </ItemGroup>
 
-  <!-- The inbound and deliver kinds build and run the pin's own assemblies, so
-       five files behind them are named here: a checkout that has them
-       removed cannot produce a recording of them. The last two are Q907's:
-       `InventoryTransferModule` and `LureModule` subscribe to the same event the
-       text module does, so a recording that left either out would still write a
-       digest labelled with the pin. -->
+  <!-- The inbound, deliver, offer and offline kinds build and run the pin's own
+       assemblies, so the six files behind them are named here: a checkout that
+       has one removed cannot produce a recording of them. Two of the six are
+       Q907's: `InventoryTransferModule.cs` and `LureModule.cs` subscribe to the
+       same event the text module does, so a recording that left either out would
+       still write a digest labelled with the pin. -->
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing MessageTransferModule.cs." />
@@ -59,6 +59,8 @@
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing LureModule.cs." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing Library/xmlrpc.dll." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Addons/OpenSim.Addons.OfflineIM/OfflineIMRegionModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OfflineIMRegionModule.cs." />
   </Target>
 
   <ItemGroup>
@@ -75,6 +77,14 @@
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- The offline kind runs the pin's third arm: `OfflineIMRegionModule` and
+         the `OfflineIMServiceRemoteConnector` beside it, both in the addon, and
+         the addon is what brings `ServerUtils` and `SynchronousRestFormsRequester`
+         into the run. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Addons/OpenSim.Addons.OfflineIM/OpenSim.Addons.OfflineIM.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>

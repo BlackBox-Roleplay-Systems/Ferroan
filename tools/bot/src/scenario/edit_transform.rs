@@ -166,9 +166,15 @@ fn note_prims(session: &mut Session, known: &mut BTreeSet<Uuid>) -> Result<usize
 /// reaches [`KNOWN_PRIMS`].
 ///
 /// Split out from the drain so the bound is provable without a circuit, and so
-/// every rez scenario shares it: `rez-prim`, `rez-ray` and `physics-course` each
-/// used to keep their own unbounded copy of this loop.
-fn note_objects(known: &mut BTreeSet<Uuid>, objects: &[SeenObject]) -> Result<usize, String> {
+/// every scenario that keeps such a set shares it: `rez-prim`, `rez-ray` and
+/// `physics-course` each used to keep their own unbounded copy of this loop, and
+/// the first-hour walk's [`super::first_hour::note_known`] is a fourth caller --
+/// one bound on one quantity, reached from two scenarios, so a second id for the
+/// same 100,000 prim UUIDs would only let the two drift apart.
+pub(super) fn note_objects(
+    known: &mut BTreeSet<Uuid>,
+    objects: &[SeenObject],
+) -> Result<usize, String> {
     let mut added = 0;
     for object in objects {
         if object.pcode != world::PCODE_PRIM || known.contains(&object.full_id) {
@@ -384,9 +390,15 @@ mod tests {
     /// One test and not two, for the reason the pose sampler's own test gives: the
     /// counter is process-global and libtest runs a crate's tests on several
     /// threads, so two tests reading deltas of the same id would each measure the
-    /// other's refusals inside their own bracket.
+    /// other's refusals inside their own bracket. That keeps two **readers** apart
+    /// and not a reader from a driver, which is what `scenario::bound_guard` is
+    /// for: two tests in `first_hour` drive this id's refusal without reading it,
+    /// and either landing in this bracket reddens the delta below with a refusal it
+    /// did not cause. Measured and not reasoned -- the guard's own note carries the
+    /// figures.
     #[test]
     fn the_known_prim_drain_counts_prims_and_refuses_past_its_bound() {
+        let _bound = crate::scenario::bound_guard();
         let mut known = held(KNOWN_PRIMS - 2);
         let before = refusals();
 

@@ -2,26 +2,41 @@
 
 //! Digest and literal lines from `tools/instant-message-oracle` on .NET 10.0.14.
 //!
-//! Five kinds, and two stances. `wire` and `route` are recorded from a model of
+//! Six kinds, and two stances. `wire` and `route` are recorded from a model of
 //! the pin, because the outbound send reaches services a fixture cannot supply.
-//! `inbound`, `deliver` and `offer` are recorded from the pin's own assemblies:
-//! the recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's three
-//! instant-message modules -- text, inventory transfer and lure -- to the scene
-//! event manager the way each one's `RegionLoaded` does, and puts a recording
-//! client on every seated root. This file recomputes all five from the port and
-//! compares, so the two stances are held to one standard and the second is a
-//! check on the first rather than a restatement of it.
+//! `inbound`, `deliver`, `offline` and `offer` are recorded from the pin's own
+//! assemblies: the recorder runs `processXMLRPCGridInstantMessage`, subscribes the
+//! pin's three instant-message modules — text, inventory transfer and lure — to the
+//! scene event manager the way each one's `RegionLoaded` does, puts a recording
+//! client on every seated root, and — for the fifth kind — runs the pin's third
+//! arm through `HandleUndeliverableMessage` with `OfflineIMRegionModule` subscribed
+//! to it and a loopback store standing in for the grid's. This file recomputes all
+//! six from the port and compares, so the two stances are held to one standard and
+//! the second is a check on the first rather than a restatement of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{self, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
+use base64::Engine;
+use ferroan_config::Config;
 use ferroan_region::grid_arms::{ANSWERS, INVITATIONS};
 use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, Incoming, MessageTransfer,
     RemoteCaller, SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
 };
+use ferroan_region::instant_message_door::finds_a_client;
 use ferroan_region::offer_drive::{Plan, Target, plan_grid_offer};
+use ferroan_region::offline_message::{
+    DIALOG_MESSAGE_FROM_AGENT, OFFLINE_MODULE, OfflineMessages, Store,
+};
+use ferroan_scene::instant_message::OutboundMessage;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -423,7 +438,7 @@ fn takes(incoming: &Incoming, dialog: u8) -> bool {
 /// the chain cannot reach, would read `none` on both sides for a reason the port
 /// does not model.
 ///
-/// An offer -- dialog 4 or 9 -- is not a `deliver` case and has its own kind,
+/// An offer — dialog 4 or 9 — is not a `deliver` case and has its own kind,
 /// because its line carries a read, an update and an order and this one carries
 /// none of the three. What stays here is the seven dialogs the two subscriptions
 /// post, and one behaviour of the pin that is still no case: a `[Messaging]`
@@ -469,6 +484,324 @@ fn deliver_line(case: &Value) -> String {
         stamp,
         shown(report.to_agent_id.to_string()),
         id = case["id"].as_str().unwrap(),
+    )
+}
+
+/// The reply a case's store answers, and the status it answers it with. The
+/// default is the one the pinned service answers for a message it saved:
+/// `OfflineIMServiceRobustConnector` writes `True`, and a connector that reads
+/// `ParseXmlResponse` never sees a null (`ServerUtils.cs` 509-526 answers an empty
+/// or undecodable reply with an empty dictionary).
+fn reply_of(case: &Value) -> String {
+    match case.get("reply") {
+        Some(Value::String(text)) => text.clone(),
+        _ => {
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>True</RESULT>\n</ServerResponse>"
+                .to_owned()
+        }
+    }
+}
+
+fn status_of(case: &Value) -> u16 {
+    case["status"].as_u64().unwrap_or(200) as u16
+}
+
+/// A loopback store: records every request body it is sent and answers each with
+/// the reply the case injects.
+///
+/// The shape is the recorder's `StoreProbe` and for the same reason — the pin's
+/// `MakeRequest` 162-176 is synchronous and blocks its caller, so the store has to
+/// be listening on another thread. The port is found by binding `:0`, a race no
+/// fixture closes and one neither run can lose: nothing else here is told to take a
+/// port, and a collision would surface as a refused connection the case's own
+/// `posted=0` would then read as a gate rather than as a harness fault.
+struct StoreProbe {
+    url: String,
+    posts: Arc<AtomicUsize>,
+    body: Arc<Mutex<Option<String>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl StoreProbe {
+    fn new(reply: String, status: u16) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // Non-blocking, because `TcpListener` carries no read timeout and a plain
+        // `accept` would park the thread past `dispose`, which joins. The poll
+        // interval is short enough that the wait a case does not use costs nothing
+        // and the one it does is not visible.
+        listener.set_nonblocking(true).unwrap();
+        let posts = Arc::new(AtomicUsize::new(0));
+        let body = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (served, seen, halted) = (Arc::clone(&posts), Arc::clone(&body), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            while !halted.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                // `accept` hands over a socket carrying the listener's own status
+                // flags, so the request would be read non-blocking and the reply
+                // written half. Back to blocking, and a read timeout so a client
+                // that connects and says nothing cannot hold `dispose`, which joins.
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                served.fetch_add(1, Ordering::SeqCst);
+                if let Some(text) = request_body(&mut stream) {
+                    *seen.lock().unwrap() = Some(text);
+                }
+                let _ = write_reply(&mut stream, status, &reply);
+            }
+        });
+        Self {
+            url,
+            posts,
+            body,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// The `[Messaging]` section the pin's `Initialise` 50-81 reads and the one
+    /// [`OfflineMessages::from_config`] reads off the same three keys: the module
+    /// name, the URL this probe answers on, and the group gate, which a case writes
+    /// only when it wants the gate shut.
+    fn settings(&self, case: &Value) -> String {
+        let mut text = format!(
+            "[Messaging]\nOfflineMessageModule={module}\nOfflineMessageURL={url}\n",
+            module = case["module"].as_str().unwrap_or(OFFLINE_MODULE),
+            url = self.url,
+        );
+        if let Some(forward) = case["forward_group"].as_bool() {
+            text.push_str(&format!("ForwardOfflineGroupMessages={forward}\n"));
+        }
+        text
+    }
+
+    fn posts(&self) -> usize {
+        self.posts.load(Ordering::SeqCst)
+    }
+
+    fn body(&self) -> String {
+        self.body
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "-".to_owned())
+    }
+
+    fn dispose(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// The request's body, read by its own `Content-Length` and not by the close. The
+/// header block is capped because a client that never ends it would otherwise grow
+/// it without bound.
+fn request_body(stream: &mut TcpStream) -> Option<String> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while head.len() < 64 * 1024 && reader.read(&mut byte).ok()? == 1 {
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let text = String::from_utf8(head).ok()?;
+    let mut length = 0usize;
+    for line in text.lines() {
+        // The status line carries no colon, and a header block is read for the
+        // one header this needs rather than required to be all headers.
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    // Bounded before it is kept, as every outside size here is: the store is a
+    // loopback peer in a test, and a declared length past the cap is refused
+    // rather than buffered.
+    let length = length.min(1024 * 1024);
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).ok()?;
+    String::from_utf8(body).ok()
+}
+
+fn write_reply(stream: &mut TcpStream, status: u16, reply: &str) -> io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        500 => "Internal Server Error",
+        _ => "Status",
+    };
+    stream.write_all(
+        format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: text/xml\r\n\
+             Content-Length: {length}\r\nConnection: close\r\n\r\n",
+            length = reply.len(),
+        )
+        .as_bytes(),
+    )?;
+    stream.write_all(reply.as_bytes())?;
+    stream.flush()
+}
+
+/// The message the arm is handed, from the case's own thirteen fields. The one
+/// byte fields arrive base64 the way the wire carries them and the `deliver` cases
+/// beside them already are, and the three axes arrive as the strings the pin's
+/// `Vector3` holds.
+fn outbound_of(case: &Value) -> OutboundMessage {
+    let fields = &case["fields"];
+    let text = |name: &str| fields[name].as_str().unwrap().to_owned();
+    OutboundMessage {
+        from_agent_id: uuid_str(&text("from_agent_id")),
+        from_agent_name: text("from_agent_name"),
+        to_agent_id: uuid_str(&text("to_agent_id")),
+        dialog: first_byte(&text("dialog")),
+        from_group: text("from_group") == "TRUE",
+        message: text("message"),
+        im_session_id: uuid_str(&text("im_session_id")),
+        offline: first_byte(&text("offline")),
+        position: [
+            text("position_x").parse().unwrap(),
+            text("position_y").parse().unwrap(),
+            text("position_z").parse().unwrap(),
+        ],
+        binary_bucket: base64::engine::general_purpose::STANDARD
+            .decode(text("binary_bucket"))
+            .unwrap(),
+        parent_estate_id: text("parent_estate_id").parse().unwrap(),
+        region_id: uuid_str(&text("region_id")),
+        timestamp: text("timestamp").parse().unwrap(),
+    }
+}
+
+fn first_byte(text: &str) -> u8 {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .unwrap_or_else(|error| panic!("the case's byte field is not base64: {error}"));
+    *bytes.first().unwrap_or(&0)
+}
+
+/// Whether `FindClient` 158-167 would have found the sender: a presence in the
+/// module's scenes holding their id and not a child's. The seat list is the case's
+/// own, and the rule is [`finds_a_client`]'s and is not restated here — the
+/// delivery thread calls the same function over the one seat row a frame answers,
+/// so the two cannot drift, and a case that seated the sender as a child reads the
+/// same refusal the port gives it.
+///
+/// What is not run here is the *walk*, because a running frame per case is a
+/// frame this kind does not need. `tests/offline_message.rs` is the test that puts
+/// a real sender on a real region, and its module doc records under "What this
+/// test cannot witness" why the notice's arrival cannot be read off one: the
+/// region's only dialog-0 producer is the bot door, and an NPC it created holds no
+/// viewer feed. What this line records is what the store was sent and what the
+/// sender was told, and the seat decides only whether the second happened at all.
+fn seated(scenes: &Value, sender: Uuid) -> bool {
+    finds_a_client(
+        scenes_of(scenes)
+            .iter()
+            .flatten()
+            .map(|agent: &SceneAgent| (agent.agent, agent.child)),
+        sender,
+    )
+}
+
+/// One offline case, read back from the port.
+///
+/// The three tokens are the ones both sides can reproduce and no others. `posted`
+/// is the count of requests the store actually received, `body` is the bytes it
+/// actually received, and `notice` is the message the port actually built for the
+/// sender. What the recorder does *not* put on the line is the HTTP method, the
+/// path, the status and the callback answer at 196-199: the method and the path are
+/// the connector's own constants and a replay could only restate them, and the
+/// answer is derived from the dialog, which the body already carries.
+///
+/// `stamp=clock` is the one token neither side reproduces. `GridInstantMessage.cs`
+/// 101-102 stamps the clock and the recorded line names the branch rather than the
+/// second, exactly as the `deliver` kind's `stamp` does.
+fn offline_line(case: &Value) -> String {
+    let probe = StoreProbe::new(reply_of(case), status_of(case));
+    // A multi-thread runtime, because `store` runs the request through a held
+    // handle from this thread and a current-thread one cannot be driven from
+    // outside the thread that built it. One worker is enough: the call is one
+    // request and the store is on another thread entirely.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let config = Config::parse(&probe.settings(case)).unwrap();
+    let message = outbound_of(case);
+    let answer = OfflineMessages::from_config(&config, runtime.handle().clone()).unwrap();
+    let notice = match &answer {
+        // 55-56 and 95-96: the module is off, so nothing subscribed and the pin's
+        // `HandleUndeliverableMessage` 204 answers `result(false)` without a post.
+        None => "none".to_owned(),
+        Some(offline) => match offline.store(&message) {
+            Store::Skipped | Store::Failed => "none".to_owned(),
+            Store::Answered { success, reason } => {
+                if message.dialog != DIALOG_MESSAGE_FROM_AGENT
+                    || !seated(&case["scenes"], message.from_agent_id)
+                {
+                    "none".to_owned()
+                } else {
+                    notice_line(&offline.notice(&message, success, &reason))
+                }
+            }
+        },
+    };
+    let line = format!(
+        "OFF {id} posted={posted} body={body} notice={notice}",
+        id = case["id"].as_str().unwrap(),
+        posted = probe.posts(),
+        body = probe.body(),
+    );
+    drop(runtime);
+    probe.dispose();
+    line
+}
+
+/// The notice's fields, in the order the recorder writes them. Every one is the
+/// pin's: the two ids the swap at 234-235 reverses, `"System"` at 235, dialog 0,
+/// `offline` 0 from 239's `false`, the zero position, the empty bucket from 110's
+/// `Array.Empty<byte>()`, and the estate and region a null scene leaves at their
+/// field defaults (95-99 does not run).
+fn notice_line(notice: &OutboundMessage) -> String {
+    let bucket = base64::engine::general_purpose::STANDARD.encode(&notice.binary_bucket);
+    format!(
+        "from={from} to={to} session={session} name={name} dialog={dialog} group={group} \
+         offline={offline} estate={estate} region={region} pos={x},{y},{z} bucket={bucket} \
+         message={message} stamp=clock",
+        from = notice.from_agent_id,
+        to = notice.to_agent_id,
+        session = notice.im_session_id,
+        name = notice.from_agent_name,
+        dialog = notice.dialog,
+        group = if notice.from_group { "TRUE" } else { "FALSE" },
+        offline = notice.offline,
+        estate = notice.parent_estate_id,
+        region = notice.region_id,
+        // The pin passes `new Vector3()` at 239, so all three are zero and the two
+        // languages' float formatting cannot differ here. A case that gave the
+        // notice a position of its own would have to compare them another way.
+        x = notice.position[0],
+        y = notice.position[1],
+        z = notice.position[2],
+        bucket = if notice.binary_bucket.is_empty() {
+            "-".to_owned()
+        } else {
+            bucket
+        },
+        message = notice.message,
     )
 }
 
@@ -598,6 +931,7 @@ fn line_of(case: &Value) -> String {
         "route" => route_line(case),
         "inbound" => inbound_line(case),
         "deliver" => deliver_line(case),
+        "offline" => offline_line(case),
         "offer" => offer_line(case),
         other => panic!("kind {other}"),
     }
@@ -620,13 +954,19 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
     );
     assert_eq!(digest_file["culture"], "en-US");
-    // The dialog members the recorder reads off the pinned enum, in the order it
-    // names them. The two offers are in that string although no case carries one:
-    // the enum is declared in the OpenMetaverse assembly and not anywhere in the
-    // pin's `Source/`, so a byte typed by hand into this assertion would be a guess
-    // the digest could not check, and the row that builds the offers is written
-    // against the numbers it fixes here.
-    assert_eq!(digest_file["dialogs"], "0,19,25,4,5,6,9,10,11,22,26");
+    // The dialog bytes the recorder reads off the pinned enum, in the order it
+    // names them. The first seven are the ones the three filtering kinds depend on
+    // — `OfflineIMRegionModule.UndeliveredMessage` 208-215's five, the V1 core
+    // module's sixth (`OfflineMessageModule.cs` 228-233) and the teleport the
+    // `deliver` cases carry — and the six after are Q907's: the four answers
+    // `InventoryTransferModule` 507-512 posts unchanged and the two invitations
+    // `LureModule` 203-213 forwards beyond that teleport. The fixture's own bytes
+    // are base64 and the enum is declared in the OpenMetaverse assembly and not
+    // anywhere in the pin's `Source/`, so a dialog number typed by hand into a case
+    // or into this assertion would be a guess the digest could not check, and a
+    // case naming the wrong byte for `GroupNotice` would record a `posted=0` that
+    // reads like the pin refusing it.
+    assert_eq!(digest_file["dialogs"], "19,0,32,3,4,9,25,5,6,10,11,22,26");
     assert_eq!(digest_file["cases"], cases.len());
     let mut canonical = String::new();
     for case in &cases {
@@ -644,7 +984,7 @@ fn instant_messages_match_dotnet_digest_and_literals() {
     let literals: Value =
         serde_json::from_str(&fs::read_to_string(fixture("literals.json")).unwrap()).unwrap();
     let rows = literals["cases"].as_array().unwrap();
-    assert!(rows.len() >= 8, "literal sample is too small");
+    assert!(rows.len() >= 40, "literal sample is too small");
     // Every kind the recorder knows must appear in the literal sample, so a kind
     // cannot be added to the cases without its bytes being recorded beside the
     // digest. The digest alone would pass on a kind whose line the sample never
@@ -655,7 +995,7 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         .collect();
     assert_eq!(
         kinds,
-        BTreeSet::from(["wire", "route", "inbound", "deliver", "offer"]),
+        BTreeSet::from(["wire", "route", "inbound", "deliver", "offline", "offer"]),
         "the recorder's kinds changed"
     );
     for kind in &kinds {
@@ -667,14 +1007,13 @@ fn instant_messages_match_dotnet_digest_and_literals() {
             "no literal case records the {kind} kind"
         );
     }
-    // The three kinds the recorder runs from the pin's assemblies carry every
-    // case: their lines are the observations, so a reader comparing the port
-    // against the pin has to be able to see all of them and not a selection.
-    // `route` and `wire` are the transcribed ones and the sample carries eight
-    // and two.
+    // The four kinds the recorder runs from the pin's assemblies carry every case:
+    // their lines are the observations, so a reader comparing the port against the
+    // pin has to be able to see all of them and not a selection. `route` and
+    // `wire` are the transcribed ones and the sample carries eight and two.
     for case in &cases {
         let kind = case["kind"].as_str().unwrap();
-        if kind != "inbound" && kind != "deliver" && kind != "offer" {
+        if !matches!(kind, "inbound" | "deliver" | "offline" | "offer") {
             continue;
         }
         let id = case["id"].as_str().unwrap();

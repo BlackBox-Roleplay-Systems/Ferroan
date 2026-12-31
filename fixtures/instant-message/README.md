@@ -4,9 +4,12 @@
 with culture `en-US` and writes `digest.json` and `literals.json`. The digest
 is the SHA-256 of one canonical line per case. Wire fields use `Guid`,
 `Convert.ToBase64String` and `float.ToString`. Inbound positions use the pin's
-`(uint)Convert.ToInt32` then `float`.
+`(uint)Convert.ToInt32` then `float`. An `offline` body is the query string
+`ServerUtils.BuildQueryString` made of the thirteen fields of
+`OfflineIMDataUtils.GridInstantMessage`, so its escaping is the pin's and not a
+restatement of it, and the replay reads its table off the `off-encode` case.
 
-The five kinds are not one stance. `wire` and `route` are recorded from a model
+The six kinds are not one stance. `wire` and `route` are recorded from a model
 of the pin, because the outbound send reaches `PresenceService`, `GridService`
 and `Util.FireAndForget`'s real background threads and a fixture cannot supply
 any of them; routing follows `MessageTransferModule` at Tranquillity
@@ -14,8 +17,9 @@ any of them; routing follows `MessageTransferModule` at Tranquillity
 XML-RPC transport supplied by the case, and privilege uses `IPAddress.IsLoopback`
 and `MapToIPv4`, the same normalization as `ControlPlaneAccess.NormalizeAddress`.
 
-`inbound`, `deliver` and `offer` are recorded from the pin's own assemblies, which
-is what Q868's finding 7 asked for and what Q907's offers added a kind to. The recorder builds `OpenSim.Region.CoreModules`
+`inbound`, `deliver`, `offline` and `offer` are recorded from the pin's own
+assemblies, which is what Q868's finding 7 asked for, what Q869's addon added a
+fifth kind to and what Q907's offers added a sixth to. The recorder builds `OpenSim.Region.CoreModules`
 at that revision and drives `MessageTransferModule.processXMLRPCGridInstantMessage`
 213-434 over bare `Scene`s holding seated presences, subscribes
 `InstantMessageModule`, `InventoryTransferModule` and `LureModule` to each scene's
@@ -54,11 +58,35 @@ code for puts a disagreement in the digest that reads like an agreement. A
 the region's config and is driven by its own tests. The row each still-unbuilt
 subscriber belongs to is named in [docs/found/Q907.md](../../docs/found/Q907.md).
 
+`offline` (Q869) is recorded from the pin's own assemblies too and is the only
+kind that runs the addon. `FixtureTransfer` subclasses `MessageTransferModule`
+solely to reach its `public virtual HandleUndeliverableMessage`, the line
+production reaches through the subscription `OfflineIMRegionModule.RegionLoaded`
+109 made, and the addon's own `OfflineIMRegionModule` is built, configured and
+region-loaded over a bare `Scene` with the agents a case names seated on it. The
+case writes `[Messaging]` — `module` is the value of the `OfflineMessageModule`
+key and defaults to the addon's own `Name`, `forward_group` is
+`ForwardOfflineGroupMessages` — and `reply` and `status` are what the loopback
+listener answering the store's POST returns, defaulting to a `ServerResponse`
+carrying `RESULT` `True` and 200, so `posted` and `body` on the recorded line
+are what the store really received and `notice` is what the sender's recording
+client really heard. Three of the addon's off-routes have no case and are
+recorded as having none, and each is a gap in this harness rather than a fact
+about the pin: it always writes the `[Messaging]` section, so 53-54 cannot be
+reached; it always writes a URL, so the local-service branch at 58-76 — and with
+it the 67-72 return for a store that could not be loaded — cannot be reached; and
+it always adds the transfer module before the addon, so `RegionLoaded` cannot meet
+a null. That last one is [tb476](../../docs/tranquillity-bugs/tb476-the-offline-module-throws-instead-of-staying-off.md),
+and no case could reach it anyway: the pin throws there.
+
 An `IPresenceService` proxy stands behind every case, answering `GetAgents` with
-no presence and failing on any other method. The one case that reaches the grid
-branch then runs deterministically to `HandleUndeliverableMessage` 186-205
-instead of throwing a null reference into the catch at 475-478, and that branch's
-own outcome is recorded nowhere.
+no presence and failing on any other method. The `offline` kind registers the
+same one and never calls it — `FindClient` 158-167 reads the scene graph, not the
+service — so a call this arm did not mean to make is the loud `Unexpected`
+rather than a null reference the run would report as the pin's own propagation.
+The one case that reaches the grid branch then runs deterministically to
+`HandleUndeliverableMessage` 186-205 instead of throwing a null reference into the
+catch at 475-478, and that branch's own outcome is recorded nowhere.
 
 Five controls run before any case and stop the run on failure. One says the
 pinned dispatch, the pinned subscription and the recording client all ran; one
@@ -81,8 +109,10 @@ A control failure means the harness broke, not that the pin refused.
 
 Regenerate from the repository root. `FERROAN_REF` names the directory holding
 the reference checkouts; `RequireFerroanRef` in the project file errors when the
-five files behind the recorded kinds are missing from it. It has to be a real
-path and not one that runs through a symlink. `Program.cs` 38's
+six files behind the recorded kinds are missing from it —
+`MessageTransferModule.cs`, `InstantMessageModule.cs`, `InventoryTransferModule.cs`,
+`LureModule.cs`, `OfflineIMRegionModule.cs` and `Library/xmlrpc.dll`. It has to
+be a real path and not one that runs through a symlink. `Program.cs` 38's
 `OpenSim.Framework.Servers.HttpServer` is a project of its own in the pin, not a
 namespace of `OpenSim.Framework`, and the oracle reaches it only transitively,
 through the relative `../../Source/OpenSim.Framework.Servers.HttpServer/...`
@@ -141,10 +171,15 @@ beside the digest. The Rust replay reads the same variable, so two digests that
 differ can be diffed line by line instead of guessed at from two hashes.
 
 `position_bits` `1325400064` is the float made from `uint` `4294967295`.
-The oracle checks the eleven `InstantMessageDialog` casts it names against the
-pin's enum, which is declared in the OpenMetaverse assembly and not anywhere in
-the pin's `Source/`, so a dialog number typed by hand into a case or into an
-assertion would be a guess the digest could not check. `InventoryOffered` is 4
-and `TaskInventoryOffered` is 9, and `digest.json`'s `dialogs` string carries all
-eleven; the eleven `offer` cases reach the two and no case reaches the other
-nine.
+The oracle takes the thirteen `InstantMessageDialog` bytes it writes into the
+digest from the pin's own enum and not from the case file: the five the addon's
+filter at 208-215 admits, in the order it tests them, the sixth the V1 core
+module's filter at 228-233 adds, `GodLikeRequestTeleport` 25, which the `deliver`
+cases carry, and the six after those that Q907's two modules read — the four
+answers `InventoryTransferModule` 507-512 posts unchanged and the two invitations
+`LureModule` 203-213 forwards beyond that teleport. The enum is declared in the
+OpenMetaverse assembly and not anywhere in the pin's `Source/`, so a dialog number
+typed by hand into a case or into an assertion would be a guess the digest could
+not check. `InventoryOffered` is 4 and `TaskInventoryOffered` is 9, and
+`digest.json`'s `dialogs` string carries all thirteen; the eleven `offer` cases
+reach those two and nothing else.

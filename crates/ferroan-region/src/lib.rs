@@ -75,6 +75,7 @@ pub mod object_in;
 pub mod object_media;
 pub mod objects;
 pub mod offer_drive;
+pub mod offline_message;
 mod ordinal_case;
 pub mod owner_name_drive;
 pub mod owners;

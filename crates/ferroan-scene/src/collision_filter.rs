@@ -14,11 +14,13 @@
 //! prim the event is posted to before the records are populated - the same
 //! part and the same filter both times, so the second answer is the first's.
 //!
-//! The production collision door that drives this - the started and ended
-//! colliders a physics update keeps between frames, and the event the region
-//! raises for them - is P5.47b's and P4.G26.8's. `TerrainFrame::script_collision`
-//! (`frame.rs`) runs the consult and the routing the recording drives over the
-//! records its caller supplies, and what the seam does not carry is recorded in
+//! The production door that drives this is Q928's (P4.20d3d):
+//! `frame::scene_collision_detect` builds the detect array a collision post
+//! carries and asks [`filtered_out`] of every collider twice, once per
+//! destination part and once per part the event is posted to. What raises the
+//! events - the started and ended colliders a physics update keeps between
+//! frames, and the event the region raises for them - is Q932, and what the
+//! test-only seam does not carry is recorded in
 //! [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md).
 
 #[cfg(test)]
@@ -85,11 +87,14 @@ pub(crate) fn pack(access: bool, name: &str, id: &str) -> (i32, String) {
 /// carries the measurement and the pair list; the recording is ASCII throughout,
 /// so no case reaches it.
 ///
-/// The production door that consults it - the started and ended colliders a
-/// physics update keeps between frames - is P5.47b's and P4.G26.8's, so until
-/// that lands the only caller is `TerrainFrame::script_collision`'s walk and
-/// the function is test-gated; the door's row takes the gate off.
-#[cfg(test)]
+/// The production door that consults it is Q928's (P4.20d3d):
+/// `frame::scene_collision_detect`'s `create_collider_args` asks it of every
+/// collider the update named, once per destination part, and `filtered_colliders`
+/// asks it again of the part the event is posted to. What raises the events -
+/// the started, ended and continuing lists a physics update keeps between
+/// frames, and the three calls `PhysicsCollision` makes with them - is Q932.
+/// [`TerrainFrame::script_collision`] (`frame.rs`) is the test-only door that
+/// still runs the consult over records its caller supplies.
 pub(crate) fn filtered_out(filter_type: i32, filter_name: &str, key: &str, name: &str) -> bool {
     let stored = crate::bot::dotnet_lower_invariant(filter_name);
     let folded_name = crate::bot::dotnet_lower_invariant(name);
