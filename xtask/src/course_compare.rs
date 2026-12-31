@@ -488,18 +488,18 @@ impl Sample {
         if (elevation - ground).abs() <= GROUND_FACE_METRES {
             return (Face::Ground, Some(Refuted::Ground));
         }
-        if let Some(frame) = frame {
-            if let Some(face) = face_under(frame, self.position) {
-                let top = ground + face.rise;
-                if (elevation - top).abs() <= FACE_TOLERANCE_METRES {
-                    return (
-                        Face::Ground,
-                        Some(Refuted::Face {
-                            name: face.name,
-                            rise: face.rise,
-                        }),
-                    );
-                }
+        if let Some(frame) = frame
+            && let Some(face) = face_under(frame, self.position)
+        {
+            let top = ground + face.rise;
+            if (elevation - top).abs() <= FACE_TOLERANCE_METRES {
+                return (
+                    Face::Ground,
+                    Some(Refuted::Face {
+                        name: face.name,
+                        rise: face.rise,
+                    }),
+                );
             }
         }
         (Face::Edge, None)
@@ -597,7 +597,9 @@ fn walk_frame(samples: &[Sample]) -> Option<WalkFrame> {
     }
     let (squared, far) = farthest?;
     let distance = squared.sqrt();
-    if !(distance > 1e-6) {
+    // Too short to give a direction, or NaN from a malformed recording, and the
+    // division below would carry a NaN into every component of the frame.
+    if distance.is_nan() || distance <= 1e-6 {
         return None;
     }
     Some(WalkFrame {
