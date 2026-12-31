@@ -170,13 +170,17 @@ pub enum ObjectItemRefusal {
     /// at `Scene.Inventory.cs` 767 and 904.
     NoItem,
     /// The item is there and is not the type this capability saves.
-    /// `UpdateItemAsset.cs` 106-114. The script arm never answers this: its
+    /// `UpdateItemAsset.cs` 106-114, which compares the cap's own `atype`
+    /// against `ItemAssetType` (145-155) — and on the object arm that reads
+    /// `taskItem.Type`, the row's **asset** type (153-154), and not its
+    /// `InvType`, which is the number the scene's own switch reads
+    /// (`Scene.Inventory.cs` 777). The script arm never answers this: its
     /// handler reads no type and its scene call names `AssetType.LSLText`
     /// without checking the row.
     WrongType,
     /// `Permissions.CanEditScript(itemID, objectID, AgentID)` answered false:
     /// `UpdateItemAsset.cs` 288-295 and `Scene.Inventory.cs` 890-894, behind
-    /// `PermissionsModule.cs` 1421-1435. The offer's refusal is a bare LLSD
+    /// `PermissionsModule.cs` 1421-1433. The offer's refusal is a bare LLSD
     /// error; the scene call's is an agent alert and then a zero asset id.
     NoScript,
     /// `Permissions.CanEditNotecard(notecard, objectID, AgentID)` answered
@@ -208,11 +212,17 @@ pub struct ObjectItemFacts {
     pub name: String,
     /// `TaskInventoryItem.Description`.
     pub description: String,
-    /// `TaskInventoryItem.Type`, the row's inventory type. The script arm stores
+    /// `TaskInventoryItem.Type`, the row's **asset** type, and not its
+    /// `InvType`: `CreateAsset(item.Name, item.Description, (sbyte)item.Type,
+    /// data, avatarId)` (`Scene.Inventory.cs` 852) stores this number as the
+    /// asset's own type, and `ItemAssetType` (153-154) compares this same
+    /// number at the offer. The two fields are distinct and take different
+    /// numbers for the same item — a script row carries `InventoryType.LSL`
+    /// as its `InvType` and `AssetType.LSLText` as its `Type` — so the region
+    /// must not read one where the pin reads the other. The script arm stores
     /// `AssetType.LSLText` whatever this is; the notecard arm stores it as the
-    /// asset's own type, as `CreateAsset(item.Name, item.Description,
-    /// (sbyte)item.Type, data, avatarId)` does (`Scene.Inventory.cs` 852).
-    pub inv_type: i32,
+    /// asset's own type.
+    pub asset_type: i32,
     /// `TaskInventoryItem.Flags` as the row stood when the offer read it. The
     /// completion's write starts from the row it re-reads and not from this.
     pub flags: u32,

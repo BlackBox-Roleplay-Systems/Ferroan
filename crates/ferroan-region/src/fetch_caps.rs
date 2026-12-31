@@ -2095,16 +2095,18 @@ impl FetchCaps {
                     &pending.agent_id,
                     ViewerAlert::Chat(SAVE_ALERT_NOTECARD.to_owned()),
                 );
-                // 851-853: `CreateAsset` takes the row's own name and
-                // description, the row's own type and the agent as creator, and
-                // the bytes are the upload's. The row is the one the gate above
-                // read a moment ago, which is 852's own order and not the
-                // offer's.
+                // 852-853: `CreateAsset` takes the row's own name and
+                // description, the row's own **asset** type — `(sbyte)item.Type`,
+                // the number `ItemAssetType` (153-154) compared at the offer and
+                // not `item.InvType`, which 777's switch reads — and the agent as
+                // creator, and the bytes are the upload's. The row is the one the
+                // gate above read a moment ago, which is 852's own order and not
+                // the offer's.
                 let asset = Asset {
                     id: pending.asset_id,
                     name: facts.name.clone(),
                     description: facts.description.clone(),
-                    type_code: i8::try_from(facts.inv_type).unwrap_or(SAVE_ASSET_NOTECARD),
+                    type_code: i8::try_from(facts.asset_type).unwrap_or(SAVE_ASSET_NOTECARD),
                     local: false,
                     temporary: false,
                     creator_id: pending.agent_id.to_string(),
@@ -2117,11 +2119,26 @@ impl FetchCaps {
                     None => false,
                 };
                 if stored {
-                    // 854-856: the row's repoint, in one frame mutation that
-                    // also stops the old script's instance the way
-                    // `RemoveScriptInstance` does. A frame that cannot be asked
-                    // is logged and carries on, which is the agent arm's own
-                    // answer for a write there is no client to fail.
+                    // 856: `sop.Inventory.UpdateInventoryItem(item)`, the row's
+                    // repoint and nothing more. It stops no script: the
+                    // `RemoveScriptInstance` at 927 belongs to the task-script
+                    // arm's scene call and this branch never reaches it, so
+                    // [`ObjectItemSaveAnswer::Saved`]'s `stopped` is false here
+                    // whatever the row carried.
+                    //
+                    // The frame's own answer to this phase is not read, and the
+                    // completion below is answered either way. Two reasons, and
+                    // the pin supplies neither's need: 856 has no refusal to
+                    // answer, so there is no pin behaviour a refusal could match,
+                    // and the agent arm beside this one already decided that a
+                    // write which failed still answers the completion
+                    // ([D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)).
+                    // The Commit re-gates because between the two POSTs the prim
+                    // can have been deleted, the item taken out of it or the
+                    // agent's permission taken away; a refusal there leaves the
+                    // row as it stood and the viewer holding the minted id, which
+                    // is the divergence `crates/ferroan-region/entries/saved-item-in-object-q896.md`
+                    // records. A frame that cannot be asked at all is logged.
                     if let Err(error) = frame.save_object_item_asset(
                         pending.agent_id,
                         arm.object_id,

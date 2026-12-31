@@ -50,7 +50,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 
-use crate::notecard::INV_TYPE_NOTECARD;
+use crate::notecard::ASSET_TYPE_NOTECARD;
 use crate::object_item_save::{
     ObjectItemCommit, ObjectItemFacts, ObjectItemPhase, ObjectItemRefusal, ObjectItemSave,
     ObjectItemSaveAnswer,
@@ -172,11 +172,14 @@ impl Scene {
                 // cap's own `atype`, then the comparison at 107-114. A row the
                 // scene does not carry is `sbyte.MinValue` and answers "item not
                 // found"; a row of another type answers "item is not of this
-                // type".
+                // type". The number compared is the row's `Type` — 153-154's
+                // `(sbyte)taskItem.Type` — and not its `InvType`, which is the
+                // number the scene's own switch reads at 777 and which takes a
+                // different value for a script row.
                 let Some(row) = row else {
                     return ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoItem);
                 };
-                if row.inv_type != INV_TYPE_NOTECARD {
+                if row.asset_type != ASSET_TYPE_NOTECARD {
                     return ObjectItemSaveAnswer::Refused(ObjectItemRefusal::WrongType);
                 }
                 ObjectItemSaveAnswer::Offered(object_item_facts(&row))
@@ -235,7 +238,9 @@ impl Scene {
         if !self.can_edit_object_inventory(agent, local_id) {
             return ObjectItemSaveAnswer::Refused(ObjectItemRefusal::NoInventory);
         }
-        // 780-786, and the modal alert the region sends with a refusal. This is
+        // 780-786, and the alert the region sends with a refusal — 784's
+        // `false` is `SendAgentAlertMessage`'s `modal` argument, so the viewer
+        // shows it without blocking. This is
         // the gate the offer's handler does not run, so a save whose item's own
         // bits refuse it is admitted at the offer, mints an uploader, and is
         // refused here — which is the shape the recording of that case carries.
@@ -278,8 +283,10 @@ impl Scene {
     /// * 890-894 `CanEditScript(itemId, primId, AgentId)` first, ahead of the
     ///   part and the item. A refusal here is the only one of the three that
     ///   sends an alert, `SendAgentAlertMessage("Insufficient permissions to edit
-    ///   script", false)` — a modal dialog, the `false` — and the region sends it
-    ///   from [`ObjectItemRefusal::NoScript`].
+    ///   script", false)` — the `false` is `IClientAPI.SendAgentAlertMessage`'s
+    ///   `modal` argument (`IClientAPI.cs` 1243), so the viewer shows it without
+    ///   blocking, and the recording of the refusal carries `"modal": false` — and
+    ///   the region sends it from [`ObjectItemRefusal::NoScript`].
     /// * 897-899 the part, 904-913 the item. Both answer nothing and leave
     ///   `newAssetId` zero, as does 890, and `TaskInventoryScriptUpdater.process`
     ///   (510-602) turns every zero into the same
@@ -545,7 +552,7 @@ fn object_item_facts(row: &InventoryItem) -> ObjectItemFacts {
     ObjectItemFacts {
         name: row.name.clone(),
         description: row.description.clone(),
-        inv_type: row.inv_type,
+        asset_type: row.asset_type,
         flags: row.flags,
         running: row.running,
         experience_id: row.experience_id,
