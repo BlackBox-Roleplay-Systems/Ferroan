@@ -4,7 +4,11 @@
 //! Q912's three viewer inventory edits (P5.118) over the frame's own request
 //! channel: the admission of `UpdateInventoryItem` (266), `CopyInventoryItem`
 //! (269) and `LinkInventoryItem` (426) onto the region's inventory worker, and
-//! the frame's half of the answers those packets buy.
+//! the frame's half of the answers those packets buy. Q911's
+//! `CreateInventoryItem` (305, P5.117) is admitted here too and answers with the
+//! same two payloads, because its 1777 and 1781 are the same two calls on the
+//! same `remoteClient`; its folder family (273, 274, 275, 285) is not, because
+//! none of the pin's four folder handlers sends the creator anything.
 //!
 //! The module is written into `frame/` from the start, as Q795c's split asks of
 //! a feature and as `scene_forced_link_counts` and `scene_item_running` above
@@ -209,10 +213,10 @@ impl TerrainFrame {
 }
 
 impl Scene {
-    /// Admit one of the three viewer inventory edits (Q912), on the frame
-    /// thread. This is the whole of the admission: resolve the circuit attached
-    /// to `agent` **now**, stamp it into the job the carried place reserves, and
-    /// queue it.
+    /// Admit one of the viewer inventory jobs the circuit posted (Q912's three
+    /// edits and Q911's create), on the frame thread. This is the whole of the
+    /// admission: resolve the circuit attached to `agent` **now**, stamp it into
+    /// the job the carried place reserves, and queue it.
     ///
     /// The circuit is read here and the place is not. The bound is Q854's and its
     /// counter is an `Arc<AtomicUsize>` any thread may take, so the three doors
@@ -281,6 +285,14 @@ impl Scene {
                 crate::inventory_ops::OpJob::Link(crate::inventory_ops::LinkJob {
                     actor: agent,
                     link,
+                    circuit: circuit.clone(),
+                    slot,
+                })
+            }
+            crate::inventory_ops::EditAdmission::Create(item) => {
+                crate::inventory_ops::OpJob::Create(crate::inventory_ops::CreateJob {
+                    actor: agent,
+                    item,
                     circuit,
                     slot,
                 })

@@ -93,7 +93,74 @@ use crate::coarse::CoarseLocations;
 /// bound; Ferroan refuses the next one past this (`region.avatar-packets`).
 /// The circuit takes them only while its reliable window has room, so a
 /// viewer that stops acknowledging leaves them here.
+///
+/// The figure counts all three of [`PacketCategory`]'s queues together: the
+/// split is the pin's service order and not three bounds of three times this.
 pub const MAX_AVATAR_PACKETS: usize = 4096;
+
+/// The throttle category one waiting avatar packet is written on, named in
+/// [`Self::ALL`] in the order `DequeueOutgoing` inspects the categories.
+///
+/// The pin keeps one outbox per category and services them independently:
+/// `LLUDPClient.DequeueOutgoing` (528-540) inspects the categories in ascending
+/// number — "queues with a lower `ThrottleOutPacketType` number will see their
+/// packet get sent first" — and sends from the first that holds a packet and
+/// room for it, so a full asset outbox never stops a task packet from leaving
+/// and the only stall the three share is the `NeedAcks.Count() > 50` gate
+/// (611). Ferroan's viewer feed kept **one** queue for all three until Q939,
+/// and the circuit could not take a task packet without first taking whatever
+/// the queue held in front of it: a 180,000-byte answer filled the asset
+/// bucket's 256 slots, the next chunk went to the circuit's single hold, and
+/// the hold stopped the whole feed, so a health update behind the chunks never
+/// left although the task outbox had credit and nothing was unacknowledged
+/// (`docs/found/Q939.md`). One queue per category is the pin's own shape, and
+/// it is what lets the circuit ask for the category it is ready to serve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacketCategory {
+    /// `pending_task`, on the TASK category (4): everything the pin writes with
+    /// `OutPacket` and no category of its own, and the eight packets whose own
+    /// pin category is `Asset` and whose deviation to task is recorded beside
+    /// [`AvatarPacket::CreateUpdate`].
+    Task,
+    /// `pending_land`, on the LAND category (5): the dwell reply.
+    Land,
+    /// `pending_asset`, on the ASSET category (6): a transfer answer's header,
+    /// its chunks and `SendAssetNotFound` (`LLClientView.cs` 3758, 3769, 3802
+    /// and 3820).
+    Asset,
+}
+
+impl PacketCategory {
+    /// The three categories in the order the pin inspects them, which is the
+    /// order the circuit asks for them.
+    pub const ALL: [Self; 3] = [Self::Task, Self::Land, Self::Asset];
+
+    /// Which slot of a three-long table this is, in [`Self::ALL`]'s order.
+    pub fn slot(self) -> usize {
+        match self {
+            Self::Task => 0,
+            Self::Land => 1,
+            Self::Asset => 2,
+        }
+    }
+
+    /// The category the pin writes one packet on.
+    ///
+    /// The dwell reply goes on land (`OutPacket(pd, ThrottleOutPacketType.Land)`,
+    /// `LLClientView.cs` 4437-4450) and a transfer answer's header and its
+    /// chunks on asset (3758, 3769, 3802 and 3820); everything else, the eight
+    /// `Asset`-category packets Ferroan carries on the task outbox among them,
+    /// goes on task. The circuit classifies the packet a second time when it
+    /// picks the outbox it joins, and the two readings are the same three arms
+    /// over the same three pin lines.
+    pub fn of(packet: &AvatarPacket) -> Self {
+        match packet {
+            AvatarPacket::ParcelDwellReply(_) => Self::Land,
+            AvatarPacket::TransferInfo(_) | AvatarPacket::TransferPacket(_) => Self::Asset,
+            _ => Self::Task,
+        }
+    }
+}
 
 /// What `CreateAvatarUpdateBlock` and `SendAppearance` read that the frame
 /// does not own: the name, the group title and the stored appearance.
@@ -201,10 +268,10 @@ pub enum AvatarPacket {
     /// (`InventoryTransferModule.cs` 250-257). The packet is built for the
     /// resolved recipient. C# writes it on the `Unknown` throttle category
     /// (`m_udpServer.SendUDPPacket(m_udpClient, buf, ThrottleOutPacketType.Unknown)`,
-    /// `LLClientView.cs` 1255); Ferroan's circuit models only the LAND, RESEND,
-    /// TASK and WIND categories, so it carries this with the other avatar
-    /// packets on the task outbox, as it does `CreateUpdate` above whose pin
-    /// category is `Asset`.
+    /// `LLClientView.cs` 1255); Ferroan's circuit models the LAND, RESEND,
+    /// WIND, TASK and ASSET categories and carries this `Unknown` packet with
+    /// the other avatar packets on the task outbox, as it does `CreateUpdate`
+    /// above whose pin category is `Asset`.
     InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
     /// `LLClientView.SendAvatarProperties` (3380-3397), for a viewer who was
     /// waiting on an avatar another viewer asked about
@@ -378,11 +445,11 @@ pub enum AvatarPacket {
     /// and the viewer's own file name in `FileData.ViewerFilename`. C# writes
     /// it with `OutPacket` on the `Asset` category, reliable and not
     /// zero-coded (the template marks 403 `Unencoded` and the packet class
-    /// sets no header field); the pin's category is one this circuit does not
-    /// model, so the task outbox carries it as it carries `CreateUpdate`
-    /// (Q213, Q683). The viewer reads the Xfer name from it and asks for the
-    /// file with a `RequestXfer`, whose chunks ride this same feed as
-    /// [`AvatarPacket::Xfer`].
+    /// sets no header field); the pin's category is the one the circuit models
+    /// for the transfer family alone, so the task outbox carries it as it
+    /// carries `CreateUpdate` (Q213, Q683). The viewer reads the Xfer name from
+    /// it and asks for the file with a `RequestXfer`, whose chunks ride this
+    /// same feed as [`AvatarPacket::Xfer`].
     InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
     /// `SendXferRequest` (Q738, P5.18g): the terrain upload's opening ask,
     /// built by [`crate::xfer_upload::XferUpload::request_start_xfer`] for the
@@ -393,8 +460,9 @@ pub enum AvatarPacket {
     /// `Header.Zerocoded = true` (6055) and writes the packet on the `Asset`
     /// category. The template already marks 156 `Zerocoded`, so the header the
     /// pin forces is the circuit's default coding; the pin's `Asset` category is
-    /// one this circuit does not model, so the task outbox carries it as it
-    /// carries [`AvatarPacket::InitiateDownload`]. The viewer answers the ask by
+    /// the one the circuit models for the transfer family alone, so the task
+    /// outbox carries it as it carries [`AvatarPacket::InitiateDownload`]. The
+    /// viewer answers the ask by
     /// sending `SendXferPacket` datagrams, whose route to the upload is the
     /// region's.
     RequestXfer(ferroan_protocol::msgs::RequestXfer),
@@ -504,8 +572,9 @@ pub enum AvatarPacket {
     /// `EstateAccessList`. The pin's sender sets `Header.Zerocoded`
     /// (`LLClientView.cs`'s `SendRemoveInventoryItem`) on a packet class
     /// whose constructor leaves it off, and writes it on the `Asset`
-    /// category, which this circuit does not model — the task outbox carries
-    /// it as it carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
+    /// category, which the circuit models for the transfer family alone — the
+    /// task outbox carries it as it carries `CreateUpdate` and `BulkUpdate`
+    /// (Q213, Q683).
     RemoveInventoryItem(Box<ferroan_protocol::msgs::RemoveInventoryItem>),
     /// `SendClearFollowCamProperties` (160): the scripted camera parameters an
     /// object set are cleared, and two rows send it. Q571d's ground detach
@@ -656,6 +725,61 @@ pub enum AvatarPacket {
     /// `AgentData`, so there is no session to stamp. The file itself rides the
     /// feed as [`AvatarPacket::Xfer`] once the viewer asks for it by name.
     ReplyTaskInventory(Box<ferroan_protocol::msgs::ReplyTaskInventory>),
+    /// `LLClientView.SendAsset` (Q939, P5.117): the first of the two answers a
+    /// `TransferRequest` (153) earns, and the whole of `SendAssetNotFound`
+    /// (3810-3821) — the same packet with `Status` at -2 and `Size` at zero.
+    /// `SendAsset` (3726-3808) writes the literals `ChannelType` 2 (3741),
+    /// `Status` 0 (3742) and `TargetType` 0 (3743), then `Size` from the asset's
+    /// length (3755) and `TransferID` from the request's (3756), and picks
+    /// `Params` on `AssetRequestSource` alone (3744, 3751): source 2 gets a
+    /// **fresh twenty bytes** — `RequestAssetID` at 0..16 (3747) and
+    /// `Utils.IntToBytes(asset.Type)` at 16..20 (3748-3749) — and source 3 gets
+    /// the request's own block verbatim (3753). The covenant reaches this with
+    /// source 2 and a **zero** `RequestAssetID`, because `AssetReceived`
+    /// recomputes `requestID` for the two named sources only (13353-13362), so
+    /// its answer's first sixteen bytes name nothing. It is written on the
+    /// `Asset` category (3758), not on `Task`.
+    ///
+    /// `SendAssetNotFound` writes the same packet with `Status` -2 (3814) and
+    /// `Size` 0 (3817), and never reads `AssetRequestSource` or `RequestAssetID`,
+    /// so its parameters are the request's own copy whatever the source (3816).
+    ///
+    /// This is the packet the pin sends **once** per request; the chunks ride
+    /// [`AvatarPacket::TransferPacket`]. The template marks 154 `Zerocoded` and
+    /// the pin sets `Header.Zerocoded = true` at 3757 and 3819, so the circuit's
+    /// arm needs no coding override. The packet carries no `AgentData`, so there
+    /// is no session to stamp.
+    TransferInfo(Box<ferroan_protocol::msgs::TransferInfo>),
+    /// **One chunk of an asset**, and one feed entry per chunk. `SendAsset`
+    /// (3726-3808) sends each chunk as its own packet: the `NumPackets == 1` arm
+    /// (3760-3770) sends the whole asset with `Status` 1, and every other count
+    /// takes the loop at 3779-3806, which walks the data in
+    /// [`crate::asset_transfer::MAX_TRANSFER_BYTES_PER_PACKET`] pieces of 600
+    /// bytes and stamps each `TransferPacketPacket` with the request's
+    /// `TransferID` (3765, 3784), the literal `ChannelType` 2 (3764, 3783), the
+    /// chunk's number from zero (3763, 3782), `Status` 0 on every chunk but the
+    /// last and 1 on it (3767, 3795, 3799) and the chunk's own bytes (3766,
+    /// 3790), then calls `OutPacket` on the `Asset` category (3769, 3802). A
+    /// count of 0 — empty data, 13389 — runs the loop zero times and leaves the
+    /// [`AvatarPacket::TransferInfo`] alone.
+    ///
+    /// One entry per chunk is the pin's own shape and the one
+    /// [`AvatarPacket::Xfer`] already uses, and it is what lets the circuit's
+    /// reliable window be the bound: a split message is admitted against the
+    /// whole of that window at once and the window is 256
+    /// (`ferroan_protocol::reliability::MAX_UNACKED`), so a single entry carrying
+    /// a run of 257 chunks or more would be held for the life of the connection
+    /// and take every packet behind it with it. [`MAX_AVATAR_PACKETS`] is the
+    /// other bound, 4096 entries per viewer, and
+    /// [`crate::asset_transfer::TRANSFER_BYTES`] is the figure that keeps a run
+    /// inside it: 1 MiB is 1748 chunks, 43% of the feed.
+    ///
+    /// The template marks 17 `Unencoded` — the one of the four transfer messages
+    /// it does not mark `Zerocoded` — while the pin sets `Header.Zerocoded = true`
+    /// at 3768 and 3801, so the circuit's arm **overrides the coding** to zero,
+    /// the shape [`AvatarPacket::Xfer`] and Q856's `ReplyTaskInventory` already
+    /// use. The packet carries no `AgentData`, so there is no session to stamp.
+    TransferPacket(Box<ferroan_protocol::msgs::TransferPacket>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
@@ -919,46 +1043,188 @@ fn camera_normal(normal: [f32; 3], squared: f32) -> [f32; 3] {
     normal.map(|x| x * reciprocal)
 }
 
-/// The packets waiting for one viewer's circuit.
+/// The packets waiting for one viewer's circuit, one queue per
+/// [`PacketCategory`].
 #[derive(Debug, Default)]
 pub(crate) struct AvatarPackets {
-    waiting: VecDeque<AvatarPacket>,
+    /// One queue per category, in [`PacketCategory::ALL`]'s order. Three queues
+    /// and not one: the pin services three outboxes independently and a circuit
+    /// that could only take the feed's head could not reach a task packet
+    /// behind a full asset bucket's chunks (Q939).
+    queues: [VecDeque<AvatarPacket>; PacketCategory::ALL.len()],
+    /// Bytes of transfer answer this queue still holds, against
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md).
+    ///
+    /// The figure is what the queue **carries** and not what the session has
+    /// spent: [`Self::push`] adds a chunk's data and [`Self::take`] gives it
+    /// back as the circuit takes the chunk, so a viewer who reads one notecard
+    /// after another is charged only for the runs still waiting. It lives here
+    /// and not in the scene's tally because this is the only place that knows
+    /// what has left, and a figure held where the drain cannot be seen is a
+    /// figure that never comes down.
+    transfer_bytes: usize,
 }
 
 impl AvatarPackets {
+    /// Slots every category's queue holds, which is what
+    /// [`MAX_AVATAR_PACKETS`] counts.
+    pub(crate) fn queued(&self) -> usize {
+        self.queues.iter().map(VecDeque::len).sum()
+    }
+
     /// Queue one packet. Past [`MAX_AVATAR_PACKETS`] the packet is refused.
     /// A minimap update replaces one still waiting at the back: the circuit
     /// has not taken the older list, and the viewer keeps only the newest.
+    ///
+    /// A [`AvatarPacket::TransferPacket`] is also accounted against
+    /// `transfer.bytes`. The accounting is not the bound: the answer's own
+    /// caller measures the whole reply against the figure before it queues the
+    /// first entry, so by the time a chunk reaches here the run has room, and
+    /// refusing one mid-run would leave the viewer a header with no data behind
+    /// it. What this does is keep the figure true in both directions, so the
+    /// next answer is measured against what the circuit has not taken.
     pub(crate) fn push(&mut self, packet: AvatarPacket) -> bool {
+        let category = PacketCategory::of(&packet);
         if let AvatarPacket::Coarse(_) = &packet
-            && let Some(last @ AvatarPacket::Coarse(_)) = self.waiting.back_mut()
+            && let Some(last @ AvatarPacket::Coarse(_)) = self.queues[category.slot()].back_mut()
         {
             *last = packet;
             return true;
         }
-        if self.waiting.len() >= MAX_AVATAR_PACKETS {
+        if self.queued() >= MAX_AVATAR_PACKETS {
             refuse(
                 REGION_AVATAR_PACKETS,
                 Kind::Hard,
                 MAX_AVATAR_PACKETS as u64,
-                self.waiting.len() as u64 + 1,
+                self.queued() as u64 + 1,
                 "avatar-packets",
             );
             return false;
         }
-        self.waiting.push_back(packet);
+        if let AvatarPacket::TransferPacket(chunk) = &packet {
+            self.transfer_bytes = self
+                .transfer_bytes
+                .saturating_add(chunk.transfer_data.data.len());
+        }
+        self.queues[category.slot()].push_back(packet);
         true
     }
 
-    /// The oldest `max` packets, in order.
-    pub(crate) fn take(&mut self, max: usize) -> Vec<AvatarPacket> {
-        let count = max.min(self.waiting.len());
-        self.waiting.drain(..count).collect()
+    /// Queue a whole reply, or none of it.
+    ///
+    /// A transfer answer is one [`AvatarPacket::TransferInfo`] and then its
+    /// chunks, and the viewer reads `Size` off the header before the chunks
+    /// arrive, so a header that lands without them is a notecard panel that waits
+    /// forever: every refusal in that family is the pin's own bare `return` and
+    /// nothing on the wire says the read failed. [`MAX_AVATAR_PACKETS`] is the
+    /// bound that can separate the two, so the room is measured for the **whole**
+    /// reply under one hold of the queue's lock and the reply is then queued whole
+    /// or refused whole, once, on that id.
+    ///
+    /// The measurement counts every entry in the batch, so a batch carrying a
+    /// `CoarseLocationUpdate` that would replace one waiting at the back is
+    /// counted a slot long; no reply this door carries does, and being strict here
+    /// costs an answer that would have fitted rather than admitting one that would
+    /// not. [`Self::push`] keeps refusing on its own past the bound, because that
+    /// is the ordinary one-packet door's bound and not this one: a chunk that
+    /// reaches `push` from here has already been measured, and a chunk that gets
+    /// there any other way has not.
+    ///
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) is not measured
+    /// here. The frame measures the answer's bytes ahead of the cut that turns it
+    /// into chunks (`scene_asset_transfer.rs` 943), and this counts entries; the
+    /// two doors are independent and neither leaks into the other.
+    pub(crate) fn push_all(&mut self, packets: Vec<AvatarPacket>) -> bool {
+        let total = self.queued().saturating_add(packets.len());
+        if total > MAX_AVATAR_PACKETS {
+            refuse(
+                REGION_AVATAR_PACKETS,
+                Kind::Hard,
+                MAX_AVATAR_PACKETS as u64,
+                total as u64,
+                "avatar-packets",
+            );
+            return false;
+        }
+        for packet in packets {
+            // Cannot refuse. The room above was measured for the whole reply and
+            // this holds the queue's lock, so nothing between the two loops takes
+            // a slot; the `Coarse` case in `push` cannot fire either, a reply
+            // carries no minimap update, and if one ever did it would replace the
+            // back rather than take a slot the measurement already paid for.
+            let _ = self.push(packet);
+        }
+        true
     }
 
+    /// Up to `max` packets, the task category's oldest first, then the land
+    /// category's, then the asset's: [`PacketCategory::ALL`]'s order, which is
+    /// the order `LLUDPServer.DequeueOutgoing` (528-540) inspects the pin's own
+    /// three outboxes in.
+    ///
+    /// One queue's worth of order is what this gives and no more. The three
+    /// categories were never one order in the pin — it writes each packet
+    /// straight onto the outbox of its own category — and a caller that wants
+    /// one category's packets and the others left where they are asks
+    /// [`Self::take_on`].
+    ///
+    /// Every transfer chunk this gives back releases its own data from
+    /// [`Self::transfer_bytes`], which is what lets an ordinary session keep
+    /// opening items: the room a run took is the room the circuit taking it
+    /// frees.
+    pub(crate) fn take(&mut self, max: usize) -> Vec<AvatarPacket> {
+        let mut taken = Vec::new();
+        for queue in &mut self.queues {
+            let room = max.saturating_sub(taken.len());
+            if room == 0 {
+                break;
+            }
+            let count = room.min(queue.len());
+            if count > 0 {
+                taken.extend(queue.drain(..count));
+            }
+        }
+        Self::release(&mut self.transfer_bytes, &taken);
+        taken
+    }
+
+    /// Up to `max` packets of one category, oldest first. The other two
+    /// categories stay in their own queues, in their own order, and this is the
+    /// door that lets a circuit serve a category the feed's head cannot reach:
+    /// a transfer answer's chunks fill the asset queue and a health update
+    /// waiting behind them is still the task queue's head (Q939).
+    pub(crate) fn take_on(&mut self, category: PacketCategory, max: usize) -> Vec<AvatarPacket> {
+        let queue = &mut self.queues[category.slot()];
+        let count = max.min(queue.len());
+        let taken: Vec<AvatarPacket> = queue.drain(..count).collect();
+        Self::release(&mut self.transfer_bytes, &taken);
+        taken
+    }
+
+    /// Drops every chunk this gives back out of the running byte figure.
+    fn release(figure: &mut usize, taken: &[AvatarPacket]) {
+        for packet in taken {
+            if let AvatarPacket::TransferPacket(chunk) = packet {
+                *figure = figure.saturating_sub(chunk.transfer_data.data.len());
+            }
+        }
+    }
+
+    /// Bytes of transfer answer this queue still carries.
+    pub(crate) fn transfer_outstanding(&self) -> usize {
+        self.transfer_bytes
+    }
+
+    /// Slots every category's queue holds, which is what [`MAX_AVATAR_PACKETS`]
+    /// counts.
+    ///
+    /// A test reads this too, for the reason it always did: a test that
+    /// **stages** a full queue has to know whether the staging took every slot
+    /// it claimed, or a run left short would leave room the answer under test
+    /// was meant not to have and pass for the wrong reason.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.waiting.is_empty()
+        self.queued() == 0
     }
 }
 
@@ -985,6 +1251,10 @@ mod tests {
 
     #[test]
     fn packets_past_the_bound_are_refused_and_the_rest_keep_their_order() {
+        // The refused push below fires `region.avatar-packets`, and
+        // `frame/tests/asset_transfer_replay.rs` measures that id's counter as a
+        // delta around one of its own answers, so the two take the same lock.
+        let _lock = crate::parcels::limits_lock();
         let mut packets = AvatarPackets::default();
         for id in 0..MAX_AVATAR_PACKETS as u32 {
             assert!(packets.push(AvatarPacket::Kill(vec![id])));
@@ -1022,6 +1292,53 @@ mod tests {
             packets.take(usize::MAX),
             [coarse(1), AvatarPacket::Kill(vec![7]), coarse(2)]
         );
+    }
+    /// One ask reaches one queue, and the bound counts all three together.
+    ///
+    /// The pin services its three outboxes independently (`LLUDPClient.cs`
+    /// 528-540, the queues themselves at 519), and the circuit asks the feed one
+    /// category at a time. So a chunk of a transfer waiting on its own queue must
+    /// not be the only thing an ask for the task category reaches, and an ask for
+    /// the asset category must not be answered by a task packet queued ahead of
+    /// it: either way one category's backlog holds the others' admission, which
+    /// is what Q939's finding found on a 180,000-byte answer (Q884's hold is
+    /// per category for the same reason).
+    #[test]
+    fn an_ask_for_one_category_reaches_only_that_queue() {
+        let mut chunk = ferroan_protocol::msgs::TransferPacket::default();
+        chunk.transfer_data.data = vec![7; 600];
+        let chunk = AvatarPacket::TransferPacket(Box::new(chunk));
+        let mut packets = AvatarPackets::default();
+        assert!(packets.push(AvatarPacket::Health(1.0)));
+        assert!(packets.push(chunk.clone()));
+        assert!(packets.push(AvatarPacket::Health(2.0)));
+        assert_eq!(
+            packets.queued(),
+            3,
+            "the bound counts the three queues together and not three times over"
+        );
+
+        assert_eq!(
+            packets.take_on(PacketCategory::Task, 1),
+            [AvatarPacket::Health(1.0)],
+            "the task ask reaches the task queue's head and not the chunk behind it"
+        );
+        assert_eq!(
+            packets.take_on(PacketCategory::Asset, 1),
+            [chunk],
+            "and the asset ask reaches the chunk without spending the task queue"
+        );
+        assert_eq!(
+            packets.take_on(PacketCategory::Task, 1),
+            [AvatarPacket::Health(2.0)],
+            "the second task packet is still there, in the order it was queued"
+        );
+        assert!(
+            packets.take_on(PacketCategory::Land, 1).is_empty(),
+            "a category with nothing queued answers empty rather than reaching \
+             into another"
+        );
+        assert!(packets.is_empty());
     }
 
     /// Whether `camera_normal` takes the dividing branch the fixture recorded.

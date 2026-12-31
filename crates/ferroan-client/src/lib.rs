@@ -18,6 +18,7 @@ mod cross_attachment;
 mod datagram_log;
 mod entity_feed;
 mod estate_owner_message;
+pub mod friends;
 mod group_chat;
 mod map_items;
 mod material;
@@ -28,6 +29,7 @@ mod event_queue;
 mod handshake;
 mod json_rpc_root;
 mod names;
+mod private_message;
 mod return_hop;
 mod server_teleport;
 mod source_hop;
@@ -57,11 +59,11 @@ pub use circuit::{
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
     SceneAvatarNotes, SceneAvatarProfile, SceneAvatarPropertiesUpdate, SceneCall,
-    SceneClassifiedInfo, SceneDeparture, SceneGroupMembership, SceneGroupNotice, SceneGroupProfile,
-    SceneGroupTitle, SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePickerUser,
-    ScenePresenceNotifications, SceneRefused, SceneReply, SceneResult, SceneUserInfo, ShapeUpdate,
-    TeleportRequest, UdpCounters, ViewerAddresses, avatar_groups_reply_event,
-    avatar_interests_packet, avatar_properties_packet,
+    SceneClassifiedInfo, SceneDeparture, SceneGroupMember, SceneGroupMembership, SceneGroupNotice,
+    SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate, SceneMove, ScenePickInfo,
+    ScenePickerUser, ScenePresenceNotifications, SceneRefused, SceneReply, SceneResult,
+    SceneUserInfo, ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
+    avatar_groups_reply_event, avatar_interests_packet, avatar_properties_packet,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{
@@ -85,6 +87,11 @@ pub use map_items::{MapItem, item_replies, item_type};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
     UserName,
+};
+pub use private_message::{
+    DIALOG_BUSY_AUTO_RESPONSE, DIALOG_MESSAGE_FROM_AGENT, DIALOG_MESSAGE_FROM_OBJECT,
+    DIALOG_START_TYPING, DIALOG_STOP_TYPING, Packet as PrivateMessagePacket, SYSTEM_NAME,
+    UNDELIVERED_TEXT, is_answered_dialog, is_private_dialog,
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{

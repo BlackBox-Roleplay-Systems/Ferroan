@@ -252,6 +252,15 @@ pub struct SimulationState {
     region_location: [u32; 2],
     presence: PresenceClient,
     control_plane: ControlPlaneAccess,
+    /// The region's groups connector, as the shipped includes select it. The
+    /// simulation HTTP surface holds its own handle because a crossing `PUT`
+    /// resolves the membership behind `IsGroupMember` (`LLClientView.cs` 421)
+    /// before it writes the session's cached active group
+    /// (`ScenePresence.cs` 5466), and that resolution is not reachable from the
+    /// circuit's serve — the `PUT` can land before the viewer connects, and a
+    /// child presence is built by the `PUT` alone (Q762). The cap chain and the
+    /// login-scene closure read the same connector off [`RegionConfig`].
+    groups: crate::groups::GroupsClient,
     /// The experience connector the accepted-agent path fills the permission
     /// cache through (Q644), `Some` only when the module's gate holds: the
     /// `[Experience]` section's `Enabled` reads `true` and the connector is
@@ -314,12 +323,15 @@ pub struct SimulationState {
     /// does not stop these. Serve end and process shutdown abort them, then
     /// take whatever close the guard staged.
     admissions: Arc<Mutex<HashMap<Uuid, Vec<tokio::task::JoinHandle<()>>>>>,
-    /// The region's simulator features: the `OpenSimExtras` map a region module
-    /// publishes through (`SimulatorFeaturesModule.cs` 254–300). Shared by
-    /// every clone. `SampleMoneyModule.RegionLoaded` writes `currency-base-uri`
-    /// here at startup (Q709). The `SimulatorFeatures` capability that hands the
-    /// map to a viewer is P6.47 and does not exist yet, so nothing reads the map
-    /// outside the tests that drive the write.
+    /// The region's simulator features: `SimulatorFeaturesModule`'s `m_features`
+    /// map, filled with the default set at construction
+    /// (`SimulatorFeaturesModule.cs` 172–230) and read by the
+    /// `SimulatorFeatures` capability (`HandleSimulatorFeaturesRequest`, 318–358,
+    /// Q918, the phase 6 plan's P6.47). Shared by every clone.
+    /// `SampleMoneyModule.RegionLoaded` writes `currency-base-uri` here at
+    /// startup (Q709), and the capability's handler deep-copies the map, adds
+    /// the two PBR keys under the viewer's TPBR flag and rewrites
+    /// `destination-guide-url` for the agent before answering it.
     features: Arc<Mutex<ferroan_scene::features::SimulatorFeatures>>,
 }
 
@@ -673,6 +685,7 @@ impl SimulationState {
             region_location: config.location,
             presence: PresenceClient::new(&config.presence_server_uri),
             control_plane: config.control_plane.clone(),
+            groups: config.groups.clone(),
             experience: if crate::experience_caps::enabled(&config.server)
                 && config.experience.enabled()
             {
@@ -694,7 +707,14 @@ impl SimulationState {
             roots: Arc::new(Mutex::new(HashMap::new())),
             prepared: Arc::new(Mutex::new(HashMap::new())),
             admissions: Arc::new(Mutex::new(HashMap::new())),
-            features: Default::default(),
+            // The pin's `Initialise` (78–89) reads `[SimulatorFeatures]` and
+            // then fills the defaults (88), so the store is built already
+            // filled and a module's `RegionLoaded` publishes on top of it.
+            features: {
+                let mut features = ferroan_scene::features::SimulatorFeatures::new();
+                features.add_default_features(&config.simulator_features);
+                Arc::new(Mutex::new(features))
+            },
             scene: None,
             environment: Arc::new(tokio::sync::Mutex::new(
                 ferroan_scene::EnvironmentModule::new(config.id, config.name.clone()),
@@ -2227,6 +2247,50 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
         .get("cb_uri")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // `CopyFrom`'s group block (`ScenePresence.cs` 5460–5480). `Unpack` reads
+    // the three keys under `TryGetValue` (`ChildAgentDataUpdate.cs`
+    // 715–722) and `ActiveGroupTitle` starts `null` (371), so the title's
+    // presence is the gate at 5462 — the pin's own comment there reads it as
+    // protocol detection, and a sender that does not write the key sends no
+    // group. Only a **crossing** fills it: `CrossAgentIntoNewRegionMain`
+    // (`EntityTransferModule.cs` 2032) copies with `isCrossUpdate` true, and
+    // 5289–5298 then writes the id, the name and the title. `DoTeleportInternal`
+    // copies with false at 1168 and 1397, so a teleport PUT carries none of the
+    // three and `active_group` stays `None` here.
+    //
+    // The `IsGroupMember` test at 5466 is a read of the *departing* region's
+    // `m_groupPowers` (`LLClientView.cs` 421), filled by that region's
+    // `RefreshGroupMembership`. This region cannot read that cache, so it asks
+    // the group service the same question, as `group_bridge::is_member` does for
+    // the profile cap; a lookup that fails leaves `None`, because the pin's
+    // branch for a group the client does not hold writes nothing to the cache
+    // either (5474–5479 sends the viewer a group update and stops there).
+    // That packet is not ported, and `group_member_data.rs`'s `//!` records the
+    // divergence.
+    let active_group = match args
+        .get("active_group_title")
+        .and_then(Value::as_str)
+        .zip(json_uuid(args.get("active_group_id")))
+    {
+        Some((_, group)) => match state.groups.memberships(agent).await {
+            Ok(memberships) if memberships.contains_key(&group) => Some(group),
+            Ok(_) => {
+                tracing::debug!(
+                    "ferroan-region: crossing carried active group {group} for {agent}, \
+                     which is not a member of it; the cache is left alone (ScenePresence.cs 5474)"
+                );
+                None
+            }
+            Err(error) => {
+                tracing::error!(
+                    "ferroan-region: group membership list lookup failed for the crossing \
+                     group of {agent}: {error}"
+                );
+                None
+            }
+        },
+        None => None,
+    };
     // `AgentData.Unpack`. The frame applies these (`CopyFrom`) when the
     // child becomes root.
     if !slot.store_update(
@@ -2242,6 +2306,7 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
             always_run: json_bool(args.get("always_run")),
             animations: agent_animations(args),
             attachments,
+            active_group,
         },
         callback,
     ) {
@@ -6862,6 +6927,7 @@ mod tests {
                 animations: ferroan_scene::AnimationTransfer::default(),
             },
             attachments: Vec::new(),
+            active_group: None,
         }
     }
 
@@ -8035,6 +8101,205 @@ mod tests {
         .unwrap()
     }
 
+    /// The Q745 fixture store seeded the way `groups.rs` and the binary's own
+    /// tests seed it: agent one is an East member and East is its active group.
+    /// Returns the two database paths. The scratch directory the caller holds
+    /// outlives the client, whose service keeps both pools open until it is
+    /// closed (`GroupsServiceBase.cs` 36–37, 84–90).
+    async fn seeded_group_store(
+        scratch: &ferroan_testkit::TempDir,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = scratch.path().join("os_groups_Store.db");
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/os_groups_Store.db"),
+            &path,
+        )
+        .unwrap();
+        let user = scratch.path().join("griduser.db");
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/GridUserStore.db"),
+            &user,
+        )
+        .unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../../../fixtures/group-memberships/seed.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+        (path, user)
+    }
+
+    /// A local groups connector over that store, with the two pools the shipped
+    /// `SQLiteStandalone.ini` names.
+    async fn seeded_groups_client(
+        path: &std::path::Path,
+        user: &std::path::Path,
+    ) -> crate::groups::GroupsClient {
+        let mut config = ferroan_config::Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+             ServicesConnectorModule=Groups Local Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "DatabaseService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        config.set(
+            "Groups",
+            "ConnectionString",
+            &format!("Data Source={};Version=3", path.display()),
+        );
+        config.set("Groups", "Realm", "os_groups");
+        config.set(
+            "GridUserService",
+            "ConnectionString",
+            &format!("Data Source={};Version=3", user.display()),
+        );
+        crate::groups::GroupsClient::open(&config).await.unwrap()
+    }
+
+    /// The crossing `PUT`'s group restore (`ScenePresence.cs` 5460–5480), the
+    /// second of the two writers of the session cache the `GroupMemberData`
+    /// cap's zero-id fallback reads (Q762).
+    ///
+    /// `Unpack` (`ChildAgentDataUpdate.cs` 715–722) reads the three keys under
+    /// `TryGetValue` and `ActiveGroupTitle` starts `null` (371), so the title's
+    /// presence is the gate at 5462. A **teleport** carries none of the three:
+    /// `DoTeleportInternal` copies with `isCrossUpdate` false
+    /// (`EntityTransferModule.cs` 1168, 1397). Only
+    /// `CrossAgentIntoNewRegionMain`'s `CopyTo(cAgent, true)` at 2032 fills them
+    /// (5289–5298), which is the one caller of the crossing form.
+    ///
+    /// The membership test at 5466 is `IsGroupMember` (`LLClientView.cs` 421)
+    /// over the *departing* client's `m_groupPowers`. This region holds no such
+    /// cache for a client that belongs to another region, so it asks the group
+    /// service the same question, as `group_bridge::is_member` does for the
+    /// profile cap; a `None` here means the hop carries no group and the frame's
+    /// `Complete` arm leaves the presence's own cached group alone.
+    #[tokio::test]
+    async fn a_crossing_update_restores_the_active_group_and_a_teleport_does_not() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q762-crossing");
+        let (db, user) = seeded_group_store(&scratch).await;
+        let groups = seeded_groups_client(&db, &user).await;
+        let east = Uuid::from_u128(10);
+        let stranger = Uuid::from_u128(77);
+        let region = Uuid::from_u128(5);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut state =
+            SimulationState::new(&test_config("http://127.0.0.1:9", region), caps, sender);
+        // The `PUT` resolves the membership itself, and `test_config` names no
+        // groups connector, so the state carries the one over the fixture.
+        state.groups = groups.clone();
+        let peer = "127.0.0.1:9".parse().unwrap();
+        let mut child = synthetic_agent();
+        child.child = true;
+        child.via_login = false;
+        child.teleport_flags = 0;
+        state.accept(child.clone()).unwrap();
+        let accepted = receiver.recv().await.unwrap();
+        let agent = child.agent_id;
+        let session = child.session_id;
+        // The seed makes agent one an East member, which is what the pin's
+        // `IsGroupMember` answers from the departing region's cache.
+        assert!(
+            groups.memberships(agent).await.unwrap().contains_key(&east),
+            "the fixture no longer seats agent one in East, so this test proves nothing"
+        );
+
+        let crossing = |group: Uuid, name: &str, title: bool| {
+            let mut body = json!({
+                "message_type": "AgentData",
+                "agent_uuid": agent.to_string(),
+                "session_uuid": session.to_string(),
+                "region_id": region.to_string(),
+                "position": "<40, 40, 40>",
+                "at_axis": "<0, 1, 0>",
+                "wait_for_root": false,
+                "active_group_id": group.to_string(),
+                "active_group_name": name,
+            });
+            if title {
+                body["active_group_title"] = json!("Member");
+            }
+            body
+        };
+
+        // A teleport carries no group at all, so the hop carries none and the
+        // presence keeps whatever the arrival initialized it to.
+        let answer = put_raw(
+            &state,
+            peer,
+            agent,
+            json!({
+                "message_type": "AgentData",
+                "agent_uuid": agent.to_string(),
+                "session_uuid": session.to_string(),
+                "region_id": region.to_string(),
+                "position": "<40, 40, 40>",
+                "at_axis": "<0, 1, 0>",
+                "wait_for_root": false,
+            }),
+        )
+        .await;
+        assert_eq!(answer, "True");
+        assert_eq!(accepted.return_slot.pose().active_group, None);
+
+        // The crossing carries the title, and the agent is a member of East.
+        let answer = put_raw(&state, peer, agent, crossing(east, "East", true)).await;
+        assert_eq!(answer, "True");
+        assert_eq!(accepted.return_slot.pose().active_group, Some(east));
+
+        // The title's absence is the gate at 5462: the id and the membership are
+        // both there and the pin still writes nothing, because a sender that does
+        // not write the key is not a sender that crossed with a group.
+        let answer = put_raw(&state, peer, agent, crossing(east, "East", false)).await;
+        assert_eq!(answer, "True");
+        assert_eq!(accepted.return_slot.pose().active_group, None);
+
+        // The id's absence leaves `ActiveGroupID` at `UUID.Zero`, which no
+        // membership row answers, so 5466 refuses and 5474 sends the viewer a
+        // group update instead of writing the cache.
+        let answer = put_raw(
+            &state,
+            peer,
+            agent,
+            json!({
+                "message_type": "AgentData",
+                "agent_uuid": agent.to_string(),
+                "session_uuid": session.to_string(),
+                "region_id": region.to_string(),
+                "position": "<40, 40, 40>",
+                "at_axis": "<0, 1, 0>",
+                "wait_for_root": false,
+                "active_group_name": "East",
+                "active_group_title": "Member",
+            }),
+        )
+        .await;
+        assert_eq!(answer, "True");
+        assert_eq!(accepted.return_slot.pose().active_group, None);
+
+        // A crossing that names a group the agent does not hold: 5474–5479 write
+        // nothing to the cache, so the hop carries none.
+        let answer = put_raw(&state, peer, agent, crossing(stranger, "Elsewhere", true)).await;
+        assert_eq!(answer, "True");
+        assert_eq!(accepted.return_slot.pose().active_group, None);
+
+        groups.close().await;
+    }
+
     /// Inbound child throttles use the Pin9 distance scale. A root and a short
     /// blob do not. `AgentData` applies the same blob at factor one.
     #[tokio::test]
@@ -8283,7 +8548,12 @@ mod tests {
     // ---- the login fill (Q644) ----
 
     /// [`test_config`] with the `[Experience]` gate on and the remote
-    /// connector pointed at `base`, as the shipped includes select it.
+    /// connector pointed at `base`, as the shipped includes select it — and with
+    /// the friends connector beside it, because `[Modules] ExperienceServices`
+    /// is a `[Modules]` section and `FriendsModule.Initialise` (152-166) enables
+    /// the friends module on that section's presence, so `InitModule` (168-192)
+    /// has a connector to load or the region does not start. Nothing here opens
+    /// one: no case below reaches a friendship door.
     fn experience_test_config(base: &str, region: Uuid) -> RegionConfig {
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
@@ -8291,7 +8561,9 @@ mod tests {
              [GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n\
              [Experience]\nEnabled = true\n\
              [Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
-             [ExperienceService]\nExperienceServerURI={base}\n"
+             [ExperienceService]\nExperienceServerURI={base}\n\
+             [Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n\
+             [FriendsService]\nFriendsServerURI={base}\n"
         ))
         .unwrap();
         let regions = ferroan_config::Config::parse(&format!(

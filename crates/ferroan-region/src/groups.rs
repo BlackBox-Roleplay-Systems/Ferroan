@@ -149,6 +149,7 @@ use ferroan_services::{
         FindHit, GroupRecord, GroupsError, GroupsService, InviteInfo, MemberRecord,
         MembershipRecord, NoticeInfo, NoticeRecord, RoleMemberRecord, RoleRecord,
         group_record as group_record_form, omv_uuid_ctor, open_local_service,
+        parse_universal_user_identifier,
     },
     parse_bool, parse_i32, parse_u8, parse_u32, parse_u64,
 };
@@ -3228,6 +3229,32 @@ fn parse_members(rows: &FieldMap) -> Result<Vec<MemberRecord>, GridError> {
         });
     }
     Ok(members)
+}
+
+/// `ForeignImporter.ConvertGroupMembersData`'s narrowing of one member row's
+/// principal (`ForeignImporter.cs` 40-57, the parse at 52), the rule both
+/// connectors apply to every row before the region sees it: the local module at
+/// `GroupsServiceLocalConnectorModule.cs` 175-185 and the cache wrapper at
+/// `RemoteConnectorCacheWrapper.cs` 428, over the same
+/// `ExtendedGroupMembersData` list `GroupsService.GetGroupMembers` (302-380)
+/// answers with `d.PrincipalID` (354) un-narrowed.
+/// [`parse_universal_user_identifier`] is `Util.ParseUniversalUserIdentifier`
+/// (`Util.cs` 3928-4009), and the uuid is the one of its five `out` values
+/// `ConvertGroupMembersData` keeps.
+///
+/// A text the narrowing refuses answers [`Uuid::nil`] and not the id its head
+/// carries — `Util.cs` 3965-3972 writes `UUID.Zero` — and the row is kept either
+/// way, `ConvertGroupMembersData` dropping nothing, so a caller that narrows a
+/// whole list never loses a member and never over-counts one. That is why the
+/// (366)'s `GroupData.MemberCount` (11967) can be the whole list's length while
+/// every block carries the narrowed rows.
+///
+/// [`omv_uuid_ctor`] is the *other* narrowing, `new UUID(string)`, and answers a
+/// different id for a text carrying a valid head followed by something else. It
+/// is the right rule for the connector's own id fields and the wrong one for a
+/// principal (`docs/found/Q751.md`).
+pub fn member_agent_id(agent_id: &str) -> Uuid {
+    parse_universal_user_identifier(agent_id).uuid
 }
 
 /// `GroupsDataUtils.GroupMembershipData(Dictionary)` (223-293): the eighteen
@@ -10190,6 +10217,37 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// [`member_agent_id`] is the one output of `Util.ParseUniversalUserIdentifier`
+    /// (3928-4009) a principal read uses, and both doors — the cap's member map
+    /// and the (366)'s block rows — narrow every row through it. The four
+    /// branches below are the pin's own: a bare 36-unit id is the whole text
+    /// (3932-3938), a text shorter than 38 units answers the nil (3940-3947), a
+    /// head that is not an id answers it whatever follows (3949-3955), and a
+    /// readable head with fewer than two `;` separators answers the nil and **not**
+    /// the head (3965-3972). That last one is the branch Q762 corrected: the port
+    /// kept the head until the (366) needed the id, and `hg.rs`'s own caller reads
+    /// only the name and the url, so nothing here witnessed it before. The row is
+    /// kept either way — `ConvertGroupMembersData` (40-57, the parse at 52) drops
+    /// nothing — which is why a `MemberCount` of the whole list (11967) is still
+    /// truthful while every row carries the narrowed id.
+    #[test]
+    fn the_narrowing_answers_the_nil_where_the_pin_writes_uuid_zero() {
+        const DASHED: &str = "00000000-0000-4000-8000-00000000000a";
+        let head = DASHED.parse::<Uuid>().expect("a dashed uuid parses");
+
+        assert_eq!(member_agent_id(DASHED), head);
+        assert_eq!(member_agent_id(&DASHED.replace('-', "")), Uuid::nil());
+        assert_eq!(
+            member_agent_id("zzzzzzzz-zzzz-4000-8000-00000000000a;u;Ada"),
+            Uuid::nil()
+        );
+        assert_eq!(member_agent_id(&format!("{DASHED};Resident")), Uuid::nil());
+        assert_eq!(
+            member_agent_id(&format!("{DASHED}; Grid.example/ ;Ada Lovelace")),
+            head
         );
     }
 }
