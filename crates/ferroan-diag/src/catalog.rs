@@ -1926,9 +1926,16 @@ pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 /// counts every one of them for the file's trailer, and warns once as the list
 /// climbs past 80 percent of it.
 pub const BOT_POSE_SAMPLES: &str = "bot.pose-samples";
-/// Distinct prim UUIDs one `collect_known` drain may retain (Q830): the set is
-/// built from what the region sends, so an inbox bound on one packet does not
-/// cap it, and the drain refuses past this count rather than keep growing.
+/// Distinct prim UUIDs one drain may retain (Q830): the set is built from what
+/// the region sends, so an inbox bound on one packet does not cap it, and the
+/// drain refuses past this count rather than keep growing.
+///
+/// Two scenarios charge this one id and not two (Q922). The `edit-transform`
+/// scenarios fill it through `collect_known` over an eight-second drain, and the
+/// first-hour walk fills it through `note_known` from every drain it runs, because
+/// a build, a link or a copy that answered with a prim the region was already
+/// serving earned a PASS with no new object. One quantity, one bound: a second id
+/// for the same 100,000 prim UUIDs would only let the two drift apart.
 pub const BOT_KNOWN_PRIMS: &str = "bot.known-prims";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";

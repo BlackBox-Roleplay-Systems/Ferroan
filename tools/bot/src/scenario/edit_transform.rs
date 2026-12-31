@@ -166,9 +166,15 @@ fn note_prims(session: &mut Session, known: &mut BTreeSet<Uuid>) -> Result<usize
 /// reaches [`KNOWN_PRIMS`].
 ///
 /// Split out from the drain so the bound is provable without a circuit, and so
-/// every rez scenario shares it: `rez-prim`, `rez-ray` and `physics-course` each
-/// used to keep their own unbounded copy of this loop.
-fn note_objects(known: &mut BTreeSet<Uuid>, objects: &[SeenObject]) -> Result<usize, String> {
+/// every scenario that keeps such a set shares it: `rez-prim`, `rez-ray` and
+/// `physics-course` each used to keep their own unbounded copy of this loop, and
+/// the first-hour walk's [`super::first_hour::note_known`] is a fourth caller --
+/// one bound on one quantity, reached from two scenarios, so a second id for the
+/// same 100,000 prim UUIDs would only let the two drift apart.
+pub(super) fn note_objects(
+    known: &mut BTreeSet<Uuid>,
+    objects: &[SeenObject],
+) -> Result<usize, String> {
     let mut added = 0;
     for object in objects {
         if object.pcode != world::PCODE_PRIM || known.contains(&object.full_id) {

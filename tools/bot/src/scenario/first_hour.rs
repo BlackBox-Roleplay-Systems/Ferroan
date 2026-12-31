@@ -338,20 +338,77 @@ struct Rez {
 }
 
 /// The state the object steps share: the local id the build step left behind,
-/// every full id the circuits have carried since the walk began, and what the
-/// region has reported about the walker.
+/// every prim full id the circuits have carried since the walk began, and what
+/// the region has reported about the walker.
 ///
 /// The set is what makes a build's answer identifiable. The region allocates the
 /// local id and the full id alike, and the inbox still holds whatever arrived
 /// after the previous step's wait returned, so an update for an object that was
 /// already in the region is the one thing that must not be read as a new one.
-/// [`built_in`] refuses anything in it.
+/// [`built_in`] and [`new_prim_read`] refuse anything in it.
+///
+/// It holds **prim** ids only, because that is all either reader consults it for
+/// and an avatar block is matched on [`Walker::who`] instead. Keeping it to one
+/// pcode is also what makes its bound honest: [`super::edit_transform::KNOWN_PRIMS`] is
+/// charged against distinct prims, and a set that also held every avatar the
+/// region reported would spend that bound on objects no object step can answer
+/// with. [`super::edit_transform::note_objects`] is the one place it is filled, so the
+/// bound and the refusal are the same code the `edit-transform` scenarios use.
 #[derive(Default)]
 struct Built {
     first: Option<u32>,
     known: BTreeSet<Uuid>,
+    /// The bound was reached and a prim was refused for it.
+    ///
+    /// Once this is set the walk cannot tell a new prim from an old one, so the
+    /// three object steps are not knocked on at all and say so
+    /// ([`object_step_unready`]) rather than recording a PASS they cannot witness.
+    /// [`note_known`] stops filling the set, which also keeps the refusal reported
+    /// through `ferroan-diag` to once: a region that keeps sending prims after the
+    /// bound would otherwise report a bound hit per packet.
+    exhausted: bool,
     /// What the region has reported about the walking viewer.
     walker: Walker,
+}
+
+/// Why the three object steps are not knocked on once the prim bound is reached.
+///
+/// Written out rather than formatted from [`super::edit_transform::KNOWN_PRIMS`] because
+/// [`Knock::Unready`] holds a `&'static str`, and a test below holds the two to
+/// each other so the number in the note cannot drift from the bound.
+const KNOWN_PRIMS_FULL: &str = "the walk reached its bound of 100000 distinct prims reported by the region and stopped recording prim identities, so it cannot tell a new prim from an old one";
+
+/// Note every prim `packet` carries into [`Built::known`], bounded, and mark the
+/// state exhausted if the bound refuses one.
+///
+/// Every drain calls this -- the one before the walk, the lead, both circuits'
+/// reply loops and the object steps' own waits -- because a prim first seen by any
+/// of them is still a prim that was in the region before the request went out. The
+/// reviewer replayed two such updates, one at the build position and one at the
+/// copy's, and each earned its step a PASS with no new prim.
+///
+/// This runs **after** a drain's read and never before it. Filled first, the set
+/// would hold the arriving packet's own prim and [`built_in`] and [`new_prim_read`]
+/// would refuse the one object the step is waiting for, so no build, link or copy
+/// could ever answer.
+fn note_known(built: &mut Built, packet: &IncomingPacket) {
+    if built.exhausted {
+        return;
+    }
+    if super::edit_transform::note_objects(&mut built.known, &world::objects_in(packet)).is_err() {
+        built.exhausted = true;
+    }
+}
+
+/// Why the object steps are not knocked on, if they are not.
+///
+/// `None` for every other step, and for the three object steps while the walk can
+/// still tell a new prim from an old one.
+fn object_step_unready(built: &Built, id: &str) -> Option<&'static str> {
+    match (built.exhausted, id) {
+        (true, "build-object" | "link-objects" | "copy-object") => Some(KNOWN_PRIMS_FULL),
+        _ => None,
+    }
 }
 
 /// What the region has reported about the walking viewer, and the message that
@@ -664,6 +721,13 @@ async fn knock(
     // step rather than letting it pass quietly.
     if answers(step.id).is_empty() {
         return Knock::Untried(no_builder(step));
+    }
+    // A walk that has reached its prim bound cannot tell a new prim from an old
+    // one, so the three object steps are not knocked on and say why. Checked here
+    // and not in each arm, because the three arms would otherwise each have to
+    // remember it and a fourth object step would have no reason to.
+    if let Some(how) = object_step_unready(built, step.id) {
+        return Knock::Unready(how);
     }
     let agent = owner.agent();
     let walker = harness.owner.principal_id;
@@ -1243,7 +1307,12 @@ async fn slice(
     }
     while let Some(packet) = session.poll_inbox() {
         built.walker.note(&packet, built.walker.who);
-        match read_on(&packet, id, seek, built, arrived) {
+        let read = read_on(&packet, id, seek, built, arrived);
+        // After the read and never before it. The set is what tells a new prim from
+        // an old one, so filling it with this packet first would refuse the one
+        // object the step is waiting for and no object step could ever answer.
+        note_known(built, &packet);
+        match read {
             Read::Answer => {
                 heard.answer = Some(name_of(&packet));
                 return true;
@@ -1257,9 +1326,14 @@ async fn slice(
     false
 }
 
-/// Drive both circuits for `budget`, noting every report about the walker on the
-/// way, and refuse with the circuit's own failure rather than carrying on as if
-/// the region had said nothing.
+/// Drive both circuits for `budget`, noting every report about the walker and
+/// every prim on the way, and refuse with the circuit's own failure rather than
+/// carrying on as if the region had said nothing.
+///
+/// The prim half is what this lead used to be missing. It runs before the walk and
+/// before some steps' own waits, so a region that reports a prim here -- and a
+/// region reports every prim it serves -- left that prim unrecorded and the build
+/// and copy steps read its next update as a new one.
 async fn drive_both(
     owner: &mut Session,
     chat: &mut Session,
@@ -1270,12 +1344,14 @@ async fn drive_both(
         return Err(error.to_string());
     }
     while let Some(packet) = owner.poll_inbox() {
+        note_known(built, &packet);
         built.walker.note(&packet, built.walker.who);
     }
     if let Err(error) = chat.drive(budget).await {
         return Err(error.to_string());
     }
     while let Some(packet) = chat.poll_inbox() {
+        note_known(built, &packet);
         built.walker.note(&packet, built.walker.who);
     }
     Ok(())
@@ -1303,15 +1379,16 @@ async fn lead(
     Ok(built.walker.at)
 }
 
-/// Every full id a circuit carries before the walk begins, so that a build's
+/// Every prim full id a circuit carries before the walk begins, so that a build's
 /// answer cannot be an object the region was already serving. Only an
 /// `ObjectUpdate` block carries a full id, and that is enough: the two boxes this
 /// walk rezzes are told apart by position as well.
+///
+/// [`note_known`] and not a loop of its own, so this drain and the ones after it
+/// are bounded the same way and charge the same bound.
 fn seed_known(session: &mut Session, built: &mut Built) {
     while let Some(packet) = session.poll_inbox() {
-        for object in world::objects_in(&packet) {
-            built.known.insert(object.full_id);
-        }
+        note_known(built, &packet);
         built.walker.note(&packet, built.walker.who);
     }
 }
@@ -1377,7 +1454,13 @@ async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Rez 
         }
         while let Some(packet) = session.poll_inbox() {
             built.walker.note(&packet, built.walker.who);
-            if let Some(local) = built_in(built, &packet, at) {
+            let found = built_in(built, &packet, at);
+            // After the read, for the reason [`slice`] gives. `built_in` has already
+            // inserted the prim it accepted, so this records the packet's other
+            // blocks and the ones `built_in` refused -- a prim at another place, or
+            // an avatar -- and keeps them out of the next step's answer.
+            note_known(built, &packet);
+            if let Some(local) = found {
                 heard.answer = Some(name_of(&packet));
                 return Rez {
                     local: Some(local),
@@ -1489,9 +1572,10 @@ fn instant_message(agent: Agent, from: &str, to: Uuid) -> InstantMessagePacket {
 #[cfg(test)]
 mod tests {
     use super::{
-        APART, Built, CHAT_TEXT, HERE, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_REASON,
-        Read, Seek, Verdict, Where, advanced, answers, built_in, circuit_of, copy_place,
-        duplicate_of, link_of, no_builder, read_gaps, read_of, read_on, read_untried, row_of,
+        APART, Built, CHAT_TEXT, HERE, Heard, IM_FROM_AVATAR, IM_TEXT, KNOWN_PRIMS_FULL, Knock,
+        MOVED, NO_REASON, Read, SLICE, Seek, Session, Verdict, Where, advanced, answers, built_in,
+        circuit_of, copy_place, drive_both, duplicate_of, link_of, no_builder, note_known,
+        object_step_unready, read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
     };
     use crate::session::Agent;
     use crate::world;
@@ -1501,6 +1585,7 @@ mod tests {
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer};
     use glam::Vec3;
+    use std::time::{Duration, Instant};
     use uuid::Uuid;
 
     /// Both lists are read from the runtime path and not from `include_str!`.
@@ -2916,5 +3001,332 @@ mod tests {
         assert_eq!(untried.verdict, Verdict::Untried, "{}", untried.note);
         assert!(untried.note.contains("Q935 teaches it"), "{}", untried.note);
         assert!(!untried.note.contains("closes it"), "{}", untried.note);
+    }
+
+    /// A session of this test's own standing in for a viewer, and the region
+    /// socket it is connected to.
+    ///
+    /// Mirrors `tools/bot/src/scenario.rs`'s `loopback_session`: `Session::connect`
+    /// binds a circuit and sends `UseCircuitCode` at the address it is handed, and
+    /// nothing has to answer for that circuit to exist and to receive.
+    async fn loopback() -> (Session, tokio::net::UdpSocket) {
+        let region = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let session = Session::connect(
+            region.local_addr().unwrap(),
+            Agent {
+                agent_id: Uuid::from_u128(1),
+                session_id: Uuid::from_u128(2),
+                circuit_code: 42,
+            },
+        )
+        .await
+        .unwrap();
+        (session, region)
+    }
+
+    /// One full update for a prim that is **already in the region**, sent from the
+    /// region's socket to a viewer's.
+    async fn send_prim(
+        region: &tokio::net::UdpSocket,
+        peer: std::net::SocketAddr,
+        local: u32,
+        at: Vec3,
+        sequence: u32,
+    ) {
+        let mut update = ObjectUpdate::default();
+        update.object_data.push(block(
+            world::PCODE_PRIM,
+            local,
+            Uuid::from_u128(u128::from(local)),
+            0,
+            at,
+        ));
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(&update, sequence, true, false, &[], &mut bytes).unwrap();
+        region.send_to(&bytes, peer).await.unwrap();
+    }
+
+    /// Drive `session` until a packet is waiting and hand it over.
+    ///
+    /// A loopback datagram is on the wire and not necessarily in the kernel's
+    /// receive queue when `send_to` returns, so one slice can miss it. The loop is
+    /// bounded and returns `None` rather than hanging, so a test that waits for a
+    /// packet that never comes fails on its own assertion.
+    async fn receive(session: &mut Session) -> Option<IncomingPacket> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            session.drive(SLICE).await.unwrap();
+            if let Some(packet) = session.poll_inbox() {
+                return Some(packet);
+            }
+        }
+        None
+    }
+
+    /// Drive both circuits until the walk has recorded `count` prims.
+    ///
+    /// Every test below turns on a prim being recorded by a drain *before* the
+    /// request goes out, and a loopback datagram is not necessarily received when
+    /// `send_to` returns. Waiting for the record is what keeps those tests from
+    /// passing -- or failing -- for a reason of their own timing rather than for the
+    /// defect they name.
+    async fn drained(owner: &mut Session, chat: &mut Session, built: &mut Built, count: usize) {
+        for _ in 0..40 {
+            if built.known.len() >= count {
+                return;
+            }
+            drive_both(owner, chat, built, Duration::from_millis(50))
+                .await
+                .expect("neither circuit fails on a loopback");
+        }
+        panic!(
+            "the region's update was never recorded: {} of {count} prims known",
+            built.known.len()
+        );
+    }
+
+    /// A prim the region reported before the build went out is not the box the
+    /// build rezzed, however exactly it sits at the place the box was sent to.
+    ///
+    /// The reviewer replayed the reference capture's box update at the build
+    /// position through the lead's observation code and got its old local id back
+    /// as the newly built box. Neither replay needed a new prim: only the drain
+    /// before the walk recorded object ids, so a prim first seen by the lead or by
+    /// an ordinary reply drain was unrecorded and every object step read it as new.
+    #[tokio::test]
+    async fn an_existing_prim_at_the_build_place_is_not_the_build() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let placed = HERE + Vec3::Y * 2.0;
+        let mut built = Built::default();
+
+        // The region reports a prim that is already there -- the way it reports
+        // every prim in the region -- and the lead records it.
+        send_prim(&region, peer, 4, placed, 1).await;
+        drained(&mut owner, &mut chat, &mut built, 1).await;
+
+        // The build step's wait then sees that same prim reported again, at the
+        // place the box was sent to.
+        send_prim(&region, peer, 4, placed, 2).await;
+        let packet = receive(&mut owner).await.expect("the update arrives");
+        assert_eq!(
+            built_in(&mut built, &packet, placed),
+            None,
+            "the region reported this prim before the build went out, so its local id is not the box the build rezzed"
+        );
+    }
+
+    /// The same prim replayed at the copy's place is not a copy, and the row is
+    /// silence rather than a PASS.
+    #[tokio::test]
+    async fn an_existing_prim_at_the_copy_place_is_not_the_copy() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let copied = copy_place();
+        let mut built = Built::default();
+
+        send_prim(&region, peer, 5, copied, 1).await;
+        drained(&mut owner, &mut chat, &mut built, 1).await;
+
+        // The copy step's wait, fed the same prim again. `slice` returns on the
+        // first answer it finds, so it is called until the wait has either answered
+        // or drained what is waiting; the bound is generous and the assertion below
+        // is what fails.
+        send_prim(&region, peer, 5, copied, 2).await;
+        let mut heard = Heard::default();
+        for _ in 0..40 {
+            if slice(
+                &mut owner,
+                "copy-object",
+                &Seek::NewPrim { at: copied },
+                &mut built,
+                Where::Either,
+                &mut heard,
+            )
+            .await
+            {
+                break;
+            }
+        }
+        assert!(
+            heard.error.is_none(),
+            "the wait failed on its own circuit rather than staying silent: {}",
+            heard.error.unwrap_or_default()
+        );
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            heard.answer.is_none() && verdict == Verdict::Missing,
+            "the region reported a prim that was already there and the copy read it as its own: {note}"
+        );
+    }
+
+    /// A prim an ordinary reply drain sees is recorded by that drain, and a later
+    /// object step does not read its next update as new.
+    ///
+    /// FIX 3 names two drains and not one: the lead and the ordinary reply drain
+    /// each used to remember only the walker, so this drives the second and leaves
+    /// [`drive_both`] out of it entirely.
+    #[tokio::test]
+    async fn an_ordinary_reply_drain_records_the_prims_it_sees() {
+        let (mut owner, region) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let mut built = Built::default();
+        let seek = Seek::Chat {
+            who: Uuid::from_u128(1),
+            text: CHAT_TEXT,
+        };
+
+        // A step's wait, fed a prim update the region had not sent before. The wait
+        // is not answered by it whatever the message number, and recording it is
+        // the point.
+        send_prim(&region, peer, 8, HERE, 1).await;
+        let mut heard = Heard::default();
+        for _ in 0..40 {
+            if !built.known.is_empty() {
+                break;
+            }
+            slice(
+                &mut owner,
+                "chat",
+                &seek,
+                &mut built,
+                Where::Either,
+                &mut heard,
+            )
+            .await;
+        }
+        assert_eq!(
+            built.known.len(),
+            1,
+            "the reply drain recorded the prim it saw and not only the walker"
+        );
+        assert!(
+            heard.answer.is_none(),
+            "a prim update answered a chat: {}",
+            resolve(&heard).1
+        );
+
+        // The build step then sees that same prim at the place the box goes.
+        let placed = HERE + Vec3::Y * 2.0;
+        send_prim(&region, peer, 8, placed, 2).await;
+        let packet = receive(&mut owner).await.expect("the update arrives");
+        assert_eq!(
+            built_in(&mut built, &packet, placed),
+            None,
+            "the reply drain recorded this prim, so its local id is not the box the build rezzed"
+        );
+    }
+
+    /// A prim the region has **not** reported before still answers, through the
+    /// same drains and at the same place.
+    ///
+    /// The two tests above would also pass on a walk that recorded everything it
+    /// ever saw and so could never answer an object step. This is the other half:
+    /// one unrelated prim is recorded by the lead, and the prim the build rezzes
+    /// afterwards is still its answer.
+    #[tokio::test]
+    async fn a_prim_the_region_has_not_reported_still_answers() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let placed = HERE + Vec3::Y * 2.0;
+        let mut built = Built::default();
+
+        send_prim(&region, peer, 6, HERE - Vec3::X * 8.0, 1).await;
+        drained(&mut owner, &mut chat, &mut built, 1).await;
+        assert_eq!(
+            built.known.len(),
+            1,
+            "the lead recorded the unrelated prim and nothing else"
+        );
+
+        send_prim(&region, peer, 7, placed, 2).await;
+        let packet = receive(&mut owner).await.expect("the update arrives");
+        assert_eq!(
+            built_in(&mut built, &packet, placed),
+            Some(7),
+            "a prim the region had not reported before is the box the build rezzed"
+        );
+        assert!(
+            built.known.contains(&Uuid::from_u128(7)),
+            "the prim the build accepted is recorded, so the same update arriving twice in one wait answers once"
+        );
+    }
+
+    /// The bound is the one `edit-transform` charges, it is reached rather than
+    /// carried on past, and once reached the three object steps say so instead of
+    /// reading an old prim as a new one.
+    ///
+    /// This does not measure `ferroan-diag`'s refusal counter, for the reason
+    /// `edit_transform`'s own bound test gives: the counter is process-global,
+    /// libtest runs a crate's tests on several threads, and that test reads deltas
+    /// of this same id. The once-only reporting is `note_objects`'s, which that
+    /// test measures; what is measured here is that [`note_known`] stops calling
+    /// it, which is the `exhausted` guard and nothing else.
+    #[test]
+    fn a_walk_at_its_prim_bound_stops_recording_and_says_so() {
+        let bound = usize::try_from(crate::scenario::edit_transform::KNOWN_PRIMS)
+            .expect("the bound fits a usize");
+        let mut built = Built {
+            known: (1..=bound as u128).map(Uuid::from_u128).collect(),
+            exhausted: false,
+            ..Default::default()
+        };
+        assert_eq!(built.known.len(), bound);
+
+        let mut update = ObjectUpdate::default();
+        update.object_data.push(block(
+            world::PCODE_PRIM,
+            9,
+            Uuid::from_u128(bound as u128 + 1),
+            0,
+            HERE,
+        ));
+        let packet = packet_of(ObjectUpdate::ID, &update);
+        note_known(&mut built, &packet);
+        assert!(
+            built.exhausted,
+            "the bound was reached and the walk went on recording as if it had not"
+        );
+        assert_eq!(
+            built.known.len(),
+            bound,
+            "the prim the bound refused was added anyway"
+        );
+
+        // A second one changes nothing further: the set does not grow and the state
+        // does not un-exhaust.
+        note_known(&mut built, &packet);
+        assert_eq!(built.known.len(), bound);
+        assert!(built.exhausted);
+
+        for id in ["build-object", "link-objects", "copy-object"] {
+            assert_eq!(
+                object_step_unready(&built, id),
+                Some(KNOWN_PRIMS_FULL),
+                "{id} was knocked on with no way to tell a new prim from an old one"
+            );
+        }
+        for id in ["walk", "chat", "instant-message", "look-at-profile", "fly"] {
+            assert_eq!(
+                object_step_unready(&built, id),
+                None,
+                "{id} is not an object step and is not stopped by the bound"
+            );
+        }
+        assert_eq!(
+            object_step_unready(&Built::default(), "build-object"),
+            None,
+            "a walk that has not reached its bound is not stopped"
+        );
+
+        // The note names the bound the code charges, so the number in a recording
+        // cannot drift from the number in the code.
+        assert!(
+            KNOWN_PRIMS_FULL.contains(&crate::scenario::edit_transform::KNOWN_PRIMS.to_string()),
+            "the note does not name the bound it hit: {KNOWN_PRIMS_FULL}"
+        );
     }
 }
