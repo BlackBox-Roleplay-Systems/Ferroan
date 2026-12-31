@@ -202,6 +202,11 @@ const PARTNER_Y: u32 = 1000;
 const OUTPUT_LINKED: &str = "Hyperlink established";
 const OUTPUT_REMOTE_NOT_FOUND: &str = "Failed to link region: Remote region could not be found";
 const OUTPUT_ERROR_CONTACTING: &str = "Failed to link region: Error contacting remote server";
+/// The unlink's own line's prefix, `HypergridLinker.cs` 686: `"Successfully
+/// unlinked "` followed by the region the command was given. The command's
+/// not-found line (688) is not recorded — this run unlinks a row it has just
+/// witnessed being found.
+const OUTPUT_UNLINKED: &str = "Successfully unlinked ";
 
 /// The console link coordinates, region coordinates. None collides with
 /// either grid's own region (grid a at 1002,1000; grid b at 1004,1000), and
@@ -221,6 +226,93 @@ const LINK_UNKNOWN_NAME: &str = "No Such Region";
 /// A body that is not XML-RPC: the root answers 404 with an empty body, the
 /// shape `fixtures/grid/gridinfo.json` already records.
 const MALFORMED_BODY: &str = "<not-a-methodCall>";
+
+/// The linked region's cell in world coordinates, and the range box that
+/// covers exactly it. `Util.RegionToWorldLoc` multiplies a region coordinate
+/// by `Constants.RegionSize`, so the console link asked for at
+/// [`LINK_SUCCESS_X`],[`LINK_SUCCESS_Y`] stores a row at 256000,256000 and
+/// fills `[256000, 256256)`.
+///
+/// The box stops at the cell's last byte, which [`GRID_POST_PATH`]'s range
+/// handler snaps back to 256000 by integer division
+/// (`GridService.cs` 726-733), and the store's own filter
+/// (`MySQLRegionData.cs` 208-213: `posX + sizeX > startX && posX <= endX`)
+/// keeps the hyperlink row and drops grid a's own region at 256512,256000.
+/// A box wide enough to hold both would answer two regions in the pin's
+/// database order, and `MySQLRegionData.Get`'s statement carries no
+/// `ORDER BY`, so the second run would not reproduce the first.
+const REGION_SIZE: u32 = 256;
+const LINK_WORLD_X: u32 = LINK_SUCCESS_X * REGION_SIZE;
+const LINK_WORLD_Y: u32 = LINK_SUCCESS_Y * REGION_SIZE;
+const LINK_CELL_X_MAX: u32 = LINK_WORLD_X + REGION_SIZE - 1;
+const LINK_CELL_Y_MAX: u32 = LINK_WORLD_Y + REGION_SIZE - 1;
+
+/// The grid service's own surface: one `POST /grid` on the private port, the
+/// query-string body `ServerUtils.ParseQueryString` reads and the
+/// `<ServerResponse>` document `ServerUtils.BuildXmlResponse` writes
+/// (`GridServerPostHandler.cs` 52 and 61-73, `GridServerConnector.cs` 60).
+/// The content type is the one `tools/grid-oracle/ServiceMode.cs` 280 sends;
+/// the handler reads the body as a query string and never looks at it. The
+/// three lookups are the ones a viewer's map and a teleport ask:
+/// `get_region_by_name` (323-345), `get_region_by_position` (290-321) and
+/// `get_region_range` (414-450).
+const GRID_POST_PATH: &str = "/grid";
+const GRID_POST_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+/// The zero UUID, as the scope every lookup asks in and as the two UUID
+/// values `DUMP_SQL` names. `MySQLRegionData` drops its `ScopeID` predicate
+/// when the scope is zero (108-110), so the answer does not depend on which
+/// scope a caller sends; asking in the zero UUID keeps the three bodies
+/// spellable without a session.
+const UUID_ZERO: &str = "00000000-0000-0000-0000-000000000000";
+/// The map-image sentinel `GatekeeperServiceConnector.cs` 49 carries when a
+/// linked region's map image fails to download.
+const UUID_MAP_SENTINEL: &str = "00000000-0000-1111-9999-000000000013";
+/// The pin's miss: a lookup that finds no row answers `<result>null</result>`
+/// inside the one document `ServerUtils.BuildXmlResponse` builds (417). The
+/// phase check below measures every reply against what its phase owes, so a
+/// reply that is neither this nor a found region fails the run.
+const REPLY_NULL_MARK: &str = "<result>null</result>";
+
+/// The console table `show hyperlinks` prints, spelled by `HandleShow`
+/// (`HypergridLinker.cs` 516-545) and already captured byte for byte by
+/// `fixtures/grid/linker.json`'s "show hyperlinks over the seeded rows": the
+/// region's name over its location, left-aligned in 32 columns, one space and
+/// its UUID, behind three header lines in the pin's own order — the name
+/// header (`HypergridLinker.cs` 530), the location header (531) and the rule
+/// (532) — and one row per hyperlink. With no row at all the command prints
+/// the single line below instead.
+///
+/// The order is part of the table and not a detail of it: the two headers
+/// name two different columns, and a table that prints them the other way
+/// round labels every location as a name. [`require_table_lines`] is what
+/// keeps the two apart, because the wait that decides when the command has
+/// answered cannot: it asks whether each line's text occurs in the bytes the
+/// command wrote, and a swapped pair of lines satisfies that while printing
+/// something else.
+const SHOW_NO_HYPERLINKS: &str = "No hyperlinks";
+const SHOW_LINE_NAME: &str = "Region Name";
+const SHOW_LINE_LOCATION: &str = "Location                         Region UUID";
+/// `new string('-', 72)` (`HypergridLinker.cs` 532).
+const SHOW_RULE_DASHES: usize = 72;
+/// The location cell's field width, `{2,-32}` at `HypergridLinker.cs` 536.
+const SHOW_LOCATION_WIDTH: usize = 32;
+
+/// The console's prompt, as `CommandConsole.Prompt` writes it: the GridServer's
+/// own prompt (`Program.cs` 155, `"GridServer> "`) and `# `
+/// (`CommandConsole.cs` 763), written with `Console.Write` and left open, so
+/// the command's first output line continues it. Normalized away from a
+/// captured line, because it is the console's and not the command's answer.
+const CONSOLE_PROMPT: &str = "GridServer> # ";
+
+/// The six level labels the console logger writes, each padded to five columns
+/// by `OpenSimConsoleLoggerProvider.cs` 197-198
+/// (`$"{DateTime.Now:yyyy-MM-dd HH:mm:ss,fff} {LevelLabel(logLevel),-5}
+/// {message}"`, over the labels at 228-233). A line carrying one is the grid's
+/// logging and not the command's answer, and the two interleave: the logger
+/// writes to the same console the command's output goes to, and the prompt is
+/// open when it does — the run's own log carries
+/// `GridServer> # 2026-12-29 …,494 INFO  [HYPERGRID LINKER]: Link to …`.
+const LOG_LEVELS: [&str; 6] = ["TRACE", "DEBUG", "INFO ", "WARN ", "ERROR", "FATAL"];
 
 /// The `regions` table dump's statement: the column list the
 /// `grid_compare.rs` dump carries, the same `last_seen` fold, the pin's
@@ -909,14 +1001,268 @@ fn xmlrpc_step(
 }
 
 /// One console operation step, recorded: the tokenized command and the
-/// output the run waited for.
+/// output the run waited for. The output is tokenized too — the committed
+/// link outputs carry no digits, so tokenizing them moves no byte of the
+/// committed fixture, and the `unlink-region` output carries the remote
+/// region's URL and must be folded like the command beside it.
 fn console_step(label: &str, command: &str, output: &str, band: Band, ports: &Ports) -> Value {
     obj(vec![
         ("label", json!(label)),
         ("command", json!(ports.tokenize(command.trim_end()))),
-        ("output", json!(output)),
+        ("output", json!(ports.tokenize(output))),
         ("band", json!(band.word())),
     ])
+}
+
+/// The `get_region_by_name` body: one `NAME`, the scope every lookup asks in.
+///
+/// The name goes in raw. `ServerUtils.ParseQueryString` (`ServerUtils.cs`
+/// 293-320) splits the body on `&`, then each piece on `=`, and URL-decodes
+/// both halves, so a name carrying an `&` or an `=` would be cut and a name
+/// carrying a `%` would be decoded into something else; the guard below
+/// refuses both rather than sending a second spelling of the same question.
+/// `HttpUtility.UrlDecode` leaves a space, a `:` and a `/` as written, so the
+/// stored name's own characters need no encoding.
+fn region_by_name_call(name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.bytes().any(|byte| {
+            byte.is_ascii_control() || byte == b'&' || byte == b'=' || byte == b'%' || byte == b'+'
+        })
+    {
+        return Err(format!(
+            "refusing the region name {name:?} in a grid query string"
+        ));
+    }
+    Ok(format!(
+        "METHOD=get_region_by_name&SCOPEID={UUID_ZERO}&NAME={name}"
+    ))
+}
+
+/// The `get_region_by_position` body. The handler parses `X` and `Y` with
+/// `Int32.TryParse` and answers null on a failure (298-306), so the run sends
+/// the linked region's own base coordinates — the pin's own comment at
+/// `GridService.cs` 500-503 says the coordinate must be the base coordinate
+/// and not a point inside the region.
+fn region_by_position_call(x: u32, y: u32) -> String {
+    format!("METHOD=get_region_by_position&SCOPEID={UUID_ZERO}&X={x}&Y={y}")
+}
+
+/// The `get_region_range` body, over [`LINK_CELL_X_MAX`] and friends: the
+/// box that covers the linked region's cell and nothing else.
+fn region_range_call(xmin: u32, xmax: u32, ymin: u32, ymax: u32) -> String {
+    format!(
+        "METHOD=get_region_range&SCOPEID={UUID_ZERO}&XMIN={xmin}&XMAX={xmax}&YMIN={ymin}&YMAX={ymax}"
+    )
+}
+
+/// One `POST /grid` step, recorded: the tokenized request body and the
+/// tokenized, value-folded reply, both as hex the way [`xmlrpc_step`] carries
+/// them.
+///
+/// The kind is `grid` and not `http` because a replay needs the body. An
+/// [`http_step`] records the reply alone, which is enough for the surfaces
+/// whose request is a fixed literal; here the question is part of the answer,
+/// and the three phases differ only in what the store holds behind the same
+/// three questions.
+fn grid_step(label: &str, body: &str, reply: &ProbeReply, ports: &Ports) -> Result<Value, String> {
+    let text = String::from_utf8(reply.body.clone())
+        .map_err(|_| format!("the {label} reply is not utf-8"))?;
+    let recorded = ports.tokenize(&fold_reply_values(&text));
+    let mut pairs = vec![
+        ("kind", json!("grid")),
+        ("label", json!(label)),
+        ("method", json!("POST")),
+        ("path", json!(GRID_POST_PATH)),
+        ("body", json!(hex(ports.tokenize(body).as_bytes()))),
+        ("requestContentType", json!(GRID_POST_CONTENT_TYPE)),
+        ("status", json!(reply.status)),
+        ("contentType", json!(reply.content_type.as_str())),
+        ("connection", json!(reply.connection.as_str())),
+    ];
+    if let Some(cors) = &reply.cors {
+        pairs.push(("cors", json!(cors.as_str())));
+    }
+    pairs.push(("reply", json!(hex(recorded.as_bytes()))));
+    Ok(obj(pairs))
+}
+
+/// A `POST /grid` probe whose status is 200. The pin answers 200 for every
+/// method it serves and for a miss alike (`GridServerPostHandler.cs` 61-136,
+/// `ServerUtils.BuildXmlResponse` 417), so anything else is a run failure and
+/// not a baseline: a 404 would mean the connector did not load, and a 5xx a
+/// grid that died under the probe.
+fn probe_grid(port: u16, what: &str, body: &str) -> Result<ProbeReply, String> {
+    let reply = probe(
+        port,
+        "POST",
+        GRID_POST_PATH,
+        Some(body),
+        Some(GRID_POST_CONTENT_TYPE),
+    )?;
+    if reply.status != 200 {
+        return Err(format!(
+            "127.0.0.1:{port} answered {} to {what} — the grid service answers 200 for every method",
+            reply.status
+        ));
+    }
+    Ok(reply)
+}
+
+/// What one lookup owes at one phase, measured against the reply before the
+/// reply is recorded. Without this the run records whatever the grid service
+/// says and stays green: a body the pin stops parsing, a range box that
+/// matches nothing, or a store that never took the link all answer
+/// [`REPLY_NULL_MARK`] to all three lookups at all three phases, and `--write`
+/// would bake that into the committed fixture as though it were the row's
+/// witness — the found-and-gone pair would read as a miss three times over.
+///
+/// The by-name lookup owes a miss at every phase and is the one the flag does
+/// not move: `GetRegionByURI` returns null at 566 while
+/// `AllowHypergridMapSearch` is off, and with the switch on a miss falls
+/// through to `HypergridLinker.LinkRegion`, which writes the row a before-link
+/// probe exists to find missing (`docs/found/Q906.md`). The two that read the
+/// store owe the linked region's own name at the after-link phase and a miss
+/// at the other two.
+fn check_lookup_reply(label: &str, reply: &[u8], name: &str, found: bool) -> Result<(), String> {
+    let text = std::str::from_utf8(reply).map_err(|_| format!("the {label} reply is not utf-8"))?;
+    if found {
+        let wanted = format!("<regionName>{name}</regionName>");
+        if text.contains(&wanted) && !text.contains(REPLY_NULL_MARK) {
+            return Ok(());
+        }
+        return Err(format!(
+            "the {label} reply does not name the linked region: \
+             expected {wanted:?} and no {REPLY_NULL_MARK:?} in {text:?}"
+        ));
+    }
+    if text.contains(REPLY_NULL_MARK) {
+        return Ok(());
+    }
+    Err(format!(
+        "the {label} reply is not the miss: expected {REPLY_NULL_MARK:?} in {text:?}"
+    ))
+}
+
+/// `^[0-9a-f]{8}-[0-9a-f]{4}-`, the shape `DUMP_SQL`'s two `REGEXP` clauses
+/// carry and the one that tells a UUID apart from a handle.
+fn uuid_shape(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 14
+        && bytes[..8].iter().all(|byte| byte.is_ascii_hexdigit())
+        && bytes[8] == b'-'
+        && bytes[9..13].iter().all(|byte| byte.is_ascii_hexdigit())
+        && bytes[13] == b'-'
+}
+
+/// `regionMapTexture`'s class, as `DUMP_SQL`'s `CASE` spells it: the sentinel
+/// and the zero UUID are behaviors and stay named, every other UUID folds to
+/// `random-uuid`, and anything else stays as written.
+fn map_texture_class(value: &str) -> &'static str {
+    if value == UUID_MAP_SENTINEL {
+        "sentinel"
+    } else if value == UUID_ZERO {
+        "zero"
+    } else if uuid_shape(value) {
+        "random-uuid"
+    } else {
+        ""
+    }
+}
+
+/// `regionSecret`'s class, as `DUMP_SQL`'s `CASE` spells it: the zero UUID to
+/// `zero`, a decimal run stays as written — a hyperlink row's secret is the
+/// remote region's handle as text (`HypergridLinker.cs` 234, 410) and
+/// reproduces — and a UUID shape folds to `random-uuid`.
+fn secret_class(value: &str) -> &'static str {
+    if value == UUID_ZERO {
+        "zero"
+    } else if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        ""
+    } else if uuid_shape(value) {
+        "random-uuid"
+    } else {
+        ""
+    }
+}
+
+/// Replace one element's content with its value's class, where the class is
+/// non-empty. The two cells `DUMP_SQL` folds in SQL, folded here in the reply
+/// document instead, so a reply and a dump of the same row carry the same
+/// folded value and the recording's two halves can be read against each
+/// other. Every other byte of the pin's document is left as `ServerUtils`
+/// wrote it: no re-serialization, the rule [`sort_struct_members`] carries.
+fn fold_reply_values(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (tag, class) in [
+        (
+            "regionMapTexture",
+            map_texture_class as fn(&str) -> &'static str,
+        ),
+        ("regionSecret", secret_class),
+    ] {
+        fold_element(&mut out, tag, class);
+    }
+    out
+}
+
+/// Rewrite the content of every `<tag>…</tag>` in `text`, in place, with
+/// `class(value)` where that is non-empty. The scan resumes past each element
+/// it *examines* — past the rewritten content when a class replaced it, and
+/// past the element as it stands when none did — so a value that folds to
+/// itself cannot loop, and the next slice never starts inside an element's own
+/// content, where a value wider than the tag would put it on a continuation
+/// byte and [`str`] indexing would panic on the reply's external bytes.
+fn fold_element(text: &mut String, tag: &str, class: fn(&str) -> &'static str) {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut from = 0;
+    while let Some(relative) = text[from..].find(&open) {
+        let start = from + relative;
+        let inner = start + open.len();
+        let Some(offset) = text[inner..].find(&close) else {
+            break;
+        };
+        let end = inner + offset;
+        let folded = class(&text[inner..end]);
+        if folded.is_empty() {
+            // Nothing was replaced, so the element still stands as the pin
+            // wrote it and the resume point is past the `close` tag just
+            // examined. `inner + close.len()` is not that point: for a content
+            // wider than the tag it lands inside the content, at a byte offset
+            // taken from the tag's own length and not from the value's.
+            from = end + close.len();
+        } else {
+            text.replace_range(inner..end, folded);
+            from = inner + folded.len() + close.len();
+        }
+    }
+}
+
+/// The lines `show hyperlinks` prints over `rows`, as `HandleShow` spells
+/// them. Each row is `(name, posX, posY, regionUuid)` with the coordinates
+/// the store holds in world metres and the UUID the link wrote; the location
+/// cell is `"{posX},{posY} ({regionX},{regionY})"` left-aligned in
+/// [`SHOW_LOCATION_WIDTH`] columns, with the region coordinates
+/// `Util.WorldToRegionLoc` divides out.
+fn show_hyperlinks_lines(rows: &[(String, u32, u32, String)]) -> Vec<String> {
+    if rows.is_empty() {
+        return vec![SHOW_NO_HYPERLINKS.to_owned()];
+    }
+    let mut lines = vec![
+        SHOW_LINE_NAME.to_owned(),
+        SHOW_LINE_LOCATION.to_owned(),
+        "-".repeat(SHOW_RULE_DASHES),
+    ];
+    for (name, x, y, uuid) in rows {
+        // `"{0},{1} ({2},{3})"` at 538: no separator inside the parentheses,
+        // which is the one byte of this line `the_show_table_is_the_table_the_oracle_captured`
+        // catches and a live run cannot tell you.
+        let location = format!("{x},{y} ({},{})", x / REGION_SIZE, y / REGION_SIZE);
+        let width = SHOW_LOCATION_WIDTH;
+        lines.push(name.clone());
+        lines.push(format!("{location:<width$} {uuid}"));
+    }
+    lines
 }
 
 /// The gatekeeper probe and the malformed body, per grid: the seven
@@ -1035,73 +1381,567 @@ fn record_http_surface(
     Ok((steps, gatekeeper))
 }
 
-/// One console operation: the command on the grid's Robust console, and the
-/// wait for its output in the log bytes the command wrote. The elapsed time
-/// is asserted against the operation's band — a caller-timeout operation
-/// that answers fast did not hit the timeout, and an immediate one that
-/// takes seconds hit something it should not have.
+/// One console operation whose fixture field is a single expected output
+/// line: the command on the grid's Robust console and the wait for its output,
+/// with the lines the command printed dropped.
+///
+/// A one-line answer has no order to witness, so nothing is lost by dropping
+/// them here; [`console_command`] is the form that carries them, and
+/// `show hyperlinks` — the run's one table — is the only operation that
+/// records what the command printed rather than what the run asked for.
 #[cfg(target_os = "linux")]
 fn console_op(
     robust: &mut super::Proc,
     command: &str,
-    expect: &str,
+    expects: &[&str],
     band: Band,
     passwords: &[String],
 ) -> Result<(), String> {
+    console_command(robust, command, expects, band, passwords).map(|_| ())
+}
+
+/// One console operation: the command on the grid's Robust console, and the
+/// wait for its output in the log bytes the command wrote, answered with the
+/// lines the command printed.
+///
+/// This is the shell around [`console_operation`], which is the operation
+/// itself and where the write, the wait, the band assertions and the capture
+/// live. The split exists so that a test can drive the production operation
+/// over a console of its own: everything this takes from `robust` is a field
+/// read, and the log path is copied out so the child can be borrowed beside it.
+#[cfg(target_os = "linux")]
+fn console_command(
+    robust: &mut super::Proc,
+    command: &str,
+    expects: &[&str],
+    band: Band,
+    passwords: &[String],
+) -> Result<Vec<String>, String> {
     let stdin = robust
         .stdin
         .as_mut()
         .ok_or("a pair grid's Robust was started without a console")?;
+    let log = robust.log.clone();
+    let child = &mut robust.child;
+    console_operation(
+        stdin,
+        &log,
+        command,
+        expects,
+        band,
+        passwords,
+        &mut || match child.try_wait() {
+            Ok(None) => Ok(true),
+            Ok(Some(_)) => Ok(false),
+            Err(error) => Err(format!("could not wait for the process: {error}")),
+        },
+    )
+}
+
+/// How long one console operation waits for its whole answer: every expected
+/// string arrived *and* the console came back for the next command.
+///
+/// The existing 60 s deadline, now named. It covers both conditions rather than
+/// one, because a grid that answers and then hangs before re-prompting is a
+/// grid whose answer cannot be trusted either, and the wait has to end the same
+/// way whether the console never heard the command or heard it and stopped.
+#[cfg(target_os = "linux")]
+const CONSOLE_ANSWER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The log's current length, `0` where it cannot be read: a figure the
+/// refusals quote beside the offset they started from, and a refusal is worth
+/// more than the length it cannot give.
+#[cfg(target_os = "linux")]
+fn log_len(log: &Path) -> u64 {
+    std::fs::metadata(log).map(|meta| meta.len()).unwrap_or(0)
+}
+
+/// The byte offset just past the last of the strings the operation waits for,
+/// or `None` while any of them is still missing from `fresh`.
+///
+/// Each string is sought from the end, so an expected line the console wrote
+/// twice anchors the boundary past both and not past the first: the prompt the
+/// console writes before it reads is itself part of a line carrying the first
+/// output, and a boundary taken past that first occurrence would put the
+/// console's *next* prompt before the boundary and read the opening one as the
+/// closing one. The result is the answer's own end as far as the wait can see
+/// it, and [`answer_complete`] looks for the prompt after it.
+#[cfg(target_os = "linux")]
+fn answer_end(fresh: &str, expects: &[&str]) -> Option<usize> {
+    let mut end = None;
+    for expect in expects {
+        let start = fresh.rfind(expect)?;
+        let candidate = start + expect.len();
+        end = Some(match end {
+            Some(best) if best > candidate => best,
+            _ => candidate,
+        });
+    }
+    end
+}
+
+/// Whether the console has come back for the next command: [`CONSOLE_PROMPT`]
+/// written at or after `from`, the offset [`answer_end`] put the answer's last
+/// expected string past.
+///
+/// The prompt is the pin's own completion signal and not a guess at
+/// quiescence. Its runner loop calls `Prompt()` (`GridConsoleRunnerService.cs`
+/// 100-105 at Pin10 `7dbaf74dd6`), `Prompt()` writes the prompt and blocks on
+/// `ReadLine` (`CommandConsole.cs` 761-767), and `ReadLine` writes it with
+/// `Console.Write` before `Console.ReadLine` and runs the command inside
+/// `Commands.Resolve`, which invokes each handler (775-797, 476-496). So the
+/// prompt is written once before the command runs and once after its last byte,
+/// and the second means the handler returned. A wait on silence instead would
+/// need a figure of its own, bounded and reported, to decide how long quiet
+/// lasts before an answer counts as finished.
+#[cfg(target_os = "linux")]
+fn answer_complete(fresh: &str, from: usize) -> bool {
+    fresh
+        .get(from..)
+        .is_some_and(|rest| rest.contains(CONSOLE_PROMPT))
+}
+
+/// The operation itself: the command written to the console, the wait for its
+/// whole answer, and the answer's lines.
+///
+/// Two conditions decide when the command has finished, and both must hold.
+///
+/// * Every string in `expects` appears in the log bytes the command wrote — a
+///   link answers one line, while `show hyperlinks` answers a table and the run
+///   records each of its lines, so each is waited for and each is witnessed.
+/// * The console wrote its prompt again after the last of them.
+///
+/// The first is what the command said and the second is that it is finished
+/// saying it, and the pin's console makes the second observable — see
+/// [`answer_complete`] for the three call sites that say why the prompt is a
+/// completion boundary and not a coincidence.
+///
+/// Without the second condition the wait decides only when the command has
+/// *answered*, and an answer is not the end of an output. A console that printed
+/// one further row after the line being waited for would satisfy the first
+/// condition, the read would return at that instant, and the row would be in
+/// the completed log and not in the capture: the false pass
+/// [Q906](../../docs/found/Q906.md)'s review drove, where the recorded table
+/// held `No hyperlinks` alone and the ordered comparison accepted it. The rows
+/// are not hypothetical. `HandleShow` prints its table across separate `Output`
+/// calls, the two headers at `HypergridLinker.cs` 530-531 and each row inside
+/// the loop at 536, and the console logger writes to the same console, so a line
+/// can land after the last one the run asked for at any point before the prompt.
+/// `a_delayed_extra_row_fails_the_recorded_table` drives that shape and
+/// `a_complete_table_records_line_for_line` drives the table a correct grid
+/// writes.
+///
+/// The band is measured on the pass where the first condition holds and not on
+/// the boundary: a caller-timeout operation that answers fast did not hit the
+/// timeout even if its console is slow to re-prompt, and an immediate one that
+/// takes seconds hit something it should have regardless of what followed.
+///
+/// The first condition is a test that every expected string occurs *somewhere*
+/// in the bytes. It cannot see the order the lines came in, so the answer to a
+/// table is the lines themselves in the order the console wrote them, normalized
+/// by [`console_output_lines`] and left to the caller to compare against what it
+/// asked for. A grid that printed the table's two headers the other way round
+/// satisfies both conditions and answers a different question.
+///
+/// `alive` is the caller's own question about the process it owns, asked on
+/// every pass so a grid that dies mid-answer refuses instead of waiting out the
+/// deadline; `Ok(false)` is "it has exited". A refusal names that process as
+/// the pair grid's Robust, which is true of both callers and is not a general
+/// claim about the argument.
+#[cfg(target_os = "linux")]
+fn console_operation(
+    stdin: &mut dyn std::io::Write,
+    log: &Path,
+    command: &str,
+    expects: &[&str],
+    band: Band,
+    passwords: &[String],
+    alive: &mut dyn FnMut() -> Result<bool, String>,
+) -> Result<Vec<String>, String> {
+    let Some(&first) = expects.first() else {
+        return Err(format!(
+            "the console operation {command:?} waits for no output"
+        ));
+    };
     let line = format!("{command}\n");
-    let offset = std::fs::metadata(&robust.log)
-        .map(|meta| meta.len())
-        .unwrap_or(0);
+    // The offset is taken before the command is written and is where the
+    // answer starts: a log read after the write would carry the console's own
+    // bytes as if the command had printed them.
+    let offset = log_len(log);
     stdin
         .write_all(line.as_bytes())
         .and_then(|()| stdin.flush())
         .map_err(|error| format!("could not write the console command: {error}"))?;
     let cap = super::grid_hg::HG_LOG_BYTES;
     let started = Instant::now();
+    // The pass on which every expected string arrived, the byte offset just
+    // past the last of them, and the boundary's own wait. The offset is the
+    // answer's end as far as the wait can see it and the boundary is looked for
+    // after it: a prompt written before it is the console opening its `ReadLine`
+    // for this very command and not coming back for the next.
+    let mut answered: Option<(Duration, usize)> = None;
     loop {
-        if robust
-            .child
-            .try_wait()
-            .map_err(|error| format!("could not wait for the process: {error}"))?
-            .is_some()
-        {
-            return Err(format!(
-                "the Robust exited while waiting for {expect:?}\n{}",
-                super::tail(&robust.log, passwords)
-            ));
+        if !alive()? {
+            let length = log_len(log);
+            return Err(match answered {
+                // Answered and then gone: the answer is in the log and the
+                // capture would be whatever the read happened to see, so the
+                // refusal says which of the two it is reporting on.
+                Some((elapsed, _)) => format!(
+                    "the console exited after answering {first:?} in {:.1}s and before writing the \
+                     next prompt, so its answer may not be complete — the log holds {length} bytes\n{}",
+                    elapsed.as_secs_f64(),
+                    super::tail(log, passwords)
+                ),
+                None => format!(
+                    "the Robust exited while waiting for {first:?}\n{}",
+                    super::tail(log, passwords)
+                ),
+            });
         }
-        let fresh = log_since(&robust.log, offset, cap)?;
-        if fresh.contains(expect) {
+        let fresh = log_since(log, offset, cap)?;
+        if answered.is_none()
+            && let Some(end) = answer_end(&fresh, expects)
+        {
             let elapsed = started.elapsed();
             let secs = elapsed.as_secs_f64();
             match band {
                 Band::Immediate if elapsed >= Duration::from_secs(5) => {
                     return Err(format!(
-                        "the console answered {expect:?} after {secs:.1}s — outside the immediate band (under 5 s)\n{}",
-                        super::tail(&robust.log, passwords)
+                        "the console answered {first:?} after {secs:.1}s — outside the immediate band (under 5 s)\n{}",
+                        super::tail(log, passwords)
                     ));
                 }
                 Band::CallerTimeout if elapsed < Duration::from_secs(9) => {
                     return Err(format!(
-                        "the console answered {expect:?} after {secs:.1}s — the connector's ten-second caller timeout did not elapse\n{}",
-                        super::tail(&robust.log, passwords)
+                        "the console answered {first:?} after {secs:.1}s — the connector's ten-second caller timeout did not elapse\n{}",
+                        super::tail(log, passwords)
                     ));
                 }
-                _ => return Ok(()),
+                _ => answered = Some((elapsed, end)),
             }
         }
-        if started.elapsed() >= Duration::from_secs(60) {
-            return Err(format!(
-                "timed out after 60 s waiting for {expect:?}\n{}",
-                super::tail(&robust.log, passwords)
-            ));
+        if let Some((_, end)) = answered {
+            // The bytes are the command's answer in the order it gave them, and
+            // they are read here rather than after the boundary so that the
+            // capture and the wait see one read of one set of bytes.
+            if answer_complete(&fresh, end) {
+                return Ok(console_output_lines(&fresh));
+            }
+        }
+        if started.elapsed() >= CONSOLE_ANSWER_DEADLINE {
+            // Which line never arrived, and where the read started. A wait
+            // that names only its first string sends the reader to the wrong
+            // half of a table, and an offset past the output reads as a
+            // command the console never answered.
+            let missing: Vec<&str> = expects
+                .iter()
+                .copied()
+                .filter(|expect| !fresh.contains(expect))
+                .collect();
+            let length = log_len(log);
+            let waited = CONSOLE_ANSWER_DEADLINE.as_secs();
+            return Err(match (answered, missing.is_empty()) {
+                // Answered and still no prompt: the deadline is the boundary's
+                // and not the answer's, and saying so is the whole difference
+                // between this and a grid that never heard the command.
+                (Some((elapsed, _)), true) => format!(
+                    "timed out after {waited} s: the console answered {first:?} after \
+                     {:.1}s and has not written the next prompt, so its answer may not be \
+                     complete — the log went from {offset} to {length} bytes\n{}",
+                    elapsed.as_secs_f64(),
+                    super::tail(log, passwords)
+                ),
+                _ => format!(
+                    "timed out after {waited} s waiting for {first:?}: the log went from {offset} \
+                     to {length} bytes and {} of the {} lines are still missing — {missing:?}\n{}",
+                    missing.len(),
+                    expects.len(),
+                    super::tail(log, passwords)
+                ),
+            });
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// The lines one console command wrote, in the order the console wrote them:
+/// the fresh log bytes the wait read, normalized three ways and nothing else.
+///
+/// * The console's prompt is stripped, however many times it repeats at the
+///   front of a line. [`CONSOLE_PROMPT`] is written open and the command's
+///   first output continues it, and a logger record written in between leaves
+///   the prompt and the record on one line, so one line can carry two prompts
+///   — `GridServer> # GridServer> # …`, which the run's own log carries.
+/// * A logger record is dropped, because it is the grid's logging and not the
+///   command's answer, and it can land between two of the command's own lines
+///   for the same reason: the prompt is open when the logger writes.
+/// * Empty lines at the end are dropped, because `HandleShow`'s row format
+///   ends with a newline (`HypergridLinker.cs` 536) and `Output`'s own
+///   line break then leaves one empty line after the last row, which is not a
+///   row of the table. The replay reads a header of three and one row of two,
+///   so a sixth empty line is not a table it can read either. It used to be
+///   dropped for a second reason as well: that it was the one part of the
+///   answer still in flight when the wait returned on the last row's text
+///   alone, so keeping it would make the capture depend on which side of those
+///   microseconds the read landed. The wait now returns at the console's next
+///   prompt ([`console_operation`]), which is past that line break, and the
+///   reason that remains is the one that holds.
+///
+/// Every other byte of a line stays as the console wrote it, spaces included:
+/// the location cell's padding to [`SHOW_LOCATION_WIDTH`] columns is part of
+/// the table, and the comparison is on the whole line. Nothing else is
+/// guessed at — a logger record carrying an exception writes its stack trace
+/// on lines of its own after the record, and those would land in the capture
+/// and fail the comparison rather than be dropped in silence.
+#[cfg(any(target_os = "linux", test))]
+fn console_output_lines(fresh: &str) -> Vec<String> {
+    let mut lines: Vec<String> = fresh
+        .split('\n')
+        .map(strip_console_prompt)
+        .filter(|line| !is_log_record(line))
+        .map(|line| (*line).to_owned())
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// [`CONSOLE_PROMPT`] removed from the front of `line`, as many times as it
+/// repeats there. A prefix strip, so a line that does not start with the
+/// prompt comes back whole.
+#[cfg(any(target_os = "linux", test))]
+fn strip_console_prompt(line: &str) -> &str {
+    let mut rest = line;
+    while let Some(stripped) = rest.strip_prefix(CONSOLE_PROMPT) {
+        rest = stripped;
+    }
+    rest
+}
+
+/// Whether `line` is a record the console logger wrote rather than a line the
+/// command printed: the pin's own shape, `yyyy-MM-dd HH:mm:ss,fff`, a space,
+/// one of the six [`LOG_LEVELS`] in its five columns and the space the format
+/// writes after them (`OpenSimConsoleLoggerProvider.cs` 197-198).
+///
+/// The space at byte 29 is the format's own separator between the level field
+/// and the message, and requiring it keeps a line whose level field runs into
+/// its message from being read as a record. Thirty bytes at least, because the
+/// stamp, the space after it, the five level columns and that separator are
+/// exactly that long.
+///
+/// Read as bytes and never as a `str` slice: the five level columns are the
+/// one part of the shape not yet checked as ASCII when they are taken, and a
+/// multi-byte character inside them would panic a slice.
+#[cfg(any(target_os = "linux", test))]
+fn is_log_record(line: &str) -> bool {
+    /// The stamp's seventeen digits and its six fixed separators, as offsets
+    /// into `yyyy-MM-dd HH:mm:ss,fff`.
+    const DIGITS: [usize; 17] = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22];
+    const SEPARATORS: [(usize, u8); 6] = [
+        (4, b'-'),
+        (7, b'-'),
+        (10, b' '),
+        (13, b':'),
+        (16, b':'),
+        (19, b','),
+    ];
+    let bytes = line.as_bytes();
+    if bytes.len() < 30 {
+        return false;
+    }
+    if !DIGITS.iter().all(|&index| bytes[index].is_ascii_digit()) {
+        return false;
+    }
+    if !SEPARATORS
+        .iter()
+        .all(|(index, byte)| bytes[*index] == *byte)
+    {
+        return false;
+    }
+    if bytes[23] != b' ' || bytes[29] != b' ' {
+        return false;
+    }
+    let level = &bytes[24..29];
+    LOG_LEVELS.iter().any(|label| label.as_bytes() == level)
+}
+
+/// The captured table against the table the run asked for, line for line and
+/// in order.
+///
+/// This is the comparison the wait cannot be. `console_command`'s wait asks
+/// whether every asked-for string occurs *somewhere* in the bytes the command
+/// wrote, and a table whose two headers came out the other way round answers
+/// yes while printing `HandleShow`'s lines in an order the pin never prints —
+/// the location header labelled over the names, the names over the locations.
+/// Waiting for the console's next prompt does not make this redundant either:
+/// that boundary decides when the output ended and not what order it came in,
+/// so a table printed backwards is complete by the time the capture is taken
+/// and wrong in every line of it.
+///
+/// Nothing about the two sides' lengths is assumed, so a swap, a dropped line,
+/// a repeated one and a changed cell all refuse here, and the refusal names the
+/// first line that differs and shows both tables. Its first clause says which
+/// of the two failures it is: the swap a live run produced read
+/// "printed 5 line(s) and not the 5 the run asked for", which a reader takes for
+/// a count difference and is not one, so equal counts now say the counts agree
+/// and the lines do not. A row the grid wrote after the last line the run asked
+/// for refuses on the count and is carried in the numbered lines, which is the
+/// difference between the table and the first lines of one.
+#[cfg(any(target_os = "linux", test))]
+fn require_table_lines(phase: &str, want: &[String], got: &[String]) -> Result<(), String> {
+    if want == got {
+        return Ok(());
+    }
+    let first = want
+        .iter()
+        .zip(got.iter())
+        .position(|(want, got)| want != got)
+        .unwrap_or_else(|| want.len().min(got.len()));
+    let shown = |lines: &[String], index: usize| match lines.get(index) {
+        Some(line) => format!("{line:?}"),
+        None => "<no line at all>".to_owned(),
+    };
+    let counts = if got.len() == want.len() {
+        format!(
+            "the same {} line(s) as the run asked for, and not those lines",
+            got.len()
+        )
+    } else {
+        format!(
+            "{} line(s) and not the {} the run asked for",
+            got.len(),
+            want.len()
+        )
+    };
+    Err(format!(
+        "the linking grid's `show hyperlinks` {phase} printed {counts}; the first difference is \
+         line {}: printed {}, asked for {}\n\
+         the table the command printed:\n{}\n\
+         the table the run asked for:\n{}\n\
+         the wait cannot see this: it asks whether each asked-for line occurs somewhere in the \
+         bytes the command wrote, and two lines the other way round satisfy it",
+        first + 1,
+        shown(got, first),
+        shown(want, first),
+        numbered_lines(got),
+        numbered_lines(want),
+    ))
+}
+
+/// The lines as `  1: "…"` rows, so a refusal carries the whole table and not
+/// only the place its first difference starts.
+#[cfg(any(target_os = "linux", test))]
+fn numbered_lines(lines: &[String]) -> String {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| format!("  {}: {line:?}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One phase of the linking grid's story (Q906): the three region lookups
+/// over the grid's private port and the console table beside them, recorded
+/// together because the row's proof is that they move together — a link the
+/// lookups cannot find is not a link, and a table that still shows it after
+/// `unlink-region` is not a removal.
+///
+/// `show` is the table the run expects and waits for, line by line: each line
+/// is a single line of the log, so the wait is a substring test on the bytes
+/// the command wrote and never a test on a line the run cannot see the whole
+/// of.
+///
+/// What is recorded is not `show` but what the command printed, and the wait
+/// now refuses to return before the console writes its next prompt
+/// ([`console_operation`]), so what is printed is the command's whole output
+/// and not a prefix of it: a row the grid wrote after the last expected line is
+/// in the capture and the comparison refuses it.
+///
+/// The wait says only that each expected line arrived somewhere in the bytes
+/// the command wrote, so it passes on a table whose lines came out in an order
+/// the pin never prints — the two headers the other way round label every
+/// location a name and answer the substring test. [`require_table_lines`] compares the
+/// captured lines against `show` in order and refuses on any difference, and
+/// only the captured lines, tokenized for the assigned port, are stored: the
+/// replay at `crates/ferroan-services/src/grid/hypergrid_linker/tests.rs`
+/// compares against what the grid actually wrote.
+///
+/// `found` is what the phase owes the two lookups that read the store: true at
+/// the after-link phase and false at the other two. Every reply is measured
+/// against it by [`check_lookup_reply`] before it is recorded, so a run whose
+/// grid stopped answering the three questions fails instead of writing a
+/// fixture of nulls.
+#[allow(clippy::too_many_arguments)]
+#[cfg(target_os = "linux")]
+fn record_hyperlink_phase(
+    robust: &mut super::Proc,
+    phase: &str,
+    found: bool,
+    private: u16,
+    name: &str,
+    show: &[String],
+    ports: &Ports,
+    passwords: &[String],
+) -> Result<Value, String> {
+    let bodies = [
+        (
+            "the linked region by name",
+            region_by_name_call(name)?,
+            false,
+        ),
+        (
+            "the linked region by position",
+            region_by_position_call(LINK_WORLD_X, LINK_WORLD_Y),
+            found,
+        ),
+        (
+            "the linked region by range",
+            region_range_call(LINK_WORLD_X, LINK_CELL_X_MAX, LINK_WORLD_Y, LINK_CELL_Y_MAX),
+            found,
+        ),
+    ];
+    let mut lookups = Vec::with_capacity(bodies.len());
+    for (label, body, owes) in &bodies {
+        let reply = probe_grid(private, label, body)?;
+        check_lookup_reply(label, &reply.body, name, *owes)?;
+        lookups.push(grid_step(label, body, &reply, ports)?);
+    }
+    println!("live: {phase}: the three region lookups answered on 127.0.0.1:{private}");
+    let expects: Vec<&str> = show.iter().map(String::as_str).collect();
+    let captured = console_command(
+        robust,
+        "show hyperlinks",
+        &expects,
+        Band::Immediate,
+        passwords,
+    )?;
+    // Ordered, line for line, against what the run asked for: the wait above
+    // only says every expected line arrived somewhere in the bytes the command
+    // wrote.
+    require_table_lines(phase, show, &captured)?;
+    println!("live: {phase}: the console table read");
+    Ok(obj(vec![
+        ("phase", json!(phase)),
+        ("lookups", Value::Array(lookups)),
+        (
+            "show",
+            obj(vec![
+                ("command", json!(ports.tokenize("show hyperlinks"))),
+                ("band", json!(Band::Immediate.word())),
+                (
+                    "lines",
+                    Value::Array(
+                        captured
+                            .iter()
+                            .map(|line| json!(ports.tokenize(line)))
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ),
+    ]))
 }
 
 /// The log bytes written since `offset`, bounded before the read
@@ -1407,6 +2247,14 @@ fn ports_value() -> Value {
 }
 
 /// One grid's fixture entry.
+///
+/// `hyperlink` is the linking grid's own section (Q906): the three phases of
+/// lookups and console tables, the `unlink-region` step and the store dump
+/// after it. A grid that does not unlink carries `None` and the field is
+/// absent rather than null, so grid b's entry keeps the eleven keys it has
+/// had since Q37a1b and the cross comparison's "no difference" claim about
+/// grid b stays a claim about grid b.
+#[allow(clippy::too_many_arguments)]
 fn grid_entry(
     side: &str,
     grid: &super::grid_hg::HgGrid,
@@ -1415,8 +2263,9 @@ fn grid_entry(
     gatekeeper: Vec<Value>,
     console: Vec<Value>,
     regions: String,
+    hyperlink: Option<Value>,
 ) -> Value {
-    obj(vec![
+    let mut pairs = vec![
         ("side", json!(side)),
         ("label", json!(grid.label)),
         ("gridName", json!(grid.grid_name)),
@@ -1431,7 +2280,11 @@ fn grid_entry(
         ("gatekeeper", Value::Array(gatekeeper)),
         ("console", Value::Array(console)),
         ("regions", json!(regions)),
-    ])
+    ];
+    if let Some(hyperlink) = hyperlink {
+        pairs.push(("hyperlink", hyperlink));
+    }
+    obj(pairs)
 }
 
 /// The whole fixture value. The port table is the fixed token table, not
@@ -1442,6 +2295,11 @@ fn grid_entry(
 /// therefore carries no `trees` field: this change does not rewrite another
 /// item's fixture. The cross run passes both, so its own file says which tree
 /// produced which grid.
+///
+/// `hyperlink_a` is grid a's Q906 section, and it rides in both forms: the
+/// cross run's grid a is the pin's tree, so its section must answer what the
+/// pair run recorded for the same grid, and [`compare_cross`] compares the
+/// whole fixture rather than grid b alone.
 #[allow(clippy::too_many_arguments)]
 fn fixture_value(
     grid_a: &super::grid_hg::HgGrid,
@@ -1449,6 +2307,7 @@ fn fixture_value(
     gatekeeper_a: Vec<Value>,
     console_a: Vec<Value>,
     regions_a: String,
+    hyperlink_a: Option<Value>,
     grid_b: &super::grid_hg::HgGrid,
     steps_b: Vec<Value>,
     gatekeeper_b: Vec<Value>,
@@ -1465,6 +2324,7 @@ fn fixture_value(
             gatekeeper_a,
             console_a,
             regions_a,
+            hyperlink_a,
         ),
         grid_entry(
             "b",
@@ -1474,6 +2334,7 @@ fn fixture_value(
             gatekeeper_b,
             console_b,
             regions_b,
+            None,
         ),
     ]);
     let trees = trees.map(|[a, b]| vec![("trees", Value::Array(vec![json!(a), json!(b)]))]);
@@ -1743,6 +2604,52 @@ fn record(
     let (steps_a, gatekeeper_a) = record_http_surface(grid_a.region_name, ports.a_public, ports)?;
     let (steps_b, gatekeeper_b) = record_http_surface(grid_b.region_name, ports.b_public, ports)?;
 
+    // The linking grid's story in three phases (Q906): the three region
+    // lookups a viewer's map and a teleport ask, and the console table beside
+    // them, before the link, after it and after `unlink-region`. Grid a is
+    // the grid that links and the grid that unlinks; grid b's store is dumped
+    // beside grid a's and carries no phase of its own.
+    //
+    // The first phase runs ahead of the three console failures below, which
+    // write no row, so it reads the one-row store: grid a's own region and no
+    // hyperlink. The `regions` dump further down is taken after the successful
+    // link and holds that row plus the row the link wrote, so the two
+    // witnesses are of two different stores and the fixture carries both.
+    //
+    // The phases ride in their own fixture field and not in `steps`, so the
+    // ten route steps and four XML-RPC calls
+    // `crates/ferroan-robust/tests/hg_baseline.rs` replays keep their count
+    // and their bytes, and `console` keeps the five link operations alone so
+    // the readers that index it keep their rows.
+    //
+    // The name asked for is the URI form the store will hold — the remote
+    // region's public address and its name, the shape `HypergridLinker.cs`
+    // 397-401 writes and the dump's `regionName` cell carries — because that
+    // is what a map of the linked region hands back. The plain name would
+    // ask a different question: `GetRegionByName` parses it into a
+    // host-less URI, takes the local branch and `GetSpecific`es the plain
+    // name against a row stored under the URI form (`GridService.cs`
+    // 527-563), which misses for a reason the URI form does not have.
+    let stored_link_name = format!(
+        "http://127.0.0.1:{}/ {}",
+        ports.b_public, grid_b.region_name
+    );
+    let no_link = show_hyperlinks_lines(&[]);
+    let phase_before = record_hyperlink_phase(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        "before the link",
+        // No row exists yet, so both store readers owe a miss.
+        false,
+        ports.a_private,
+        &stored_link_name,
+        &no_link,
+        ports,
+        &passwords,
+    )?;
+
     // The console operations on grid a: the failures first, so the success
     // link's row is the last thing grid a's store gains.
     let mut console_a = Vec::new();
@@ -1756,7 +2663,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &unknown_command,
-        OUTPUT_REMOTE_NOT_FOUND,
+        &[OUTPUT_REMOTE_NOT_FOUND],
         Band::Immediate,
         &passwords,
     )?;
@@ -1777,7 +2684,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &stall_command,
-        OUTPUT_ERROR_CONTACTING,
+        &[OUTPUT_ERROR_CONTACTING],
         Band::CallerTimeout,
         &passwords,
     )?;
@@ -1798,7 +2705,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &dead_command,
-        OUTPUT_ERROR_CONTACTING,
+        &[OUTPUT_ERROR_CONTACTING],
         Band::Immediate,
         &passwords,
     )?;
@@ -1822,7 +2729,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &linked_a,
-        OUTPUT_LINKED,
+        &[OUTPUT_LINKED],
         Band::Immediate,
         &passwords,
     )?;
@@ -1833,6 +2740,31 @@ fn record(
         Band::Immediate,
         ports,
     ));
+
+    // The table after the link. The row it must print is spelled from the
+    // constants the link was asked with and the partner's own UUID, so a link
+    // that stored another region, another coordinate or no row at all fails
+    // the wait instead of recording a table nobody asked for.
+    let linked = show_hyperlinks_lines(&[(
+        stored_link_name.clone(),
+        LINK_WORLD_X,
+        LINK_WORLD_Y,
+        PARTNER_REGION_UUID.to_owned(),
+    )]);
+    let phase_linked = record_hyperlink_phase(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        "after the link",
+        // The row the success link wrote: both store readers owe its name.
+        true,
+        ports.a_private,
+        &stored_link_name,
+        &linked,
+        ports,
+        &passwords,
+    )?;
 
     let remote_a = format!("{:?}", grid_a.region_name);
     let linked_b = format!(
@@ -1846,7 +2778,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid b's Robust is gone")?,
         &linked_b,
-        OUTPUT_LINKED,
+        &[OUTPUT_LINKED],
         Band::Immediate,
         &passwords,
     )?;
@@ -1872,6 +2804,65 @@ fn record(
                 "the {label} region store holds {rows} rows, expected 2 (its own region and the row its successful link wrote)\n{dump}"
             ));
         }
+    }
+
+    // The unlink and the store after it (Q906). Both dumps above are taken
+    // before it, so `regions` keeps the two rows the readers committed with
+    // Q37a1b and Q37a2b expect, and the dump below is the same store after
+    // `unlink-region` has run.
+    //
+    // The name unlinked is the URI form the store holds and not the remote
+    // region's plain name: `TryUnlinkRegion` LIKE-searches `regionName` with
+    // no wildcards (`HypergridLinker.cs` 418-445 over `MySQLRegionData.cs`
+    // 63-82), so a plain name matches nothing and the command answers its
+    // not-found line instead. The pin's arm joins the command's parameters
+    // with single spaces (677-689), so the quotes are for the reader and not
+    // for the parser.
+    let unlink_command = format!("unlink-region {stored_link_name:?}");
+    let unlink_output = format!("{OUTPUT_UNLINKED}{stored_link_name}");
+    console_op(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        &unlink_command,
+        &[&unlink_output],
+        Band::Immediate,
+        &passwords,
+    )?;
+    let phase_unlinked = record_hyperlink_phase(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        "after the unlink",
+        // The row is gone: both store readers owe a miss again, and this is
+        // the phase that tells a removal from a link that never landed.
+        false,
+        ports.a_private,
+        &stored_link_name,
+        &no_link,
+        ports,
+        &passwords,
+    )?;
+    let dump_a_after = ports.tokenize(&dump_regions(db_a)?);
+    // What the store must be left holding: the row it held before the link,
+    // found by its own UUID rather than by its position, so the check reads
+    // as "the hyperlink row is gone and nothing else moved" whichever order
+    // the dump's `ORDER BY uuid` puts the two in.
+    let kept = dump_a
+        .lines()
+        .find(|line| line.starts_with(grid_a.region_uuid))
+        .ok_or_else(|| {
+            format!(
+                "the pair grid a region store holds no row for its own region {}\n{dump_a}",
+                grid_a.region_uuid
+            )
+        })?;
+    if dump_a_after != kept {
+        return Err(format!(
+            "the pair grid a region store after the unlink holds\n{dump_a_after}\nand not the row it held before the link\n{kept}"
+        ));
     }
 
     let (rss_mib, rss_rows) = sample_rss(&[
@@ -1920,6 +2911,24 @@ fn record(
 
     let step_count = steps_a.len() + gatekeeper_a.len() + steps_b.len() + gatekeeper_b.len();
     let console_count = console_a.len() + console_b.len();
+    let lookup_count = 3 * 3;
+    let hyperlink_a = obj(vec![
+        (
+            "phases",
+            Value::Array(vec![phase_before, phase_linked, phase_unlinked]),
+        ),
+        (
+            "unlink",
+            console_step(
+                "unlink the partner's region",
+                &unlink_command,
+                &unlink_output,
+                Band::Immediate,
+                ports,
+            ),
+        ),
+        ("regionsAfterUnlink", json!(dump_a_after)),
+    ]);
     let form = legs.form;
     let file = legs.file;
     let revision = legs.b_revision.clone();
@@ -1929,6 +2938,7 @@ fn record(
         gatekeeper_a,
         console_a,
         dump_a,
+        Some(hyperlink_a),
         &grid_b,
         steps_b,
         gatekeeper_b,
@@ -1943,7 +2953,7 @@ fn record(
             None => format!(" at {PIN}"),
         };
         Ok(format!(
-            "{form}: wrote {FIXTURE_DIR}/{file} ({step_count} recorded steps, {console_count} console operations and 2 region dumps{at})\n\
+            "{form}: wrote {FIXTURE_DIR}/{file} ({step_count} recorded steps, {console_count} console operations, {lookup_count} region lookups over 3 phases and 3 region dumps{at})\n\
              {witness_a}\n{witness_b}\n\
              start: pair grid a {:.1}s, pair grid b {:.1}s; pair RSS {rss_mib} MiB ({rss_text})",
             up_a.as_secs_f64(),
@@ -1960,11 +2970,11 @@ fn record(
         }
         let matched = if legs.is_cross() {
             format!(
-                "no difference between grid b built from the NGC 1.2 tree {revision} and the Pin10-to-Pin10 baseline's grid b ({step_count} recorded steps, {console_count} console operations and 2 region dumps)"
+                "no difference between grid b built from the NGC 1.2 tree {revision} and the Pin10-to-Pin10 baseline ({step_count} recorded steps, {console_count} console operations, {lookup_count} region lookups over 3 phases and 3 region dumps)"
             )
         } else {
             format!(
-                "match ({step_count} recorded steps, {console_count} console operations and 2 region dumps against the committed fixture at {PIN})"
+                "match ({step_count} recorded steps, {console_count} console operations, {lookup_count} region lookups over 3 phases and 3 region dumps against the committed fixture at {PIN})"
             )
         };
         Ok(format!(
@@ -2809,6 +3819,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2857,6 +3868,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2870,6 +3882,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2940,6 +3953,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2976,6 +3990,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -3052,5 +4067,1003 @@ mod tests {
             ports.tokenize(&command),
             "link-region 1000 1000 http://127.0.0.1:9013/ \"Ferroan HG Partner\""
         );
+    }
+
+    /// The phase check, both directions and both ways round. A recording that
+    /// wrote a miss where the link must show would stay green and bake the
+    /// miss into the fixture as the row's witness, so the check is pinned here
+    /// rather than left to a live grid to disagree with.
+    #[test]
+    fn the_phase_check_refuses_a_miss_where_the_link_must_show() {
+        let name = "http://127.0.0.1:9013/ Ferroan HG Partner";
+        let miss =
+            format!("<?xml version=\"1.0\"?><ServerResponse>{REPLY_NULL_MARK}</ServerResponse>");
+        let found = format!(
+            "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">\
+             <uuid>b7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5</uuid>\
+             <regionName>{name}</regionName></result></ServerResponse>"
+        );
+        // Where a row is owed, the miss is a refusal, and so is a row that
+        // names some other region: the check asks for this link's name.
+        assert!(check_lookup_reply("by position", miss.as_bytes(), name, true).is_err());
+        assert!(check_lookup_reply("by position", found.as_bytes(), name, true).is_ok());
+        let other = found.replace(name, "http://127.0.0.1:9014/ Somebody Else");
+        assert!(check_lookup_reply("by range", other.as_bytes(), name, true).is_err());
+        // Where a miss is owed, the miss is the answer and a found row is not.
+        assert!(check_lookup_reply("by name", miss.as_bytes(), name, false).is_ok());
+        assert!(check_lookup_reply("by name", found.as_bytes(), name, false).is_err());
+        // A reply that is not utf-8 is refused rather than compared as bytes.
+        assert!(check_lookup_reply("by position", &[0xff, 0xfe], name, false).is_err());
+    }
+
+    /// The three lookup bodies, the shape `GridServerPostHandler` parses: one
+    /// `METHOD`, the zero scope and the method's own fields
+    /// (`GridServerPostHandler.cs` 290-345, 414-450).
+    #[test]
+    fn the_three_lookup_bodies_are_the_pins_shapes() {
+        let name = "http://127.0.0.1:9013/ Ferroan HG Partner";
+        assert_eq!(
+            region_by_name_call(name).expect("a name this recorder sends"),
+            "METHOD=get_region_by_name&SCOPEID=00000000-0000-0000-0000-000000000000\
+             &NAME=http://127.0.0.1:9013/ Ferroan HG Partner"
+        );
+        assert_eq!(
+            region_by_position_call(LINK_WORLD_X, LINK_WORLD_Y),
+            "METHOD=get_region_by_position&SCOPEID=00000000-0000-0000-0000-000000000000\
+             &X=256000&Y=256000"
+        );
+        assert_eq!(
+            region_range_call(LINK_WORLD_X, LINK_CELL_X_MAX, LINK_WORLD_Y, LINK_CELL_Y_MAX),
+            "METHOD=get_region_range&SCOPEID=00000000-0000-0000-0000-000000000000\
+             &XMIN=256000&XMAX=256255&YMIN=256000&YMAX=256255"
+        );
+    }
+
+    /// The range box covers the linked region's cell and no other region, so
+    /// the answer holds one region at most and the pin's database order —
+    /// `MySQLRegionData.Get`'s statement carries no `ORDER BY` — never decides
+    /// which row the recording names first.
+    #[test]
+    fn the_range_box_covers_the_linked_cell_and_no_other_region() {
+        // The link the console command asks for at region coordinates lands on
+        // world coordinates, which is what the dump's `locX`/`locY` hold.
+        assert_eq!((LINK_WORLD_X, LINK_WORLD_Y), (256000, 256000));
+        // `GetRegionRange` snaps each edge by integer division (`GridService.cs`
+        // 729-732), so all four edges become the cell's own base coordinate and
+        // the box the store widens is `[255744, 256000]` on both axes.
+        for edge in [LINK_WORLD_X, LINK_CELL_X_MAX] {
+            assert_eq!(edge / REGION_SIZE * REGION_SIZE, LINK_WORLD_X);
+        }
+        for edge in [LINK_WORLD_Y, LINK_CELL_Y_MAX] {
+            assert_eq!(edge / REGION_SIZE * REGION_SIZE, LINK_WORLD_Y);
+        }
+        // The store's filter (`MySQLRegionData.cs` 208-213) keeps a row when
+        // `posX + sizeX > startX && posX <= endX` on both axes, and the edges it
+        // compares against are the snapped ones above: `GetRegionRange` hands
+        // `Get` `xmaxSnap`/`ymaxSnap` (`GridService.cs` 733), so `endX` and
+        // `endY` are the cell's own base and not the last byte the wire carried.
+        let keeps = |x: u32, y: u32| {
+            x + REGION_SIZE > LINK_WORLD_X
+                && x <= LINK_WORLD_X
+                && y + REGION_SIZE > LINK_WORLD_Y
+                && y <= LINK_WORLD_Y
+        };
+        assert!(
+            keeps(LINK_WORLD_X, LINK_WORLD_Y),
+            "the hyperlink row is kept"
+        );
+        // Grid a's own region sits at 1002,1000 and grid b's at 1004,1000, and
+        // the box drops both on their X: both sit at the link's own Y, which
+        // the Y axis keeps, so neither is dropped there.
+        assert!(
+            !keeps(1002 * 256, 1000 * 256),
+            "grid a's own region is dropped"
+        );
+        assert!(
+            !keeps(1004 * 256, 1000 * 256),
+            "grid b's own region is dropped"
+        );
+        // The cell's base is the last coordinate kept and the next one refused,
+        // on each axis. No region row sits at a coordinate the region grid does
+        // not hold, so these two bind the model to the edge the store is given
+        // and not to an answer the pin's database gives: a model written on the
+        // raw edges would keep both and pass the three rows above unchanged.
+        assert!(
+            !keeps(LINK_WORLD_X + 1, LINK_WORLD_Y),
+            "the snapped X edge, not the last byte the wire carried"
+        );
+        assert!(
+            !keeps(LINK_WORLD_X, LINK_WORLD_Y + 1),
+            "the snapped Y edge, not the last byte the wire carried"
+        );
+    }
+
+    /// The name guard. `ParseQueryString` splits on `&` and then on `=` and
+    /// URL-decodes both halves (`ServerUtils.cs` 293-320), so a name carrying
+    /// any of the four is refused rather than sent as a second, different
+    /// question; a name carrying none of them goes in raw, because
+    /// `UrlDecode` leaves a space, a `:` and a `/` as written.
+    #[test]
+    fn the_name_guard_refuses_what_would_cut_a_query_string() {
+        for refused in ["", "a&b", "a=b", "a%20b", "a+b", "a\nb", "a b\tc"] {
+            assert!(
+                region_by_name_call(refused).is_err(),
+                "{refused:?} is refused"
+            );
+        }
+        assert!(region_by_name_call("Ferroan HG Partner").is_ok());
+        assert!(region_by_name_call("http://127.0.0.1:9013/ Ferroan HG Partner").is_ok());
+    }
+
+    /// The reply fold: the two cells `DUMP_SQL` folds, folded in the document
+    /// instead, and the cells it must leave alone.
+    #[test]
+    fn the_reply_fold_folds_the_two_cells_the_dump_folds() {
+        let reply = "<ServerResponse><result type=\"List\">\
+            <uuid>dddddddd-dddd-4000-8000-000000000011</uuid>\
+            <regionSecret>1103909674543104</regionSecret>\
+            <regionMapTexture>00000000-0000-1111-9999-000000000013</regionMapTexture>\
+            <parcelMapTexture>00000000-0000-0000-0000-000000000000</parcelMapTexture>\
+            <serverHTTPPort>9013</serverHTTPPort>\
+            </result></ServerResponse>";
+        let folded = fold_reply_values(reply);
+        // A hyperlink row's secret is the remote region's handle as text
+        // (`HypergridLinker.cs` 234, 410) and reproduces, so it stays.
+        assert!(folded.contains("<regionSecret>1103909674543104</regionSecret>"));
+        // The sentinel names itself, as `DUMP_SQL`'s `CASE` does.
+        assert!(folded.contains("<regionMapTexture>sentinel</regionMapTexture>"));
+        // The zero UUID and the columns the fold does not name are untouched.
+        assert!(
+            folded.contains(
+                "<parcelMapTexture>00000000-0000-0000-0000-000000000000</parcelMapTexture>"
+            )
+        );
+        assert!(folded.contains("<serverHTTPPort>9013</serverHTTPPort>"));
+        assert!(folded.contains("<uuid>dddddddd-dddd-4000-8000-000000000011</uuid>"));
+
+        // A region's own random secret and a downloaded tile fold to the class.
+        let own = reply
+            .replace("1103909674543104", "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947")
+            .replace(
+                "00000000-0000-1111-9999-000000000013",
+                "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4",
+            );
+        let folded = fold_reply_values(&own);
+        assert!(folded.contains("<regionSecret>random-uuid</regionSecret>"));
+        assert!(folded.contains("<regionMapTexture>random-uuid</regionMapTexture>"));
+
+        // A body with neither element comes back as written, and a value in
+        // neither class is left alone rather than folded to an empty cell.
+        for plain in [
+            "<ServerResponse><result>null</result></ServerResponse>",
+            "<regionSecret>register-secret</regionSecret>",
+            "<regionMapTexture>abc</regionMapTexture>",
+            "<regionSecret></regionSecret>",
+        ] {
+            assert_eq!(fold_reply_values(plain), plain, "{plain:?} is left alone");
+        }
+    }
+
+    /// The fold's resume point, on a value wider than the tag it closes.
+    ///
+    /// `fold_element` used to resume at `inner + close.len()` once a value no
+    /// class had replaced, and for a content wider than the tag that offset is
+    /// inside the content rather than past the element: on a multi-byte value
+    /// it lands on a continuation byte, and the next `text[from..]` slice
+    /// panicked on the reply's own bytes. The reply is external input —
+    /// [`super::grid_step`] folds whatever the grid answered — so the scan has
+    /// to survive a value it leaves alone. No committed fixture trips it,
+    /// because the pin's own documents carry a decimal handle and a UUID in
+    /// these two cells; the test is about the resume point and not about a
+    /// captured case, and it covers both halves of the contract: the wide
+    /// value stands as written, and the element after it is still examined.
+    #[test]
+    fn the_fold_resumes_past_the_element_it_leaves_alone() {
+        // `</regionSecret>` is 15 bytes and `</regionMapTexture>` 19, so a
+        // content of two-byte characters wider than the tag puts the old
+        // resume point on the second byte of its last character. The widths
+        // are asserted because they are what makes the case bite.
+        let wide_secret = "é".repeat(8);
+        let wide_texture = "é".repeat(10);
+        assert_eq!(wide_secret.len(), 16);
+        assert_eq!(wide_texture.len(), 20);
+
+        for (tag, wide, folded_value) in [
+            (
+                "regionSecret",
+                wide_secret.as_str(),
+                "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947",
+            ),
+            (
+                "regionMapTexture",
+                wide_texture.as_str(),
+                "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4",
+            ),
+        ] {
+            let left_alone = format!("<{tag}>{wide}</{tag}>");
+            let reply = format!(
+                "<ServerResponse><result type=\"List\">{left_alone}\
+                 <{tag}>{folded_value}</{tag}></result></ServerResponse>"
+            );
+            let folded = fold_reply_values(&reply);
+            assert!(
+                folded.contains(&left_alone),
+                "{tag}: the wide value is in no class and stands as written, got {folded:?}"
+            );
+            assert!(
+                folded.contains(&format!("<{tag}>random-uuid</{tag}>")),
+                "{tag}: the element after it is still folded, got {folded:?}"
+            );
+        }
+    }
+
+    /// The same resume point on the shape a real recording carries: a
+    /// hyperlink row's secret is the remote region's handle as text
+    /// (`HypergridLinker.cs` 234, 410), a decimal run wider than the tag it
+    /// closes, and the cell the fold leaves alone. Every byte of it is ASCII,
+    /// so the old resume point did not panic here — it only re-entered the
+    /// content — and this is the case that keeps the fix from changing what a
+    /// committed fixture records.
+    #[test]
+    fn the_fold_leaves_a_wide_decimal_handle_alone() {
+        let handle = "1".repeat(20);
+        let reply = format!(
+            "<ServerResponse><result type=\"List\">\
+             <regionSecret>{handle}</regionSecret>\
+             <regionSecret>2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947</regionSecret>\
+             </result></ServerResponse>"
+        );
+        let folded = fold_reply_values(&reply);
+        assert!(folded.contains(&format!("<regionSecret>{handle}</regionSecret>")));
+        assert!(folded.contains("<regionSecret>random-uuid</regionSecret>"));
+        // Nothing else moved: the fold rewrites no byte outside the two cells.
+        assert_eq!(
+            folded.len(),
+            reply.len() + "random-uuid".len() - "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947".len()
+        );
+    }
+
+    /// The table's format, against the pin's own capture rather than against
+    /// this module's reading of `HandleShow`: the three header lines and the
+    /// three rows `fixtures/grid/linker.json`'s "show hyperlinks over the
+    /// seeded rows" step recorded. The rows are read back out of the capture's
+    /// own text, so a change in the capture reddens this test instead of being
+    /// absorbed by a second copy of the numbers.
+    #[test]
+    fn the_show_table_is_the_table_the_oracle_captured() {
+        let path = crate::repo_root().join("fixtures/grid/linker.json");
+        let value: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("the linker fixture reads"))
+                .expect("the linker fixture is JSON");
+        let step = value["steps"]
+            .as_array()
+            .expect("the steps")
+            .iter()
+            .find(|step| step["label"].as_str() == Some("show hyperlinks over the seeded rows"))
+            .expect("the recording carries a populated table");
+        let outputs = step["outputs"].as_array().expect("the outputs");
+        assert_eq!(outputs.len(), 6, "a header of three and three rows");
+
+        let mut rows = Vec::new();
+        let mut expected = Vec::new();
+        for output in &outputs[..3] {
+            expected.push(output.as_str().expect("a header line").to_owned());
+        }
+        for output in &outputs[3..] {
+            let text = output.as_str().expect("a row");
+            let mut lines = text.split('\n');
+            let name = lines.next().expect("a name");
+            let location = lines.next().expect("a location line");
+            // `"{2,-32} {1}"`: the location cell, one space, the UUID.
+            let (location, uuid) = location
+                .rsplit_once(' ')
+                .expect("a UUID behind the location cell");
+            assert_eq!(
+                location.chars().count(),
+                SHOW_LOCATION_WIDTH,
+                "the capture's location cell is the width `HandleShow` pads to"
+            );
+            // `"{0},{1} ({2},{3})"`: the world coordinates and the region ones.
+            let (head, tail) = location
+                .split_once(" (")
+                .expect("a region cell behind the world coordinates");
+            let (x, y) = head.split_once(',').expect("an x and a y");
+            let (x, y): (u32, u32) = (x.parse().expect("a number"), y.parse().expect("a number"));
+            let (region, after) = tail.split_once(')').expect("a closing paren");
+            assert!(
+                after.trim().is_empty(),
+                "nothing follows the region cell but the padding"
+            );
+            let (rx, ry) = region.split_once(',').expect("a region x and y");
+            assert_eq!(
+                (
+                    rx.parse::<u32>().expect("a number"),
+                    ry.parse::<u32>().expect("a number")
+                ),
+                (x / REGION_SIZE, y / REGION_SIZE),
+                "the capture's region coordinates are the world ones divided by the region size"
+            );
+            rows.push((name.to_owned(), x, y, uuid.to_owned()));
+            expected.push(name.to_owned());
+            let width = SHOW_LOCATION_WIDTH;
+            expected.push(format!("{location:<width$} {uuid}"));
+        }
+        assert_eq!(show_hyperlinks_lines(&rows), expected);
+
+        // With no row at all the command prints one line and nothing else.
+        assert_eq!(
+            show_hyperlinks_lines(&[]),
+            vec![SHOW_NO_HYPERLINKS.to_owned()]
+        );
+        assert_eq!(SHOW_NO_HYPERLINKS, "No hyperlinks");
+        assert_eq!(SHOW_LINE_NAME, "Region Name");
+        assert_eq!(
+            SHOW_LINE_LOCATION,
+            "Location                         Region UUID"
+        );
+        assert_eq!(SHOW_RULE_DASHES, 72);
+    }
+
+    /// The ports of a run whose assigned numbers are all far from the tokens,
+    /// the shape the recorder's own tests use.
+    fn recording_ports() -> Ports {
+        Ports {
+            a_public: 26130,
+            a_private: 26131,
+            a_region: 26132,
+            b_public: 26133,
+            b_private: 26134,
+            b_region: 26135,
+            stall: 26136,
+            dead: 26137,
+        }
+    }
+
+    /// A line the console logger wrote, in the pin's own shape: the stamp, the
+    /// level in its five columns, a space and the message
+    /// (`OpenSimConsoleLoggerProvider.cs` 197-198).
+    fn log_record(level: &str, message: &str) -> String {
+        format!("2026-12-29 12:25:05,709 {level:<5} {message}")
+    }
+
+    /// The review's probe, offline: the two headers the other way round.
+    ///
+    /// The review swapped the two `Output` calls at `HypergridLinker.cs` 530
+    /// and 531 in a private copy of the built server and repeated the live
+    /// comparison, and the comparison passed. The wait inside `console_command`
+    /// asks whether every asked-for string occurs *somewhere* in the bytes the
+    /// command wrote, and a swap answers yes — asserted below, so this test
+    /// carries the vacuity it guards against and not only the repair for it.
+    /// What must fail is the ordered comparison, and it does:
+    /// [`require_table_lines`] refuses the table below, and refuses it on the
+    /// swap alone, every other byte of it as `HandleShow` spells it.
+    #[test]
+    fn the_swapped_headers_fail_the_ordered_comparison() {
+        let ports = recording_ports();
+        let asked = show_hyperlinks_lines(&[(
+            format!(
+                "http://127.0.0.1:{}/ {}",
+                ports.b_public, PARTNER_REGION_NAME
+            ),
+            LINK_WORLD_X,
+            LINK_WORLD_Y,
+            PARTNER_REGION_UUID.to_owned(),
+        )]);
+        assert_eq!(asked.len(), 5, "a header of three and one row of two");
+
+        let mut swapped = asked.clone();
+        swapped.swap(0, 1);
+
+        // The bytes a swapped server writes, as the log carries them: the
+        // location header on the first line and the name header on the second,
+        // behind the open prompt and with the blank line after the row.
+        let mut bytes = String::from(CONSOLE_PROMPT);
+        for line in &swapped {
+            bytes.push_str(line);
+            bytes.push('\n');
+        }
+        bytes.push('\n');
+        assert!(
+            asked.iter().all(|line| bytes.contains(line)),
+            "the swapped table still carries every asked-for line, which is why the wait \
+             passes on it and why the wait cannot be the comparison"
+        );
+        // The normalization keeps the order it was handed and drops only the
+        // console's own bytes, so the capture is the swapped table and not the
+        // asked-for one.
+        assert_eq!(console_output_lines(&bytes), swapped);
+
+        let refusal = require_table_lines("after the link", &asked, &swapped)
+            .expect_err("a swapped pair of headers labels every location a name");
+        assert!(
+            refusal.contains("line 1"),
+            "the refusal names the first differing line: {refusal}"
+        );
+        // The two sides carry the same count here, and the refusal says so
+        // rather than reporting two numbers that happen to be equal: the
+        // wording this comparison first carried read "printed 5 line(s) and not
+        // the 5 the run asked for" on the live swapped-header run, and a reader
+        // takes that for a count difference when the difference is an order.
+        assert!(
+            refusal.contains("the same 5 line(s) as the run asked for, and not those lines"),
+            "the refusal separates an order from a count: {refusal}"
+        );
+        // Both tables travel with it, so a reader sees what came out and what
+        // was asked for without a second live run.
+        assert!(refusal.contains(SHOW_LINE_NAME), "{refusal}");
+        assert!(refusal.contains(SHOW_LINE_LOCATION), "{refusal}");
+
+        // The other half of the FIX: the assigned port is normalized and
+        // nothing else is, so the recorded row still says what the grid was
+        // given, in the fixture's token.
+        let row = &swapped[3];
+        assert!(
+            row.contains(&format!("http://127.0.0.1:{}/", ports.b_public)),
+            "the captured row carries the port the grid was actually assigned: {row}"
+        );
+        let tokenized = ports.tokenize(row);
+        assert!(
+            tokenized.contains(&format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/")),
+            "and the recorded row carries the token instead: {tokenized}"
+        );
+        assert_eq!(
+            tokenized,
+            format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}")
+        );
+    }
+
+    /// A console driven by a script: a `/bin/sh` whose stdout is the run's log
+    /// file, which writes the pin's opening prompt, reads the command the
+    /// operation sends to its stdin, prints the `table` this fixture wrote, and
+    /// then writes the prompt again.
+    ///
+    /// The prompt before the read and the read before the answer are the pin's
+    /// own order and not decoration. `Prompt()` writes `DefaultPrompt + "# "`
+    /// and `ReadLine` writes the prompt with `Console.Write` before it blocks on
+    /// `Console.ReadLine`, and the command runs inside that one call over
+    /// `Commands.Resolve`, which invokes each handler (`CommandConsole.cs`
+    /// 761-767, 775-797 and 476-496 at Pin10 `7dbaf74dd6`). A script that
+    /// printed its answer before reading would answer a command the operation
+    /// had not sent yet and would prove nothing about the offset the wait reads
+    /// the answer from — and the offset is what a partial capture turns on.
+    ///
+    /// `Drop` closes the console's stdin, which ends the `read` every script
+    /// below finishes with, kills the child, waits for it and removes the log.
+    /// That kill is why no script here carries a `sleep` to bound an orphan the
+    /// way `a_bound_refusal_stops_the_child_instead_of_hanging`'s child does:
+    /// the child's life ends with the fixture, on the passing and the failing
+    /// path alike.
+    ///
+    /// The gate stands here and on the two impl blocks and the two tests below
+    /// rather than on the tests alone. The fixture names `console_operation`,
+    /// which exists on Linux alone, and spawns a `/bin/sh`, so on every other
+    /// target the type, its impls and its two users are all dead; an ungated
+    /// impl naming a gated type does not compile for the target that has no
+    /// such type, which is the `E0425` on `x86_64-pc-windows-msvc` this answers
+    /// -- `cargo xtask check` ends with that target's `--all-targets` clippy,
+    /// and `--all-targets` compiles `cfg(test)` code.
+    #[cfg(target_os = "linux")]
+    struct ScriptedConsole {
+        child: std::process::Child,
+        stdin: Option<std::process::ChildStdin>,
+        log: PathBuf,
+        dir: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ScriptedConsole {
+        fn start(tag: &str, script: &str, table: &str) -> ScriptedConsole {
+            let dir = std::env::temp_dir()
+                .join(format!("ferroan-hg-console-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("the console fixture's directory");
+            std::fs::write(dir.join("table"), table).expect("the console fixture's table");
+            let log = dir.join("robust.log");
+            let stdout = std::fs::File::create(&log).expect("the console's log file");
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .arg("console")
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(stdout)
+                // A shell complaint would land in the log the wait compares, and
+                // a refusal that quoted one would read as a grid that said it.
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the console-shaped child");
+            ScriptedConsole {
+                stdin: Some(child.stdin.take().expect("the console's stdin")),
+                child,
+                log,
+                dir,
+            }
+        }
+
+        /// The production operation over this console, with the liveness
+        /// question the production wrapper asks: `try_wait` on the child, and
+        /// `Ok(false)` once it has exited. No password is in scope here, so the
+        /// tail a refusal quotes is this fixture's own log.
+        fn operate(
+            &mut self,
+            command: &str,
+            expects: &[&str],
+            band: Band,
+        ) -> Result<Vec<String>, String> {
+            // Three disjoint fields of one fixture, and the closure borrows the
+            // third while the first two are in use: the operation writes one,
+            // reads the second and asks the closure about the child.
+            let stdin = self
+                .stdin
+                .as_mut()
+                .expect("the console's stdin, which `start` took from the child");
+            console_operation(
+                stdin,
+                &self.log,
+                command,
+                expects,
+                band,
+                &[],
+                &mut || match self.child.try_wait() {
+                    Ok(None) => Ok(true),
+                    Ok(Some(_)) => Ok(false),
+                    Err(error) => Err(format!("could not wait for the process: {error}")),
+                },
+            )
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ScriptedConsole {
+        fn drop(&mut self) {
+            // Closing the console's stdin ends a script blocked in its `read`
+            // the way a Robust whose console closed ends one; the kill is the
+            // backstop for a script that is not blocked there. Both run before
+            // the wait and the wait before the directory goes, so the log is
+            // not removed under a live writer.
+            drop(self.stdin.take());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The review's false pass, reproduced through the production operation: a
+    /// console answering the post-unlink command with `No hyperlinks` and
+    /// printing one further row after a gap, then the next prompt.
+    ///
+    /// The review drove this shape and watched the comparison accept the
+    /// one-line table. The wait succeeded the moment `No hyperlinks` arrived and
+    /// the read returned at that instant, so the row was in the completed log
+    /// and not in the capture — the review's own console held both lines before
+    /// the prompt. `HandleShow`'s no-row arm answers and returns
+    /// (`HypergridLinker.cs` 526), and a line after the last expected one is a
+    /// line the pin's console can write at any point before it comes back for
+    /// the next command: the table itself is printed across separate `Output`
+    /// calls, the two headers at 530-531 and each row inside the loop at 536,
+    /// and the console logger writes to the same console.
+    ///
+    /// What must happen is that the capture carries both lines and the ordered
+    /// comparison refuses the table. The wait alone cannot do it — it asks
+    /// whether each asked-for string occurs *somewhere* in the bytes, and one
+    /// line carrying `No hyperlinks` answers yes however many lines follow.
+    ///
+    /// The gap is two seconds and not the review's 550 ms, for one reason: the
+    /// wait polls every 200 ms, and on a loaded host a poll can land late enough
+    /// that a 550 ms gap closes inside a single one, which would make this test
+    /// pass on the unfixed wait and witness nothing. Two seconds is ten polls.
+    ///
+    /// Gated as the fixture above is: the console is a `/bin/sh` and the
+    /// operation it drives exists on Linux alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_delayed_extra_row_fails_the_recorded_table() {
+        let mut console = ScriptedConsole::start(
+            "delayed-row",
+            "printf 'GridServer> # '; IFS= read -r line; printf 'No hyperlinks\\n'; \
+             sleep 2; printf 'unexpected row\\n'; printf 'GridServer> # '; IFS= read -r next",
+            "",
+        );
+        let captured = console
+            .operate("show hyperlinks", &[SHOW_NO_HYPERLINKS], Band::Immediate)
+            .expect("the console answered and came back for the next command");
+        assert_eq!(
+            captured,
+            vec![SHOW_NO_HYPERLINKS.to_owned(), "unexpected row".to_owned()],
+            "the capture is the whole of what the console wrote and the row after the \
+             expected one is in it: the wait returns at the completion boundary and not \
+             at the answer"
+        );
+
+        let asked = vec![SHOW_NO_HYPERLINKS.to_owned()];
+        let refusal = require_table_lines("after the unlink", &asked, &captured).expect_err(
+            "a row the console printed after the expected one is not the table \
+                           the run asked for",
+        );
+        assert!(
+            refusal.contains("2 line(s) and not the 1 the run asked for"),
+            "the refusal says the counts differ and not only that the lines differ: {refusal}"
+        );
+        assert!(
+            refusal.contains("unexpected row"),
+            "the refusal carries the row it refused: {refusal}"
+        );
+    }
+
+    /// The same operation over the shape the live run records: `HandleShow`'s
+    /// five-line table — a header of three and one row of two — behind the open
+    /// prompt, with the blank line the row format's trailing newline leaves, and
+    /// the next prompt after it.
+    ///
+    /// This case is green on the unfixed wait too, and that is the point of it:
+    /// it is not the witness for the boundary but the guard against a boundary
+    /// that never comes. The completion prompt is the pin's `Prompt()` re-entered
+    /// by the console loop (`GridConsoleRunnerService.cs` 100-105), so a grid
+    /// that wrote no second prompt would have the operation wait out its
+    /// deadline on every phase and the live run fail rather than record — the
+    /// honest outcome, but the case that says the boundary is satisfied by the
+    /// bytes a correct grid writes and not only by a deliberately late one.
+    ///
+    /// Gated as the fixture above is: it drives the same `/bin/sh` console
+    /// through the same Linux-only operation, the `asked` table being only the
+    /// bytes it is fed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_complete_table_records_line_for_line() {
+        let ports = recording_ports();
+        let asked = show_hyperlinks_lines(&[(
+            format!(
+                "http://127.0.0.1:{}/ {}",
+                ports.b_public, PARTNER_REGION_NAME
+            ),
+            LINK_WORLD_X,
+            LINK_WORLD_Y,
+            PARTNER_REGION_UUID.to_owned(),
+        )]);
+        assert_eq!(asked.len(), 5, "a header of three and one row of two");
+        // The bytes a correct grid writes: every `Output` ends with a break and
+        // the row format carries a newline of its own, so the last row leaves
+        // the blank line `console_output_lines` drops.
+        let mut table = String::new();
+        for line in &asked {
+            table.push_str(line);
+            table.push('\n');
+        }
+        table.push('\n');
+
+        let mut console = ScriptedConsole::start(
+            "complete-table",
+            "printf 'GridServer> # '; IFS= read -r line; cat table; \
+             printf 'GridServer> # '; IFS= read -r next",
+            &table,
+        );
+        let expects: Vec<&str> = asked.iter().map(String::as_str).collect();
+        let captured = console
+            .operate("show hyperlinks", &expects, Band::Immediate)
+            .expect("the console printed the whole table and came back for the next command");
+        assert_eq!(
+            captured, asked,
+            "the capture is the table in the order the console wrote it"
+        );
+        require_table_lines("after the link", &asked, &captured).expect(
+            "the table a correct grid prints compares clean against what the run asked for",
+        );
+    }
+
+    /// What the run's own log carries, normalized into the lines the fixture
+    /// stores: the open prompt, a logger record written into it, a repeated
+    /// prompt where the previous command wrote nothing, the table's five lines
+    /// in the pin's order and the blank line after the last row.
+    ///
+    /// The fragment is the shape of a pair run's log at the after-link phase,
+    /// with the port the grid was actually assigned rather than the fixture's
+    /// token, so the recorded lines below are compared against the committed
+    /// fixture and not against a second copy of it. The two normalization
+    /// cases are the two the log carries: `GridServer> # 2026-… WARN  [BASE
+    /// HTTP SERVER]: …` — a record written while the prompt was open, so the
+    /// prompt and the record share a line — and `GridServer> # GridServer> # …`
+    /// — the prompt repeated because nothing was written between them.
+    #[test]
+    fn the_console_lines_come_from_the_bytes_the_command_wrote() {
+        let ports = recording_ports();
+        // The port the linking grid was actually assigned, which is the number
+        // the row carries and the token the fixture stores.
+        let assigned = ports.b_public;
+        let cell = format!(
+            "{LINK_WORLD_X},{LINK_WORLD_Y} ({},{})",
+            LINK_WORLD_X / REGION_SIZE,
+            LINK_WORLD_Y / REGION_SIZE
+        );
+        let dashes = "-".repeat(SHOW_RULE_DASHES);
+        let record = log_record("WARN ", "[BASE HTTP SERVER]: Fail to decode XMLRPC request");
+        let width = SHOW_LOCATION_WIDTH;
+        let bytes = format!(
+            "{CONSOLE_PROMPT}{CONSOLE_PROMPT}{record}\n\
+             {CONSOLE_PROMPT}{SHOW_LINE_NAME}\n\
+             {SHOW_LINE_LOCATION}\n\
+             {dashes}\n\
+             http://127.0.0.1:{assigned}/ {PARTNER_REGION_NAME}\n\
+             {cell:<width$} {PARTNER_REGION_UUID}\n\
+             \n"
+        );
+
+        let lines = console_output_lines(&bytes);
+        assert_eq!(
+            lines,
+            show_hyperlinks_lines(&[(
+                format!("http://127.0.0.1:{assigned}/ {}", PARTNER_REGION_NAME),
+                LINK_WORLD_X,
+                LINK_WORLD_Y,
+                PARTNER_REGION_UUID.to_owned(),
+            )]),
+            "the normalization leaves the command's own lines and drops only the console's"
+        );
+        // The console writes its next prompt as soon as the command has
+        // answered, and a read can end inside it. The prompt strips to
+        // nothing, so the capture is the same five lines whether the read
+        // stopped at the row's blank line or at the prompt after it.
+        assert_eq!(
+            console_output_lines(&format!("{bytes}{CONSOLE_PROMPT}")),
+            lines
+        );
+
+        // The recorded lines are these lines tokenized, and the committed
+        // fixture carries exactly them: the capture and the fixture are one
+        // document, not two that happen to agree today.
+        let recorded: Vec<Value> = lines
+            .iter()
+            .map(|line| json!(ports.tokenize(line)))
+            .collect();
+        let baseline = read_fixture(FIXTURE_FILE, "hg-pair").expect("the pair fixture reads");
+        let phases = baseline["grids"][0]["hyperlink"]["phases"]
+            .as_array()
+            .expect("the phases");
+        let linked = phases
+            .iter()
+            .find(|phase| phase["phase"] == json!("after the link"))
+            .expect("the after-link phase");
+        assert_eq!(linked["show"]["lines"], Value::Array(recorded));
+
+        // The port is the one normalization the recorded row carries: the
+        // capture holds the number the grid was given and the fixture holds
+        // the token for it, and nothing else in the row moves.
+        assert!(
+            lines[3].contains(&format!("http://127.0.0.1:{assigned}/")),
+            "the captured row carries the port the grid was actually assigned: {}",
+            lines[3]
+        );
+        assert_eq!(
+            ports.tokenize(&lines[3]),
+            format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}"),
+            "and the recorded one carries the fixture's token for it"
+        );
+    }
+
+    /// The prompt, stripped as often as it repeats and left alone when it does
+    /// not: `CONSOLE_PROMPT` is written with `Console.Write` and left open, so
+    /// the command's first output continues it and a logger record written in
+    /// between leaves the prompt and the record on one line.
+    #[test]
+    fn the_prompt_is_stripped_as_often_as_it_repeats() {
+        assert_eq!(
+            strip_console_prompt(&format!("{CONSOLE_PROMPT}Region Name")),
+            "Region Name"
+        );
+        assert_eq!(
+            strip_console_prompt(&format!(
+                "{CONSOLE_PROMPT}{CONSOLE_PROMPT}2026-12-29 12:25:05,709 WARN  x"
+            )),
+            "2026-12-29 12:25:05,709 WARN  x"
+        );
+        // A line the command wrote with no prompt in front of it comes back
+        // whole, and a line that only starts like the prompt is not a prompt.
+        assert_eq!(strip_console_prompt("Location    x"), "Location    x");
+        assert_eq!(
+            strip_console_prompt("GridServer> # Region Name"),
+            "Region Name",
+            "the prompt is a prefix and nothing more"
+        );
+        // The prompt the console writes is the whole string, its trailing
+        // space included, so a prompt left open at the end of a read strips to
+        // nothing. A partial prompt is not one and stays where it is: a line
+        // the capture cannot explain makes the comparison refuse rather than
+        // pass.
+        assert_eq!(strip_console_prompt(CONSOLE_PROMPT), "");
+        assert_eq!(strip_console_prompt("GridServer> #"), "GridServer> #");
+        // The prompt is the GridServer's own, `Program.cs` 155 and
+        // `CommandConsole.cs` 763, and it is spelled here once.
+        assert_eq!(CONSOLE_PROMPT, "GridServer> # ");
+    }
+
+    /// A logger record is told from a line the command printed, on the pin's
+    /// own shape and nothing looser: the stamp's seventeen digits and six
+    /// separators, a space, and one of the six level labels in its five
+    /// columns.
+    #[test]
+    fn a_logger_record_is_told_from_a_command_line() {
+        for level in LOG_LEVELS {
+            assert!(
+                is_log_record(&log_record(level, "[BASE HTTP SERVER]: Fail to decode")),
+                "{level:?} is a record"
+            );
+            // The record is recognized whatever follows its level, and with a
+            // message long enough to run past the level field.
+            assert!(
+                is_log_record(&log_record(level, "")),
+                "{level:?} and nothing else"
+            );
+        }
+        // Every label the pin's `LevelLabel` returns, in the five columns the
+        // format pads it to (`OpenSimConsoleLoggerProvider.cs` 228-233).
+        assert_eq!(
+            LOG_LEVELS,
+            ["TRACE", "DEBUG", "INFO ", "WARN ", "ERROR", "FATAL"]
+        );
+
+        // The table's own lines are not records, however they start.
+        let dashes = "-".repeat(SHOW_RULE_DASHES);
+        let row = format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}");
+        for line in [
+            SHOW_LINE_NAME,
+            SHOW_LINE_LOCATION,
+            dashes.as_str(),
+            row.as_str(),
+            SHOW_NO_HYPERLINKS,
+            "",
+            "2026-12-29",
+        ] {
+            assert!(!is_log_record(line), "{line:?} is a command's line");
+        }
+        // The shape, taken apart: a wrong separator in the stamp, a digit run
+        // that is not digits, no space between the stamp and the level, a
+        // level that is not one of the six, and a line too short to carry the
+        // stamp and the level field at all.
+        assert!(!is_log_record("2026/12/29 12:25:05,709 WARN  x"));
+        assert!(!is_log_record("2026-12-2x 12:25:05,709 WARN  x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709WARN  x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709 JNFO  x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709"));
+        // The space the format writes between the level field and the message
+        // is part of the shape, so a line whose level field runs into its
+        // message without it is not one the pin's logger wrote.
+        assert!(!is_log_record("2026-12-29 12:25:05,709 INFO \tx"));
+        // The level field is read as bytes, so a line carrying a multi-byte
+        // character where the label goes is not a record and does not panic a
+        // slice.
+        assert!(!is_log_record("2026-12-29 12:25:05,709 WARNÉ x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709 世界世界 x"));
+        // A record whose stamp is right and whose level is a table's word is
+        // still a record, and a table's word in the stamp's place is not.
+        assert!(is_log_record(&log_record("INFO ", SHOW_LINE_NAME)));
+        assert!(!is_log_record(&format!(
+            "{SHOW_LINE_NAME} 12:25:05,709 WARN  x"
+        )));
+    }
+
+    /// The ordered comparison, every way it can refuse and the way it accepts.
+    #[test]
+    fn the_ordered_comparison_refuses_a_changed_cell_and_a_changed_length() {
+        // The table the run asks for at the after-link phase, spelled the way
+        // `HandleShow` spells it and read from the same constants, so the
+        // padding below is the width the pin pads to and not a number typed
+        // here.
+        let location = format!(
+            "{LINK_WORLD_X},{LINK_WORLD_Y} ({},{})",
+            LINK_WORLD_X / REGION_SIZE,
+            LINK_WORLD_Y / REGION_SIZE
+        );
+        let width = SHOW_LOCATION_WIDTH;
+        let asked = vec![
+            SHOW_LINE_NAME.to_owned(),
+            SHOW_LINE_LOCATION.to_owned(),
+            "-".repeat(SHOW_RULE_DASHES),
+            format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}"),
+            format!("{location:<width$} {PARTNER_REGION_UUID}"),
+        ];
+        assert_eq!(
+            require_table_lines("after the link", &asked, &asked),
+            Ok(()),
+            "the table the run asked for is the table it accepts"
+        );
+
+        // A changed cell: one digit of the UUID.
+        let mut changed = asked.clone();
+        changed[4] = changed[4].replace("a3c5", "a3c6");
+        // One space less of the location cell's padding. The cell is part of
+        // the table, and a comparison that trimmed each line would not see a
+        // table printed at another width.
+        let mut narrow = asked.clone();
+        narrow[4] = narrow[4].replacen("        ", "       ", 1);
+        for (label, got) in [("a changed cell", changed), ("a narrower cell", narrow)] {
+            let refusal = require_table_lines("after the link", &asked, &got).expect_err(label);
+            assert!(
+                refusal.contains("line 5"),
+                "{label}: the refusal names the line it differs on: {refusal}"
+            );
+        }
+
+        // A row that never arrived, and a line the run did not ask for: the
+        // row's trailing blank, which the capture drops and the comparison
+        // would otherwise carry into the fixture as a sixth line.
+        let refusal = require_table_lines("after the link", &asked, &asked[..4])
+            .expect_err("a table of four is not a table of five");
+        assert!(refusal.contains("printed 4 line(s)"), "{refusal}");
+        assert!(
+            refusal.contains("<no line at all>"),
+            "the refusal says which side ran out: {refusal}"
+        );
+        let mut extra = asked.clone();
+        extra.push(String::new());
+        let refusal = require_table_lines("after the link", &asked, &extra)
+            .expect_err("a trailing blank is not part of the table");
+        assert!(refusal.contains("printed 6 line(s)"), "{refusal}");
+        assert!(refusal.contains("line 6"), "{refusal}");
+
+        // The two empty-table phases: one line each, and nothing else.
+        let none = vec![SHOW_NO_HYPERLINKS.to_owned()];
+        assert_eq!(require_table_lines("before the link", &none, &none), Ok(()));
+        assert!(
+            require_table_lines("before the link", &none, &asked).is_err(),
+            "a table where the run asked for one line is a difference"
+        );
+    }
+
+    /// The linking section rides on the linking grid alone, and it is the
+    /// entry's last key: grid b's entry keeps the eleven keys it has had since
+    /// Q37a1b, so the cross comparison's claim about grid b stays a claim
+    /// about grid b and the readers that index a grid's keys keep their
+    /// positions.
+    #[test]
+    fn the_linking_section_rides_on_the_linking_grid_alone() {
+        let grid = super::super::grid_hg::second_grid();
+        let plain = grid_entry(
+            "a",
+            &grid,
+            TOKEN_A_PUBLIC,
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            None,
+        );
+        assert!(plain.get("hyperlink").is_none(), "no section, no key");
+        assert_eq!(plain.as_object().expect("an object").len(), 11);
+
+        let section = json!({"phases": [], "unlink": {}, "regionsAfterUnlink": ""});
+        let with = grid_entry(
+            "a",
+            &grid,
+            TOKEN_A_PUBLIC,
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            Some(section.clone()),
+        );
+        assert_eq!(with["hyperlink"], section);
+        let keys = with.as_object().expect("an object");
+        assert_eq!(keys.len(), 12);
+        assert_eq!(
+            keys.keys().next_back().map(String::as_str),
+            Some("hyperlink")
+        );
+
+        // The whole fixture carries it on grid a and nowhere else.
+        let value = fixture_value(
+            &grid,
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            Some(section),
+            &partner_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            None,
+        );
+        assert!(value["grids"][0]["hyperlink"].is_object());
+        assert!(value["grids"][1].get("hyperlink").is_none());
     }
 }

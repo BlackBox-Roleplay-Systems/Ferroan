@@ -615,6 +615,77 @@ pub struct ObjectTouchPart {
     pub items: Vec<Uuid>,
 }
 
+/// The two linkset parts one collision event routes through (Q928,
+/// P4.20d3d): the destination the physics update named, and the group's root
+/// beside it.
+///
+/// The pin's `SendCollisionEvent` (`SceneObjectPart.cs` 2937-2961 at Pin10
+/// `7dbaf74dd6`) walks the same two parts as `ProcessObjectGrab`, and by a
+/// rule of its own that is **not** the touch route's. The destination's own
+/// `ScriptEvents & ev` is tested first (2942), and only inside that branch is
+/// its `PassCollisions` read (2948): a destination carrying no handler for
+/// the event is asked past without the flag being read at all, and the root
+/// then takes the event on `rootID != LocalId && (root.ScriptEvents & ev) != 0`
+/// (2954) with no pass rule beside it. The touch walk inverts the two — there
+/// the root takes the post when the touched part did not handle it *or* the
+/// part carries `llPassTouches` — so this is a second route and not a reuse
+/// of the first.
+///
+/// Each part carries the detect records built for it, because the two
+/// differ: `CreateColliderArgs` (2903-2933) asks the part it is handed of
+/// every collider and stamps every record's link number with the link number
+/// of the part the update named — `CreateDetObject`'s `linkNumber = LinkNum`
+/// (2860, 2877, 2899) is an instance field, and the instance is `this` for
+/// both calls. So the root's event carries the child's link number, which is
+/// the pin's own quirk and the one thing that tells the two arrays apart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectCollisionRoute {
+    /// The destination part's local id: the part the physics update named,
+    /// `this` of `SendCollisionEvent`. The gate never reads it — the mask
+    /// test reads the held sessions' subscriptions — and the local id only
+    /// says which part the readouts and the root comparison name.
+    pub dest: u32,
+    /// Whether the destination carries `llPassCollisions`, the pin's
+    /// `PassCollisions`. Read at 2948 and only inside the destination's own
+    /// mask branch: a destination with no handler for the event reaches the
+    /// root without it.
+    pub pass_collisions: bool,
+    /// The destination's LSL items in inventory order, the order the pin's
+    /// `DrainPrimLane` hands the one `EventParams` to every item
+    /// (`PhloxEngine.cs` 2036-2044 at Pin10).
+    pub items: Vec<Uuid>,
+    /// The detect records `CreateColliderArgs(this, colliders)` built for the
+    /// destination: every collider the update named, resolved through the
+    /// scene and asked of the destination's own stored filter. The pin posts
+    /// only when the array it built is not empty (2945), and this carries
+    /// that answer.
+    pub detect: DetectVars,
+    /// The group's root and the records `CreateColliderArgs(root, colliders)`
+    /// built for it, or `None` when the destination is the root — the pin's
+    /// `rootID != LocalId` (2954) — or when the store resolves no root beside
+    /// it. The pin's root is never null next to a part it resolved, so this
+    /// is the frame's own silence for a state its store does not produce.
+    pub root: Option<ObjectCollisionRoot>,
+}
+
+/// The root part of a collision route: the pin's `ParentGroup.RootPart`
+/// beside the destination in `SendCollisionEvent` (`SceneObjectPart.cs`
+/// 2952-2959 at Pin10 `7dbaf74dd6`). Its own `PassCollisions` is never read:
+/// the pin's root branch tests the root's `ScriptEvents` and nothing else, so
+/// a root that passes its collisions through does not carry a second event
+/// anywhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectCollisionRoot {
+    /// The root's local id, for the readouts that name it and for the
+    /// destination comparison the pin gates on (2954).
+    pub local_id: u32,
+    /// The root's LSL items in inventory order.
+    pub items: Vec<Uuid>,
+    /// The records built for the root, asked of the root's own stored filter
+    /// and stamped with the destination's link number as above.
+    pub detect: DetectVars,
+}
+
 /// The detect records one touch or collision post may carry (Q272).
 /// Ferroan's own bound, not the pin's: `FilteredColliders` builds one record
 /// per collider with no cap (`PhloxEngine.cs` 1257-1276), and the touch posts
