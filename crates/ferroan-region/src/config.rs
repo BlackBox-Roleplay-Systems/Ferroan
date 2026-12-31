@@ -409,6 +409,16 @@ pub struct RegionConfig {
     /// [`Self::lure_module`], whose section check is the module's own and not a
     /// guard around it. The shipped `RegionServerDefaults.ini` carries the
     /// section with the key set to the module's name, so a stock region answers.
+    ///
+    ///
+    /// Q868 reads this same key a second time, folded with the transfer
+    /// module's gate into [`Messaging::text_subscriber`], which decides whether
+    /// an instant message arriving **from another region** reaches a viewer.
+    /// This one stays unfolded because it decides a different thing: whether
+    /// the region builds the module a viewer's own packets are dispatched to at
+    /// all, which is what `OnClientConnect` (110-112) registers the handler
+    /// through. Neither fold is the other's question, so neither field carries
+    /// the other's answer.
     pub instant_message_module: bool,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
