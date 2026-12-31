@@ -1198,6 +1198,119 @@ async fn a_raw_body_that_never_ends_is_refused_at_the_frame_that_crosses_the_cap
     );
 }
 
+/// A chunk boundary past the raw cap is refused at once, and not after the
+/// drain's five seconds.
+///
+/// The frame that crosses the cap left the wire and the listener consumed it
+/// before the refusal was decided, and the source does not retain it: the
+/// drain's budget must be charged on what the listener consumed, refused frame
+/// included, so that a body whose crossing frame is not in the retained count
+/// still has its raw budget exhausted the moment the refusal is decided and
+/// owes no wait. The count decides how long the caller waits for the 413, and
+/// a chunk boundary moves it. The review measured the same 1 MiB + 1 byte
+/// posted as two chunks over a socket that stays open: 1 MiB and then one byte
+/// was refused in 0.36 ms, because the retained count was then the cap and the
+/// budget had no room; 1 MiB minus one byte and then two was refused in
+/// 5.002 s, the drain's whole budget, because the retained count was then the
+/// cap minus one and the drain waited for a byte the listener had already read
+/// and refused. Both shapes must answer at the same speed.
+///
+/// This is the other side of the drain `a_refused_body_is_read_to_its_end_
+/// before_the_listener_answers` in `tests/remote_admin.rs` witnesses: a
+/// compressed body that crosses the decoded cap with wire budget remaining is
+/// still read to its end, and the raw budget exhausted is the one refusal that
+/// is not.
+#[tokio::test]
+async fn a_chunk_boundary_past_the_raw_cap_is_refused_at_once() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = handler(&frame);
+    let base = layer_listener(handler).await;
+    let address = address_of(&base);
+
+    let cap = grid_instant_message::MAX_REQUEST_BODY;
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("the layer port is listening");
+    let head = format!(
+        "POST / HTTP/1.1\r\nHost: {address}\r\nContent-Type: text/xml\r\n\
+         Transfer-Encoding: chunked\r\n\r\n"
+    );
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .expect("the head goes out");
+    // The cap minus one byte and then two: the crossing sits one chunk short of
+    // the retained count, which is the shape that used to cost the drain's
+    // whole budget. The write side stays open, so the body ends on nothing and
+    // a drain that waits has only its deadline to end it.
+    stream
+        .write_all(&chunk_of(&vec![b'x'; cap - 1]))
+        .await
+        .expect("the first chunk goes out");
+    stream
+        .write_all(&chunk_of(&[b'x'; 2]))
+        .await
+        .expect("the second chunk goes out");
+    stream.flush().await.expect("the chunks are flushed");
+
+    // The read budget is longer than the drain's five seconds, so a port that
+    // waits for the drain answers inside it and the assertion below — the one
+    // that tells the two counts apart — is what fails. Reading to the end is
+    // also the witness for a clean close: a port that left the body it had
+    // consumed unread, or that reset instead of answering, fails here and not
+    // only on the status.
+    let started = Instant::now();
+    let (mut reader, _writer) = stream.into_split();
+    let mut wire = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(8), reader.read_to_end(&mut wire)).await;
+    let elapsed = started.elapsed();
+    let wire = match read {
+        Ok(Ok(_)) => wire,
+        Ok(Err(error)) => panic!("the connection failed before the port answered: {error}"),
+        Err(_) => panic!(
+            "the port never answered a chunked body that crossed its raw cap within 8s: \
+             it is waiting past the drain's five seconds"
+        ),
+    };
+    let blank = wire
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the reply carries a blank line");
+    let head = String::from_utf8_lossy(&wire[..blank]).to_string();
+    let status = head
+        .lines()
+        .next()
+        .expect("the reply carries a status line")
+        .to_string();
+    assert!(
+        status.starts_with("HTTP/1.1 413"),
+        "{status}: a body past the raw cap is refused"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the 413 waited {elapsed:?} for a drain whose raw budget the crossing frame \
+         had already exhausted: the frame that crossed the cap left the wire before \
+         the refusal was decided and is not in the retained count, so the drain must \
+         be charged on what the listener consumed — the review measured this shape \
+         at 5.002 s, the drain's whole five, against 0.36 ms for the same total one \
+         chunk earlier"
+    );
+    assert!(
+        wire[blank + 4..].is_empty(),
+        "the 413 carries no body, as the recorded cases do"
+    );
+
+    // The refused body delivered nothing.
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "a body refused at the cap delivered nothing"
+    );
+}
+
 /// Ruling 3's fourth case, over the socket: a gzip body whose document is whole
 /// and whose checksum is not.
 ///
