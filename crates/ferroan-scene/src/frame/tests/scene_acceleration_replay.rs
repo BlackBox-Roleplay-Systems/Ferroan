@@ -885,7 +885,7 @@ fn the_attachment_section_matches_the_phlox_recording() {
 /// doc says why: their frames run with `CollidablePrims` off, so no placed part
 /// holds a body, the handler takes the cache route in every one of them, and the
 /// worker's argument is inert. Dropping it — the review's own mutation, at
-/// `crates/ferroan-scene/src/frame.rs` 16535-16556, the one
+/// `crates/ferroan-scene/src/frame.rs` 16616-16637, the one
 /// `Request::ScriptScene` arm that answers a scene call — left all nineteen
 /// acceleration tests green, the five recorded sections among them. This test
 /// builds the frame with the region's collidable prims **on**, so the startup
