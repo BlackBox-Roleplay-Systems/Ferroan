@@ -2122,11 +2122,47 @@ impl FetchCaps {
                     data: body.to_vec(),
                     upload_attempts: 0,
                 };
-                let stored = match &self.assets {
-                    Some(client) => !client.store(&asset).await.is_err(),
-                    None => false,
+                // 854: `AssetService.Store(asset)`. Its answer is read, and read
+                // only to tell apart the two shapes [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
+                // separates. `Ok(false)` is the service's own **refusal** — the
+                // database would not take the document and `Store` answers
+                // `UUID.Zero` (`AssetService.cs` 177-180) over a 200 — which the
+                // pin discards at 854 and runs 856 after anyway, so the repoint
+                // below runs on it here too. `Err` is a fault inside the service,
+                // which leaves the method and takes 856 with it, and a region
+                // whose `[AssetService]` names no URI has no client to call at
+                // all (`AssetClient::new` answers `None` for an empty base,
+                // `remote_asset.rs` 63-70, the two bases being read apart at
+                // `config.rs` 989-990). Those two are the shapes the warning
+                // below names: the repoint is skipped, the viewer is still
+                // answered with the minted id, and nothing used to say so.
+                let store_failed = match &self.assets {
+                    Some(client) => match client.store(&asset).await {
+                        Ok(_) => None,
+                        Err(failure) => Some(failure.to_string()),
+                    },
+                    None => Some("no asset service is configured".to_owned()),
                 };
-                if stored {
+                if let Some(reason) = store_failed {
+                    // The 856 repoint did not run, so the row keeps the asset it
+                    // held and the completion below hands the viewer an id no row
+                    // points at. That is D-Q857's decided divergence and not a new
+                    // one — the pin answers a bare 500 where this answers the
+                    // completion — but a viewer holding an id nothing points at is
+                    // at least visible in the readout, which the round that made
+                    // the `Commit` refusal loud left this branch without. The warn
+                    // and not a limit id is for the reason given at the `Commit`
+                    // refusal's own comment below; the one bound inside the store,
+                    // the reply's byte count, already reports itself as
+                    // `ASSET_REMOTE_BODY` in `remote_asset.rs`.
+                    tracing::warn!(
+                        "ferroan-region: the object save for {}/{} was not stored and the row \
+                         was left on the asset it held: {reason}; the viewer is answered with \
+                         the minted one",
+                        arm.object_id,
+                        pending.item_id
+                    );
+                } else {
                     // 856: `sop.Inventory.UpdateInventoryItem(item)`, the row's
                     // repoint and nothing more. It stops no script: the
                     // `RemoveScriptInstance` at 927 belongs to the task-script
@@ -3055,6 +3091,36 @@ static AGENT_UPLOAD_PROOF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fmt lines a captured run writes, under a lock. The registering thread's
+    /// default decides what the shared callsites register, so the subscriber is set
+    /// before the body runs; `ferroan_testkit::log_capture` registers the
+    /// always-interested dispatchers that keep a line from being lost to another
+    /// test's thread (Q817).
+    #[derive(Clone)]
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
 
     /// `RegionAssetConnector.Get` reads the region cache first, so a bake
     /// `BakedTextureUploader.process` cached is served without the asset
@@ -8484,6 +8550,151 @@ mod tests {
         part
     }
 
+    /// The viewer-bakes recording, read from the tree. The replay below and the
+    /// store shapes in
+    /// [`an_object_save_whose_asset_service_does_not_take_it_is_said_and_completed`]
+    /// both read it, and the object region's prims and rows come out of it and
+    /// not out of a figure a test chose.
+    fn recorded_document() -> serde_json::Value {
+        let document = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        ))
+        .expect("the viewer-bakes fixture is in the tree");
+        serde_json::from_str(&document).expect("the fixture is json")
+    }
+
+    /// The object arm's two store shapes that take the 856 repoint with them, and
+    /// what the region says when they do.
+    ///
+    /// `an-object-notecard` is the recorded case that runs to 852-856, and this
+    /// sends its own request, to its own prim, over the row the recording seeded,
+    /// on two regions whose asset service does not take the document: one naming a
+    /// URI nothing answers ([`AssetStore::Unreachable`], the shape a throw inside
+    /// `Store` leaves its caller) and one naming no URI at all
+    /// ([`AssetStore::Absent`], `AssetClient::new` answering `None` for an empty
+    /// base). Both take 856 with them, as
+    /// [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
+    /// decides, and both used to take it in silence: the row kept the asset it was
+    /// seeded with, the viewer was answered `state=complete` with an id no row
+    /// points at, and nothing named the object, the item or the failure.
+    ///
+    /// The recording carries no case for either shape on the object arm — the pin
+    /// discards 854's answer and runs 856 whatever it said — so what is compared
+    /// here is not a recording but the two halves the decision separates, and
+    /// neither is assumed: the answer is the recording's own seven-field
+    /// completion, the row is read back out of the frame, and the readout is
+    /// captured from the run. A store whose failure went unreported reddens the
+    /// capture; a repoint made after a failure reddens the row's asset id; a
+    /// failure answered as an error reddens the status; and a completion naming
+    /// the asset the row holds reddens the recording's `NEW-ASSET` slot.
+    #[tokio::test]
+    async fn an_object_save_whose_asset_service_does_not_take_it_is_said_and_completed() {
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let _guard = ferroan_testkit::log_capture::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(CapturedLines(Arc::clone(&lines)))
+                .finish(),
+        );
+        let fixture = recorded_document();
+        let cases = fixture["saved_item_asset"]["cases"]
+            .as_array()
+            .expect("the recording");
+        let case = cases
+            .iter()
+            .find(|case| case["name"].as_str() == Some("an-object-notecard"))
+            .expect("the recording carries the case that runs to 852-856");
+        let request = case["request"].as_str().expect("the request");
+        let prim = case["prim_id"]
+            .as_str()
+            .expect("the case names its prim")
+            .parse()
+            .expect("the recording's prim id is a uuid");
+        let item = case["item"]["id"]
+            .as_str()
+            .expect("the case names its row")
+            .parse()
+            .expect("the recording's row id is a uuid");
+        let payload = recorded_body(case["body_len"].as_u64().expect("a length") as usize);
+        let http = save_http();
+        for (shape, reason) in [
+            (AssetStore::Unreachable, "asset service request failed"),
+            (AssetStore::Absent, "no asset service is configured"),
+        ] {
+            let rig = save_rig_full(
+                Vec::new(),
+                SaveRigOptions {
+                    store: shape,
+                    objects: recorded_object_groups(cases),
+                    ..SaveRigOptions::default()
+                },
+            )
+            .await;
+            let path = rig.object_name(&http).await;
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clear();
+            let (status, body, _) =
+                post_and_type(&http, &path, "application/llsd+xml", request.as_bytes()).await;
+            assert_eq!(status, 200, "{shape:?}: the offer's status");
+            let uploader = named_uploader(&body).expect("the offer named an uploader");
+            let (status, body, _) =
+                post_and_type(&http, &uploader, "application/octet-stream", &payload).await;
+            assert_eq!(
+                status, 200,
+                "{shape:?}: a store that did not take the document is answered the way the \
+                 pin's refusal at 854 is, and not as an error"
+            );
+            let completion = pinned_reply(&body, NEW_ASSET_FIELD, NEW_ASSET_LITERAL, None)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{shape:?}: the upload answered {}",
+                        String::from_utf8_lossy(&body)
+                    )
+                });
+            assert_eq!(
+                completion,
+                case["upload_body"]
+                    .as_str()
+                    .expect("the recording's completion"),
+                "{shape:?}: the completion is the pin's own, and names the id it minted"
+            );
+            let row = rig
+                .frame
+                .object_item_row(prim, item)
+                .expect("the frame takes a row request")
+                .wait()
+                .await
+                .expect("the frame answers the row")
+                .unwrap_or_else(|| panic!("{shape:?}: the scene holds no such row"));
+            assert_eq!(
+                row.asset_id,
+                Uuid::from_u128(RECORDED_OLD_ASSET),
+                "{shape:?}: 856 did not run, so the row keeps the asset it was seeded with"
+            );
+            let said = String::from_utf8(
+                lines
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone(),
+            )
+            .expect("the captured lines are utf-8");
+            for named in [
+                prim.to_string(),
+                item.to_string(),
+                reason.to_owned(),
+                "WARN".to_owned(),
+            ] {
+                assert!(
+                    said.contains(&named),
+                    "{shape:?}: the readout names {named:?} and holds {said}"
+                );
+            }
+        }
+    }
+
     /// Every recorded case, replayed over the real listener.
     ///
     /// Each expected value is the pinned code's own: `tools/viewer-bakes-oracle`
@@ -8534,13 +8745,7 @@ mod tests {
     async fn every_pinned_saved_item_case_replays_over_the_listener() {
         use sha2::{Digest, Sha256};
 
-        let document = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/viewer-bakes/cases.json"
-        ))
-        .expect("the viewer-bakes fixture is in the tree");
-        let fixture: serde_json::Value =
-            serde_json::from_str(&document).expect("the fixture is json");
+        let fixture = recorded_document();
         let section = &fixture["saved_item_asset"];
         let cases = section["cases"].as_array().expect("the recording");
         assert!(cases.len() >= 56, "every recorded case is replayed");
