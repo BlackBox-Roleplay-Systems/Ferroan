@@ -3200,8 +3200,9 @@ fn the_outfit_leg_is_charged_at_the_saved_look_bound() {
         1024 * 1024,
         "the bound docs/limits/region.bot-outfit-appearance-bytes.md names"
     );
-    // Thirty-two per worn item, so the bound is exactly this many of them.
-    let at_bound = usize::try_from(cap / 32).expect("the bound divides by the charge");
+    // Thirty-two per worn item, and the bound is a multiple of it, so this many
+    // items charge exactly the bound and one more charges thirty-two past it.
+    let at_bound = cap / 32;
     // The two staged outfits, and the arithmetic that makes them the two sides
     // of the bound stated before either door runs: a count that came up short —
     // a dropped nil item, a layer that held fewer than five — would stage one
