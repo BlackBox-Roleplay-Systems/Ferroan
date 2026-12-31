@@ -586,6 +586,16 @@ fn every_grant_the_walk_ended_is_cleared_and_every_refused_post_is_held() {
 
     // Every grant is gone, the first row and the last one alike. 707-708 cleared
     // each of them before 712 posted, and no queue state may leave one standing.
+    //
+    // What these two read is the **end state** of `end_experience_grant` and not
+    // which of its writes produced it, and the difference is measured: deleting
+    // the 707-708 clear alone leaves both green, because the 718 leg reaches
+    // `scene_permissions::end_permissions` and its `end_item_grant` writes the
+    // same two words to zero under `ALL_PERMISSIONS`. The pin does both, so both
+    // stay, and the defect these two are here to catch is the one the review
+    // named — a walk answered as done with a grant still standing — which the
+    // early return below produces and which reddens the held count one assertion
+    // earlier.
     let (first_granter, first_mask) = grant_of(&scene, 0);
     let (last_granter, last_mask) = grant_of(&scene, count - 1);
     assert_eq!(
