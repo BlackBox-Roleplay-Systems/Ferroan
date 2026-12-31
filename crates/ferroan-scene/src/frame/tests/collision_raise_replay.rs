@@ -233,12 +233,13 @@ impl CrDraft {
     }
 }
 
-/// Column `i` of a row, by name in the panic. The two lifetimes are separate on
-/// purpose. The borrow of the vector is only as long as the loop reading it, but
-/// the text inside it is `&'static` because the recording is an `include_str!`,
-/// and that is what lets a probe's name and a raise's event name be stored as
-/// `&'static str` in the rows built below rather than copied out of it.
-fn cr_col<'a, 'b>(tok: &'a [&'b str], i: usize, line_no: usize, what: &str) -> &'b str {
+/// Column `i` of a row, by name in the panic. Only the inner lifetime is named,
+/// because the two borrows are not the same length: the slice's own borrow lasts
+/// only as long as the loop reading it and is elided, while the text inside it
+/// outlives that borrow because the recording is an `include_str!` and so is
+/// `&'static`. That is what lets a probe's name and a raise's event name be
+/// stored as `&'static str` in the rows built below rather than copied out of it.
+fn cr_col<'b>(tok: &[&'b str], i: usize, line_no: usize, what: &str) -> &'b str {
     tok.get(i).copied().unwrap_or_else(|| {
         panic!(
             "the {what} row at line {line_no} has no column {i}: {:?}",
