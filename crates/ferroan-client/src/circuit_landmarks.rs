@@ -27,9 +27,9 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleTeleportLandmarkRequest 10709-10755, HandleRegionHandleRequest
 //       10822-10826 and SendRegionHandle 3828-3834)
-//   Source/OpenSim.Region.CoreModules.Framework.ServiceThrottle/ServiceThrottleModule.cs
+//   Source/OpenSim.Region.CoreModules/Framework/ServiceThrottle/ServiceThrottleModule.cs
 //     (OnNewClient 102-105 and OnRegionHandleRequest 107-134)
-//   Source/OpenSim.Region.CoreModules.Framework.EntityTransfer/EntityTransferModule.cs
+//   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
 //     (OnNewClient 536-545, RequestTeleportLandmark 1638-1668 and
 //       TeleportHome 1679-1757 — the two subscribers this door's events reach)
 //   Source/OpenSim.Framework/AssetLandmark.cs (InternData 64-113, read through
