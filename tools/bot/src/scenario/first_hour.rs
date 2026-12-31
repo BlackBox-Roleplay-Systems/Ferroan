@@ -1188,16 +1188,24 @@ fn message_read(packet: &IncomingPacket, who: Uuid, to: Uuid, text: &str) -> Rea
 /// refusal nobody polled left the row MISSING and `fixtures/first-hour/gaps.txt`
 /// excused it.
 ///
-/// Neither the dialog byte nor the sentence is compared. `BusyAutoResponse` is an
-/// `InstantMessageDialog` value, that enum lives in OpenMetaverse, and the pin's
-/// tree does not carry it, so its byte is not measurable here -- [`IM_FROM_AVATAR`]
-/// is what this step *sent*, not what a refusal comes back in. Comparing the
-/// sentence too would turn a refusal worded differently from this revision's back
-/// into silence, which is the same defect by another route, so the three fields the
-/// pin writes are the whole question. The note names the refusal without carrying
-/// the region's own bytes: a recording is one line per row
-/// (`first_hour::recording_text`) and a note with a newline in it would break
-/// `first_hour::parse_recording`, which splits on lines.
+/// Neither the dialog byte nor the sentence is compared, and each for a reason
+/// this file can witness rather than assume. `BusyAutoResponse` is an
+/// `InstantMessageDialog` value; that enum lives in OpenMetaverse, the pin's tree
+/// does not carry it, and no libopenmetaverse checkout is present in `FERROAN_REF`
+/// here, so the byte is not measurable at the pin. The one OpenMetaverse package
+/// this repository does carry is `UtopiaSkye.OpenMetaverse` under
+/// `tools/instant-message-oracle`, whose three dialog bytes
+/// `fixtures/instant-message/digest.json` records are 0, 19 and 25 and which are
+/// measured against .NET 10.0.14 and not against the pin -- a different package
+/// than the one the pin compiles against, so quoting its byte here would put an
+/// expectation from no reference into a predicate. [`IM_FROM_AVATAR`] is what this
+/// step *sent*, not what a refusal comes back in. Comparing the sentence too would
+/// turn a refusal worded differently from this revision's back into silence, which
+/// is the same defect by another route, so the three fields the pin writes are the
+/// whole question. The note names the refusal without carrying the region's own
+/// bytes: a recording is one line per row (`first_hour::recording_text`) and a note
+/// with a newline in it would break `first_hour::parse_recording`, which splits on
+/// lines.
 fn refusal_read(packet: &IncomingPacket, who: Uuid, to: Uuid) -> Read {
     let Ok(message) = packet.decode::<InstantMessagePacket>() else {
         return Read::Wrong(
