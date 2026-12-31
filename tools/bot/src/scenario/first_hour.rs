@@ -2087,9 +2087,10 @@ mod tests {
     use crate::world;
     use ferroan_protocol::msgs::{
         AvatarPropertiesReply, ChatFromSimulator, ImprovedInstantMessage as InstantMessagePacket,
-        ObjectUpdate, UpdateCreateInventoryItem, object_update, update_create_inventory_item,
+        ObjectUpdate, RezObject, UpdateCreateInventoryItem, object_update,
+        update_create_inventory_item,
     };
-    use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer};
+    use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer, parse_packet};
     use glam::Vec3;
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
@@ -3660,6 +3661,30 @@ mod tests {
         None
     }
 
+    /// The request an arm put on the wire, read back off the region's own socket.
+    ///
+    /// The socket is not empty when an arm sends: [`loopback`] connects a session,
+    /// and connecting sends `UseCircuitCode`, so the first datagram is that one and
+    /// not the step's. Whatever else arrives first is read and dropped, and the whole
+    /// wait is bounded -- an arm that sent nothing fails on the deadline rather than
+    /// hanging the suite, which is the difference between a test that is red and one
+    /// that never finishes.
+    async fn request_of(region: &tokio::net::UdpSocket, want: MsgId) -> IncomingPacket {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut buf = [0u8; 8192];
+            let left = deadline.saturating_duration_since(Instant::now());
+            let (len, _) = tokio::time::timeout(left, region.recv_from(&mut buf))
+                .await
+                .unwrap_or_else(|_| panic!("no datagram of {want:?} on the region socket"))
+                .unwrap_or_else(|error| panic!("the region socket failed: {error}"));
+            let packet = parse_packet(&buf[..len]).expect("a datagram the bot sent parses");
+            if packet.id == want {
+                return packet;
+            }
+        }
+    }
+
     /// Drive both circuits until the walk has recorded `count` prims.
     ///
     /// Every test below turns on a prim being recorded on a circuit *before* the
@@ -4396,22 +4421,30 @@ mod tests {
 
     /// The rez step asks for the item the take numbered, at a place it drew.
     ///
-    /// The packet's own fields are measured in
-    /// `first_hour_objects::tests::the_rez_asks_for_the_item_at_the_place_drawn`;
-    /// what is measured here is that the arm joins the two steps -- it reads the id
-    /// out of the state and sends a request whose answer is a new prim at a drawn
-    /// place, which is the [`Seek`] the build and the copy are already answered by.
+    /// The arm's own fields are measured in
+    /// `first_hour_objects::tests::the_rez_asks_for_the_item_at_the_place_drawn`,
+    /// which hands `rez_object` an id and a place of its own choosing. What is
+    /// measured here is the join, and it is measured on the wire rather than on the
+    /// [`Knock::Sent`] the arm returns: the request that went out carries the id the
+    /// take numbered and the place this step drew. Watching only for a `Sent` left
+    /// the whole crate green with a made-up id in place of the take's, which is the
+    /// one fact the two steps exist for -- an arm that asked for an item nothing
+    /// numbered would be refused at `InventoryAccessModule.RezObject` and the walk
+    /// would record a MISSING for a packet the region never had anything to answer.
     #[tokio::test]
     async fn the_rez_step_asks_for_the_item_the_take_numbered() {
-        let (mut owner, _region) = loopback().await;
+        let (mut owner, region) = loopback().await;
         let (mut chat, _observer) = loopback().await;
+        // Written here and not read back out of `built` alone, so that an arm which
+        // overwrote the state could not answer for itself.
+        let numbered = Uuid::from_u128(0x17);
         let mut built = Built {
-            taken: Some(Uuid::from_u128(0x17)),
+            taken: Some(numbered),
             ..Default::default()
         };
         let mut draws = Draws::new(0x935);
         let step = crate::first_hour::Step::find("rez-object").expect("the walk knocks on it");
-        match knock(
+        let at = match knock(
             &harness(),
             &mut owner,
             &mut chat,
@@ -4421,15 +4454,50 @@ mod tests {
         )
         .await
         {
-            Knock::Sent(Seek::NewPrim { at }) => {
-                assert_ne!(at, Vec3::ZERO, "the rez step asked for no place at all");
-            }
+            Knock::Sent(Seek::NewPrim { at }) => at,
             Knock::Sent(_) => panic!("the rez step asked for something other than a new prim"),
             Knock::Unready(how) => panic!("the rez step was not knocked on: {how}"),
             Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
                 panic!("the rez step did not send a request")
             }
-        }
+        };
+        assert_ne!(at, Vec3::ZERO, "the rez step asked for no place at all");
+        assert_eq!(
+            built.taken,
+            Some(numbered),
+            "the arm did not leave the take's item where the walk reads it"
+        );
+        // The place came out of this step's own draw and not out of anything the
+        // state already held: one candidate drawn, and the one the wait looks for.
+        assert_eq!(
+            draws.drawn,
+            vec![at],
+            "the place on the wire is not the place this step drew"
+        );
+
+        let agent = owner.agent();
+        let request = request_of(&region, RezObject::ID).await;
+        let rez: RezObject = request
+            .decode()
+            .expect("the request the arm sent is a RezObject");
+        assert_eq!(
+            rez.inventory_data.item_id, numbered,
+            "the rez asked for an item the take never numbered"
+        );
+        assert_eq!(
+            rez.rez_data.ray_end, at,
+            "the rez asked for a place other than the one its own Seek carries"
+        );
+        assert_eq!(
+            rez.rez_data.ray_start, at,
+            "the ray does not start where the walk drew"
+        );
+        assert!(
+            rez.rez_data.ray_end_is_intersection,
+            "the prim would land where the region decided and not where the walk drew"
+        );
+        assert_eq!(rez.agent_data.agent_id, agent.agent_id);
+        assert_eq!(rez.agent_data.session_id, agent.session_id);
     }
 
     /// An object step with nothing to act on sends nothing, and that is a FAIL of
