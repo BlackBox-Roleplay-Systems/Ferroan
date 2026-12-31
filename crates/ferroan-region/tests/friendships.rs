@@ -5,14 +5,21 @@
 //! the three doors that turn a viewer's packet into rows and into packets on
 //! somebody else's feed.
 //!
-//! Every case starts from a **datagram**. [`ferroan_protocol::build_packet`]
-//! writes the packet the way the circuit's own encoder does,
-//! [`ferroan_protocol::parse_packet`] reads it back the way the serve loop does
-//! and [`Msg::decode`](ferroan_protocol::Msg::decode) the way the arm does, so
-//! what reaches the region is the field the arm reads and not a value the test
-//! invented. The three packets are 297, 298 and a 254 whose dialog is 38, and the
-//! field each one carries is the one `LLClientView.cs` 9151-9173 and 9126-9149
-//! read at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+//! Every case's **offer** leg starts from a **datagram**, and four cases read
+//! the friend id of an accept or a decline off one the same way.
+//! [`ferroan_protocol::build_packet`] writes the packet the way the circuit's
+//! own encoder does, [`ferroan_protocol::parse_packet`] reads it back the way
+//! the serve loop does and [`Msg::decode`](ferroan_protocol::Msg::decode) the
+//! way the arm does, so what reaches the region is the field the arm reads and
+//! not a value the test invented. Five cases hand `accept` or `decline` an id
+//! no datagram carried — the not-here case, the child-only case, the
+//! off-connector case and the two store cases that go through `the_three_doors`
+//! — because the gate each of them tests sits above the packet; the road a 297
+//! or a 298 takes through the circuit to those two arms is walked instead by
+//! `a_friendship_packet_walks_the_dispatch_to_both_viewers_and_the_service` in
+//! `src/main.rs`. The three packets are 297, 298 and a 254 whose dialog is 38,
+//! and the field each one carries is the one `LLClientView.cs` 9151-9173 and
+//! 9126-9149 read at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 //!
 //! What each case then witnesses is the whole of a door: the rows the friends
 //! service holds afterwards, read out of the table rather than read back through
