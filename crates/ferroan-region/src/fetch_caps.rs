@@ -6931,6 +6931,72 @@ mod tests {
         assert!(rig.caps.save.lock().unwrap().is_empty());
     }
 
+    /// The two script-task names this row grants and does not serve
+    /// (`UpdateItemAsset.cs` 277-281 register them behind
+    /// `TaskScriptUpdatedCall`, whose save ends in `CreateScriptInstanceEr`).
+    /// One is [`a_script_task_name_is_refused_and_counted`] under each name,
+    /// because the two are separate registrations at the pin and a name that
+    /// lost its grant would answer at the listener and not at the cap.
+    #[tokio::test]
+    async fn the_script_task_name_is_refused_and_counted() {
+        a_script_task_name_is_refused_and_counted("UpdateScriptTask").await;
+    }
+
+    #[tokio::test]
+    async fn the_legacy_script_task_name_is_refused_and_counted() {
+        a_script_task_name_is_refused_and_counted("UpdateScriptTaskInventory").await;
+    }
+
+    /// A request under either name is answered the way the pin answers a
+    /// `GetSceneObjectPart` that finds no part: a 200 carrying an
+    /// `LLSDAssetUploadError` "object not found" and a zero identifier
+    /// (`UpdateItemAsset.cs` 84-86, 269-272), and never a status of its own.
+    /// Nothing waits behind it — no uploader is minted — and the item is never
+    /// read, because the refusal happens before the frame is asked.
+    ///
+    /// `region.save-task-requests` is the readout for a request Ferroan did not
+    /// carry to the frame at all, which is what these two are; the counter is
+    /// process-wide and other tests in the crate reach the same id, so the
+    /// assertion is a floor and not an exact count.
+    async fn a_script_task_name_is_refused_and_counted(name: &str) {
+        let rig = save_rig(vec![SaveItem::Notecard]).await;
+        let before = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
+        let answer = rig
+            .caps
+            .handle(save_exchange(
+                save_agent(),
+                name,
+                "/seed",
+                save_request(save_item_id(), Uuid::from_u128(0x7e5), ""),
+                None,
+            ))
+            .await;
+        assert!(
+            answer.handled,
+            "{name}: a granted name is answered at the cap, not missed at the listener"
+        );
+        assert_eq!(answer.status, StatusCode::OK, "{name}");
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            "<llsd><map><key>message</key><string>object not found</string>\
+             <key>identifier</key>\
+             <uuid>00000000-0000-0000-0000-000000000000</uuid></map></llsd>",
+            "{name}: the refusal the pin answers for a part it cannot find"
+        );
+        assert!(
+            rig.caps.save.lock().unwrap().is_empty(),
+            "{name}: nothing waits behind a refused request"
+        );
+        assert!(
+            rig.mock.paths().is_empty(),
+            "{name}: the item is never read, the arm refusing before the frame"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS) > before,
+            "{name}: the readout names a request the region did not serve"
+        );
+    }
+
     /// The compile target the offer retains is bounded, and the bound refuses
     /// rather than cuts. [`MAX_SAVE_TARGET_UNITS`] holds why: the rule reads the
     /// whole text to decide a script's engine, so cutting one short decides a

@@ -1556,4 +1556,92 @@ mod tests {
             "and so does the edit gate"
         );
     }
+
+    /// `CanEditNotecard`'s prim-inventory walk is inline and not
+    /// `GetObjectItemPermissions`, and the two part company twice.
+    ///
+    /// The pin's branch (`PermissionsModule.cs` 1491–1510) sends a row whose
+    /// `OwnerID` is not the caller's into the group walk and refuses it there
+    /// when `GroupID.IsZero()`. `GetObjectItemPermissions` (1042–1068) has no
+    /// such arm: it answers `AllEffective` for an administrator whatever the
+    /// row's owner and group are, so a gate that read [`Self::item_mask`] would
+    /// admit an administrator the pin refuses. The second difference runs the
+    /// other way and needs a caller who is *not* an administrator: where the
+    /// group owns the row and carries `ObjectManipulate` but the row's own bits
+    /// are short of Modify-and-Copy, 1502–1507 does not return — it falls
+    /// through to the `GroupPermissions` test at 1508 and admits on those —
+    /// while `item_mask` answers `CurrentPermissions` at 1060 and the caller's
+    /// Modify-and-Copy test refuses.
+    ///
+    /// Every actor below passes the object mask at 1483 first, so the row is the
+    /// only thing left that can decide: the object is moddable to its owner and
+    /// to the group that owns it, and an administrator is `AllEffective` to
+    /// everything.
+    #[test]
+    fn the_notecard_gate_takes_no_administrator_shortcut() {
+        let agent = Uuid::from_u128(SCRIPT_AGENT);
+        let owner = Uuid::from_u128(SCRIPT_OTHER);
+        let group = Uuid::from_u128(SCRIPT_GROUP);
+        let both = PERM_MODIFY | PERM_COPY;
+        // Moddable to its owner and to the group that owns it, so 1483 admits
+        // every actor here and the row decides.
+        let root = script_root(
+            owner,
+            group,
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY | PERM_MOVE,
+            both,
+        );
+        let target = script_target(&root);
+        let admin = script_actor(&no_service_powers, agent, true);
+
+        // 1491–1494: somebody else's row, and no group on it.
+        let theirs = script_item(owner, Uuid::nil(), both, both);
+        assert!(
+            admin.item_mask(&theirs) & both == both,
+            "the case has to be one `item_mask` would admit, or it witnesses nothing"
+        );
+        assert!(
+            !admin.can_edit_notecard(&target, Some(&theirs)),
+            "1491–1494 refuses an administrator who does not own the row and \
+             whose row carries no group, ahead of either permission word"
+        );
+        assert!(
+            !admin.can_edit_notecard(&target, None),
+            "1487–1489 refuses where the prim holds no such row at all"
+        );
+
+        // 1502–1510, read by a caller who is not an administrator so that
+        // `item_mask` falls to its own group arm and not to 1050. The object is
+        // deeded to the same id the row's group carries, which is what makes
+        // `ti.GroupID.Equals(ti.OwnerID)` true at 1502.
+        let deeded_root = script_root(
+            owner,
+            owner,
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_MOVE,
+            both,
+        );
+        let deeded = script_target(&deeded_root);
+        let manipulate = |asked: Uuid| (asked == owner).then_some(OBJECT_MANIPULATE);
+        let member = script_actor(&manipulate, agent, false);
+        // The row's own bits are short and its group word is full.
+        let short = script_item(owner, owner, PERM_MODIFY, both);
+        assert_eq!(
+            member.object_mask(&deeded, true, false, true) & PERM_MODIFY,
+            PERM_MODIFY,
+            "the case has to pass 1483 on the object's mask alone"
+        );
+        assert!(
+            member.can_edit_notecard(&deeded, Some(&short)),
+            "1502–1507 falls through when the row's own bits are short, and \
+             1508–1510 admits on the group word"
+        );
+        // The same row with a group word that is short too: nothing admits it.
+        let short_word = script_item(owner, owner, PERM_MODIFY, PERM_MODIFY);
+        assert!(
+            !member.can_edit_notecard(&deeded, Some(&short_word)),
+            "1511 refuses where neither word carries Modify and Copy"
+        );
+    }
 }
