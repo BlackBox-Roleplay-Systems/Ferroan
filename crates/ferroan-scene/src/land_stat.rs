@@ -687,12 +687,15 @@ pub fn joined_owner_name(pair: Option<&(String, String)>, owner: Uuid) -> String
 /// element for each of the three, which is a byte difference a viewer reads, and
 /// `fixtures/land-stat/events.txt` records the builder side.
 ///
-/// The bytes are recorded and not argued for. That file holds what
-/// `SendLandStatReply` enqueued for six row shapes — an empty reply, a fractional
-/// position and score, a row of zeros and nils and empty names, a word above
-/// `i32::MAX`, a byte count past 2^24 with `Urls` at `int.MaxValue`, and the two
-/// figures Q754 measured against the pin's tie rule — and
+/// The bytes are recorded and not argued for. That file holds what the encoder
+/// behind `SendLandStatReply` writes for six row shapes — an empty reply, a
+/// fractional position and score, a row of zeros and nils and empty names, a word
+/// above `i32::MAX`, a byte count past 2^24 with `Urls` at `int.MaxValue`, and
+/// the two figures Q754 measured against the pin's tie rule — and
 /// `the_event_is_the_bytes_the_pin_enqueued` requires this element to be them.
+/// Five of the six carry report type 0 or 2 and are answers the handler makes;
+/// the sixth carries type 1, which 1929-1933 delegates and which the handler
+/// answers with no rows, and it stands for the builder family's four empty rules.
 /// `tools/land-stat-oracle` records them from the assembly the pin's
 /// `Directory.Build.props` 32 binds, so the comparison is against the encoder's own
 /// code and not against a Ferroan round trip. The walk is not in the recording and
