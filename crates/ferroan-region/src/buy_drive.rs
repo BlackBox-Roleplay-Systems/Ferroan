@@ -3604,6 +3604,199 @@ mod tests {
         );
     }
 
+    /// The contents branch's own post (Q941), the one shape that tells the viewer
+    /// about a moved item and answers **no** item: `MoveTaskInventoryItems`'
+    /// per-item loop (`BuySellModule.cs` 2264–2277) names no `SendInventoryItemCreateUpdate`,
+    /// so 661's three are the whole of what the buyer is told about an item a
+    /// fallback moved, and the copy case above cannot witness that — it asserts a
+    /// reply follows the trio, which is true only of 232.
+    ///
+    /// The snapshot is the recording's own, `contents-buy-stranger-moves`, whose
+    /// three task items all carry the transfer bit and are all copyable, so none
+    /// of them alerts at 2275 and none leaves the prim at 2271. 616's add is
+    /// refused for the **first** item alone: that one takes 658–662's fallback and
+    /// posts, and the other two are `Added` with nothing told, which is what makes
+    /// the count of elements a comparison and not a constant.
+    ///
+    /// The buyer is seated over a feed carrying a circuit's session, because 13574
+    /// writes that session into 681's element and the seat is the only place the
+    /// frame can read it from. What is pinned is the road and not the bytes: the
+    /// two elements' contents are `placement.rs`'s own tests, and the alert is
+    /// read for the folder 683 names because this mock answers every folder under
+    /// one name, as the copy case's doc says.
+    #[tokio::test]
+    async fn a_refused_first_contents_add_tells_the_buyer_and_answers_no_item() {
+        let case = case_named("contents-buy-stranger-moves");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let root_folder_id = fx_uuid(&world["root_folder_stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_CONTENTS,
+            category,
+            group: None,
+            contents: Some(ferroan_scene::ContentsSnapshot {
+                root: recorded_root["local"].as_u64().expect("a local") as u32,
+                name: recorded_root["name"].as_str().expect("a name").to_owned(),
+                owner: fx_uuid(&recorded_root["owner"]),
+                items: recorded_root["items"]
+                    .as_array()
+                    .expect("the task items")
+                    .iter()
+                    .map(task_item)
+                    .collect(),
+            }),
+        };
+
+        // 616's add refused for the first item alone. `refuse_items` refuses the
+        // whole chain and so never reaches 661, which is why the copy case above
+        // and this one share this knob and not that one.
+        let (base, services) = mock_services_first_add_refused(root_folder_id, 1).await;
+        let (inventory, _assets) = mock_clients(&base);
+        let frame = test_frame();
+        // The sink the region installs at startup (`startup.rs` 2337). Without it
+        // `Scene::emit_event` logs the drop and neither element goes anywhere.
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // The seat's own session, the value `circuit_dispatch.rs`'s attach site
+        // stamps and 13574 writes into 681's element.
+        let session = Uuid::from_u128(0x942_0b01);
+        let feed = attach_buyer_seated(&frame, buyer, session).await;
+
+        contents_job(&job, &inventory, &frame, true, false).await;
+        // The barrier over the frame's one channel: every post the move made has
+        // been applied when this answers.
+        frame.frames().unwrap().wait().await.unwrap();
+
+        // The path: the branch's own root read (2256) and new folder (2260), then
+        // the first item's refused add (616), the fallback's type lookup (629 —
+        // the item is an object and 6 is a folder type), its root read (641), its
+        // second add (658) and 680's read of that folder's parent, then the other
+        // two items' adds, then each `SendInventoryUpdate`'s content read followed
+        // by its folder row (2361–2369).
+        assert_eq!(
+            services.methods(),
+            vec![
+                "GETROOTFOLDER",
+                "ADDFOLDER",
+                "ADDITEM",
+                "GETFOLDERFORTYPE",
+                "GETROOTFOLDER",
+                "ADDITEM",
+                "GETFOLDER",
+                "ADDITEM",
+                "ADDITEM",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+            ],
+            "the contents move with 616's first add refused and 661's parent read, and \
+             no call for the two items whose add was not refused"
+        );
+
+        let recorded = elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "681's removal and 682's bulk update for the one item the fallback moved, \
+             and no third for the two it did not: {recorded:?}"
+        );
+        assert_eq!(recorded[0].0, buyer, "681's element is the buyer's own");
+        assert_eq!(recorded[1].0, buyer, "682's element is the buyer's own");
+        let (removal, bulk) = (&recorded[0].1, &recorded[1].1);
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!("<key>SessionID</key><uuid>{session}</uuid>")),
+            "13574's SessionID is the seated buyer's own and not nil: {removal}"
+        );
+        assert!(
+            bulk.contains("<string>BulkUpdateInventory</string>"),
+            "the second element is 13618's bulk update: {bulk}"
+        );
+
+        // 682's element and 658's add are one `InventoryItemBase`, so the element
+        // carries the id that add stored and the folder the fallback resolved —
+        // the root, and **not** 2260's new folder the branch had built the item
+        // in. A post that carried the item as the branch made it would name the
+        // new folder here and redden.
+        let stored = fields_of(&services.of_method("ADDITEM")[1])
+            .get("ID")
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !stored.is_empty()
+                && bulk.contains(&format!("<key>ItemID</key><uuid>{stored}</uuid>")),
+            "682's element carries the one item 658's add stored: {bulk}"
+        );
+        let new_folder = fields_of(&services.of_method("ADDFOLDER")[0])
+            .get("ID")
+            .cloned()
+            .expect("the new folder's id");
+        assert!(
+            bulk.contains(&format!("<key>FolderID</key><uuid>{root_folder_id}</uuid>")),
+            "682's element carries the folder the fallback landed the item in: {bulk}"
+        );
+        assert!(
+            !bulk.contains(&new_folder),
+            "and not 2260's new folder, which 658–662 moved the item out of: {bulk}"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            packets.len(),
+            3,
+            "686's alert and 2279–2283's two `SendInventoryUpdate` packets, and no \
+             create-update for any of the three items: {packets:?}"
+        );
+        let AvatarPacket::AgentAlertModal(alert, modal) = &packets[0] else {
+            panic!(
+                "686's alert is the first packet on the buyer's feed, ahead of both \
+                 folder packets: {:?}",
+                packets
+            );
+        };
+        assert!(!modal, "686 passes `false`, as 3232's modal caller does");
+        assert!(
+            alert.contains("fixture"),
+            "683 names the folder the fallback resolved: {alert}"
+        );
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::CreateUpdate(_))),
+            "2264–2277 names no per-item create reply, so the trio is all the buyer is \
+             told about an item a fallback moved: {packets:?}"
+        );
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|packet| matches!(packet, AvatarPacket::Descendents(_)))
+                .count(),
+            2,
+            "2279–2283's two `SendInventoryUpdate` packets and no other"
+        );
+    }
+
     /// The zero-category copy: the packet's category rides into the item's
     /// folder as it arrives (`BuySellModule.cs` 211) and the pin's first add
     /// needs `IsNotZero()` (`Scene.Inventory.cs` 616), so the type-folder

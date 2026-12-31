@@ -30,23 +30,43 @@ Q912's FIX 6 captured — see
 for why, in short, because 661 re-resolves the presence and the client where it runs
 and FIX 6 is about a reply that takes `remoteClient`.
 
-Two cases drive the take and the buy posts, because a frame with no viewer seated
-drops what it is posted and the recorded link case was the only one that reached
-661: `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply` in
-`take_drive.rs` and
-`a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply` in
-`buy_drive.rs`. Each seats the item's owner over a feed carrying a circuit's
-session, installs the sink the region installs at startup, and reads back the two
-elements and the two packets — what they witness is the road (676's owner, 13574's
-session, the order ahead of packet 267, the two folder names 683 and 685 compose)
-and not the elements' bytes, which
-[`placement.rs`](../../../crates/ferroan-scene/src/placement.rs)'s own tests carry.
+Three cases drive the take and the buy's two posts, because a frame with no viewer
+seated drops what it is posted and the recorded link case was the only one that
+reached 661: `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply`
+in `take_drive.rs`,
+`a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply` and
+`a_refused_first_contents_add_tells_the_buyer_and_answers_no_item` in `buy_drive.rs`.
+Each seats the item's owner over a feed carrying a circuit's session, installs the
+sink the region installs at startup, and reads back the two elements and the packets
+— what they witness is the road (676's owner, 13574's session, the order ahead of
+packet 267, the two folder names 683 and 685 compose) and not the elements' bytes,
+which [`placement.rs`](../../../crates/ferroan-scene/src/placement.rs)'s own tests
+carry.
+
+The contents case is the one shape that posts the trio with **no** packet 267 behind
+it: `MoveTaskInventoryItems`'s per-item loop (`BuySellModule.cs` 2264–2277) names no
+`SendInventoryItemCreateUpdate`, so the three are the whole of what the buyer is told
+about an item a fallback moved. Its snapshot is the recording's own
+(`contents-buy-stranger-moves`, three task items) with 616's add refused for the
+first alone, which is what makes the element count a comparison and not a constant:
+one item takes 658–662's fallback and posts, the other two are `Added` and tell the
+viewer nothing, and 682's element names the folder the fallback resolved and not the
+new folder 2260 had built the item in.
 
 `circuit_dispatch.rs` 1084 now builds the viewer's feed with
 [`TerrainFrame::new_feed_for`](../../../crates/ferroan-scene/src/frame.rs), which
 carries the arriving circuit's `session_id`, so the `SessionId` 13574 writes is the
-session of the connection holding the item owner and not a nil. No new bound comes
-with any of it: the two folder names are inventory replies already bounded by
+session of the connection holding the item owner and not a nil. The three cases above
+build their own seats and so cannot witness that hand-off, which is why
+`the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session` in
+`main.rs` exists beside Q912's rig: it seats the viewer by logging it in over a real
+circuit — nothing in the test names a session — then walks a 426 whose 616 add the
+stub refuses, and reads 681's element off the sink the region installs. Reverting 1084
+to `new_feed()` writes `<key>SessionID</key><uuid />` and reddens it alone; the two
+worker cases and `terse.rs`'s feed test stay green either way, the first because they
+call `new_feed_for` themselves and the second because it builds feeds through
+`sharing` and `with_session`. No new bound comes with any of it: the two folder names
+are inventory replies already bounded by
 [`inventory.row-bytes`](../../../docs/limits/inventory.row-bytes.md) and
 [`inventory.fields`](../../../docs/limits/inventory.fields.md), and the alert's
 leading slash and 255-byte cut are the client stack's, as
