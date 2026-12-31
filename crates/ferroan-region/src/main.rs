@@ -26059,12 +26059,16 @@ mod tests {
             .expect("a fresh frame holds the inventory worker's receiver");
 
         // The stub answers the Trash lookup with the folder the recording names
-        // and counts every lookup, so a worker that asked for a folder of the
-        // row's type instead — or that asked for none and left the item on zero —
-        // is caught by the counts and the folder below. The one add is accepted,
-        // as the recording's stored item shows, and its body is recorded.
+        // and records the body of every lookup, so the two claims below are
+        // witnessed and not only counted. A count alone cannot tell the two
+        // workers apart: one that asked for a folder of the row's own asset type
+        // makes the same one lookup and is answered with the same Trash folder,
+        // so only the request's own `TYPE=` field separates it, and only a worker
+        // that asked for none and left the item on zero reddens on the count and
+        // the folder. The one add is accepted, as the recording's stored item
+        // shows, and its body is recorded.
         let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
-        let trash_lookups: Arc<Mutex<usize>> = Arc::default();
+        let trash_lookups: Arc<Mutex<Vec<String>>> = Arc::default();
         let folder_answer = format!(
             "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT>\
              <folder type=\"List\"><ParentID>00000000-0000-0000-0000-000000000000</ParentID>\
@@ -26083,9 +26087,10 @@ mod tests {
                     let folder_answer = folder_answer.clone();
                     async move {
                         let answer = if body.contains("METHOD=GETFOLDERFORTYPE") {
-                            *trash_lookups
+                            trash_lookups
                                 .lock()
-                                .unwrap_or_else(|poison| poison.into_inner()) += 1;
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .push(body);
                             folder_answer
                         } else {
                             if body.contains("METHOD=ADDITEM") {
@@ -26170,12 +26175,22 @@ mod tests {
             "1975: the owner is the remover"
         );
         assert_eq!(move_task_field(body, "AssetID"), asset_id.to_string());
+        let lookups = trash_lookups
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         assert_eq!(
-            *trash_lookups
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()),
+            lookups.len(),
             1,
-            "the worker asked GetFolderForType once, for the Trash 1916 reads"
+            "the worker asked GetFolderForType once; asking for none and storing \
+             on the zero folder is caught by the folder the add carries below"
+        );
+        assert_eq!(
+            move_task_field(&lookups[0], "TYPE"),
+            ferroan_scene::inventory_transfer::FOLDER_TYPE_TRASH.to_string(),
+            "1916 asks for FolderType.Trash and not for the row's own asset type \
+             {asset_type}: the stub answers every lookup with the same Trash \
+             folder, so the count above cannot tell the two apart"
         );
         // The reply the add owes whatever the add answered (713 spends no `bool`,
         // 714 replies), over the row as the add finally placed it.
@@ -26259,14 +26274,25 @@ mod tests {
             2,
             "two adds for two deletes that each found a row"
         );
+        let lookups = trash_lookups
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         assert_eq!(
-            *trash_lookups
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()),
+            lookups.len(),
             2,
-            "one Trash read per delete, and no folder of the row's own type: 1916 \
-             asks for the Trash whatever the row is"
+            "one Trash read per delete that found a row, and no folder of the \
+             row's own type: 1916 asks for the Trash whatever the row is, and the \
+             two deletes that found nothing returned at 1913-1914 before the read"
         );
+        for lookup in &lookups {
+            assert_eq!(
+                move_task_field(lookup, "TYPE"),
+                ferroan_scene::inventory_transfer::FOLDER_TYPE_TRASH.to_string(),
+                "neither read asked for the copyable row's own asset type \
+                 {asset_type} instead: {lookup}"
+            );
+        }
 
         worker.abort();
         harness.finish().await.unwrap();
