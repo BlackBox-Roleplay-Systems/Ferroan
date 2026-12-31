@@ -792,17 +792,22 @@ async fn stage_environment(
                 "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
             );
         }
-        // Q869: the offline store the door's third arm reaches, read off the same
-        // ini `config.messaging` and `config.hg_arrival` read and built before the
-        // door, because the pin's `RegionLoaded` 109 subscribes the module to the
-        // transfer module before the region serves anything. `None` is a region
-        // that did not select `Offline Message Module V2`, which is every shipped
-        // region's answer — `RegionServerDefaults.ini` 1057-1058 carries both keys
-        // commented out. A malformed `ForwardOfflineGroupMessages` stops startup as
-        // every other boolean reader in this crate does, and only once the module
-        // is selected, so the stock configuration never reads it.
-        let offline_messages = ferroan_region::offline_message::OfflineMessages::from_config(
-            &config.server,
+        // Q869: the offline store the door's third arm reaches, and the presence
+        // connector that decides whether the pin would have stored, built before
+        // the door because the pin's `RegionLoaded` 109 subscribes the module to
+        // the transfer module before the region serves anything. The store is read
+        // off the same ini `config.messaging` and `config.hg_arrival` read and the
+        // presence connector off `config.presence_server_uri`, which every other
+        // grid connector is built from. `None` is a region that did not select
+        // `Offline Message Module V2`, which is every shipped region's answer —
+        // `RegionServerDefaults.ini` 1057-1058 carries both keys commented out —
+        // and then no presence connector is built either, since a region that
+        // opens no store has no lookup to answer. A malformed
+        // `ForwardOfflineGroupMessages` stops startup as every other boolean reader
+        // in this crate does, and only once the module is selected, so the stock
+        // configuration never reads it.
+        let offline_arm = ferroan_region::instant_message_door::OfflineArm::from_config(
+            &config,
             tokio::runtime::Handle::current(),
         )?;
         // Q847: the instant-message door, installed over the same window as the
@@ -814,7 +819,7 @@ async fn stage_environment(
         // message from one the grid took.
         match ferroan_region::instant_message_door::ScriptInstantMessage::install(
             frame,
-            offline_messages,
+            offline_arm,
         )
         .await
         {

@@ -357,6 +357,22 @@ impl OfflineMessages {
         self.forward_group
     }
 
+    /// 208-222 as the door asks it before anything else: would this module hold
+    /// a message of this dialog at all? [`Self::store`] answers the same question
+    /// and then opens a socket; the door asks first so that a dialog it does not
+    /// hold costs no presence lookup either.
+    ///
+    /// The pin's order is the other way round. Its arm 2 looks the recipient up
+    /// at `MessageTransferModule.cs` 519 for every undeliverable message and only
+    /// then raises the event whose handler runs these gates, so the pin spends one
+    /// `GetAgents` on a dialog it goes on to refuse at 208-215. Nothing observable
+    /// differs — neither side stores, notifies or delivers a message the module
+    /// does not hold — and the pin's arm 2 is not installed here, so the lookup
+    /// exists only to decide whether to store.
+    pub fn holds(&self, dialog: u8) -> bool {
+        admitted(dialog, self.forward_group)
+    }
+
     /// 208-225: the two gates, then the store.
     ///
     /// The gates are answered before any socket is opened, so a dialog the module

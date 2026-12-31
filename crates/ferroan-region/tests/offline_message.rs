@@ -17,8 +17,10 @@
 //! builds it, installs the door through the same entry
 //! [`ScriptInstantMessage::install`] `startup.rs` calls, starts a real Phlox
 //! script on a stored part and reads the request off a loopback store the way
-//! the pin's grid service would. Nothing here calls the arm, the connector or
-//! `stored` directly.
+//! the pin's grid service would. Every message the script path produces goes
+//! through the door the way a running region produces it; the one exception is the
+//! test at the end of this file, which calls the production handler directly
+//! because no script can produce the dialog that test needs.
 //!
 //! # What the recording witnesses here
 //!
@@ -43,32 +45,32 @@
 //!
 //! # What this test cannot witness
 //!
-//! The **notice**. `llInstantMessage` is dialog 19
-//! (`InstantMessageDialog.MessageFromObject`, `LSLSystemAPI.cs` 1696), and
-//! `UndeliveredMessage` 227 sends the sender nothing but dialog 0. The region's
-//! one production producer of a dialog-0 message is the bot door
-//! (`ferroan_scene::frame::scene_bot_actions`' `SendInstantMessageForBot`
-//! body), and an NPC it created holds no viewer feed for the notice to be read
-//! off, so the notice's arrival at a real viewer is witnessed by the recording's
-//! `off-agent-saved`, `off-agent-refused`, `off-agent-false` and `off-encode`
-//! lines, recomputed from the port by the fixture test, and by the unit test
-//! beside `crate::offline_message` — and not here. What this file witnesses of
-//! 227 is the other half of it: the sender **is** seated, with a feed of its
-//! own, and dialog 19 still sends it nothing. A third arm that told every stored
-//! sender about the store's answer puts a packet on that feed and fails here.
+//! The **notice** at 227-241 is witnessed here, but not through a script.
+//! `llInstantMessage` is dialog 19 (`InstantMessageDialog.MessageFromObject`,
+//! `LSLSystemAPI.cs` 1696), and `UndeliveredMessage` 227 sends the sender nothing
+//! but dialog 0, so the door's own path can only ever prove the notice's absence.
+//! `the_sender_is_told_what_the_store_answered` therefore drives a recorded
+//! dialog-0 case through [`undeliverable`], the handler the door's offline thread
+//! calls, and reads the packet off the seated sender's feed against the
+//! recording's own `notice=` token. What the script path witnesses of 227 is the
+//! other half: the sender **is** seated, with a feed of its own, and dialog 19
+//! still sends it nothing. A third arm that told every stored sender about the
+//! store's answer puts a packet on that feed and fails here.
 //!
-//! The **sender's seat**, and with it 229's `FindClient` 158-167, cannot be
-//! witnessed here either, and for the same reason rather than a worse one. That
-//! walk answers a client for a presence holding the sender's id and **not** a
-//! child's, and `ferroan_region::instant_message_door::finds_a_client` is the
-//! port's copy of it: the delivery thread calls it over the one seat row a frame
-//! answers, and `tests/instant_message_fixtures.rs` reads the same function over
-//! the recording's scene list rather than restating it, so the rule cannot drift
-//! between the two. Its child and absent rows are not reachable from a running
-//! region. A dialog-0 message has one producer, the bot door, and that door's own
-//! gate — `bot_door_gate` and then the record and presence reads in
-//! `SendInstantMessageForBot` — refuses a sender holding no bot record or no
-//! presence, so nothing is raised for one; and a sender who could be a child or
+//! The **sender's seat**, and with it 229's `FindClient` 158-167, is witnessed
+//! only for the row a running region can produce. That walk answers a client for a
+//! presence holding the sender's id and **not** a child's, and
+//! `ferroan_region::instant_message_door::finds_a_client` is the port's copy of
+//! it: the delivery thread calls it over the one seat row a frame answers, and
+//! `tests/instant_message_fixtures.rs` reads the same function over the recording's
+//! scene list rather than restating it, so the rule cannot drift between the two.
+//! Its child and absent rows are not reachable from a running region, and the
+//! handler test seats a root for the same reason the script path can only seat a
+//! root. A dialog-0 message has one other producer, the bot door
+//! (`ferroan_scene::frame::scene_bot_actions`' `SendInstantMessageForBot` body),
+//! and that door's own gate — `bot_door_gate` and then the record and presence
+//! reads in `SendInstantMessageForBot` — refuses a sender holding no bot record or
+//! no presence, so nothing is raised for one; and a sender who could be a child or
 //! gone never carries dialog 0, `llInstantMessage` being dialog 19 and refused at
 //! 227 before the walk runs. The three answers are witnessed by the unit test
 //! beside `crate::instant_message_door` and by the fixture's `off-child-sender`
@@ -88,9 +90,13 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
 use ferroan_config::Config;
-use ferroan_region::instant_message_door::ScriptInstantMessage;
+use ferroan_protocol::msgs::ImprovedInstantMessage;
+use ferroan_region::grid::PresenceClient;
+use ferroan_region::instant_message_door::{OfflineArm, ScriptInstantMessage, undeliverable};
 use ferroan_region::offline_message::{OFFLINE_MODULE, OfflineMessages};
+use ferroan_scene::instant_message::OutboundMessage;
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, EngineLayout, INV_TYPE_LSL, InventoryItem, ObjectGroup,
@@ -138,6 +144,26 @@ const TEXT: &str = "hello from the script";
 fn source() -> String {
     format!(
         "default {{\n    state_entry() {{\n        llInstantMessage(\"{ABSENT}\", \"{TEXT}\");\n    }}\n}}\n"
+    )
+}
+
+/// The recipient who **is** here, for the test that holds a store open and watches
+/// a local delivery go past it (Q869). A `Uuid` and not a `u128` because the
+/// script's own key is it, as `ABSENT`'s is.
+const SEATED: Uuid = Uuid::from_u128(0x869_0003);
+
+/// The script the store-pending test starts: one call to a recipient who is not
+/// here and one to a recipient who is, in that order.
+///
+/// The order is the point. The frame queues both and the delivery thread takes
+/// them in order, so the first is handed to the offline worker and its store is
+/// held, and the second is a local delivery that a single worker over both halves
+/// of the door would have had to reach only after the first one's reply — which
+/// is not what `MessageTransferModule.cs` 168 before 463 does.
+fn source_two() -> String {
+    format!(
+        "default {{\n    state_entry() {{\n        llInstantMessage(\"{ABSENT}\", \"{TEXT}\");\n        \
+         llInstantMessage(\"{SEATED}\", \"{TEXT}\");\n    }}\n}}\n"
     )
 }
 
@@ -214,6 +240,13 @@ async fn region() -> Arc<TerrainFrame> {
 /// them: a presence the frame's `seated` answers for and an open circuit whose
 /// feed the test reads.
 async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>) {
+    let pose = Presence {
+        position: POSITION,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        velocity: [0.0, 0.0, 0.0],
+        control_flags: 0,
+        draw_distance: 255.0,
+    };
     frame
         .attach(
             agent,
@@ -240,37 +273,132 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>) {
         .await
         .unwrap();
     frame
-        .post_login(
-            agent,
-            Presence {
-                position: POSITION,
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                velocity: [0.0, 0.0, 0.0],
-                control_flags: 0,
-                draw_distance: 255.0,
-            },
-            Uuid::nil(),
-        )
+        .post_login(agent, pose, Uuid::nil())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    // The arrival, and not the login alone: `Request::Pose` writes the pin's
+    // constructor flag and leaves the presence a child until `CompleteMovement`
+    // clears it (`frame.rs` 15747 and `arrive_at_rest`), so a seated viewer here is
+    // a child to 158-167's `FindClient` and 229 refuses to tell them anything. The
+    // door's own delivery path reads only `is_none` and never sees the difference;
+    // the notice does, and `grid_instant_message.rs` 980-986 seats its recipient
+    // through the same three calls.
+    frame
+        .arrive(agent, pose, [1.0, 0.0, 0.0])
         .unwrap()
         .wait()
         .await
         .unwrap();
 }
 
+/// One loopback service the tests stand up in place of a grid service: a
+/// listener on `:0` that answers every request with `reply`, keeps every request
+/// body it is sent, and runs on its own thread until [`Service::dispose`].
+///
+/// The shape is `tools/instant-message-oracle`'s `StoreProbe` and the fixture
+/// test's, for the same reason: the pin's `MakeRequest` 162-176 is synchronous and
+/// blocks its caller, so the service listens on another thread. `TcpListener`
+/// carries no read timeout, so it is set non-blocking and a plain `accept` cannot
+/// park the thread past the join; each accepted stream goes back to blocking with
+/// a read timeout, so a client that connects and says nothing cannot hold it
+/// either.
+///
+/// `gate` is `Some` only for a service a test wants to **hold**: the thread waits
+/// for it before writing each reply, so the region can be watched with a call
+/// still pending (Q869). `None` answers at once.
+struct Service {
+    url: String,
+    calls: Arc<AtomicUsize>,
+    bodies: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    gate: Option<Arc<AtomicBool>>,
+    thread: JoinHandle<()>,
+}
+
+impl Service {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    /// Let a held service's replies through. A service that was never held
+    /// answers at once and this does nothing.
+    fn release(&self) {
+        if let Some(gate) = &self.gate {
+            gate.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn dispose(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Opened as well as stopped, so a test that forgot to release cannot
+        // leave the thread waiting inside a reply it will never write.
+        self.release();
+        self.thread.join().unwrap();
+    }
+}
+
+fn listen(reply: String, gate: Option<Arc<AtomicBool>>) -> Service {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Non-blocking, because `TcpListener` carries no read timeout and a plain
+    // `accept` would park the thread past `dispose`, which joins.
+    listener.set_nonblocking(true).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    // `gate` goes into the closure by move, so the field at the end of this
+    // function takes its own handle on the same flag.
+    let held = gate.clone();
+    let (served, seen, halted) = (Arc::clone(&calls), Arc::clone(&bodies), Arc::clone(&stop));
+    let thread = std::thread::spawn(move || {
+        while !halted.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            // `accept` hands over a socket carrying the listener's own status
+            // flags, so the request would be read non-blocking and the reply
+            // written half. Back to blocking, and a read timeout so a client
+            // that connects and says nothing cannot hold `dispose`, which joins.
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            served.fetch_add(1, Ordering::SeqCst);
+            if let Some(text) = request_body(&mut stream) {
+                seen.lock().unwrap().push(text);
+            }
+            // A held service answers nothing until the test releases it, which
+            // is the whole point of holding it: the region's caller is blocked
+            // inside the request and can be watched doing something else.
+            if let Some(gate) = &held {
+                while !halted.load(Ordering::SeqCst) && !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            if halted.load(Ordering::SeqCst) {
+                continue;
+            }
+            let _ = write_reply(&mut stream, &reply);
+        }
+    });
+    Service {
+        url,
+        calls,
+        bodies,
+        stop,
+        gate,
+        thread,
+    }
+}
+
 /// The store the arm posts to: a loopback listener that keeps every request body
 /// it is sent and answers each with the reply the pinned service answers for a
 /// message it saved.
-///
-/// The shape is `tools/instant-message-oracle`'s `StoreProbe` and the fixture
-/// test's, for the same reason: the pin's `MakeRequest` 162-176 is synchronous
-/// and blocks its caller, so the store listens on another thread. The port is
-/// found by binding `:0`.
 struct StoreProbe {
-    url: String,
-    posts: Arc<AtomicUsize>,
-    bodies: Arc<Mutex<Vec<String>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    service: Service,
 }
 
 /// The reply the pinned Robust connector's service answers for a message it
@@ -286,44 +414,22 @@ impl StoreProbe {
     }
 
     fn with_reply(reply: &str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        // Non-blocking, because `TcpListener` carries no read timeout and a plain
-        // `accept` would park the thread past `dispose`, which joins.
-        listener.set_nonblocking(true).unwrap();
-        let posts = Arc::new(AtomicUsize::new(0));
-        let bodies = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (served, seen, halted) = (Arc::clone(&posts), Arc::clone(&bodies), Arc::clone(&stop));
-        let reply = reply.to_owned();
-        let thread = std::thread::spawn(move || {
-            while !halted.load(Ordering::SeqCst) {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    std::thread::sleep(Duration::from_millis(2));
-                    continue;
-                };
-                // `accept` hands over a socket carrying the listener's own status
-                // flags, so the request would be read non-blocking and the reply
-                // written half. Back to blocking, and a read timeout so a client
-                // that connects and says nothing cannot hold `dispose`, which joins.
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-                served.fetch_add(1, Ordering::SeqCst);
-                if let Some(text) = request_body(&mut stream) {
-                    seen.lock().unwrap().push(text);
-                }
-                let _ = write_reply(&mut stream, &reply);
-            }
-        });
         Self {
-            url,
-            posts,
-            bodies,
-            stop,
-            thread: Some(thread),
+            service: listen(reply.to_owned(), None),
         }
+    }
+
+    /// A store that takes every request and answers none until
+    /// [`StoreProbe::release`], so a test can watch what the region does while a
+    /// store call is still pending (Q869).
+    fn held() -> Self {
+        Self {
+            service: listen(SAVED.to_owned(), Some(Arc::new(AtomicBool::new(false)))),
+        }
+    }
+
+    fn url(&self) -> &str {
+        &self.service.url
     }
 
     /// The `[Messaging]` section the pin's `Initialise` 50-81 reads and the one
@@ -333,25 +439,123 @@ impl StoreProbe {
         Config::parse(&format!(
             "[Messaging]\nOfflineMessageModule={module}\nOfflineMessageURL={url}\n",
             module = OFFLINE_MODULE,
-            url = self.url,
+            url = self.url(),
         ))
         .unwrap()
     }
 
     fn posts(&self) -> usize {
-        self.posts.load(Ordering::SeqCst)
+        self.service.calls()
     }
 
     fn bodies(&self) -> Vec<String> {
-        self.bodies.lock().unwrap().clone()
+        self.service.bodies.lock().unwrap().clone()
+    }
+
+    fn release(&self) {
+        self.service.release();
     }
 
     fn dispose(self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread {
-            thread.join().unwrap();
+        self.service.dispose();
+    }
+}
+
+/// The presence service the arm's confirmation asks (Q869): the same loopback
+/// shape over the reply `PresenceServicesConnector.GetAgents` 302-363 decodes.
+///
+/// `tools/instant-message-oracle`'s offline cases never reach this — its scene
+/// registers an `IPresenceService` whose `GetAgents` answers `null`
+/// (`Program.cs` 637-651), which is the confirmed-absent path below — so the
+/// online half has no recorded case and is stood up here instead, over the row
+/// shape `fixtures/http-status/presence-getagents-200.json` records.
+struct PresenceProbe {
+    service: Service,
+}
+
+/// The row `GetAgents` answers for an agent the grid holds, in the shape
+/// `PresenceServicesConnector.cs` 302-363 decodes and `fixtures/http-status/
+/// presence-getagents-200.json` records: one `presence0` list entry carrying the
+/// agent's id and the region they are in. A `RegionID` of `UUID.Zero` is the
+/// agent with no region, which `PresenceClient`'s row leaves nil and which
+/// `online_elsewhere` reads as no region of its own.
+fn online_reply(region: Uuid) -> String {
+    format!(
+        "<?xml version=\"1.0\"?><ServerResponse><presence0 type=\"List\">\
+         <UserID>00000000-0000-4000-8000-000000000001</UserID>\
+         <RegionID>{region}</RegionID>\
+         </presence0></ServerResponse>"
+    )
+}
+
+impl PresenceProbe {
+    /// A service holding the recipient in a region of its own: the pin's
+    /// `upd != null` at `MessageTransferModule.cs` 519-549, whose message goes
+    /// over the grid and whose outcome here is unknown, so the store is untouched.
+    ///
+    /// Its reply is held until [`PresenceProbe::release`], and that is what makes
+    /// the store's count a witness rather than a race: the lookup at 519 is in
+    /// flight, so a region that stored before asking has already stored by the
+    /// time the test reads it.
+    fn online(region: Uuid) -> Self {
+        Self {
+            service: listen(online_reply(region), Some(Arc::new(AtomicBool::new(false)))),
         }
     }
+
+    /// A service answering an empty list: the `upd == null` at 544-549, which is
+    /// the pin's one confirmed undeliverable and the only answer it stores on.
+    fn absent() -> Self {
+        Self {
+            service: listen(
+                "<?xml version=\"1.0\"?><ServerResponse></ServerResponse>".to_owned(),
+                None,
+            ),
+        }
+    }
+
+    /// Let a held service's replies through.
+    fn release(&self) {
+        self.service.release();
+    }
+
+    fn url(&self) -> &str {
+        &self.service.url
+    }
+
+    fn calls(&self) -> usize {
+        self.service.calls()
+    }
+
+    /// The form the arm posted, so the test can read which agent it asked about.
+    fn bodies(&self) -> Vec<String> {
+        self.service.bodies.lock().unwrap().clone()
+    }
+
+    fn dispose(self) {
+        self.service.dispose();
+    }
+}
+
+/// The region the presence probe answers with: a region of this one's grid that
+/// is not this one, which is what arm 2 would have sent over.
+const REMOTE_REGION: Uuid = Uuid::from_u128(0x869_0030);
+
+/// The arm the door runs over these two services: the store `startup.rs` builds
+/// off the probe's ini and the presence connector over the other probe's URL, on
+/// this test's own runtime.
+///
+/// The runtime is multi-threaded and held, as the region's is: the two threads the
+/// door spawns are not async contexts, so `store` and the presence lookup each run
+/// through `Handle::block_on`.
+fn offline_arm(settings: &Config, presence: &PresenceProbe) -> OfflineArm {
+    OfflineArm::new(
+        OfflineMessages::from_config(settings, tokio::runtime::Handle::current())
+            .unwrap()
+            .expect("the ini selects the offline module and gives it a URL"),
+        PresenceClient::new(presence.url()),
+        tokio::runtime::Handle::current(),
+    )
 }
 
 /// The request's body, read by its own `Content-Length` and not by the close. The
@@ -565,21 +769,19 @@ async fn the_running_region_stores_an_undelivered_scripts_message() {
         .as_secs();
 
     let probe = StoreProbe::new();
+    let presence = PresenceProbe::absent();
     let frame = region().await;
     let sender_feed = frame.new_feed();
     // The sender is here and the recipient is not: 229's `FindClient` would find
     // the sender, and 227's dialog test is what keeps the notice from going.
     seat(&frame, Uuid::from_u128(SENDER), &sender_feed).await;
 
-    // The same entry the region start runs, with the module `startup.rs` builds
-    // from the ini and hands to it. The runtime is this test's own and
-    // multi-threaded, as the region's is: the delivery thread is not an async
-    // context, so `store` runs the request through a held handle.
-    let offline =
-        OfflineMessages::from_config(&probe.settings(), tokio::runtime::Handle::current())
-            .unwrap()
-            .expect("the ini selects the offline module and gives it a URL");
-    let mut route = ScriptInstantMessage::install(&frame, Some(offline))
+    // The same entry the region start runs, with the arm `startup.rs` builds and
+    // hands to it. The runtime is this test's own and multi-threaded, as the
+    // region's is: the delivery threads are not async contexts, so `store` and the
+    // presence lookup each run through a held handle.
+    let arm = offline_arm(&probe.settings(), &presence);
+    let mut route = ScriptInstantMessage::install(&frame, Some(arm))
         .await
         .expect("the door installs on a running region");
     assert!(route.is_open());
@@ -764,8 +966,11 @@ async fn the_running_region_stores_an_undelivered_scripts_message() {
     );
 
     route.close();
-    assert!(!route.is_open(), "close joined the delivery thread");
+    assert!(!route.is_open(), "close joined both delivery threads");
     drop(sender_feed);
+    // After the join: the delivery thread is the only caller of either service,
+    // and disposing a listener under it would leave a request without an answer.
+    presence.dispose();
     probe.dispose();
 }
 
@@ -781,15 +986,13 @@ async fn a_refusing_store_and_an_unselected_module_post_nothing_twice() {
     let refused = "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>NULL</RESULT>\n  \
                    <REASON>Number of offline IMs has maxed out</REASON>\n</ServerResponse>";
     let probe = StoreProbe::with_reply(refused);
+    let presence = PresenceProbe::absent();
     let frame = region().await;
     let feed = frame.new_feed();
     seat(&frame, Uuid::from_u128(SENDER), &feed).await;
 
-    let offline =
-        OfflineMessages::from_config(&probe.settings(), tokio::runtime::Handle::current())
-            .unwrap()
-            .expect("the ini selects the offline module");
-    let mut route = ScriptInstantMessage::install(&frame, Some(offline))
+    let arm = offline_arm(&probe.settings(), &presence);
+    let mut route = ScriptInstantMessage::install(&frame, Some(arm))
         .await
         .expect("the door installs on a running region");
 
@@ -837,6 +1040,7 @@ async fn a_refusing_store_and_an_unselected_module_post_nothing_twice() {
     );
 
     route.close();
+    presence.dispose();
     probe.dispose();
 
     // The unselected module: the same region and the same script, with an ini
@@ -850,15 +1054,19 @@ async fn a_refusing_store_and_an_unselected_module_post_nothing_twice() {
     seat(&frame, Uuid::from_u128(SENDER), &feed).await;
     let config = Config::parse(&format!(
         "[Messaging]\nOfflineMessageModule=OfflineMessageModule\nOfflineMessageURL={}\n",
-        probe.url
+        probe.url()
     ))
     .unwrap();
+    // The selection gate, which is the whole of `OfflineArm::from_config`'s
+    // `None` branch: it answers `None` when the store is `None`, and `startup.rs`
+    // passes that straight to `install`. Building a `RegionConfig` here would need
+    // every key `from_configs` requires to prove a branch this one line answers.
     let offline = OfflineMessages::from_config(&config, tokio::runtime::Handle::current()).unwrap();
     assert!(
         offline.is_none(),
         "the core module's name selects no V2 module (55-56)"
     );
-    let mut route = ScriptInstantMessage::install(&frame, offline)
+    let mut route = ScriptInstantMessage::install(&frame, None)
         .await
         .expect("the door installs on a running region");
     let sink: RegionSink = Box::new(|_note| {});
@@ -901,4 +1109,477 @@ async fn a_refusing_store_and_an_unselected_module_post_nothing_twice() {
 
     route.close();
     probe.dispose();
+}
+
+/// Start the region's one stored script and wait for it to run, which is what
+/// puts a message through the door.
+async fn start_script(frame: &Arc<TerrainFrame>, source: &str) {
+    let sink: RegionSink = Box::new(|_note| {});
+    let started = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(ITEM),
+                part_id: Uuid::from_u128(PRIM),
+                asset_id: Uuid::nil(),
+            },
+            source.as_bytes(),
+            true,
+            sink,
+            EngineLayout::new("InWorldz.Phlox"),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(
+        matches!(started, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {started:?}"
+    );
+}
+
+/// Wait until a presence service has taken `count` requests, and say whether it
+/// did. True at the deadline is not a failure on its own: the caller decides which
+/// of its two answers waits for a lookup that may never come.
+async fn wait_for_lookups(presence: &PresenceProbe, count: usize, deadline: Instant) -> bool {
+    while Instant::now() < deadline && presence.calls() < count {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    presence.calls() >= count
+}
+
+/// One recorded case, read out of `cases.json`.
+fn recorded_case(id: &str) -> Value {
+    let cases: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("cases.json")).unwrap()).unwrap();
+    cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("the recording carries no case {id}"))
+        .clone()
+}
+
+/// The reply the recording's store answered this case with: the case's own
+/// `reply` where it carries one, and the pin's saved reply where it does not,
+/// which is every case but the refused and the two `false` ones.
+fn recorded_reply(id: &str) -> String {
+    recorded_case(id)["reply"]
+        .as_str()
+        .unwrap_or(SAVED)
+        .to_owned()
+}
+
+/// The message the pin raised for a recorded case, as the port's handler takes
+/// it: the `UndeliverableMessage` 206-241 carries, field for field out of the
+/// case rather than out of literals this file wrote.
+fn recorded_outbound(id: &str) -> OutboundMessage {
+    let fields = &recorded_case(id)["fields"];
+    let text = |name: &str| {
+        fields[name]
+            .as_str()
+            .unwrap_or_else(|| panic!("the case records no {name}"))
+            .to_owned()
+    };
+    let uuid = |name: &str| {
+        Uuid::parse_str(&text(name))
+            .unwrap_or_else(|error| panic!("the case's {name} is not a UUID: {error}"))
+    };
+    let byte = |name: &str| {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(text(name))
+            .unwrap_or_else(|error| panic!("the case's {name} is not base64: {error}"));
+        *bytes.first().unwrap_or(&0)
+    };
+    OutboundMessage {
+        from_agent_id: uuid("from_agent_id"),
+        from_agent_name: text("from_agent_name"),
+        to_agent_id: uuid("to_agent_id"),
+        dialog: byte("dialog"),
+        from_group: text("from_group") == "TRUE",
+        message: text("message"),
+        im_session_id: uuid("im_session_id"),
+        offline: byte("offline"),
+        position: [
+            text("position_x").parse().unwrap(),
+            text("position_y").parse().unwrap(),
+            text("position_z").parse().unwrap(),
+        ],
+        binary_bucket: base64::engine::general_purpose::STANDARD
+            .decode(text("binary_bucket"))
+            .unwrap(),
+        parent_estate_id: text("parent_estate_id").parse().unwrap(),
+        region_id: uuid("region_id"),
+        timestamp: text("timestamp").parse().unwrap(),
+    }
+}
+
+/// The recorded `notice=` token of a case as pairs, in the order the pin's own
+/// line writes them, and without its last one.
+///
+/// `stamp=clock` is the one token neither side reproduces: `GridInstantMessage.cs`
+/// 101-102 stamps the clock and the recording names the branch rather than the
+/// second, exactly as the `deliver` kind's `stamp` does. What the packet's own
+/// timestamp is bounded against is the run's wall clock, in the test below.
+///
+/// `message` is the one value carrying a space of its own, so the token is cut at
+/// ` message=` and at the trailing ` stamp=` and the two halves are read
+/// differently rather than the whole being split on spaces.
+fn recorded_notice(id: &str) -> Vec<(String, String)> {
+    let line = recorded_line(id);
+    let token = line
+        .split_once(" notice=")
+        .unwrap_or_else(|| panic!("the recorded line carries no notice: {line}"))
+        .1;
+    assert_ne!(
+        token, "none",
+        "the recording tells the sender nothing for {id}, so this case proves \
+         nothing about the notice"
+    );
+    let (head, rest) = token
+        .split_once(" message=")
+        .unwrap_or_else(|| panic!("the notice for {id} carries no message"));
+    let (message, stamp) = rest
+        .rsplit_once(" stamp=")
+        .unwrap_or_else(|| panic!("the notice for {id} carries no stamp"));
+    assert_eq!(
+        stamp, "clock",
+        "the recording for {id} stamps its notice with anything but the clock"
+    );
+    let mut pairs: Vec<(String, String)> = head
+        .split(' ')
+        .map(|part| {
+            let (key, value) = part
+                .split_once('=')
+                .unwrap_or_else(|| panic!("the notice for {id} carries no = in {part}"));
+            (key.to_owned(), value.to_owned())
+        })
+        .collect();
+    pairs.push(("message".to_owned(), message.to_owned()));
+    pairs
+}
+
+/// A packet's text field without the NUL `LLClientView.cs` 1206 and 1211 append.
+/// The recording's token is the text and not the bytes.
+fn packet_text(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .map_or(0, |last| last + 1);
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+/// The notice's pairs as the region posted them, read off the packet a seated
+/// sender received and not off `notice()`'s return: the packet is what reached
+/// them, and a handler that swapped the two ids, dropped the NUL handling or sent
+/// to a third agent reads differently here.
+fn notice_pairs(message: &ImprovedInstantMessage) -> Vec<(String, String)> {
+    let (agent, block) = (&message.agent_data, &message.message_block);
+    let position = block.position.to_array();
+    vec![
+        ("from".to_owned(), agent.agent_id.to_string()),
+        ("to".to_owned(), block.to_agent_id.to_string()),
+        ("session".to_owned(), block.id.to_string()),
+        ("name".to_owned(), packet_text(&block.from_agent_name)),
+        ("dialog".to_owned(), block.dialog.to_string()),
+        (
+            "group".to_owned(),
+            if block.from_group { "TRUE" } else { "FALSE" }.to_owned(),
+        ),
+        ("offline".to_owned(), block.offline.to_string()),
+        ("estate".to_owned(), block.parent_estate_id.to_string()),
+        ("region".to_owned(), block.region_id.to_string()),
+        (
+            "pos".to_owned(),
+            format!("{},{},{}", position[0], position[1], position[2]),
+        ),
+        (
+            "bucket".to_owned(),
+            if block.binary_bucket.is_empty() {
+                "-".to_owned()
+            } else {
+                base64::engine::general_purpose::STANDARD.encode(&block.binary_bucket)
+            },
+        ),
+        ("message".to_owned(), packet_text(&block.message)),
+    ]
+}
+
+/// The instant message a feed holds within a window, read from a thread outside
+/// the runtime: the notice is posted by `undeliverable` on the calling thread and
+/// the feed is a queue, so no runtime is needed to pump it.
+fn packet_within(feed: &ViewerFeed, window: Duration) -> Option<AvatarPacket> {
+    let deadline = Instant::now() + window;
+    while Instant::now() < deadline {
+        for packet in feed.take_avatar_packets(64) {
+            if matches!(packet, AvatarPacket::InstantMessage(_)) {
+                return Some(packet);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+/// The pin's question, asked before anything is stored, over both of its answers.
+///
+/// `MessageTransferModule.cs` 519 looks the recipient up in the presence service,
+/// and the store hangs off the three outcomes that are **confirmed** undeliverable
+/// — `upd == null` at 547, an unknown region at 594-595, a recursion back to a
+/// tried region at 537-540 — and not off 578's `result(true)`, which answers a
+/// successful grid send and raises no `UndeliverableMessage` at all. Q869's first
+/// cut asked neither question: a local seat miss put the message straight into the
+/// offline database, so a recipient the grid held spent one of their limited
+/// slots on a message that was already on its way.
+///
+/// The first phase holds the presence service open, which is the one moment such a
+/// cut cannot hide: the lookup is in flight, so a region that stored before asking
+/// has already stored. The second phase answers the same lookup with an empty list
+/// and waits for the post, so the two counts are read at the same point in the same
+/// handler and the pair is the FIX's, not two tests that happen to agree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_confirmed_undeliverable_recipient_is_stored() {
+    // The recipient the grid holds: 519's `upd != null`, whose message goes over
+    // the grid from 578 and raises no event.
+    let store = StoreProbe::new();
+    let presence = PresenceProbe::online(REMOTE_REGION);
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, Uuid::from_u128(SENDER), &feed).await;
+    let arm = offline_arm(&store.settings(), &presence);
+    let mut route = ScriptInstantMessage::install(&frame, Some(arm))
+        .await
+        .expect("the door installs on a running region");
+    start_script(&frame, &source()).await;
+
+    assert!(
+        wait_for_lookups(&presence, 1, Instant::now() + Duration::from_secs(30)).await,
+        "the arm never asked the presence service about the recipient"
+    );
+    assert!(
+        presence
+            .bodies()
+            .first()
+            .is_some_and(|body| body.contains(&ABSENT.to_string())),
+        "the lookup asked about the recipient at 519 and not about the sender"
+    );
+    assert_eq!(
+        store.posts(),
+        0,
+        "the lookup is in flight, so a region that stored without asking has \
+         already stored: 519's `upd != null` leaves the store untouched"
+    );
+
+    // Let the held lookup answer and then join, so the second count is not a race:
+    // the worker is done with its only message.
+    presence.release();
+    route.close();
+    assert_eq!(
+        store.posts(),
+        0,
+        "nothing was stored once the lookup had answered either"
+    );
+    assert!(
+        message_within(&feed, Duration::from_millis(200))
+            .await
+            .is_none(),
+        "a recipient the grid holds is told nothing by this region"
+    );
+    drop(feed);
+    presence.dispose();
+    store.dispose();
+
+    // The confirmed-absent recipient: the same handler over a service answering an
+    // empty list, which is 544-549's `upd == null` and the one answer the pin
+    // stores on. The first test in this file carries the thirteen fields; this is
+    // the count beside the phase above.
+    let store = StoreProbe::new();
+    let presence = PresenceProbe::absent();
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, Uuid::from_u128(SENDER), &feed).await;
+    let arm = offline_arm(&store.settings(), &presence);
+    let mut route = ScriptInstantMessage::install(&frame, Some(arm))
+        .await
+        .expect("the door installs on a running region");
+    start_script(&frame, &source()).await;
+
+    let body = wait_for_post(&store, Instant::now() + Duration::from_secs(30))
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "the store took no request: undelivered={}",
+                route.undelivered()
+            )
+        });
+    assert_eq!(
+        raw(&body, "ToAgentID"),
+        ABSENT.to_string(),
+        "the message the lookup found nobody for is the one stored"
+    );
+    assert_eq!(presence.calls(), 1, "one lookup, one store");
+    assert_eq!(store.posts(), 1, "a confirmed undeliverable is stored once");
+
+    route.close();
+    drop(feed);
+    presence.dispose();
+    store.dispose();
+}
+
+/// A local message arrives while a store call is still pending.
+///
+/// Q869's first cut ran the store on the delivery thread, so one unresponsive
+/// offline service held every other message's delivery behind it — the review held
+/// a store open for two seconds and the recipient's feed stayed empty — and once
+/// the door's queue filled, later local messages were dropped at the same place.
+/// The pin does not serialise the two halves: it answers a local instant message at
+/// `MessageTransferModule.cs` 168 and only then enqueues the grid send at 463, and
+/// `HandleUndeliverableMessage` 186-205 runs on the worker that took the message.
+///
+/// The store here takes the request and answers nothing until the test releases
+/// it, so the offline worker is parked inside the call for the whole window: under
+/// the first cut the seated recipient's message would have waited behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_message_arrives_while_a_store_is_pending() {
+    let store = StoreProbe::held();
+    let presence = PresenceProbe::absent();
+    let frame = region().await;
+    let sender_feed = frame.new_feed();
+    let seated_feed = frame.new_feed();
+    seat(&frame, Uuid::from_u128(SENDER), &sender_feed).await;
+    seat(&frame, SEATED, &seated_feed).await;
+    let arm = offline_arm(&store.settings(), &presence);
+    let mut route = ScriptInstantMessage::install(&frame, Some(arm))
+        .await
+        .expect("the door installs on a running region");
+    // The undeliverable one first, so the offline worker takes it and parks in the
+    // store call before the deliverable one is queued.
+    start_script(&frame, &source_two()).await;
+
+    wait_for_post(&store, Instant::now() + Duration::from_secs(30))
+        .await
+        .expect("the store took no request, so nothing was pending to wait behind");
+
+    let Some(AvatarPacket::InstantMessage(message)) =
+        message_within(&seated_feed, Duration::from_secs(10)).await
+    else {
+        panic!("the seated recipient's message waited behind the pending store call");
+    };
+    assert_eq!(
+        message.message_block.to_agent_id, SEATED,
+        "the packet is the seated recipient's and not the undeliverable one's"
+    );
+    assert_eq!(
+        message.message_block.dialog, 19,
+        "InstantMessageDialog.MessageFromObject (LSLSystemAPI.cs 1696)"
+    );
+
+    store.release();
+    route.close();
+    // Dialog 19, so 227 sends the sender nothing even once the store answered.
+    assert!(
+        message_within(&sender_feed, Duration::from_secs(3))
+            .await
+            .is_none()
+    );
+    drop(sender_feed);
+    drop(seated_feed);
+    presence.dispose();
+    store.dispose();
+}
+
+/// The notice the pin's 227-241 sends, read off the seated sender's feed and
+/// compared against the recording's own line, for both of the store's answers.
+///
+/// Q869's first cut could not be checked for this, and the review said so: every
+/// message a running region produces through the script door is dialog 19, which
+/// 227 answers with nothing, so a handler that sent the notice to the wrong agent
+/// passed every test in the file. Changing the delivery target from the sender to
+/// the absent recipient left all four fixture and running-region tests green.
+///
+/// The event is driven through [`undeliverable`], the production handler the door's
+/// offline thread calls, over a recorded case and a dialog 227 does send for. It
+/// runs on a plain test thread and not inside a runtime, as the door's own worker
+/// does: 229's `FindClient` is read through `blocking_wait`, and the runtime is
+/// held as a handle so the two `block_on`s inside the handler have a thread outside
+/// them to run on. The viewer's outbound transport is not involved — the pin's
+/// notice is a `SendInstantMessage` to a client in the region.
+#[test]
+fn the_sender_is_told_what_the_store_answered() {
+    for case in ["off-agent-saved", "off-agent-refused"] {
+        notice_for_a_recorded_case(case);
+    }
+}
+
+/// One recorded case through the production handler, and the sender's feed read
+/// for what the store's answer told them.
+fn notice_for_a_recorded_case(case: &str) {
+    // A runtime of this test's own, held as a handle and never entered: the
+    // handler blocks the current thread inside it, twice, and `region` and `seat`
+    // need it driven while that happens.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let handle = runtime.handle().clone();
+
+    let store = StoreProbe::with_reply(&recorded_reply(case));
+    let presence = PresenceProbe::absent();
+    let frame = handle.block_on(region());
+    let feed = frame.new_feed();
+    let message = recorded_outbound(case);
+    // 229's `FindClient` finds the sender, so the sender is seated under the id
+    // the recording carries and not under one this file chose.
+    handle.block_on(seat(&frame, message.from_agent_id, &feed));
+
+    let arm = OfflineArm::new(
+        OfflineMessages::from_config(&store.settings(), handle.clone())
+            .unwrap()
+            .expect("the ini selects the offline module and gives it a URL"),
+        PresenceClient::new(presence.url()),
+        handle,
+    );
+    // The stamp is the one field the recording will not give a number for, so it
+    // is bounded against the run's own clock and not compared against a token.
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    undeliverable(&arm, &frame, &message);
+
+    let Some(AvatarPacket::InstantMessage(packet)) = packet_within(&feed, Duration::from_secs(10))
+    else {
+        panic!(
+            "the seated sender was told nothing for {case}: the notice's delivery \
+             target is not the sender, or the store's answer never reached 227"
+        );
+    };
+    assert_eq!(
+        notice_pairs(&packet),
+        recorded_notice(case),
+        "the notice {case} posted to the sender is not the notice the pin's own \
+         line recorded"
+    );
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        u64::from(packet.message_block.timestamp) >= before
+            && u64::from(packet.message_block.timestamp) <= after,
+        "the notice's stamp {} is outside the run's {before}..{after}",
+        packet.message_block.timestamp
+    );
+    assert_eq!(
+        store.posts(),
+        1,
+        "the notice and the store are one handler: a notice without a post is 227 \
+         running before 208-225"
+    );
+
+    drop(feed);
+    drop(frame);
+    presence.dispose();
+    store.dispose();
 }
