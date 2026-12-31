@@ -19,7 +19,10 @@
 //! * `edit-shirt-save` — Q931 owns the asset-transaction module and the reply a
 //!   *transaction* item update earns. This step knocks the other arm of
 //!   `Scene.UpdateInventoryItem`'s 1144-1158, the one with a zero transaction id,
-//!   which Q912 already ported and which answers on the circuit.
+//!   which Q912 already ported. Its answer is not on the circuit either: both
+//!   regions queue it, which is why [`wait_for_bulk`] polls the agent's event
+//!   queue and why this module's first run recorded MISSING on both servers until
+//!   it did.
 //!
 //! Everything here is a child of [`super`] so that it can reach the walk's own
 //! machinery — [`super::SLICE`], [`super::note_known`], [`super::name_of`] —
@@ -41,9 +44,22 @@
 //! `MeshCost.MeshModelCost` (139-153 at Pin10 `7dbaf74dd6`) refuses an offer whose
 //! `instance_list` is empty or missing with `"missing model information."`, so an
 //! empty list would have measured the walk's own request and not the region. One
-//! instance is priced through the arm at 275-281 that needs no geometry —
-//! streaming 0.5, physics 1.0, simulation 0.5, plus the prim creation charge — and
+//! instance is enough for the arm at 281-286 that needs no geometry, and
 //! `MeshModelCost` reads nothing else from it.
+//!
+//! What that arm adds is the **fee block** and not the price, which the first run
+//! settled by measurement. `model_streaming_cost` 0.5 (283), `physics_cost` 1.0
+//! (284) and `simulation_cost` 0.5 (288) go into `meshcostdata`, while
+//! `upload_price` is `(int)meshsfee` alone (352, and `BunchOfCaps.cs` 634) — and
+//! `meshsfee` is `primCreationCost` 0.002 (63, 290) scaled by
+//! `ModelMeshCostFactor`, clamped to `ModelMinCostFactor`, scaled by the base cost
+//! and then rounded by `+0.5f` (342-350). The shipped economy config leaves both
+//! factors at `0.0f` (57, 59, whose own comment carries the `0.5f` it replaced), so
+//! the product is 0 and the rounding is truncated away: **the pin prices a mesh
+//! upload at 0**. The run measured 0 on both servers, and Ferroan answers 0 for a
+//! different reason and says so (`fetch_caps.rs` 962-964: the mesh cost is a stub
+//! it does not compute), so the two columns agreeing on a price of 0 is not
+//! evidence that the pricing is ported. `docs/found/Q937.md` records it.
 //!
 //! # What the shirt step's subject is
 //!
@@ -75,25 +91,32 @@
 //! after the `& item.BasePermissions`; echoing the values the item already holds
 //! makes each of those three comparisons a no-op on both servers.
 //!
-//! What the two servers then do with it is the finding, and it is not a tie. The
-//! pin's reply is `remoteClient.SendBulkUpdateInventory(item)` (1156-1157), which
-//! at `LLClientView.cs` 2855-2858 is three lines that hand the item to
-//! `IEventQueue` and write **nothing on the circuit**. The one implementation of
-//! that interface, `EventQueueGetModule`, delivers by `queue.Dequeue()` (473)
-//! inside the response of an `EventQueueGet` poll handler it registers at 397-402,
-//! so the item reaches a viewer only through a long-poll this bot never makes.
-//! This walk reads circuits, so the reference side of this row can only come back
-//! MISSING, and a reference-side MISSING is a refusal the compare reports and no
-//! gaps line excuses. Ferroan's is
-//! `send(OpDelivery::Bulk(give_copy(&stored)))` (`inventory_ops_drive.rs` 1098),
-//! which reaches the client as the 281 `BulkUpdateInventory` this step reads.
+//! What the two servers then do with it is a tie, and it is a tie of a kind a
+//! circuit cannot see. The pin's reply is `remoteClient.SendBulkUpdateInventory
+//! (item)` (1156-1157), which at `LLClientView.cs` 2855-2859 is three lines that
+//! hand the item to `IEventQueue` and write **nothing on the circuit**. The one
+//! implementation of that interface, `EventQueueGetModule`, writes the element to
+//! the recipient's own queue and a viewer dequeues it (473) inside the response of
+//! an `EventQueueGet` poll handler it registers at 397-402. Ferroan's is the same
+//! shape and says so: `deliver_op_answer` (`scene_inventory_ops.rs` 378-387) takes
+//! `OpDelivery::Bulk`, builds the element with `inventory_transfer::
+//! bulk_update_element` and hands it to `emit_event`, which routes it through the
+//! sink `startup.rs` 2356-2366 installs -- a sink whose own comment names the
+//! pin's method. Neither writes the 281 on a circuit.
 //!
-//! So the row is not a tie and the two columns do not measure the same thing:
-//! Ferroan answers the step on the circuit the pin answers it on a different
-//! channel. That is a fact about the walk's read surface and not about either
-//! region, `docs/found/Q937.md` says so where the table is written, and the step
-//! is **not** named in `gaps.txt` -- a reference-side MISSING is the one verdict no
-//! line can excuse, and a line here would only pretend otherwise.
+//! So the answer reaches a viewer only through a poll of the agent's event queue,
+//! and a step that reads circuits alone records MISSING on both servers whatever
+//! either of them does. That is what this walk's first run found: both columns came
+//! back MISSING with the note "no answer within 15 s", which reads as two regions
+//! failing the same step and is one bot reading the wrong channel.
+//! [`wait_for_bulk`] is that poll -- it drives both circuits while each one is in
+//! flight, so a region that answers on a circuit still answers -- and the row now
+//! measures the two regions against each other on the channel the pin writes.
+//!
+//! The step is still **not** named in `gaps.txt`, and that is the reason the run
+//! had to be read rather than patched. A Ferroan-side MISSING is the one verdict a
+//! gaps line excuses; this one would have been excused by a line, and the line
+//! would have recorded the bot's own defect as a gap in the region.
 //!
 //! # Bounds
 //!
@@ -105,6 +128,15 @@
 //! records MISSING — the request went out and nothing came back inside the wait,
 //! which is the one verdict a gaps line can excuse — and an HTTP failure is not a
 //! silence and is recorded as one.
+//!
+//! The shirt step's event-queue poll is the one place this module reads a size that
+//! comes from outside, and the bound on it is [`crate::caps`]'s own: `MAX_EVENT_BODY`
+//! (8 MiB, `caps.rs` 95) cuts the reply and reports through the limit id
+//! `BOT_EVENT_BODY`, and `POLL_TIMEOUT` (90 s, 99) outlasts the pin's 58-second
+//! held poll. Both already exist and are already reported, so no file is added
+//! under `docs/limits/`; what this module adds is only the deadline of its own wait
+//! around them, which [`wait_for_bulk`] sets to [`first_hour::STEP_WAIT`] like every
+//! other step.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -119,6 +151,7 @@ use uuid::Uuid;
 
 use super::super::{Harness, post_bytes_llsd, post_llsd, textures_folder};
 use super::{Built, Heard, Knock, NO_REASON, Read, SLICE, name_of, note_known};
+use crate::caps::{EqMessage, EqPollError, poll_event_queue};
 use crate::first_hour::{self, Step};
 use crate::login::LoginResponse;
 use crate::session::{Agent, Session};
@@ -143,7 +176,7 @@ pub(super) fn handled(id: &str) -> bool {
 }
 
 /// What a run hands every step here: the HTTP client the walk was given, the
-/// folder an upload goes into, and the capability that serves it.
+/// folder an upload goes into, and the two capabilities the walk reads through.
 ///
 /// Built once in [`super::run`], from the owner's own login reply and the seed
 /// capabilities that `Session::run_until_ready` collected while logging in.
@@ -153,11 +186,16 @@ pub(super) struct Context {
     textures: Option<Uuid>,
     /// The `NewFileAgentInventory` capability the seed named, absolute.
     upload_cap: Option<String>,
+    /// The `EventQueueGet` capability the seed named, absolute. Both regions serve
+    /// it: the pin registers its handler at `EventQueueGetModule.cs` 397-402 and
+    /// Ferroan's seed carries it (`caps_tests.rs` 221 asserts it), so its absence
+    /// is a fact about the login and not about either region.
+    event_queue: Option<String>,
 }
 
 impl Context {
-    /// Read the two things a run can only learn from its own login: the folder and
-    /// the capability.
+    /// Read the three things a run can only learn from its own login: the folder
+    /// and the two capabilities.
     pub(super) fn new(
         http: reqwest::Client,
         login: &LoginResponse,
@@ -167,6 +205,7 @@ impl Context {
             http,
             textures: textures_folder(login),
             upload_cap: caps.get(UPLOAD_CAP).cloned(),
+            event_queue: caps.get(EVENT_QUEUE_CAP).cloned(),
         }
     }
 
@@ -176,7 +215,7 @@ impl Context {
     /// the four and so only need the argument [`super::knock`] takes. Every step
     /// here then records [`Knock::Unready`] rather than knocking on a door it has
     /// nothing to work with, which is what a real run does when the login reply
-    /// names no Textures folder or the seed names no upload capability.
+    /// names no Textures folder or the seed names no capability.
     ///
     /// Test-only, and reached as `q937::Context::unready`: a module path names a
     /// free item, so the associated form is the one that resolves.
@@ -186,6 +225,7 @@ impl Context {
             http,
             textures: None,
             upload_cap: None,
+            event_queue: None,
         }
     }
 }
@@ -193,6 +233,25 @@ impl Context {
 /// The capability an upload goes to. Already in [`crate::caps::SEED_CAPS`], so no
 /// seed request is widened for this item.
 const UPLOAD_CAP: &str = "NewFileAgentInventory";
+
+/// The capability the agent's event queue is polled through, and the only channel
+/// a bulk inventory update reaches a viewer on. Already in [`crate::caps::SEED_CAPS`]
+/// and already polled by `scenario/rez_prim.rs` 176-221, so nothing here widens a
+/// seed request either.
+const EVENT_QUEUE_CAP: &str = "EventQueueGet";
+
+/// Why the shirt step could not knock on its door without the queue: the update
+/// has been posted and its answer can only be read here, so knocking on without
+/// this would post an edit nobody could witness. [`Knock::Unready`] records FAIL
+/// and not MISSING, which is right: the walk never asked the region anything.
+const NO_EVENT_QUEUE: &str = "the seed named no EventQueueGet capability, and the agent's event queue is the only channel a bulk inventory update reaches a viewer on";
+
+/// The `message` an event-queue element carries for a bulk inventory update, on
+/// both servers: the pin's `StartEvent("BulkUpdateInventory")`
+/// (`EventQueueGetHandlers.cs` 470) and Ferroan's
+/// `inventory_transfer::bulk_update_element` (`inventory_transfer.rs` 560), which
+/// is written out as the pin writes it.
+const BULK_EVENT: &str = "BulkUpdateInventory";
 
 /// Knock on one of the four steps. [`handled`] is the only thing that decides
 /// whether this is called, and the catch-all arm is a step added to [`HANDLED`]
@@ -641,6 +700,13 @@ const FLAGS_FOLDED: u32 = 0x1;
 const SHIRT_NAME: &[u8] = b"Q937 shirt\0";
 const SHIRT_DESCRIPTION: &[u8] = b"edited and saved by the first-hour walk\0";
 
+/// The shirt's name without its terminator, which is the form a region writes back
+/// into an LLSD `<string>` and the form [`bulk_update_read`] compares against. Two
+/// constants rather than one derivation because the two forms are different Rust
+/// shapes, and `the_shirt_name_is_what_the_post_carries` ties them together so a
+/// change to one cannot leave the other standing for a name nothing posts.
+const SHIRT_NAME_TEXT: &str = "Q937 shirt";
+
 /// Upload an item, relabel it as a wearable and save it, and wait for the region
 /// to send the item back.
 ///
@@ -666,6 +732,13 @@ async fn shirt(
     };
     let Some(url) = context.upload_cap.as_deref() else {
         return Knock::Unready(NO_UPLOAD_CAP);
+    };
+    // Read before the set-up upload and not after it, because the update this step
+    // posts is answered only on the queue: knocking on without it would edit an
+    // item whose answer the walk could not read, and record the bot's own missing
+    // capability as though the region had failed to answer.
+    let Some(queue) = context.event_queue.as_deref() else {
+        return Knock::Unready(NO_EVENT_QUEUE);
     };
     let exchange = exchange(
         &context.http,
@@ -706,15 +779,7 @@ async fn shirt(
     if let Err(error) = owner.send(&update, true).await {
         return Knock::Refused(error.to_string());
     }
-    Knock::Heard(
-        wait_on(owner, chat, built, BulkUpdateInventory::ID, &|packet| {
-            let Ok(update) = packet.decode::<BulkUpdateInventory>() else {
-                return Read::Wrong("a bulk inventory update the bot could not decode".to_owned());
-            };
-            blocks_read(&update.item_data, item)
-        })
-        .await,
-    )
+    Knock::Heard(wait_for_bulk(owner, chat, built, &context.http, queue, item).await)
 }
 
 /// The `UpdateInventoryItem` block that edits the item: one entry, a zero
@@ -753,21 +818,93 @@ fn shirt_update(agent: Agent, item: Uuid, folder: Uuid, complete: &Llsd) -> Upda
     }
 }
 
-/// The blocks of a 281 that carry the edited item and no other.
+/// The blocks of a 281 that carry the edited item, read by the rule both readers
+/// share.
+fn blocks_read(blocks: &[bulk_update_inventory::ItemData], item: Uuid) -> Read {
+    let carried: Vec<(Uuid, String)> = blocks
+        .iter()
+        .map(|block| {
+            (
+                block.item_id,
+                String::from_utf8_lossy(&block.name).into_owned(),
+            )
+        })
+        .collect();
+    bulk_update_read(&carried, item)
+}
+
+/// One event of an `EventQueueGet` poll, read by the same rule.
 ///
-/// A bulk update about another item is traffic in flight and not a wrong reply:
-/// the walk's own set-up upload and the steps behind it both move inventory, and
+/// An event that is not the bulk update is [`Read::Other`] without looking at its
+/// body: the queue carries `EnableSimulator`, `ObjectPhysicsProperties` and the
+/// walk's own inventory traffic, and none of those is this step's subject.
+///
+/// The shape is both regions' own and the same in both — a `message` of
+/// [`BULK_EVENT`] and a body whose `ItemData` array carries one map per item,
+/// `ItemID` first: the pin at `EventQueueGetHandlers.cs` 482-512, Ferroan at
+/// `inventory_transfer.rs` 549-570, which is written out byte for byte as the pin
+/// writes it.
+fn event_read(event: &EqMessage, item: Uuid) -> Read {
+    if event.message != BULK_EVENT {
+        return Read::Other;
+    }
+    let carried: Vec<(Uuid, String)> = event
+        .body
+        .get("ItemData")
+        .as_array()
+        .iter()
+        .map(|block| {
+            (
+                block.get("ItemID").as_uuid(),
+                block.get("Name").to_string_value(),
+            )
+        })
+        .collect();
+    bulk_update_read(&carried, item)
+}
+
+/// What a bulk update carrying `(item id, name)` pairs says about the item this
+/// step edited.
+///
+/// One rule for both readers, because a 281 block and an event-queue `ItemData` map
+/// are the same element on the wire: `SendBulkUpdateInventoryItem`
+/// (`EventQueueGetHandlers.cs` 470-512) writes the element a viewer dequeues, and
+/// `inventory_transfer::bulk_update_element` (`inventory_transfer.rs` 549-570)
+/// writes that element out as the pin writes it.
+///
+/// An update about another item is [`Read::Other`] and not a wrong reply: the
+/// walk's own set-up upload and the steps behind it both move inventory, and
 /// `read_of`'s rule — traffic that names an identity this step is not about is
 /// [`Read::Other`] — is the one the whole walk already keeps.
-fn blocks_read(blocks: &[bulk_update_inventory::ItemData], item: Uuid) -> Read {
-    if blocks.iter().any(|block| block.item_id == item) {
-        return Read::Answer;
+///
+/// The item id alone is **not** the answer and the name is. An update naming the
+/// item says the region moved it, which the set-up upload does too; a block
+/// carrying [`SHIRT_NAME_TEXT`] says the *save* happened, because the item handed
+/// back is the relabelled wearable and not the uploaded texture it began as. A
+/// block that names the item under any other name is [`Read::Wrong`], because by
+/// then the region has answered and said something the walk did not ask for.
+///
+/// The terminator is stripped rather than required: the bot posts the name
+/// NUL-terminated inside the 281 block and the region writes it back as LLSD text,
+/// where neither form has one.
+fn bulk_update_read(carried: &[(Uuid, String)], item: Uuid) -> Read {
+    for (id, name) in carried {
+        if *id != item {
+            continue;
+        }
+        if name.trim_end_matches('\0') == SHIRT_NAME_TEXT {
+            return Read::Answer;
+        }
+        return Read::Wrong(format!(
+            "the region sent the bulk update of the item it edited under the name {name:?} and not {:?}",
+            SHIRT_NAME_TEXT
+        ));
     }
     Read::Other
 }
 
 // ---------------------------------------------------------------------------
-// the wait both circuit steps share
+// the waits
 // ---------------------------------------------------------------------------
 
 /// Drive both circuits for [`first_hour::STEP_WAIT`] and return what they heard.
@@ -788,11 +925,135 @@ async fn wait_on(
     let deadline = Instant::now() + first_hour::STEP_WAIT;
     let mut heard = Heard::default();
     while Instant::now() < deadline {
-        if poll_one(owner, built, id, read, &mut heard).await {
+        if drive_both(owner, chat, built, id, read, &mut heard).await {
             return heard;
         }
-        if poll_one(chat, built, id, read, &mut heard).await {
-            return heard;
+    }
+    heard
+}
+
+/// One slice on each circuit, ending the wait when either answers or fails.
+///
+/// Split out of [`wait_on`] so that [`wait_for_bulk`] can drive the same two
+/// circuits one slice at a time between two event-queue polls instead of looping
+/// to a deadline on its own.
+async fn drive_both(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    id: MsgId,
+    read: &dyn Fn(&IncomingPacket) -> Read,
+    heard: &mut Heard,
+) -> bool {
+    if poll_one(owner, built, id, read, heard).await {
+        return true;
+    }
+    poll_one(chat, built, id, read, heard).await
+}
+
+/// Wait [`first_hour::STEP_WAIT`] for the region to hand the edited item back, and
+/// read it off the agent's **event queue** as well as off both circuits.
+///
+/// Neither region writes a bulk inventory update on a circuit, so a circuit wait
+/// alone can only run out: the pin hands the item to `IEventQueue`
+/// (`LLClientView.cs` 2855-2859) and the one implementation of that interface
+/// queues the element for a viewer to dequeue (`EventQueueGetHandlers.cs` 512), and
+/// Ferroan's `deliver_op_answer` (`scene_inventory_ops.rs` 378-387) does the same
+/// through the sink `startup.rs` 2356-2366 installs. The circuits are still driven,
+/// because a session that is not driven stops being a session, because the traffic
+/// that arrives is what [`Built`] records, and because a region that ever does
+/// answer on one should still answer this step.
+///
+/// The shape is `scenario/rez_prim.rs` 176-221's: one poll in flight at a time,
+/// both circuits driven while it is, and the batch id acked into the next poll so
+/// the region does not send the same element twice. A poll that is still in flight
+/// when the deadline reaches is **aborted** and the wait ends, because a region
+/// holding an empty queue open for its own 58 seconds must not be able to hold this
+/// step's wait open with it.
+async fn wait_for_bulk(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    http: &reqwest::Client,
+    queue: &str,
+    item: Uuid,
+) -> Heard {
+    let read = |packet: &IncomingPacket| {
+        let Ok(update) = packet.decode::<BulkUpdateInventory>() else {
+            return Read::Wrong("a bulk inventory update the bot could not decode".to_owned());
+        };
+        blocks_read(&update.item_data, item)
+    };
+    let deadline = Instant::now() + first_hour::STEP_WAIT;
+    let mut heard = Heard::default();
+    let mut ack = None;
+    while Instant::now() < deadline {
+        let poll = {
+            let http = http.clone();
+            let queue = queue.to_owned();
+            tokio::spawn(async move { poll_event_queue(&http, &queue, ack).await })
+        };
+        while Instant::now() < deadline && !poll.is_finished() {
+            if drive_both(
+                owner,
+                chat,
+                built,
+                BulkUpdateInventory::ID,
+                &read,
+                &mut heard,
+            )
+            .await
+            {
+                return heard;
+            }
+        }
+        if !poll.is_finished() {
+            poll.abort();
+            break;
+        }
+        match poll.await {
+            Ok(Ok(batch)) => {
+                ack = Some(batch.id);
+                // Every event of the batch is read, not just the first: a poll that
+                // held while the queue was empty can hand back several elements at
+                // once, and this step's is not necessarily the first of them.
+                for event in &batch.events {
+                    match event_read(event, item) {
+                        Read::Answer => {
+                            heard.answer = Some(format!(
+                                "the agent's event queue carried a {BULK_EVENT} naming {item}"
+                            ));
+                            return heard;
+                        }
+                        Read::Wrong(reason) => {
+                            heard.wrong.get_or_insert(reason);
+                        }
+                        Read::Other => {}
+                    }
+                }
+            }
+            // A 502 is the region having answered and holding nothing, and a
+            // transport failure is the queue not having been reached. Neither is the
+            // answer and neither is evidence about the region's inventory, so both
+            // keep the wait going -- which is the distinction [`EqPollError`] exists
+            // for.
+            Ok(Err(EqPollError::Retry | EqPollError::Unreachable)) => {}
+            Ok(Err(EqPollError::Stop)) => {
+                heard.error.get_or_insert_with(|| {
+                    "the agent's event queue closed before the edited item came back".to_owned()
+                });
+                return heard;
+            }
+            Ok(Err(EqPollError::Fatal(text))) => {
+                heard.error.get_or_insert(text);
+                return heard;
+            }
+            Err(_) => {
+                heard
+                    .error
+                    .get_or_insert_with(|| "the event-queue poll task".to_owned());
+                return heard;
+            }
         }
     }
     heard
@@ -960,22 +1221,184 @@ mod tests {
     fn the_bulk_read_names_only_its_own_item() {
         let mine = Uuid::from_u128(7);
         let other = Uuid::from_u128(8);
-        let blocks = |ids: &[Uuid]| -> Vec<bulk_update_inventory::ItemData> {
-            ids.iter()
-                .map(|item_id| bulk_update_inventory::ItemData {
-                    item_id: *item_id,
-                    ..Default::default()
-                })
-                .collect()
+        let blocks = |id: Uuid, name: &[u8]| {
+            vec![bulk_update_inventory::ItemData {
+                item_id: id,
+                name: name.to_vec(),
+                ..Default::default()
+            }]
         };
-        assert!(matches!(blocks_read(&blocks(&[mine]), mine), Read::Answer));
+        // The 281 block as the bot's own update posts it, terminator included: the
+        // region reads the field with `Util.FieldToString` and hands the same bytes
+        // back, so the strip in [`super::bulk_update_read`] is what makes the two
+        // read alike.
         assert!(matches!(
-            blocks_read(&blocks(&[mine, other]), mine),
+            blocks_read(&blocks(mine, SHIRT_NAME), mine),
             Read::Answer
         ));
         // Another item's update is traffic in flight and not a wrong reply.
-        assert!(matches!(blocks_read(&blocks(&[other]), mine), Read::Other));
+        assert!(matches!(
+            blocks_read(&blocks(other, SHIRT_NAME), mine),
+            Read::Other
+        ));
+        // This item under a name this step did not post: the region answered, and
+        // said something the walk did not ask for.
+        assert!(matches!(
+            blocks_read(&blocks(mine, b"somebody else's shirt\0"), mine),
+            Read::Wrong(_)
+        ));
         assert!(matches!(blocks_read(&[], mine), Read::Other));
+    }
+
+    #[test]
+    fn the_bulk_read_is_one_rule_for_both_channels() {
+        // The rule both readers reduce to, read directly so that a defect in either
+        // extraction cannot hide behind the other.
+        let mine = Uuid::from_u128(7);
+        let other = Uuid::from_u128(8);
+        let named = |id: Uuid, name: &str| vec![(id, name.to_owned())];
+        assert!(matches!(
+            bulk_update_read(&named(mine, SHIRT_NAME_TEXT), mine),
+            Read::Answer
+        ));
+        // A terminator the written form need not carry still reads the same.
+        assert!(matches!(
+            bulk_update_read(&named(mine, &format!("{SHIRT_NAME_TEXT}\u{0}")), mine),
+            Read::Answer
+        ));
+        // Two items in one update: the one this step edited answers and the other is
+        // not in the way.
+        let both = [
+            (mine, SHIRT_NAME_TEXT.to_owned()),
+            (other, SHIRT_NAME_TEXT.to_owned()),
+        ];
+        assert!(matches!(bulk_update_read(&both, mine), Read::Answer));
+        assert!(matches!(
+            bulk_update_read(&named(other, SHIRT_NAME_TEXT), mine),
+            Read::Other
+        ));
+        assert!(matches!(bulk_update_read(&[], mine), Read::Other));
+        assert!(matches!(
+            bulk_update_read(&named(mine, "somebody else's shirt"), mine),
+            Read::Wrong(_)
+        ));
+    }
+
+    #[test]
+    fn the_shirt_name_is_what_the_post_carries() {
+        // The posted form and the read-back form are two constants and the reader
+        // compares against the second. Tied here by stripping the terminator off the
+        // first rather than by writing the literal twice, so a name change that moved
+        // one and not the other reddens instead of turning every block the region
+        // sends back into a wrong reply.
+        let posted = SHIRT_NAME
+            .strip_suffix(b"\0")
+            .and_then(|bare| std::str::from_utf8(bare).ok());
+        assert_eq!(posted, Some(SHIRT_NAME_TEXT));
+    }
+
+    /// One `EventQueueGet` reply, in the form the pin writes and Ferroan copies: an
+    /// `id`, an `events` array, and one `BulkUpdateInventory` element whose body
+    /// carries the agent, the folder and the item (`EventQueueGetHandlers.cs`
+    /// 470-512, and `inventory_transfer.rs` 549-570 for Ferroan's copy of it).
+    ///
+    /// Written out and not built as LLSD, so that the test reads the same bytes a
+    /// region sends and a change to either reader's key names reddens it.
+    fn poll_reply(item: Uuid, name: &str) -> crate::caps::EqBatch {
+        let xml = format!(
+            "<map><key>id</key><integer>7</integer><key>events</key><array>\
+               <map><key>message</key><string>BulkUpdateInventory</string>\
+                 <key>body</key><map>\
+                   <key>AgentData</key><array><map>\
+                     <key>AgentID</key><uuid>{agent}</uuid>\
+                     <key>TransactionID</key><uuid>{txn}</uuid>\
+                   </map></array>\
+                   <key>FolderData</key><array><map>\
+                     <key>FolderID</key><uuid>00000000-0000-0000-0000-000000000000</uuid>\
+                     <key>Name</key><string></string>\
+                     <key>ParentID</key><uuid>00000000-0000-0000-0000-000000000000</uuid>\
+                     <key>Type</key><integer>-1</integer>\
+                   </map></array>\
+                   <key>ItemData</key><array><map>\
+                     <key>ItemID</key><uuid>{item}</uuid>\
+                     <key>AssetID</key><uuid>{asset}</uuid>\
+                     <key>Name</key><string>{name}</string>\
+                     <key>InvType</key><integer>18</integer>\
+                   </map></array>\
+                 </map>\
+               </map>\
+             </array></map>",
+            agent = ORACLE_AGENT,
+            txn = ORACLE_SESSION,
+            asset = Uuid::from_u128(9),
+            item = item,
+            name = name,
+        );
+        crate::caps::parse_event_queue(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn the_event_read_reads_the_element_the_regions_write() {
+        let mine = Uuid::from_u128(7);
+        let other = Uuid::from_u128(8);
+        let batch = poll_reply(mine, SHIRT_NAME_TEXT);
+        assert_eq!(batch.id, 7);
+        assert_eq!(batch.events.len(), 1);
+        assert!(matches!(event_read(&batch.events[0], mine), Read::Answer));
+        // Another item's element is the queue's own traffic and not a wrong reply.
+        let stranger = poll_reply(other, SHIRT_NAME_TEXT);
+        assert!(matches!(event_read(&stranger.events[0], mine), Read::Other));
+        // This item under a name this step did not post.
+        let renamed = poll_reply(mine, "somebody else's shirt");
+        assert!(matches!(
+            event_read(&renamed.events[0], mine),
+            Read::Wrong(_)
+        ));
+        // An event that is not the bulk update is not read at all, whatever its body
+        // carries: the queue also delivers physics and simulator events.
+        let physics = EqMessage {
+            message: "ObjectPhysicsProperties".to_owned(),
+            body: batch.events[0].body.clone(),
+        };
+        assert!(matches!(event_read(&physics, mine), Read::Other));
+    }
+
+    #[test]
+    fn the_shirt_step_reads_the_channel_the_regions_write_on() {
+        // Not a wire test, and it says less than the three above. No unit test can
+        // drive a region, and the first run of this walk recorded MISSING on both
+        // servers because the step waited on two circuits a bulk inventory update
+        // is never written on -- a defect every one of those tests would have stayed
+        // green through. What can be checked here is the one line whose removal puts
+        // that defect back: the step calls [`super::wait_for_bulk`], and the circuit
+        // wait is not what it ends on.
+        let source = include_str!("first_hour_q937.rs");
+        let from = source
+            .find("async fn shirt(")
+            .expect("the shirt step is in this file");
+        let to = source
+            .find("fn shirt_update(")
+            .expect("and it is followed by the block it posts");
+        assert!(to > from);
+        let shirt = &source[from..to];
+        assert!(shirt.contains("wait_for_bulk("), "{shirt}");
+        assert!(!shirt.contains("wait_on("), "{shirt}");
+        // The queue is a precondition and not an afterthought: a step that posted
+        // the edit and then found it had no way to read the answer would record a
+        // silence the region never gave it. The guard is looked for by the name of
+        // its reason and not by the reason's text, because the source carries the
+        // identifier.
+        assert!(
+            shirt.contains("NO_EVENT_QUEUE"),
+            "the shirt step no longer refuses when the seed names no queue"
+        );
+        let guard = shirt
+            .find("NO_EVENT_QUEUE")
+            .expect("the refusal asserted above");
+        let posted = shirt
+            .find("owner.send(&update, true)")
+            .expect("the send asserted above");
+        assert!(guard < posted, "the queue is read after the edit is posted");
     }
 
     #[test]
