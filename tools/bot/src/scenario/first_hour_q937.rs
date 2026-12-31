@@ -1597,6 +1597,14 @@ mod tests {
 
     #[test]
     fn the_mesh_offer_carries_one_instance_and_no_model() {
+        // Every figure below is written out and not read off the constant the offer
+        // reads. `offer` and `resources` build the request *from* those constants, so
+        // an assertion that names the same one on both sides is an identity: it holds
+        // whatever the constant is changed to, and the change it was written to
+        // refuse goes through green. `the_shirt_update_carries_the_type_and_the_nibble`
+        // above records this module having made that mistake once already, and
+        // `the_offer_asks_the_masks_the_completion_echoes` is the shape the fix took
+        // there -- the literal in the assertion and the constant pinned to it beside.
         let request = offer(Uuid::from_u128(3), true);
         assert_eq!(request.get("asset_type").as_str(), "mesh");
         assert_eq!(request.get("inventory_type").as_str(), "object");
@@ -1608,10 +1616,15 @@ mod tests {
             panic!("the mesh offer carried no instance list");
         };
         assert_eq!(instances.len(), 1, "one instance, not a model");
-        assert_eq!(instances[0].get("mesh_name").as_str(), MESH_NAME);
-        // One instance is priced through the arm that needs no geometry, and a side
-        // the reference would skip or refuse is a refusal of the walk's own number.
-        assert_eq!(instances[0].get("scale").as_vec3(), MESH_SCALE);
+        assert_eq!(instances[0].get("mesh_name").as_str(), "Q937 Mesh Box");
+        // One instance is priced through the arm that needs no geometry. What this
+        // assertion witnesses is that the offer carries half a metre on each axis and
+        // not another figure; that half a metre is inside the two bounds
+        // `MeshModelCost` applies -- a side below `PrimScaleMin` is skipped at 246-251
+        // and one above `NonPhysicalPrimScaleMax` is refused at 253-257, the two
+        // defaults being 0.001 m and 256 m at `MeshCost.cs` 93-94 -- is the claim
+        // `MESH_SCALE`'s own doc makes, and no assertion here can redden on it.
+        assert_eq!(instances[0].get("scale").as_vec3(), [0.5, 0.5, 0.5]);
         // No mesh and no texture: the geometry the reference rezzes a prim from.
         for key in ["mesh_list", "texture_list"] {
             let Llsd::Array(items) = block.get(key) else {
@@ -1625,11 +1638,11 @@ mod tests {
         let texture = offer(Uuid::from_u128(3), false);
         assert_eq!(texture.get("asset_type").as_str(), "texture");
         assert_eq!(texture.get("inventory_type").as_str(), "texture");
-        assert_eq!(texture.get("name").as_str(), TEXTURE_NAME);
+        assert_eq!(texture.get("name").as_str(), "Ferroan Harness Texture");
         assert!(matches!(texture.get("asset_resources"), Llsd::Undef));
         assert_eq!(
             texture.get("next_owner_mask").as_u32(),
-            NEXT_OWNER_MASK,
+            0x0008_e000,
             "the mask the shirt step echoes back"
         );
         assert_eq!(texture.get("group_mask").as_u32(), 0);
