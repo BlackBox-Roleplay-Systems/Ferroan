@@ -1121,20 +1121,32 @@ impl FetchCaps {
             data: exchange.body.clone(),
             upload_attempts: 0,
         };
-        let stored = match &self.assets {
-            Some(client) => matches!(client.store(&asset).await, Ok(Some(_))),
-            None => false,
+        // `BunchOfCaps.cs` 1103 calls `Store` and discards its answer, but the
+        // call is not without effect on what follows. `AssetServicesConnector.
+        // Store` assigns the reply into `asset.ID` at 372 when it differs from
+        // the one sent, and `AssetMetadata.ID`'s setter (`AssetBase.cs`
+        // 321-330) takes a value that parses as a UUID into **both** `m_id and
+        // `m_fullid`, which `FullID`'s getter (303-307) returns. Line 1110 then
+        // writes `item.AssetID = asset.FullID`, so the posted item names the id
+        // the service accepted and not the one `CreateAsset` drew. A reply that
+        // reaches no UUID — a refusal, an outage, a document the serializer's
+        // string reader throws on — leaves `FullID` on the drawn id, and this
+        // ends the upload before the charge either way.
+        let accepted = match &self.assets {
+            Some(client) => client.store(&asset).await.ok().flatten(),
+            None => None,
         };
-        if !stored {
+        let Some(accepted) = accepted else {
             return upload_failed(&pending, "asset store failed");
-        }
+        };
         let created = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs() as i32)
             .unwrap_or(0);
         let item = InvItem {
             id: pending.item_id,
-            asset_id: pending.asset_id,
+            // 1110's `asset.FullID` after the store, not `pending.asset_id`.
+            asset_id: accepted,
             folder: pending.folder,
             name: pending.name.clone(),
             description: pending.description.clone(),
@@ -1172,6 +1184,9 @@ impl FetchCaps {
             return upload_failed(&pending, "inventory item was not created");
         }
         let mut map = Llsd::new_map();
+        // 2511 answers the id `CreateAsset` drew and handed to the handler, not
+        // the `asset.FullID` 1110 wrote into the item: the two differ only when
+        // the service replaced the id, and this field keeps the drawn one.
         map.insert("new_asset", pending.asset_id.to_string());
         map.insert("new_inventory_item", pending.item_id);
         map.insert("state", "complete");
@@ -4618,6 +4633,193 @@ mod tests {
                 body.contains("Name=cloth") && body.contains("Description=synthetic")
             }),
             "inventory item should keep the offer description, saw {items:?}"
+        );
+        caps_task.abort();
+        assets_task.abort();
+    }
+
+    /// Q911 finding 2, on an upload the money module charged.
+    ///
+    /// `BunchOfCaps.cs` 1103 discards `Store`'s answer, but the call is not
+    /// without effect on what follows: `AssetServicesConnector.Store` assigns a
+    /// differing reply into `asset.ID` at 372, `AssetMetadata.ID`'s setter
+    /// (`AssetBase.cs` 321-330) takes a value that parses as a UUID into
+    /// `m_fullid`, and 1110 writes `item.AssetID = asset.FullID`. So the posted
+    /// item names the id the service **accepted**. The reply's `new_asset` is a
+    /// different field: 2511 answers `newAssetID.ToString()`, the id
+    /// `CreateAsset` drew and handed to the handler, and it keeps the drawn one
+    /// when the service replaced it.
+    ///
+    /// Before this fix the success condition took any returned UUID and the item
+    /// was written from `pending.asset_id`, so a charged upload posted an item
+    /// naming an asset the service never took — the review's own probe saw the
+    /// drawn id posted with the charge taken and the reply answered complete.
+    #[tokio::test]
+    async fn a_replaced_asset_id_reaches_the_item_of_a_charged_upload() {
+        let agent = Uuid::from_u128(9);
+        // What the store was asked for, and the valid UUID of its own it
+        // answered instead.
+        let exchange = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, Uuid)>::new()));
+        let recorded = Arc::clone(&exchange);
+        let items = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded_items = Arc::clone(&items);
+        let assets = axum::Router::new()
+            .route(
+                "/assets/",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        let text = String::from_utf8_lossy(&body);
+                        let drawn = text
+                            .split("<ID>")
+                            .nth(1)
+                            .and_then(|rest| rest.split("</ID>").next())
+                            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+                            .unwrap_or_default();
+                        // 368's `newID != asset.ID` true and 372's assignment:
+                        // a UUID that parses and is not the one sent. XOR with a
+                        // non-zero value keeps the answer different from any id
+                        // the region could have drawn, and from the nil UUID a
+                        // version 4 never is.
+                        let accepted = Uuid::from_u128(drawn.as_u128() ^ 0x911);
+                        recorded.lock().unwrap().push((drawn, accepted));
+                        (
+                            StatusCode::OK,
+                            crate::remote_asset::serializer_document(&accepted.to_string()),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/xinventory",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let recorded_items = Arc::clone(&recorded_items);
+                    async move {
+                        recorded_items
+                            .lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&body).into_owned());
+                        r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"#
+                    }
+                }),
+            );
+        let asset_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let asset_base = format!("http://{}", asset_listener.local_addr().unwrap());
+        let assets_task = tokio::spawn(async move {
+            axum::serve(asset_listener, assets).await.unwrap();
+        });
+        let caps_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let caps_base = format!("http://{}", caps_listener.local_addr().unwrap());
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let money: Arc<dyn UploadMoney> = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            calls: Arc::clone(&calls),
+        });
+        let caps = Arc::new(FetchCaps {
+            inventory: crate::inventory::InventoryClient::new(&asset_base, http.clone()),
+            assets: crate::remote_asset::AssetClient::new(&asset_base, http.clone()),
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            save: Mutex::new(Vec::new()),
+            permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            script_engine_choice: true,
+            gate: std::sync::OnceLock::new(),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
+            money: Some(money),
+            public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
+        });
+        let mut grants = ferroan_client::CapGrantSet::default();
+        grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
+        let registry = ferroan_client::CapsRegistry::with_grants(
+            &format!("{caps_base}/"),
+            grants,
+            Some(caps.service()),
+        )
+        .unwrap();
+        caps.bind_uploader_routes(registry.uploader_routes());
+        let seed = "/CAPS/000000000000000000000000000000090000/";
+        registry.register_agent(seed, agent).unwrap();
+        let app = registry.router();
+        let caps_task = tokio::spawn(async move { axum::serve(caps_listener, app).await.unwrap() });
+
+        let cap = seed_cap(&http, &caps_base, seed).await;
+        let offer = post_llsd(&http, &cap, &offer_body("cloth")).await;
+        assert_eq!(offer.get("state").as_str(), "upload");
+        assert_eq!(offer.get("upload_price").as_i32(), 7, "the offer priced it");
+        let uploader = offer.get("uploader").as_str().to_owned();
+
+        let (status, bytes) = post_bytes(&http, &uploader, b"cloth-bytes").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+        let complete = from_xml(&bytes).unwrap();
+        assert_eq!(complete.get("state").as_str(), "complete");
+
+        let swaps = exchange.lock().unwrap().clone();
+        assert_eq!(swaps.len(), 1, "one store per upload");
+        let (drawn, accepted) = swaps[0];
+        assert_ne!(drawn, accepted, "the service answered a UUID of its own");
+
+        // 591 then 593: the charge is taken after the stored bytes and before
+        // the item add, so a charged upload has charged.
+        let taken: Vec<String> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("charge "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            taken.len(),
+            1,
+            "ApplyUploadCharge runs once, saw {:?}",
+            calls.lock().unwrap()
+        );
+        assert_eq!(
+            taken[0],
+            format!("charge {agent} 7 Asset upload"),
+            "the charge the offer priced"
+        );
+
+        // 1110's `asset.FullID` after the store: the accepted id, and not the
+        // one `CreateAsset` drew.
+        let posted = items.lock().unwrap().clone();
+        assert_eq!(posted.len(), 1, "one item add per upload");
+        assert_eq!(
+            Uuid::parse_str(&form_field(&posted[0], "AssetID")).ok(),
+            Some(accepted),
+            "the item names the asset the service accepted"
+        );
+        assert_eq!(
+            form_field(&posted[0], "Name"),
+            "cloth",
+            "and its own name from the offer"
+        );
+
+        // 2511's `new_asset` is a different field and keeps the drawn id.
+        assert_eq!(
+            complete.get("new_asset").as_uuid(),
+            drawn,
+            "2511 answers the id CreateAsset drew and handed to the handler"
+        );
+        assert_eq!(
+            complete.get("new_inventory_item").as_uuid(),
+            Uuid::parse_str(&form_field(&posted[0], "ID")).unwrap_or_default(),
+            "453 answers the item that was posted"
         );
         caps_task.abort();
         assets_task.abort();
