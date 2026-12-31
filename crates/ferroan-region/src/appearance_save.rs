@@ -164,6 +164,15 @@ async fn run(
         // for this agent's count to reach zero is waiting for the write and not
         // for its verdict.
         writes.finish(job.agent);
+        // And the departure this may have been holding open (Q917 finding 6):
+        // the frame thread left the departing viewer's outfit standing while
+        // that job was in flight, because the pin's own close stores the row
+        // before it returns and this one acknowledges the removal at once (D6).
+        // The count is read after the lowering above, so a second job the frame
+        // raised for this agent in the gap holds the entry as well, and an entry
+        // that is not a departure — one a session that has arrived seeded over —
+        // is left alone by `settled` whatever the count says.
+        window.settled(job.agent, writes.queued(job.agent) > 0);
     }
 }
 
@@ -1771,6 +1780,45 @@ mod tests {
         }
     }
 
+    /// Poll until the frame holds `count` queued or in-flight writes for `agent`
+    /// (Q917 finding 6). The row write fires at the first frame tick past
+    /// `APPEARANCE_SAVE_DELAY` on the frame's own thread and `queue_save` raises
+    /// the count before it hands the job over, so neither lands at an instant a
+    /// test can name.
+    async fn wait_for_queued(
+        frame: &ferroan_scene::TerrainFrame,
+        agent: uuid::Uuid,
+        count: u32,
+        what: &str,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while frame.pending_writes().queued(agent) != count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: the frame never held {count} queued writes for {agent} in 30 s; it held {}",
+                frame.pending_writes().queued(agent)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Poll until the frame holds nothing for `agent` (Q917 finding 6): the
+    /// retained entry going when the save worker settled the job that held it.
+    async fn wait_for_gone(
+        frame: &ferroan_scene::TerrainFrame,
+        agent: uuid::Uuid,
+        what: &str,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while frame.outfit_window().held(agent).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: the worker settled the job and the entry it held for {agent} is still in the window; the settling took nothing"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// Attach a viewer so the frame holds a viewer link, which `queue_save` reads
     /// the look off and `now_wearing` refuses a post without
     /// (`attachment_save.rs`'s helper, which `buy_drive.rs`'s tests copy too).
@@ -2548,5 +2596,250 @@ mod tests {
             ferroan_diag::metrics().contains("region.appearance-save-wait"),
             "the crossing reports the limit the row under docs/limits ties to it"
         );
+    }
+
+    /// Q917 finding 6, reading (b), the worker's half: a departure that left a row
+    /// write queued or in flight holds the viewer's outfit in the frame's window,
+    /// and the entry goes when the worker has settled that agent's last job —
+    /// **written, refused or failed alike**, because the settling is the worker's
+    /// own tail and runs on every one of them.
+    ///
+    /// The three cases are the three verdicts, and the third fails before any
+    /// write: a `getavatar` that answers no record fails the save and writes
+    /// nothing (`SaveError::Record`), the leg the entry file already names. A
+    /// refused or failed save must not leave the person in clothes the service does
+    /// not have for longer than the window, so the entry goes and the stored row
+    /// counts again.
+    ///
+    /// The job is on the queue and no worker has taken it when the departure runs,
+    /// which is the state the count of one describes: `queue_save` raises it before
+    /// `try_send` and this worker is the only thing that lowers it. The walk in
+    /// `main.rs` is the other half of the window — the worker parked inside the
+    /// write itself, and a crossing admission laid over what the entry holds.
+    #[tokio::test]
+    async fn a_retained_entry_goes_when_the_worker_settles_its_last_job() {
+        let shirt = uuid::Uuid::from_u128(0x5171);
+        // One case per verdict, and the alias is local because the shape is this
+        // test's own: a four-item tuple of a seed, a name, a stub constructor and
+        // a count is a type worth naming rather than one worth spelling out.
+        type Case = (u128, &'static str, fn(&uuid::Uuid) -> Stub, bool);
+        let cases: [Case; 3] = [
+            (0x0917_0006, "stored", |_| Stub::default(), true),
+            (
+                0x0917_0007,
+                "refused",
+                |agent| Stub {
+                    refuse: vec![agent.to_string()],
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                0x0917_0008,
+                "failed",
+                |agent| Stub {
+                    unreadable: vec![agent.to_string()],
+                    ..Default::default()
+                },
+                false,
+            ),
+        ];
+        for (seed, name, stub_for, writes) in cases {
+            let agent = uuid::Uuid::from_u128(seed);
+            let (uri, stub, stub_task) = spawn_stub(stub_for(&agent)).await;
+            let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+            let inbox = frame
+                .appearance_inbox()
+                .expect("the frame hands out its save inbox");
+            attach(&frame, agent).await;
+            frame
+                .arrive(
+                    agent,
+                    ferroan_scene::Presence {
+                        position: [128.0, 128.0, 25.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        velocity: [0.0, 0.0, 0.0],
+                        control_flags: 0,
+                        draw_distance: 255.0,
+                    },
+                    [0.0, 0.0, 0.0],
+                )
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            frame
+                .stored_wearables(agent, AvatarAppearance::default().wearables, false)
+                .unwrap();
+            frame.frames().unwrap().wait().await.unwrap();
+            frame
+                .now_wearing(
+                    agent,
+                    vec![ferroan_scene::now_wearing::Wearing {
+                        item: shirt,
+                        slot: 4,
+                    }],
+                )
+                .unwrap();
+            wait_for_queued(&frame, agent, 1, name).await;
+
+            // The departure, with the write still on the queue.
+            frame.remove(agent).unwrap().wait().await.unwrap();
+            let retained = frame.outfit_window().retained(agent).unwrap_or_else(|| {
+                panic!("{name}: the departure took the outfit while its write was still in flight")
+            });
+            assert!(
+                retained
+                    .iter()
+                    .any(|layer| layer.items().iter().any(|worn| worn.item == shirt)),
+                "{name}: the entry stands but does not carry the shirt the viewer put on; the window holds {retained:?}"
+            );
+            assert!(
+                frame.outfit_window().get(agent).is_some(),
+                "{name}: and a retained entry is still the entry the save queue and the wearables reply read"
+            );
+
+            let worker = spawn(inbox, uri, None, Arc::clone(&frame));
+            if writes {
+                let _ = next_write(&stub, 0).await;
+            }
+            wait_for_gone(&frame, agent, name).await;
+            assert_eq!(
+                stub
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .posts
+                    .len(),
+                usize::from(writes),
+                "{name}: the verdict this case serves is not the one the stub answered"
+            );
+            worker.abort();
+            stub_task.abort();
+        }
+    }
+
+    /// Q917 finding 6, the two quick relogs: a retained entry is the *previous*
+    /// session's, and the session that arrived over it seeded the window with its
+    /// own rows and cleared the mark, so the write the previous session left behind
+    /// is not a reason to take the new session's outfit away from it when it lands.
+    ///
+    /// The witness is the resolution the worker stamps rather than the entry's
+    /// absence, because an entry that is there and one that is gone both answer
+    /// `get` for a moment: the second session's seed carries the shirt with the
+    /// zero asset the viewer's packet gave it, the parked write resolves it through
+    /// the inventory and stamps the pair onto whatever entry the window holds for
+    /// that agent (Q917 FIX 4), and the entry has to still be there when the
+    /// settling runs after it. `wait_for_outfit` proves the stamp landed on a live
+    /// entry; the count reaching zero and a grace after it prove the settling took
+    /// nothing, the two statements running back to back with no await between them.
+    #[tokio::test]
+    async fn a_relog_that_arrived_keeps_its_own_outfit_when_the_previous_write_settles() {
+        let agent = uuid::Uuid::from_u128(0x0917_0009);
+        let shirt = uuid::Uuid::from_u128(0x5171);
+        let shirt_asset = uuid::Uuid::from_u128(0xa557);
+        // No permits: the first session's write parks inside the service with its
+        // post already recorded, which is the state the departure and the relog
+        // both happen in.
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let (uri, stub, stub_task) = spawn_stub(Stub {
+            hold: Some(Arc::clone(&hold)),
+            ..Default::default()
+        })
+        .await;
+        let table: Arc<Mutex<Vec<(uuid::Uuid, uuid::Uuid)>>> =
+            Arc::new(Mutex::new(vec![(shirt, shirt_asset)]));
+        let (inventory_uri, inventory_task) =
+            spawn_inventory(Arc::clone(&table), vec![agent]).await;
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let inventory = InventoryClient::new(&inventory_uri, http).unwrap();
+
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .appearance_inbox()
+            .expect("the frame hands out its save inbox");
+        attach(&frame, agent).await;
+        frame
+            .arrive(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                [0.0, 0.0, 0.0],
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .stored_wearables(agent, AvatarAppearance::default().wearables, false)
+            .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+
+        // The first session puts on the shirt, and leaves with its write parked.
+        frame
+            .now_wearing(
+                agent,
+                vec![ferroan_scene::now_wearing::Wearing {
+                    item: shirt,
+                    slot: 4,
+                }],
+            )
+            .unwrap();
+        wait_for_queued(&frame, agent, 1, "the first relog").await;
+        let worker = spawn(inbox, uri, Some(inventory), Arc::clone(&frame));
+        let _ = next_write(&stub, 0).await;
+        frame.remove(agent).unwrap().wait().await.unwrap();
+        assert!(
+            frame.outfit_window().retained(agent).is_some(),
+            "the departure held the outfit while the write was parked inside the service"
+        );
+
+        // The second session arrives over it, and the region posts the stored rows
+        // again: the seed takes the entry over and clears the mark.
+        let mut layer = WearableLayers::default();
+        layer.add(AppearanceItem {
+            item: shirt,
+            asset: uuid::Uuid::nil(),
+        });
+        frame
+            .stored_wearables(agent, vec![layer], false)
+            .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+        assert!(
+            frame.outfit_window().retained(agent).is_none(),
+            "the entry the arriving session seeded is not a retained one"
+        );
+
+        // The parked write is let through: the worker resolves the shirt, stamps
+        // the pair, lowers the count and settles.
+        hold.add_permits(1);
+        wait_for_outfit(&frame, agent, shirt, shirt_asset).await;
+        wait_for_queued(&frame, agent, 0, "the settled write").await;
+        // `finish` and `settled` are the worker's last two statements with no await
+        // between them, so a settling that took this entry took it within
+        // microseconds of the count reaching zero; this is twenty thousand times
+        // that, and the entry is still the second session's.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let mut stamped = WearableLayers::default();
+        stamped.add(AppearanceItem {
+            item: shirt,
+            asset: shirt_asset,
+        });
+        assert_eq!(
+            frame.outfit_window().get(agent),
+            Some(vec![stamped]),
+            "the previous session's write settling took the outfit the session that arrived holds"
+        );
+
+        worker.abort();
+        stub_task.abort();
+        inventory_task.abort();
     }
 }

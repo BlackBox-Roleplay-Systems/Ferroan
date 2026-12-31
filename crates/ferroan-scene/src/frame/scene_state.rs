@@ -113,7 +113,11 @@ pub(super) struct Scene {
     /// `Arc<AvatarLook>` that `set_appearance` replaces whole and that carries
     /// no wearable rows, so the outfit has its own entry per agent, taken with
     /// the viewer and the presence on a departure exactly as
-    /// [`Self::pending_attachments`] is.
+    /// [`Self::pending_attachments`] is — with one exception, Q917 finding 6: a
+    /// departure that left a row write queued or in flight holds its entry until
+    /// the save worker settles that job, because the pin stores the row inside
+    /// its own close and this frame thread acknowledges the removal at once (D6).
+    /// Those are the jobs `region.appearance-saves` bounds at 64.
     ///
     /// It is an [`OutfitWindow`](crate::outfit_window::OutfitWindow) rather than
     /// a `HashMap` of its own because the wearables reply is sent by the

@@ -1039,6 +1039,36 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             &agent.last_name,
         )
         .await;
+        // Q917 finding 6, reading (b): the outfit the departing viewer left
+        // behind. The frame thread holds that entry while the write their
+        // departure queued is still in flight (`outfit_window.rs`'s `depart` and
+        // the save worker's `settled`), because the pin stores the row inside its
+        // own close and this region acknowledges the removal at once. A crossing
+        // is the one admission that can meet it: the row read above is then one
+        // the session before it had not finished writing, and the retained entry
+        // is the only thing in the region that knows what the departing viewer
+        // wore. It is laid over that row slot by slot, so the slots the viewer
+        // changed — and the slots they took something off, which the retained
+        // entry holds nothing in — are the ones it answers and every other keeps
+        // what the service holds.
+        //
+        // Read after the row and only on a crossing. An entry that is *gone* at
+        // this point is the worker having settled its last job, which is the
+        // write landing: the row above is then the fresh one and there is nothing
+        // to lay over it, which is also what a refused or failed write leaves, so
+        // the stored row counts again once the entry is gone and the person is
+        // not held in clothes the service does not have for longer than the
+        // window. A wait that ended inside the bound is the same answer.
+        let retained = if crossed {
+            terrain
+                .as_deref()
+                .and_then(|frame| frame.outfit_window().retained(agent.expect.agent_id))
+        } else {
+            None
+        };
+        let laid_over = retained
+            .as_deref()
+            .map(|rows| ferroan_scene::outfit_window::lay_over(rows, &stored.wearables));
         // Q917 FIX 6: the attachment rows go with the wearables. A write still
         // in flight is the previous session's `setavatar`, and `AvatarService`
         // deletes every stored row the written appearance does not carry
@@ -1057,9 +1087,13 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // and the constructor's own when neither answered. The pin never starts a
         // presence with an empty list (`LLLoginService.cs` 1070-1073,
         // `Scene.cs` 3436, `ScenePresence.cs` 1239), and an empty one takes the
-        // slots the viewer did not name down with the slot it did.
-        let stored_wearables =
-            ferroan_region::avatar::login_outfit(&stored.wearables, agent.appearance.as_ref());
+        // slots the viewer did not name down with the slot it did. A crossing that
+        // found the previous session's outfit retained answers with that instead,
+        // laid over this row slot by slot (`lay_over` above), so the slots the
+        // departing viewer changed are the slots this baseline holds.
+        let stored_wearables = laid_over.unwrap_or_else(|| {
+            ferroan_region::avatar::login_outfit(&stored.wearables, agent.appearance.as_ref())
+        });
         // Q917 FIX 3 and FIX 6: whether that baseline is a read of the row at
         // all. A failed `getavatar` answers no rows, and a read that waited out
         // `region.appearance-save-wait` may be one the session before it had not

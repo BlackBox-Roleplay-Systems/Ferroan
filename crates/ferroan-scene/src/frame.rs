@@ -15561,22 +15561,31 @@ fn answer(
             // with the viewer and the presence beside it, so the map holds one
             // entry per attached agent that has not arrived.
             scene.pending_attachments.remove(&agent);
-            // Q917: a departure takes the viewer's outfit with it. The pin has
-            // no race here — `FlushAppearanceSaveOnClose`
+            // Q917: a departure takes the viewer's outfit with it — except while
+            // the write their departure left in flight is still queued or running.
+            // The pin has no race here: `FlushAppearanceSaveOnClose`
             // (`AvatarFactoryModule.cs` 129-148) writes the row on the close's
-            // own thread before it returns — but this frame thread does no HTTP
-            // (D6), so the removal is acknowledged at once and the save worker
-            // writes the row after it. The entry therefore goes before the row
-            // is stored, and a re-login inside `region.appearance-save-wait`'s
-            // five seconds has neither the service's row nor this one to fall
-            // back on; that is the crossing `circuit_dispatch.rs` discloses to
-            // the fold, and not a state this line can close, because keeping the
-            // outfit until the write lands would retain an entry for every agent
-            // with a write in flight and change the logout path (Q917 FIX 6). A
-            // later attach starts from the stored rows the region posts again, so
-            // a re-login does not inherit what the last session was wearing
-            // before the service had it.
-            scene.now_wearing.remove(agent);
+            // own thread before it returns, so at the pin nobody can come back to
+            // the old clothes. This frame thread does no HTTP (D6), so the removal
+            // is acknowledged at once and the save worker writes the row after it;
+            // the entry that goes before the row is stored is the only thing in
+            // the region that still knows what the departing viewer wore, and a
+            // re-login inside `region.appearance-save-wait`'s five seconds has
+            // neither the service's row nor this one to fall back on. That is the
+            // crossing `circuit_dispatch.rs` discloses to the fold and lays the
+            // retained rows over the row it reads anyway.
+            //
+            // So the entry stays for the duration of the write and goes when the
+            // worker has settled the agent's last job — written, refused or failed
+            // alike, because the worker's tail runs on every one of them
+            // (`appearance_save.rs`). With no write in flight it goes at once, as
+            // it always did, and the guarantee a re-login starts from the stored
+            // rows still holds for every agent but this window: an entry stands
+            // retained exactly while an agent has a job on the save queue, and
+            // those are the jobs `region.appearance-saves` bounds at 64. The
+            // guarantee is withdrawn for that window and for no longer.
+            scene.now_wearing
+                .depart(agent, scene.pending_writes.queued(agent) > 0);
             // The departure releases the sitter's claim with the presence, as
             // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
             // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
@@ -95931,11 +95940,18 @@ mod tests {
     /// departure makes the write now, ahead of its deadline, and the job it
     /// makes carries the outfit the fold produced — the flush reads the rows
     /// before the departure takes them, which is the order the pin's
-    /// `OnRemovePresence` hook exists for. The entry goes with the agent, so a
-    /// second viewer's arrival starts from the stored rows and not from the
-    /// outfit this one wore.
+    /// `OnRemovePresence` hook exists for.
+    ///
+    /// And the entry does not go with the agent (finding 6, reading (b)). The pin
+    /// stores the row inside its own close, so at the pin nobody can come back to
+    /// the old clothes; this frame thread acknowledges the removal at once and
+    /// hands the write to the worker (D6), and the count it raised before the
+    /// hand-over is what the departure reads. One means the entry stands, retained,
+    /// until the save worker settles that agent's last job — and a second viewer
+    /// arriving inside `region.appearance-save-wait` starts from it laid over the
+    /// row the service answers, which is the row the session before it left.
     #[test]
-    fn a_departure_carries_the_outfit_and_takes_it_with_it() {
+    fn a_departure_holds_the_outfit_until_its_write_is_settled() {
         let mut scene = bare_scene();
         let (save_tx, mut save_rx) = appearance_channel();
         scene.save_tx = Some(save_tx);
@@ -95990,9 +96006,72 @@ mod tests {
             }],
             "the flushed write carries the outfit"
         );
+        assert_eq!(
+            scene.pending_writes.queued(root),
+            1,
+            "the hand-over raised the count before it sent, so the departure reads one"
+        );
+        assert_eq!(
+            scene.now_wearing.retained(root),
+            Some(job.wearables.clone()),
+            "the departure held the outfit the write is carrying"
+        );
+
+        // The worker's own tail, in its own order: the count goes down first, and
+        // the entry goes when that was its last job.
+        scene.pending_writes.finish(root);
+        scene
+            .now_wearing
+            .settled(root, scene.pending_writes.queued(root) > 0);
         assert!(
             scene.now_wearing.is_empty(),
-            "the outfit went with the agent"
+            "the settled write took the entry"
+        );
+    }
+
+    /// The other half of the departure rule (Q917 finding 6): with no row write
+    /// queued or in flight the entry goes at once, as it did before the retention
+    /// existed. A viewer who only arrived — seeded, never changed — leaves nothing
+    /// behind, and the next login starts from the stored rows the region posts
+    /// again.
+    #[test]
+    fn a_departure_with_no_write_in_flight_takes_the_outfit_at_once() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(87);
+        let watcher = Uuid::from_u128(88);
+        seated_root(&mut scene, root, watcher);
+        assert!(answer(
+            Request::StoredWearables {
+                agent: root,
+                rows: vec![worn_layer(&[(1, 11)])],
+                unreadable: false,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert_eq!(scene.pending_writes.queued(root), 0, "nothing was queued");
+
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: root,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            scene.now_wearing.is_empty(),
+            "with no write in flight the departure took the entry at once"
         );
     }
 

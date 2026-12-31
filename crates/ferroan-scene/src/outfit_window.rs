@@ -40,7 +40,16 @@
 //! lists, which `avatar.rows` bounds at 4,096 slots and `AvatarWearable.Add`
 //! (160-161) bounds at five items a slot. The [`Outfit::seed`] a failed login
 //! read leaves (Q917 FIX 3) is a second copy of those same rows and carries the
-//! same bound; a departure takes the entry, seed and all.
+//! same bound.
+//!
+//! A departure takes the entry, seed and all — except while that viewer's last
+//! row write is still queued or in flight, when [`depart`](Self::depart) leaves
+//! the entry standing and marks it, and the save worker's [`settled`](Self::settled)
+//! takes it when the count reaches zero. That is the only retention here and it
+//! adds no bound of its own: an entry stands retained exactly while an agent has
+//! a write in flight, and those are the jobs `region.appearance-saves` bounds at
+//! 64, so the retained entries are bounded by the same figure the queue already
+//! reports and no second limit id is tied to this module.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -69,11 +78,18 @@ pub struct Outfit {
     pub seed: Option<Vec<ferroan_services::avatar::WearableLayers>>,
 }
 
-/// One agent's entry: the rows, and the baseline they were folded into.
+/// One agent's entry: the rows, the baseline they were folded into, and whether
+/// the viewer it belongs to has left while its last row write was still in
+/// flight (Q917 finding 6).
 #[derive(Clone, Debug, Default)]
 struct Entry {
     rows: Vec<ferroan_services::avatar::WearableLayers>,
     seed: Option<Vec<ferroan_services::avatar::WearableLayers>>,
+    /// Set by [`OutfitWindow::depart`] and cleared by the next
+    /// [`OutfitWindow::seed`]: the viewer is gone, the entry is standing only
+    /// for the write in flight, and [`OutfitWindow::settled`] takes it when that
+    /// write is the last one.
+    departed: bool,
 }
 
 /// The frame thread's live outfit map, shared with the region's circuits and
@@ -82,7 +98,9 @@ struct Entry {
 /// One entry per attached viewer: the rows the region posted between its attach
 /// and its arrival, folded with every later `AgentIsNowWearing` that viewer
 /// sent, and stamped with the assets the save worker resolved. A departure takes
-/// the entry with the viewer.
+/// the entry with the viewer, unless the departure left a row write in flight —
+/// then the entry stands, retained, until the save worker settles that job
+/// ([`Self::depart`] and [`Self::settled`]).
 #[derive(Clone, Debug, Default)]
 pub struct OutfitWindow {
     outfits: Arc<Mutex<HashMap<Uuid, Entry>>>,
@@ -102,7 +120,10 @@ impl OutfitWindow {
     /// [`TerrainFrame::stored_wearables`](crate::TerrainFrame::stored_wearables).
     /// A second seed for the agent replaces the first, as the pin holds one
     /// appearance per presence, and clears the earlier baseline with it: the new
-    /// rows are what the next fold starts from.
+    /// rows are what the next fold starts from. It also clears the departure a
+    /// previous session's close left standing, because the entry now belongs to a
+    /// viewer who is here: a write the previous session queued is no reason to
+    /// take the new session's outfit away from it when it lands.
     pub fn seed(
         &self,
         agent: Uuid,
@@ -115,6 +136,7 @@ impl OutfitWindow {
                 Entry {
                     seed: unreadable.then(|| rows.clone()),
                     rows,
+                    departed: false,
                 },
             );
         }
@@ -221,12 +243,82 @@ impl OutfitWindow {
             .unwrap_or(Uuid::nil())
     }
 
-    /// Drop the entry for `agent`. The frame thread calls this at departure,
-    /// beside the viewer and the presence it leaves with.
-    pub fn remove(&self, agent: Uuid) {
+    /// A viewer has left: take the entry with them, or hold it for the write
+    /// their departure queued (Q917 finding 6).
+    ///
+    /// The frame thread calls this at departure, beside the viewer and the
+    /// presence it leaves with, and `save_in_flight` is the count the same frame
+    /// thread raised when it handed that job to the save worker
+    /// ([`crate::pending_writes::PendingWrites::queued`]). With none, the entry
+    /// goes at once as it always did. With one, the entry stands and is marked:
+    /// the pin stores the row inside its own close (`FlushAppearanceSaveOnClose`,
+    /// `AvatarFactoryModule.cs` 129-148, into the synchronous 921 and 923) and
+    /// so has no moment at which a returning viewer can read a row the session
+    /// before it had not written, but this frame thread does no HTTP (D6) and
+    /// acknowledges the removal at once. Until the worker settles that job the
+    /// service holds the row the session before it left and this entry is the
+    /// only thing in the region that knows what the departing viewer wore, so
+    /// taking it with the viewer throws the change away for a relog inside
+    /// `region.appearance-save-wait`.
+    ///
+    /// The mark is what [`settled`] reads, and a [`seed`] clears it: an entry
+    /// that belongs to a viewer who is here is not taken away by a write the
+    /// session before it queued.
+    pub fn depart(&self, agent: Uuid, save_in_flight: bool) {
         if let Ok(mut map) = self.outfits.lock() {
+            match map.get_mut(&agent) {
+                Some(entry) if save_in_flight => entry.departed = true,
+                _ => {
+                    map.remove(&agent);
+                }
+            }
+        }
+    }
+
+    /// The save worker has settled one of `agent`'s jobs: take a retained entry
+    /// when that was its last one.
+    ///
+    /// Called from the worker's own tail after it lowers the count, so a job the
+    /// service refused, one whose write failed and one that was written all take
+    /// the entry the same way — the row is off the queue either way, and a
+    /// refused or failed write leaves the stored row standing, which is then the
+    /// right answer again rather than one this window contradicts. `more_queued`
+    /// is the count after that lowering: while another job stands, the entry is
+    /// still the only thing that knows what the departing viewer wore, and a
+    /// departure of a *new* session that raised a job of its own in the gap must
+    /// not have this one's tail take it.
+    ///
+    /// An entry that is not marked is left alone. That is the relog that already
+    /// arrived: its own [`seed`] replaced the retained one and cleared the mark,
+    /// and the previous session's write landing is no reason to take the new
+    /// session's outfit away from it.
+    pub fn settled(&self, agent: Uuid, more_queued: bool) {
+        if more_queued {
+            return;
+        }
+        if let Ok(mut map) = self.outfits.lock()
+            && map.get(&agent).is_some_and(|entry| entry.departed)
+        {
             map.remove(&agent);
         }
+    }
+
+    /// The rows a retained entry holds, and `None` for every other agent: one
+    /// that never stood, one already settled and taken, and one belonging to a
+    /// viewer who is here.
+    ///
+    /// A crossed admission calls this before it reads the stored row's
+    /// replacement and lays what comes back over it with [`lay_over`]. An agent
+    /// whose write settled while the admission was waiting answers `None`, which
+    /// is the same answer as before this retention existed: the write landed, the
+    /// stored row is the fresh one, and there is nothing to lay over it.
+    #[must_use]
+    pub fn retained(&self, agent: Uuid) -> Option<Vec<ferroan_services::avatar::WearableLayers>> {
+        self.outfits.lock().ok().and_then(|map| {
+            map.get(&agent)
+                .filter(|entry| entry.departed)
+                .map(|entry| entry.rows.clone())
+        })
     }
 
     /// What the window holds for `agent`, or `None` when it holds nothing — a
@@ -264,6 +356,44 @@ impl OutfitWindow {
     }
 }
 
+/// Lay the rows a retained entry holds over the stored row an admission read
+/// (Q917 finding 6), slot by slot.
+///
+/// The retained entry is the outfit the departing viewer wore: the stored rows
+/// the region posted at its own attach, folded with every `AgentIsNowWearing`
+/// since. The stored row a returning admission reads is the row the service
+/// holds, and inside `region.appearance-save-wait` that is the row the session
+/// before it left. Slot by slot the retained entry answers, **including a slot it
+/// holds nothing in**: that is a slot the viewer took something off, the write it
+/// queued deleted the service's row for (`AvatarService.SetAvatar`,
+/// `AvatarService.cs` 112 at Pin10 `7dbaf74dd6`) and the retained entry is what
+/// remembers. A slot the retained entry does not reach because it is the shorter
+/// of the two keeps what the service holds, as an unlisted slot keeps what the
+/// agent already has in [`merge_now_wearing`], and the result is as wide as the
+/// wider of the two.
+///
+/// An item's asset comes from the retained entry with it, which is zero for an
+/// item the viewer put on in its last session: the packet carries no asset and
+/// the save resolves it. The worker stamps the resolution onto whatever entry the
+/// window holds for that agent when it settles the job
+/// ([`OutfitWindow::resolve`], Q917 FIX 4), and the admission's own seed puts an
+/// entry there before it can, so the pair is stamped and not lost — the pin's own
+/// order, 921 resolving before 923 writes, reached from the other side.
+#[must_use]
+pub fn lay_over(
+    retained: &[ferroan_services::avatar::WearableLayers],
+    stored: &[ferroan_services::avatar::WearableLayers],
+) -> Vec<ferroan_services::avatar::WearableLayers> {
+    let mut laid = stored.to_vec();
+    if retained.len() > laid.len() {
+        laid.resize_with(retained.len(), ferroan_services::avatar::WearableLayers::default);
+    }
+    for (slot, layer) in retained.iter().enumerate() {
+        laid[slot] = layer.clone();
+    }
+    laid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,9 +421,122 @@ mod tests {
         assert!(handle.is_empty(), "a new window holds nothing");
         window.seed(agent, vec![layer(1)], false);
         assert_eq!(handle.get(agent), Some(vec![layer(1)]));
-        window.remove(agent);
+        window.depart(agent, false);
         assert_eq!(handle.get(agent), None);
         assert!(handle.is_empty(), "the departure took the entry");
+    }
+
+    /// Q917 finding 6, reading (b). A departure whose row write is still queued or
+    /// in flight leaves the entry standing and marked, and the save worker's
+    /// settling of that agent's last job is what takes it — written, refused or
+    /// failed alike, because `settled` reads the count and not the verdict. An
+    /// entry that belongs to a viewer who is here is never taken by a settling,
+    /// which is the two-quick-relogs case: the second session's seed replaces the
+    /// retained entry and clears the mark.
+    #[test]
+    fn a_departure_holds_the_entry_only_while_its_write_is_in_flight() {
+        let window = OutfitWindow::new();
+        let agent = Uuid::from_u128(606);
+        window.seed(agent, vec![layer(1)], false);
+
+        // No write in flight: the entry goes at once, as it always did.
+        window.depart(agent, false);
+        assert!(window.retained(agent).is_none());
+        assert!(window.is_empty(), "the departure took the entry");
+        // An agent the window holds nothing for departs and settles into nothing.
+        window.depart(agent, true);
+        window.settled(agent, false);
+        assert!(window.is_empty());
+
+        // A write in flight: the entry stands, and it stands *retained* — an entry
+        // that is not marked is not a retained one, which is what keeps a live
+        // viewer's outfit out of a crossing admission's lay-over.
+        window.seed(agent, vec![layer(2)], false);
+        window.depart(agent, true);
+        assert_eq!(window.retained(agent), Some(vec![layer(2)]));
+        assert_eq!(
+            window.get(agent),
+            Some(vec![layer(2)]),
+            "the save queue and the wearables reply still read a retained entry"
+        );
+
+        // Another of the agent's jobs is still queued, so this settling is not its
+        // last and the entry stays.
+        window.settled(agent, true);
+        assert_eq!(window.retained(agent), Some(vec![layer(2)]));
+        // Its last job is settled: the entry goes.
+        window.settled(agent, false);
+        assert!(window.retained(agent).is_none());
+        assert!(window.is_empty(), "the settled write took the entry");
+
+        // Two quick relogs: the first session's departure retains, the second
+        // session's arrival seeds over it and clears the mark, and the first
+        // session's write then settles. The entry is the second session's.
+        window.seed(agent, vec![layer(3)], false);
+        window.depart(agent, true);
+        window.seed(agent, vec![layer(4)], false);
+        window.settled(agent, false);
+        assert_eq!(
+            window.get(agent),
+            Some(vec![layer(4)]),
+            "the relog that arrived keeps its own outfit"
+        );
+        assert!(
+            window.retained(agent).is_none(),
+            "and it is not a retained entry, so no crossing lays over it"
+        );
+        window.depart(agent, false);
+        assert!(window.is_empty());
+    }
+
+    /// Q917 finding 6: the lay-over is slot by slot, and a slot the retained entry
+    /// holds nothing in is a slot the departing viewer took something off — the
+    /// write it queued deleted the service's row for it
+    /// (`AvatarService.cs` 112) — so the row's contents do not come back. A slot
+    /// the retained entry does not reach keeps what the service holds, and the
+    /// result is as wide as the wider of the two.
+    #[test]
+    fn lay_over_replaces_every_slot_the_retained_entry_reaches() {
+        let retained = vec![layer(7), WearableLayers::default(), layer(2)];
+        let stored = vec![layer(1), layer(2), layer(3), layer(5), layer(6)];
+        let laid = lay_over(&retained, &stored);
+        assert_eq!(laid.len(), stored.len(), "as wide as the wider of the two");
+        assert_eq!(
+            laid[0].items(),
+            layer(7).items(),
+            "a slot the retained entry changed"
+        );
+        assert!(
+            laid[1].items().is_empty(),
+            "a slot the viewer took something off stays empty"
+        );
+        assert_eq!(
+            laid[2].items(),
+            layer(2).items(),
+            "a slot the row held something else"
+        );
+        assert_eq!(
+            laid[3].items(),
+            stored[3].items(),
+            "a slot past the retained entry keeps the row"
+        );
+        assert_eq!(laid[4].items(), stored[4].items());
+
+        // A retained entry wider than the row grows the result, and a row the read
+        // failed to answer is covered whole by the retained entry.
+        let grown = lay_over(&retained, &[layer(1)]);
+        assert_eq!(grown.len(), retained.len());
+        assert_eq!(grown[2].items(), layer(2).items());
+        assert_eq!(
+            lay_over(&retained, &[]),
+            retained,
+            "a failed read takes the outfit"
+        );
+        assert_eq!(
+            lay_over(&[], &stored),
+            stored,
+            "nothing retained lays nothing over"
+        );
     }
 
     /// A second seed for the same agent replaces the first, as the pin holds one

@@ -18406,12 +18406,44 @@ mod tests {
         send(socket, &message, sequence).await;
     }
 
+    /// The bound the walk whose viewer relogs across a parked row write gives the
+    /// three receives that follow its admission, and the reason [`wait_packet`]
+    /// keeps three seconds for every other caller.
+    ///
+    /// That walk's second admission waits out `WAIT_BOUND`'s five seconds for the
+    /// row write its departure left in flight, and the handshake, the arrival and
+    /// the seat are all raised behind that wait, so each of the three has to hold
+    /// the five plus the frame's own tick inside it. Fifteen leaves ten seconds of
+    /// slack and costs a walk that fails in one of them a quarter of a minute
+    /// rather than three seconds.
+    const WALK_ADMISSION: Duration = Duration::from_secs(15);
+
     async fn wait_arrival(socket: &tokio::net::UdpSocket) {
-        wait_packet(socket, AgentMovementComplete::ID).await;
+        wait_arrival_within(socket, Duration::from_secs(3)).await;
     }
 
+    /// The arrival wait on a bound the caller names, for the reason
+    /// [`wait_packet_within`] gives.
+    async fn wait_arrival_within(socket: &tokio::net::UdpSocket, bound: Duration) {
+        wait_packet_within(socket, AgentMovementComplete::ID, bound).await;
+    }
+
+    /// `wait_packet` on the three-second bound every caller but one wants.
+    ///
+    /// The one is the walk whose viewer logs out while its row write is parked
+    /// past `region.appearance-save-wait`: the arrival's own packets, and the
+    /// handshake the region sends once the circuit is open, follow that admission's
+    /// wait for the previous session's write, so a three-second bound expires
+    /// before the first datagram arrives and the walk dies in this helper instead
+    /// of at the assertion it was written to make. Widening it for every caller
+    /// would cost three hundred tests their three-second failure, so the walk names
+    /// its own bound in [`WALK_ADMISSION`] and the rest keep this one.
     async fn wait_packet(socket: &tokio::net::UdpSocket, id: MsgId) {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        wait_packet_within(socket, id, Duration::from_secs(3)).await;
+    }
+
+    async fn wait_packet_within(socket: &tokio::net::UdpSocket, id: MsgId, bound: Duration) {
+        tokio::time::timeout(bound, async {
             let mut bytes = [0; 4096];
             loop {
                 let len = socket.recv(&mut bytes).await.unwrap();
@@ -18785,12 +18817,25 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// `scene_until` on the three-second bound every caller but one wants, for the
+    /// reason [`wait_packet_within`] gives: the walk whose viewer relogs across a
+    /// parked row write waits out `region.appearance-save-wait` before its presence
+    /// exists, and the seat is raised behind that wait.
     async fn scene_until<T>(
+        frame: &TerrainFrame,
+        read: impl FnMut(&TerrainFrame) -> ferroan_scene::Pending<T>,
+        done: impl FnMut(&T) -> bool,
+    ) -> T {
+        scene_until_within(frame, read, done, Duration::from_secs(3)).await
+    }
+
+    async fn scene_until_within<T>(
         frame: &TerrainFrame,
         mut read: impl FnMut(&TerrainFrame) -> ferroan_scene::Pending<T>,
         mut done: impl FnMut(&T) -> bool,
+        bound: Duration,
     ) -> T {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(bound, async {
             loop {
                 let value = read(frame).wait().await.unwrap();
                 if done(&value) {
@@ -19603,9 +19648,22 @@ mod tests {
     ///   constructor's shirt (`DEFAULT_SHIRT_ITEM`, `AvatarWearable.cs` 90)
     ///   where the walk changed it.
     /// * FIX 6 — the returning login's read is not ordered after the write the
-    ///   close queued, so that write is still parked when the read runs, "the
-    ///   new shirt again" finds the row the previous session left, and the
-    ///   assertion before the last one fails.
+    ///   close queued, so that write is still parked when the read runs and "the
+    ///   new shirt again" finds the row the previous session left. The hold is
+    ///   seven seconds rather than the one this walk shipped with, and that is
+    ///   what puts the relog past `region.appearance-save-wait`'s five so the
+    ///   crossing is the one the assertion is about; the three receive bounds this
+    ///   walk names are widened for the same reason and only for this walk, since
+    ///   the arrival and the handshake both follow the admission's wait. Take the
+    ///   retention away — the departure taking the outfit with the viewer while
+    ///   its write is still in flight — and the polled assertion below is the one
+    ///   that fails: the row the service answers has no slot 4, and a resolution
+    ///   stamps nothing onto rows that do not list the item.
+    ///
+    /// What the walk does not observe is the attachment half of the crossed login
+    /// (Q571g's rows, `stored_attachments = None` at `circuit_dispatch.rs`): this
+    /// viewer wears no attachment at any point in it, so nothing here witnesses
+    /// that half either way. No new walk was added for it.
     ///
     /// FIX 2 does not, and that is a fact about the walk rather than an omission
     /// from it. The hold FIX 2 fixes engages only on a post the frame **refused**;
@@ -20121,54 +20179,85 @@ mod tests {
         // The replacement, whose admission `circuit_dispatch.rs` 830 holds until
         // the previous generation's `_logout_done` has fired, and whose first
         // statement in `serve_agent` is the wait for the close's write. The
-        // arrival, the seat and the outfit the region posts all wait behind it,
-        // so the write is let through a second after the admission: a region
-        // whose read ran ahead of it has read by then and answers the row the
-        // session before it left, and one that waited for it has two seconds
-        // left inside `wait_packet`'s and `scene_until`'s three.
+        // departure left that write queued or in flight, so the frame still holds
+        // the departing viewer's outfit (Q917 finding 6), the wait runs its whole
+        // five seconds and the handshake, the arrival and the seat are all raised
+        // behind it — which is why the three receives below are this walk's own
+        // and [`WALK_ADMISSION`] wide rather than the helpers' three.
+        //
+        // The write is let through seven seconds after the admission and not the
+        // one this walk shipped with. One second lands the write *inside* the
+        // wait, which wakes it with the count at zero, answers `crossed` false and
+        // reads the row the service now holds — the write's own, shirt and resolved
+        // asset and all — so the assertion below would pass in a region with no
+        // retention at all. Seven lands it after the wait has run out, which is the
+        // crossing: the service still answers the row the session before it left,
+        // the row that has no slot 4, and the only thing that puts the shirt back
+        // is the entry the departure left standing.
         let second = harness.admit(true, false).await;
         let releaser = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_secs(7)).await;
             hold.add_permits(1);
         });
         let socket = open(&harness, second).await;
-        wait_packet(&socket, RegionHandshake::ID).await;
+        wait_packet_within(&socket, RegionHandshake::ID, WALK_ADMISSION).await;
         movement(&socket, second, 2).await;
-        wait_arrival(&socket).await;
-        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+        wait_arrival_within(&socket, WALK_ADMISSION).await;
+        scene_until_within(
+            &frame,
+            |f| f.presence(agent).unwrap(),
+            Option::is_some,
+            WALK_ADMISSION,
+        )
+        .await;
         releaser.await.unwrap();
 
         // The new shirt again: the outfit the returning viewer arrives in is the
-        // row the previous session's close stored, and it carries the shirt with
-        // the asset the save resolved. A region whose login read ran ahead of
-        // that write answers the row the session before it left, which has no
-        // slot 4 at all.
-        let rows = frame
-            .outfit_window()
-            .get(agent)
-            .expect("the frame holds the returning viewer's outfit");
-        let layer = rows
-            .get(usize::from(shirt_slot))
-            .unwrap_or_else(|| {
-                panic!(
-                    "the returning viewer wears {:?}, which has no slot {}: the login read the row the previous session's close had not written yet",
-                    rows.iter()
-                        .map(|layer| layer.items().to_vec())
-                        .collect::<Vec<_>>(),
-                    shirt_slot
-                )
-            });
-        assert!(
-            layer
-                .items()
-                .iter()
-                .any(|worn| worn.item == shirt_item && worn.asset == shirt_asset),
-            "the returning viewer's slot {} is {:?}, not the shirt {}:{} the save stored and the inventory resolved",
-            shirt_slot,
-            layer.items(),
-            shirt_item,
-            shirt_asset
-        );
+        // row the previous session's close stored, laid slot by slot over the row
+        // the login read, and it carries the shirt with the asset the save
+        // resolved. A region whose departure took the outfit with the viewer has
+        // nothing to lay over, and its login read answers the row the session
+        // before it left, which has no slot 4 at all.
+        //
+        // The poll is for the asset and not only for the slot, because the two
+        // land at different instants: the seed lays the retained entry over the
+        // read row as the admission runs, and the retained slot still carries the
+        // nil asset the viewer sent, while the asset the save resolved is stamped
+        // onto whatever entry the window holds when the worker's write returns —
+        // two seconds after the seed, once the hold above lets it through. Waiting
+        // for the seat is therefore not waiting for the shirt to be resolved.
+        // The loop's exit is the assertion. It leaves only when slot `shirt_slot`
+        // holds the shirt at the asset the save stored and the inventory resolved,
+        // and the deadline is what a region with nothing to lay over runs into.
+        let deadline = std::time::Instant::now() + WALK_ADMISSION;
+        loop {
+            let rows = frame
+                .outfit_window()
+                .get(agent)
+                .expect("the frame holds the returning viewer's outfit");
+            let wearing = rows
+                .get(usize::from(shirt_slot))
+                .is_some_and(|layer| {
+                    layer
+                        .items()
+                        .iter()
+                        .any(|worn| worn.item == shirt_item && worn.asset == shirt_asset)
+                });
+            assert!(
+                wearing || std::time::Instant::now() < deadline,
+                "the returning viewer's slot {} is {:?}, not the shirt {}:{} the save stored and the inventory resolved",
+                shirt_slot,
+                rows.iter()
+                    .map(|layer| layer.items().to_vec())
+                    .collect::<Vec<_>>(),
+                shirt_item,
+                shirt_asset
+            );
+            if wearing {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
 
         // And the wearables reply that names it. `WEARABLES_DELAY` is four
         // seconds (`Client_OnRequestWearables`, `AvatarFactoryModule.cs`
