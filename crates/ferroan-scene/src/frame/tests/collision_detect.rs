@@ -959,6 +959,12 @@ fn a_seated_avatar_is_typed_passive_and_stays_that_way_while_it_moves() {
 /// The NPC: 2875 stamps `0x20`, the mask's other half, and the record comes
 /// back typed rather than empty. This is the case that tells `0x20` from
 /// `DETECT_TYPE_OS_NPC`, and it is the reason the branch has a test of its own.
+/// The expected type is written as the pin's own literal and not read back out
+/// of `COLLISION_NPC_BIT`, which is the constant under test: a test that builds
+/// its expectation from the constant cannot say the constant is wrong, so
+/// changing `COLLISION_NPC_BIT` to any other value inside `Populate`'s `0x21`
+/// mask, or to `DETECT_TYPE_OS_NPC`, would leave it green while typing an NPC
+/// wrongly.
 #[test]
 fn a_struck_npc_is_typed_by_the_collision_bit_and_not_by_the_sensor_flag() {
     let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, true, false);
@@ -970,9 +976,10 @@ fn a_struck_npc_is_typed_by_the_collision_bit_and_not_by_the_sensor_flag() {
     let record = vars.get(0).expect("the NPC took the avatar branch").clone();
     assert_eq!(
         record.kind,
-        crate::frame::scene_collision_detect::COLLISION_NPC_BIT | DETECT_TYPE_ACTIVE,
-        "2875's NPC bit, which 2882 ORs the active bit into because the type is \
-         not exactly AGENT"
+        0x20 | DETECT_TYPE_ACTIVE,
+        "2875's `av.IsNPC ? 0x20 : 0x1` as the pin writes it, a literal and not \
+         the crate's `COLLISION_NPC_BIT`, which 2882 ORs the active bit into \
+         because the type is not exactly AGENT"
     );
     assert_eq!(record.key, agent.to_string());
     assert_ne!(
