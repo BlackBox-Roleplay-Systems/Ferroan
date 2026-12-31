@@ -42,8 +42,14 @@ What it records, and where each piece comes from:
   `AvatarAppearance` whose `Unpack` fills it, the way `SpawnBot` reads the column
   (1074-1091), with the ids it answers recorded beside the ids that went in.
   `Unpack` concatenates `wrbls8` after `wearables` rather than placing it at
-  index 16 (983-990), which is the order the pin's own `Pack` wrote them out, and
-  the recording is what shows it.
+  index 16 (983-990), which is the order the pin's own `Pack` wrote them out.
+  **This recording cannot show that, and does not claim to**: fifteen layers is
+  not past `MAXWEARABLE_PV7`, so no case carries a `wrbls8` at all and there is
+  nothing in the document for the concatenation to order. The split is witnessed
+  by `a_packed_look_splits_the_layers_the_way_the_pins_pv8_branch_does` in
+  `crates/ferroan-scene/src/appearance_data.rs`, which is a Rust round trip and
+  not a compare against the pin; recording an appearance past
+  `MAXWEARABLE_PV7` would be the oracle's half of it.
 
 `default_bakes` records what the default constructor's texture bakes to, which
 decides whether `Pack` takes its early return at 788-789 and writes no

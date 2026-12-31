@@ -2961,3 +2961,305 @@ fn the_look_less_presence_is_refused_and_stores_nothing() {
         "the refusal listed nothing"
     );
 }
+
+// ── Q899 (P5.47c1): the two legs the pin's wide copy carries ──────────────────
+
+/// One id per number, distinct from every other test's. The item and the asset
+/// of one worn item are two different ids, so a copy or a read that swapped the
+/// two columns reddens below instead of passing on a pair that agrees with
+/// itself.
+fn q899_id(n: u32) -> Uuid {
+    Uuid::from_u128(u128::from(n))
+}
+
+fn q899_item(n: u32) -> crate::outfit::AppearanceItem {
+    crate::outfit::AppearanceItem {
+        item: q899_id(n),
+        asset: q899_id(n.wrapping_add(1)),
+    }
+}
+
+/// The outfit Q899's oracle records, over two that differ in exactly one
+/// wearable layer and exactly one attachment record: the first and the third
+/// layer are the same in both and the layer between them is not, and the
+/// point-4 record is not either — beside a point-6 record both carry with its
+/// item and its asset in the other order than the point-4 one, which is the
+/// guard against a copy that swapped the two columns. A pair of correctly
+/// ordered records would not notice that, and neither would a comparison of two
+/// identical appearances.
+fn recorded_outfit(shirt: u32, hud: u32) -> crate::outfit::Outfit {
+    crate::outfit::Outfit {
+        wearables: crate::outfit::wearable_layers(&[
+            vec![q899_item(1), q899_item(2)],
+            vec![q899_item(shirt)],
+            vec![q899_item(4), q899_item(5)],
+        ]),
+        attachments: vec![
+            crate::outfit::AttachmentRecord::new(4, q899_id(hud), q899_id(hud.wrapping_add(1))),
+            crate::outfit::AttachmentRecord::new(6, q899_id(9), q899_id(8)),
+        ],
+    }
+}
+
+/// An appearance for the outfit store carrying the two legs beside the marker
+/// byte — [`marked`]'s shape with an outfit in it, and the module's call input
+/// the way the fixture's change family stages one.
+fn wearing(marker: u8, outfit: crate::outfit::Outfit) -> crate::npc::NpcAppearance {
+    crate::npc::NpcAppearance {
+        outfit,
+        visual_params: vec![marker],
+        texture: Vec::new(),
+        height: 1.8,
+        hover: 0.0,
+    }
+}
+
+/// What a bot's seat wears, read off the seat and not off the door that wrote
+/// it, so the comparison is against the state the next door would read.
+fn seated_outfit(scene: &Scene, bot: Uuid) -> crate::outfit::Outfit {
+    let avatar = scene.presences.get(&bot).expect("the presence");
+    let seat = avatar.npc.as_ref().expect("the NPC seat");
+    seat.look.outfit.clone()
+}
+
+/// Q899's parts 1, 2 and 4 at the three doors that copy an appearance and keep
+/// it: the save's [`crate::bot::look_appearance`] (`BotManager.cs` 1638, the
+/// seat's look copied with the pin's `copyWearables` true), the change's read of
+/// the row back through the module's appearance call (1688–1690, `NPCModule.cs`
+/// 137–139) and the create from an outfit (494–505, seated by `NPCModule.cs`
+/// 211's copy). Every one of the three is a copy of the pin's wide constructor
+/// (`AvatarAppearance.cs` 259–275 and 291–294) over the two legs the four
+/// fields the viewer packets read do not reach, and a copy that dropped
+/// `outfit`, dropped one of the two legs, or reordered a layer reddens here.
+///
+/// The fixture cannot carry any of it. `tools/npc-oracle` compiles
+/// `BotManager.cs` and `NPCModule.cs` over a doubled `AvatarAppearance`
+/// (`Stubs.cs` 242–252) and records one marker byte per look, so
+/// `stored_look_tag` and `stored_look_is_the_seat` witness that a copy happened
+/// and not what it carried; [tools/outfit-oracle](../../../../tools/outfit-oracle/README.md)
+/// witnesses the ids on the pin's own side and
+/// [outfit_recording.rs](../../../../crates/ferroan-scene/tests/outfit_recording.rs)
+/// on the row's, and neither runs a Ferroan door. The ids below are the
+/// test's own for the reason the module's header gives for the fixture's drawn
+/// ones: the oracle draws `UUID.Random()` per scenario and records no raw id.
+#[test]
+fn the_saved_outfit_carries_what_the_bot_wears_and_the_change_puts_it_back() {
+    let (mut scene, owner, bot) = outfit_scene();
+    let first = recorded_outfit(3, 6);
+    let second = recorded_outfit(30, 60);
+    assert!(
+        set_npc_appearance(&mut scene, bot, &wearing(6, first.clone())),
+        "the bot was not seated wearing the first outfit"
+    );
+    assert!(
+        matches!(
+            save_door(&mut scene, bot, "outfit-a", owner),
+            crate::npc::BotSaveOutfitVerdict::Saved(_)
+        ),
+        "the first save did not store"
+    );
+    assert!(
+        set_npc_appearance(&mut scene, bot, &wearing(6, second.clone())),
+        "the bot was not seated wearing the second outfit"
+    );
+    assert!(
+        matches!(
+            save_door(&mut scene, bot, "outfit-b", owner),
+            crate::npc::BotSaveOutfitVerdict::Saved(_)
+        ),
+        "the second save did not store"
+    );
+
+    // Both rows come back with the ids that went in, in order, and the two
+    // differ in exactly the layer and the record that differ. The second half
+    // is what makes the first able to fail: two identical looks would satisfy
+    // it whatever the copy did.
+    let a = scene
+        .bots
+        .outfits()
+        .appearance(owner, "outfit-a")
+        .cloned()
+        .expect("the first save stored");
+    let b = scene
+        .bots
+        .outfits()
+        .appearance(owner, "outfit-b")
+        .cloned()
+        .expect("the second save stored");
+    assert_eq!(
+        a.outfit, first,
+        "the first stored row lost or reordered what the bot wore"
+    );
+    assert_eq!(
+        b.outfit, second,
+        "the second stored row lost or reordered what the bot wore"
+    );
+    let differing_layers = (0..a.outfit.wearables.len())
+        .filter(|i| a.outfit.wearables[*i] != b.outfit.wearables[*i])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        differing_layers,
+        vec![1],
+        "the two outfits differ in more than the layer between them"
+    );
+    let differing_records = (0..a.outfit.attachments.len())
+        .filter(|i| a.outfit.attachments[*i] != b.outfit.attachments[*i])
+        .map(|i| a.outfit.attachments[i].point)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        differing_records,
+        vec![4],
+        "the two outfits differ in more than the point-4 record"
+    );
+    assert_eq!(
+        a.outfit.attachments.len(),
+        2,
+        "a stored row lost a record both outfits carry"
+    );
+    assert_eq!(
+        a.outfit.attachments[1], b.outfit.attachments[1],
+        "the record both outfits carry is not the same in the two rows"
+    );
+
+    // The change reads the row back and puts it on the bot, and the seat wears
+    // it again.
+    assert!(
+        matches!(
+            change_door(&mut scene, bot, "outfit-a", owner),
+            crate::npc::BotChangeOutfitVerdict::Applied
+        ),
+        "the change did not apply"
+    );
+    assert_eq!(
+        seated_outfit(&scene, bot),
+        first,
+        "the changed bot is not wearing the outfit it was changed to"
+    );
+
+    // The create from an outfit reads the same row and seats a second bot with
+    // it, which is the door the pin's `CreateBotIn` reaches at 494–505.
+    let cloned = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "outfit-a", true))
+        .expect("the bot created from the outfit");
+    assert_eq!(
+        seated_outfit(&scene, cloned),
+        first,
+        "the bot created from the outfit lost what it was created wearing"
+    );
+}
+
+/// `items` worn items spread five to a layer, the most a layer holds, so the
+/// count is the only thing that grows and the charge under test is the whole
+/// quantity. The ids start at one and not at zero: `WearableLayers::add` is
+/// the pin's `AvatarWearable.Add` and drops a nil item id (153–154), so a
+/// zero-based run would build one item fewer than asked for and the count the
+/// bound reads would never reach the bound.
+fn worn_layers(items: usize) -> Vec<Vec<crate::outfit::AppearanceItem>> {
+    let mut layers = Vec::new();
+    let mut left = items;
+    let mut next = 1u32;
+    while left > 0 {
+        let take = left.min(5);
+        let mut layer = Vec::with_capacity(take);
+        for _ in 0..take {
+            layer.push(q899_item(next));
+            next += 1;
+        }
+        layers.push(layer);
+        left -= take;
+    }
+    layers
+}
+
+/// The outfit the bound test stages: `items` worn items, no attachment, and no
+/// byte in either of the two fields the bound sums beside it.
+fn staged_outfit(items: usize) -> crate::outfit::Outfit {
+    crate::outfit::Outfit {
+        wearables: crate::outfit::wearable_layers(&worn_layers(items)),
+        attachments: Vec::new(),
+    }
+}
+
+/// The outfit leg is inside the saved look's charge and not beside it:
+/// [`crate::bot::outfit_look_within_bound`] sums the visual parameters, the
+/// texture and the two legs' ids, and a copy that dropped the last term from
+/// the sum would pass every other test in the tree, because the two byte fields
+/// are already witnessed at this bound by
+/// `the_saved_look_bound_refuses_the_save_past_it_and_reports_it`. Driven at
+/// the door with both byte fields empty so the outfit alone carries the
+/// quantity — at the bound, saved and silent, and one worn item past it,
+/// refused, reported once and kept nowhere.
+#[test]
+fn the_outfit_leg_is_charged_at_the_saved_look_bound() {
+    let _limits = crate::parcels::limits_lock();
+    let (mut scene, owner, bot) = outfit_scene();
+    let cap = crate::bot::OUTFIT_APPEARANCE_BYTES;
+    // The documented number as a literal, for the reason the other two bounds'
+    // pins give: the counts below derive from the constant.
+    assert_eq!(
+        cap,
+        1024 * 1024,
+        "the bound docs/limits/region.bot-outfit-appearance-bytes.md names"
+    );
+    // Thirty-two per worn item, so the bound is exactly this many of them.
+    let at_bound = usize::try_from(cap / 32).expect("the bound divides by the charge");
+    // The two staged outfits, and the arithmetic that makes them the two sides
+    // of the bound stated before either door runs: a count that came up short —
+    // a dropped nil item, a layer that held fewer than five — would stage one
+    // outfit on both sides and the test would compare the bound with itself.
+    let within = staged_outfit(at_bound);
+    let over = staged_outfit(at_bound + 1);
+    assert_eq!(
+        within.bytes(),
+        u64::try_from(cap).expect("the bound fits a u64"),
+        "the outfit staged at the bound does not charge the bound"
+    );
+    assert_eq!(
+        over.bytes(),
+        within.bytes() + 32,
+        "the outfit staged one item past does not charge one more item"
+    );
+    let stage = |scene: &mut Scene, outfit: crate::outfit::Outfit| {
+        let avatar = scene.presences.get_mut(&bot).unwrap();
+        let seat = avatar.npc.as_mut().unwrap();
+        seat.look = Arc::new(AvatarLook {
+            outfit,
+            first_name: "Probe".to_owned(),
+            last_name: "Bot".to_owned(),
+            title: String::new(),
+            visual_params: Vec::new(),
+            texture: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+    };
+    let before = crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES, "refuse");
+    stage(&mut scene, within);
+    let verdict = save_door(&mut scene, bot, "wide", owner);
+    assert!(
+        matches!(verdict, crate::npc::BotSaveOutfitVerdict::Saved(_)),
+        "an outfit at the bound did not save: {verdict:?}"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES, "refuse"),
+        before,
+        "an outfit at the bound reports"
+    );
+    stage(&mut scene, over);
+    let verdict = save_door(&mut scene, bot, "wider", owner);
+    assert!(
+        matches!(verdict, crate::npc::BotSaveOutfitVerdict::PastBound),
+        "an outfit one item past the bound did not refuse: {verdict:?}"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES, "refuse"),
+        before + 1,
+        "the refusal does not report once"
+    );
+    assert!(
+        !scene
+            .bots
+            .outfits()
+            .name_has(owner, crate::bot::outfit_key(owner, "wider")),
+        "the refused save is kept nowhere"
+    );
+}
