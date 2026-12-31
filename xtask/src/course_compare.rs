@@ -5,11 +5,14 @@
 //!
 //! `cargo xtask live run physics-course` writes one pose-samples file per side:
 //! the watching circuit's record of every avatar block the region sent while the
-//! walker ran the fixed input script past a low step, a ramp, a high step and a
-//! landing. Q909's fourth FIX took a wall out of that list, because the straight
-//! path put the required refusal at 8 m and the wall at 10.5 m and one metre of
-//! movement satisfied the walk; [`Face::Wall`] stays, because Q153d's table names
-//! its row and a fabricated sample still reaches it.
+//! walker ran the fixed input script past a low step, a ramp, a high step, a wall
+//! and a landing, and while the wall's approach walked the walker into that wall.
+//! The first review's fourth FIX took the wall out of the straight walk because
+//! the refusal holds the walker at 7.5 m and the wall stands at 10.35 m; the
+//! re-review's third FIX put it back with a same-region teleport approach of its
+//! own, so a run after this row's code writes wall samples and the six saved legs
+//! that predate it carry none. [`Face::Wall`] stays for both: Q153d's table names
+//! its row, a fabricated sample still reaches it, and now a recorded one does too.
 //! Q830 landed those two files as evidence and compared nothing, because the
 //! only comparator that existed - [`super::twice`] - wildcards exactly the three
 //! fields this row exists to judge: the packed position Z, the sixteen plane
@@ -691,11 +694,13 @@ enum Face {
     /// are retained as tests below. The class is printed with its number and is
     /// never passed, never failed and never read as a step.
     Edge,
-    /// A support the pin's `MaxSlopeAngle` refuses. The course rezzed one until
-    /// Q909's fourth FIX took the wall out, so a recording of it carries no sample
-    /// of this class and the class is reached only by a fabricated one - which is
-    /// what witnesses the table's wall row, and what the coverage section prints as
-    /// zero samples on both sides rather than as a passing one.
+    /// A support the pin's `MaxSlopeAngle` refuses. The course rezzed one until the
+    /// first review's fourth FIX took the wall out, and the re-review's third FIX
+    /// put it back with a same-region approach that walks the walker into it, so a
+    /// recording after that code carries samples of this class from both sides and
+    /// the six saved legs that predate it carry none - the coverage section prints
+    /// those as zero samples rather than as a passing one. A fabricated sample
+    /// still witnesses the table's wall row either way.
     Wall,
     /// A forced landing: the pin's `StopFlying` plane, a zero normal and a
     /// nonzero height term, which names no surface at all.
@@ -4987,7 +4992,11 @@ carried, in hex, unnormalised\n\
     /// A wall's contact moment stays a reported difference, in the table's own
     /// words: the dispatch's second gap answer. Both recordings here carry the same
     /// fabricated wall sample on the same step, the moment pairs, and it is reported
-    /// and not failed - the course itself rezzes no wall for either to meet.
+    /// and not failed. The course rezzes a wall again - the re-review's third FIX
+    /// put it back with an approach that walks the walker into it - but the two
+    /// recordings this test feeds are fabricated rows, and a recorded wall moment
+    /// is reported for the same reason the table gives it: the solver's manifold
+    /// choice and the order of simultaneous contacts are under the hard wait.
     #[test]
     fn a_wall_contact_moment_is_reported_and_not_failed() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-wall");
