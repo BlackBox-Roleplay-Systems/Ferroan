@@ -1267,6 +1267,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // reply is a `ReplyTaskInventory` packet the region sends to the
             // viewer that asked, and it comes back on the feed.
             | SceneCall::RequestTaskInventory { .. }
+            // Q915's task-inventory move is a post with no answer too: the
+            // reply is the `UpdateCreateInventoryItem` the inventory service's
+            // add owes the mover, and it comes back on the feed.
+            | SceneCall::MoveTaskInventory { .. }
             // Q809's permission answer is a post with no answer, like the five
             // above it.
             | SceneCall::ScriptAnswer { .. }
@@ -26198,6 +26202,139 @@ fn script_capture(name: &str, sequence: u32) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("the {name} packet fixture at {path:?}: {error}"));
     bytes[1..5].copy_from_slice(&sequence.to_be_bytes());
     bytes
+}
+
+/// Q915's inbound leg, on bytes the C# package wrote rather than on our own:
+/// the `MoveTaskInventory` (288) capture in `fixtures/oracle/packet/`, whose
+/// manifest entry names number 288 on frequency Low, 78 bytes and flags 64 —
+/// reliable and not zero-coded, the template's `Unencoded` at
+/// `message_template.msg` 6421.
+///
+/// Its body is `AgentData`'s three UUIDs and then `InventoryData`'s two fields,
+/// and the folder is the third of the three, at 42-58 of the datagram: 288 is
+/// the one task-inventory request that carries `FolderID` inside `AgentData`,
+/// where 286 is the only sibling carrying a folder at all and carries one in
+/// its own `InventoryData`, while 287 and 289 carry none.
+/// `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) casts the packet
+/// and reads nothing else of it — `AgentData.FolderID` at 10647,
+/// `InventoryData.LocalID` at 10648 and `InventoryData.ItemID` at 10649 — so
+/// those three figures are the whole of what the door may post, and this test
+/// holds them to the capture.
+///
+/// The splice is `spliced_request`'s and for the same reason: the oracle fills
+/// every Single-block UUID with one sample value and leaves both id cells nil
+/// of a circuit, and `valid_packet_ids` drops a packet whose ids are not the
+/// circuit's before any arm runs. `every_packet_matches_openmetaverse` in
+/// `crates/ferroan-protocol/tests/oracle_fixtures.rs` already holds the
+/// capture's own re-encoding, so what is new here is the dispatch.
+#[tokio::test]
+async fn the_recorded_move_task_inventory_posts_the_prim_and_the_folder_it_names() {
+    use ferroan_protocol::msgs::MoveTaskInventory;
+
+    let recorded = script_capture("MoveTaskInventory", 3);
+    assert_eq!(
+        recorded.len(),
+        78,
+        "the capture's length, as the manifest names it"
+    );
+    let packet = parse_packet(&recorded).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(288),
+        "the number `message_template.msg` 6421 declares"
+    );
+    assert_eq!(
+        packet.flags, 64,
+        "the manifest's flags: `Helpers.MSG_RELIABLE` and the zero-code bit off"
+    );
+
+    let move_task = packet.decode::<MoveTaskInventory>().unwrap();
+    // The one UUID the oracle fills every Single-block field with.
+    let sample = Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap();
+    assert_eq!(move_task.agent_data.agent_id, sample);
+    assert_eq!(move_task.agent_data.session_id, sample);
+    assert_eq!(
+        move_task.agent_data.folder_id, sample,
+        "the folder is `AgentData`'s third UUID, at 42-58 of the datagram"
+    );
+    assert_eq!(move_task.inventory_data.item_id, sample);
+    // The local id is little-endian (`crates/ferroan-protocol/src/lib.rs`
+    // 233-235), so the capture's `04 03 02 01` at 58-62 reads as 0x01020304.
+    assert_eq!(
+        recorded[58..62],
+        [0x04, 0x03, 0x02, 0x01],
+        "the capture's local id, between the folder and the item"
+    );
+    assert_eq!(move_task.inventory_data.local_id, 0x0102_0304);
+
+    let mut expect = fill_expect();
+    // A generation of the circuit's own, and not the nil `fill_expect` leaves:
+    // the post carries it (Q915's design, point 1) and an arm that stamped a
+    // constant, a nil or the packet's own ids would pass a nil comparison. The
+    // generation is not a packet field, so the splice and `valid_packet_ids`
+    // below read nothing of it.
+    expect.generation = Uuid::parse_str("00112233-4455-6677-8899-aabbccddfee2").unwrap();
+    let mut bytes = recorded.clone();
+    bytes[10..26].copy_from_slice(expect.agent_id.as_bytes());
+    bytes[26..42].copy_from_slice(expect.session_id.as_bytes());
+    // Every UUID cell of an oracle body carries the one fill, so `AgentData`'s
+    // third UUID at 42-58 and `InventoryData.ItemID` at 62-78 hold the same
+    // sixteen bytes and a decoder that read one from the other's cell would
+    // answer the same value and pass. Two distinct ids go into those two cells,
+    // so each id the posted call is held to below can only come from the cell it
+    // was written into. The splice cannot fail the generic check either:
+    // `valid_packet_ids` (`crates/ferroan-client/src/circuit.rs` 9317-9330)
+    // reads the agent and the session cells out of `id_check`'s offsets and
+    // compares nothing else, so neither the folder nor the item is an id the
+    // circuit checks.
+    let folder = Uuid::parse_str("00112233-4455-6677-8899-aabbccddfee0").unwrap();
+    let item = Uuid::parse_str("00112233-4455-6677-8899-aabbccddfee1").unwrap();
+    assert_ne!(folder, item, "the two cells hold ids a swap cannot confuse");
+    bytes[42..58].copy_from_slice(folder.as_bytes());
+    bytes[62..78].copy_from_slice(item.as_bytes());
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "the spliced ids are the circuit's, so the generic check lets it through"
+    );
+
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the move posts exactly one scene call");
+    match &calls[0] {
+        SceneCall::MoveTaskInventory {
+            local_id,
+            item_id,
+            folder_id,
+            generation,
+        } => {
+            assert_eq!(
+                *local_id, 0x0102_0304,
+                "the packet's own `InventoryData.LocalID`"
+            );
+            assert_eq!(
+                *item_id, item,
+                "the packet's own `InventoryData.ItemID`, at 62-78, and not the folder's cell at 42-58"
+            );
+            assert_eq!(
+                *folder_id, folder,
+                "the packet's own `AgentData.FolderID`, at 42-58, and not the item's cell at 62-78"
+            );
+            assert_eq!(
+                *generation, expect.generation,
+                "the receiving circuit's own admission generation, stamped before the \
+                 post leaves the circuit: the pin queues this handler on the receiving \
+                 client's `JobEngine` (`LLClientView.cs` 786, one engine per view at \
+                 555) and the frame tells two circuits of one agent apart by it"
+            );
+        }
+        other => panic!("expected a task-inventory move post, got {other:?}"),
+    }
 }
 
 /// The recording `tools/script-control-oracle` writes, read here for its
