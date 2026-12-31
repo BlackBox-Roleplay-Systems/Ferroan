@@ -276,8 +276,12 @@ async fn the_cache_keeps_its_bound_and_drops_the_soonest_entry() {
         region.add_arrival(Uuid::from_u128(n as u128 + 1), "First", "Last");
     }
     let cache = region.shared.cache.lock().unwrap();
-    assert_eq!(cache.len(), MAX_NAME_CACHE);
-    assert!(cache.contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128 + 1)));
+    assert_eq!(cache.entries.len(), MAX_NAME_CACHE);
+    assert!(
+        cache
+            .entries
+            .contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128 + 1))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -308,9 +312,13 @@ async fn the_cache_drops_the_entry_that_expires_soonest() {
     }
     region.add_arrival(Uuid::from_u128(u128::MAX), "First", "Last");
     let cache = region.shared.cache.lock().unwrap();
-    assert_eq!(cache.len(), MAX_NAME_CACHE);
-    assert!(!cache.contains_key(&soonest));
-    assert!(cache.contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128)));
+    assert_eq!(cache.entries.len(), MAX_NAME_CACHE);
+    assert!(!cache.entries.contains_key(&soonest));
+    assert!(
+        cache
+            .entries
+            .contains_key(&Uuid::from_u128(MAX_NAME_CACHE as u128))
+    );
 }
 
 #[tokio::test]
@@ -392,10 +400,195 @@ async fn a_permanent_creator_is_kept_when_a_timed_entry_is_dropped() {
         region.add_arrival(Uuid::from_u128(1_000 + n as u128), "First", "Last");
     }
     let cache = region.shared.cache.lock().unwrap();
-    assert_eq!(cache.len(), MAX_NAME_CACHE);
+    assert_eq!(cache.entries.len(), MAX_NAME_CACHE);
     assert_eq!(
-        cache.get(&id).map(|entry| entry.name.clone()),
+        cache.entries.get(&id).map(|entry| entry.name.clone()),
         Some(UserName::new("Kept", "Name"))
     );
-    assert!(cache.get(&id).unwrap().expires.is_none());
+    assert!(cache.entries.get(&id).unwrap().expires.is_none());
+}
+
+/// Q920 finding 6, row P6.46. Nothing in this test is Ferroan's own idea of how
+/// long a name lasts: every number below is read off the pin.
+///
+/// - The interval between two purges is 120,000 ms, the constructor argument
+///   `UserManagementModule.cs` 65 gives the name cache, clamped up to
+///   `MINEXPIRECHECK` at `ExpiringCacheOS.cs` 61.
+/// - The timer is armed by the first `Add` and not by the constructor
+///   (`CheckTimer`, `ExpiringCacheOS.cs` 64-68, its `??=` at 67, called from
+///   162 and 196), so the first fire is one interval after the first name and
+///   not after the region started.
+/// - A stamp is removed only when it is positive and strictly past
+///   (`expire > 0 && expire < now`, 117-118), so a fire landing exactly on the
+///   stamp keeps the entry.
+/// - `Values` (356-372, the copy at 365-366) tests no expiry, which is
+///   what `GetUserData`'s cache pass (`UserManagementModule.cs` 311) walks, so
+///   an expired entry is still answered until the next fire.
+/// - `Purge` disarms the timer once no key is left (135-136) and is
+///   rescheduled every interval (138).
+#[tokio::test(start_paused = true)]
+async fn a_cached_name_outlives_its_stamp_until_the_next_purge() {
+    let id = Uuid::from_u128(46);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    // `AddUser` keeps a local arrival for `LOCALEXPIRE`, 3,600,000 ms, so the
+    // stamp passes at 3,600,000 ms and the fires are at every 120,000 ms from
+    // the add: 120,000, 240,000, … 3,600,000, 3,720,000.
+    region.add_arrival(id, "Ada", "Resident");
+    let ada = || vec![(id, "Ada".to_string(), "Resident".to_string())];
+    assert_eq!(region.cached_users(), ada());
+
+    // The first fire, one interval after the add, finds nothing expired and is
+    // rescheduled from this fire.
+    tokio::time::advance(Duration::from_millis(120_000)).await;
+    assert_eq!(region.cached_users(), ada());
+
+    // The fire that lands exactly on the stamp keeps the entry, `expire < now`
+    // being false at equality.
+    tokio::time::advance(Duration::from_millis(3_480_000)).await;
+    assert_eq!(region.cached_users(), ada());
+    let stamp = region
+        .shared
+        .cache
+        .lock()
+        .unwrap()
+        .entries
+        .get(&id)
+        .and_then(|entry| entry.expires);
+    assert_eq!(stamp, Some(tokio::time::Instant::now()));
+
+    // One millisecond past the stamp the entry is expired and the scan still
+    // answers it: the next fire is 120,000 ms after the one above and nothing
+    // before it removes anything. This is the interval the finding asked for.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(stamp.is_some_and(|at| at < tokio::time::Instant::now()));
+    assert_eq!(region.cached_users(), ada());
+    tokio::time::advance(Duration::from_millis(119_998)).await;
+    assert_eq!(region.cached_users(), ada(), "the next fire is not due yet");
+
+    // That fire removes it, and with the cache empty the timer is disarmed.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    // The fire is [`serve_purge`]'s task to run, and a paused-clock test owes
+    // it the scheduling turn: an `advance` that crosses the due time moves the
+    // clock and returns, and the task it wakes is polled on the turn this
+    // yield gives it. The purge then reads the execution-time clock, this
+    // 3,720,000 ms, as the pin's callback does at `ExpiringCacheOS.cs` 112.
+    tokio::task::yield_now().await;
+    assert!(region.cached_users().is_empty());
+    assert!(
+        region.shared.cache.lock().unwrap().purge_due.is_none(),
+        "the timer is still armed on an empty cache"
+    );
+}
+
+/// Q920's review-fix round, FIX 6: a picker listing removes no resident ahead
+/// of the pin's purge schedule. The review's case, measured against the
+/// unchanged Pin10 cache with a controlled clock: residents added at 0 and
+/// 60,000 ms, the cache left idle, and the list requested at 3,670,000 ms.
+/// The second resident's stamp passes at 3,660,000, between the fires at
+/// 3,600,000 and 3,720,000, and the unchanged Pin10 cache returned it at
+/// 3,670,000 and removed it at 3,720,000. Every number below is read off the
+/// pin, none is Ferroan's idea of how long a name lasts:
+///
+/// - `AddUser` keeps a local arrival for `LOCALEXPIRE`, 3,600,000 ms
+///   (`UserManagementModule.cs` 49, 1099), so the stamps are 3,600,000 and
+///   3,660,000.
+/// - The timer is armed by the first `Add` (`ExpiringCacheOS.cs` 64-68, its
+///   `??=` at 67) and rescheduled one interval after every fire (138, 141),
+///   the interval the constructor argument `UserManagementModule.cs` 65 gives
+///   the name cache: 120,000 ms. The fires are 120,000, 240,000, … 3,600,000,
+///   3,720,000.
+/// - The fire at 3,600,000 keeps the first resident, `expire > 0 && expire <
+///   now` (117-118) being false at equality.
+/// - `Values` (356-372, the copy at 365-366) tests no expiry, so the list at
+///   3,670,000 answers both; the fire at 3,720,000 removes both stamps and,
+///   the cache being empty, disarms the timer (106-110, 135-136).
+#[tokio::test(start_paused = true)]
+async fn the_idle_interval_keeps_a_resident_expired_between_two_purges() {
+    let first = Uuid::from_u128(48);
+    let second = Uuid::from_u128(49);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    region.add_arrival(first, "Ada", "Resident");
+    tokio::time::advance(Duration::from_millis(60_000)).await;
+    region.add_arrival(second, "Bea", "Resident");
+
+    // Idle from 60,000 ms: the fires in between remove nothing, and the fire
+    // at 3,600,000 keeps Ada, her stamp equal to the clock.
+    tokio::time::advance(Duration::from_millis(3_540_000)).await;
+    tokio::task::yield_now().await;
+
+    // 3,670,000 ms, between the fires at 3,600,000 and 3,720,000: Bea's stamp
+    // passed 10,000 ms ago and the pin's list still answers her. The listing
+    // removes nothing and moves no schedule.
+    tokio::time::advance(Duration::from_millis(70_000)).await;
+    let due = region.shared.cache.lock().unwrap().purge_due;
+    let listed = region.cached_users();
+    assert_eq!(
+        listed.len(),
+        2,
+        "the listing removed a resident: {listed:?}"
+    );
+    assert!(listed.contains(&(first, "Ada".to_string(), "Resident".to_string())));
+    assert!(listed.contains(&(second, "Bea".to_string(), "Resident".to_string())));
+    assert_eq!(
+        region.shared.cache.lock().unwrap().purge_due,
+        due,
+        "the listing moved the purge schedule"
+    );
+    assert_eq!(
+        due,
+        Some(tokio::time::Instant::now() + Duration::from_millis(50_000)),
+        "the next fire is not one interval past the listing"
+    );
+
+    // The fire at 3,720,000 ms removes both and disarms the timer.
+    tokio::time::advance(Duration::from_millis(50_000)).await;
+    tokio::task::yield_now().await;
+    assert!(region.cached_users().is_empty());
+    assert!(region.shared.cache.lock().unwrap().purge_due.is_none());
+}
+
+/// Q920's merge round: the purge watcher keeps no strong reference of its own
+/// across the sleep it spends waiting for the next fire. The cache is therefore
+/// gone with the region's last [`RegionNames`], and the task ends at the wake
+/// after that instead of holding the cache up to one interval longer and
+/// reporting a sweep for a region that no longer exists.
+///
+/// This is red while the `Arc` the due-time read takes lives across the `match`:
+/// the watcher would then still hold `Shared`, the upgrade below would keep
+/// answering `Some`, and the wake past the due would purge an abandoned cache
+/// and report it. The eight turns are for [`serve_lookups`], which closes with
+/// the queue and is the other holder; the watcher holds nothing at an await
+/// point once the read is scoped, so no number of turns is ever too few.
+#[tokio::test(start_paused = true)]
+async fn the_purge_watcher_holds_no_strong_reference_across_its_sleep() {
+    let id = Uuid::from_u128(50);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    let weak = Arc::downgrade(&region.shared);
+    region.add_arrival(id, "Ada", "Resident");
+    // The add arms the schedule and wakes the watcher, which reads the due and
+    // sleeps to it: this is the sleep a reference would be held across.
+    tokio::task::yield_now().await;
+    assert!(
+        region.shared.cache.lock().unwrap().purge_due.is_some(),
+        "the add did not arm the schedule"
+    );
+
+    // The region goes, and with it the last holder this side controls.
+    drop(region);
+    for _ in 0..8 {
+        if weak.upgrade().is_none() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        weak.upgrade().is_none(),
+        "something still holds the name cache after the region's last RegionNames went"
+    );
+
+    // Past the due the task stays ended: it does not come back to sweep a cache
+    // nobody owns.
+    tokio::time::advance(Duration::from_millis(120_000)).await;
+    tokio::task::yield_now().await;
+    assert!(weak.upgrade().is_none());
 }
