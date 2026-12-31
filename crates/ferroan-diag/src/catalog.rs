@@ -1327,6 +1327,29 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// hears nothing. The pin has no queue to fill; a move the inventory service
 /// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
 pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
+/// Task moves one seated circuit has deferred while an earlier move of its is
+/// still out (`region.task-move-queued`, Q915). The pin's per-circuit `JobEngine`
+/// (`JobEngine.cs` 75, concurrency one) runs one `MoveTaskInventory` handler to
+/// completion - including `RemoveNonCopyTaskItemFromPrim`'s removal at
+/// `Scene.Inventory.cs` 2069 - before the next queued packet's handler looks the
+/// row up at 2098, so a second drag out of the same prim cannot build a second
+/// item from a row the first has not yet taken. Ferroan's frame thread admits the
+/// drag and posts the job to the region's worker, so the removal lands on a later
+/// frame turn; a second drag on the same circuit while that circuit's first move
+/// is out is held in the circuit's own queue and re-run when its completion drains
+/// it. One entry is one deferred drag; the bound is on how many a single seated
+/// circuit may stack behind one move, and a full queue refuses the drag - it posts
+/// no job and the viewer hears nothing - because the pin's own queue is the
+/// circuit's packet buffer, bounded by the transport and not here. The queue is
+/// the circuit's and not the viewer's because the pin's engine is: one `JobEngine`
+/// per view (`LLClientView.cs` 555), the handler queued on the receiving client's
+/// own engine (786), and a closing circuit disposes its own waiting queue and no
+/// other's (637, then `JobEngine.cs` 107, 123, its processing loop ended at 221).
+/// So the circuit stamps the admission generation it was made with into the post,
+/// the frame refuses a drag whose generation is not the seated one at that door,
+/// and a replaced or removed generation's queue is dropped at the moment the seat
+/// changes rather than left for the drain to discard.
+pub const REGION_TASK_MOVE_QUEUED: &str = "region.task-move-queued";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object
