@@ -473,7 +473,7 @@ fn a_body_that_is_not_physical_answers_the_value_the_store_carries() {
 /// because it is the reason the pin's own child test is the weak one it is. On a
 /// physical linkset the child is welded into the root's compound and has no body
 /// of its own, so `ScenePrimState`'s welded arm answers the same `[0, 0, 0]` the
-/// gate answers (`crates/ferroan-physics/src/native.rs` 9785-9795, cited at
+/// gate answers (`crates/ferroan-physics/src/native.rs` 9917-9927, cited at
 /// [`super::acceleration_worker`]'s `a_welded_child_answers_zero_while_its_root_falls`)
 /// — a handler that dropped the gate would still answer zero and stay green. The
 /// pin's `GetAccelInAChildIsZero` (277-284) has the same shape for the same
