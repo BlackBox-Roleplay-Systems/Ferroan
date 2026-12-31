@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::remote_admin::{
@@ -712,6 +713,151 @@ async fn a_gzip_body_past_the_bound_is_refused_while_it_inflates() {
         again.status().as_u16(),
         200,
         "the listener is still serving after a refused body"
+    );
+}
+
+/// How long the listener is given to stay silent while a body it declared is
+/// still being written. The drain's own budget is five seconds
+/// (`REFUSED_BODY_DRAIN`), so a listener that answers inside this window has
+/// answered before the body it was told to bound had ended.
+const SILENT_FOR: Duration = Duration::from_secs(2);
+
+/// A body the listener refuses is read to its end before the answer goes out.
+///
+/// The pin has no refusal a body can cross mid-read, and so no answer that goes
+/// out while a caller is still writing: a request is complete only once every
+/// byte it declared has arrived (`HttpRequestParser.cs` 54-70, where
+/// `m_bodyBytesLeft == 0` raises `OnRequestCompleted`), the bytes are buffered in
+/// a `MemoryStream` as they come (`HttpRequest.cs` 24 and 422-439, fed at
+/// `HttpClientContext.cs` 161-164), and the request is rewound and handed over
+/// only then (`HttpClientContext.cs` 480-491), so
+/// `BaseHttpServer.HandleXmlRpcRequests` 1133-1189 always runs on a whole
+/// request. Ferroan refuses at the cap a body crosses instead of buffering the
+/// whole of one, and this is the witness that the rest of it is still read and
+/// discarded before the 413 leaves: the first half of the wire goes out, the
+/// listener must not answer until the second half ends the body it declared, and
+/// the answer that arrives is the 413 and arrives over a connection that was not
+/// reset.
+///
+/// It fails on a listener that answers at once — which is what one without the
+/// drain does, on every host and not only on Windows — and a reset while the
+/// body is still being written fails it too. `a_gzip_body_past_the_bound_is_refused_while_it_inflates`
+/// above is the bound and the status; this is the drain, and the two together
+/// tell a bounded reader that stops reading from one that stops answering.
+///
+/// The body is gzip so that the refusal is decided *while* it is read and not on
+/// the declared length, which the pin answers before a body byte is read
+/// (`HttpRequestParser.cs` 165-174) and which `an_oversized_body_is_refused`
+/// above already covers over a socket of its own.
+#[tokio::test]
+async fn a_refused_body_is_read_to_its_end_before_the_listener_answers() {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Eight mebibytes inflated, eight times the cap an unnamed body is read under
+    // (`Mount::open_cap`, which is `grid_instant_message::MAX_REQUEST_BODY`'s
+    // 1 MiB), and split down the middle. The stream is one repeated byte, so the
+    // two halves carry the inflation between them evenly and the first half alone
+    // is four times the cap: the refusal is decided inside the half that goes out
+    // first, and the rest of the declared body is unread when it is decided. The
+    // buffer being one repeated byte is also what keeps the wire at a few
+    // kilobytes for eight mebibytes.
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    let chunk = vec![b'a'; 1 << 20];
+    let mut inflated = 0_usize;
+    while inflated < 8 * (1 << 20) {
+        encoder
+            .write_all(&chunk)
+            .expect("the encoder takes a chunk");
+        inflated += chunk.len();
+    }
+    let wire = encoder.finish().expect("the stream completes");
+    let split = wire.len() / 2;
+    assert!(split > 0, "the wire is too short to split: {split}");
+
+    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener");
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = socket.local_addr().expect("the address");
+    tokio::spawn(async move {
+        axum::serve(
+            socket,
+            RemoteAdmin::router(Arc::new(admin))
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("the listener serves");
+    });
+
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("the listener is listening");
+    let head = format!(
+        "POST / HTTP/1.1\r\nHost: {address}\r\nContent-Type: text/xml\r\n\
+         Content-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        wire.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .expect("the head goes out");
+    stream
+        .write_all(&wire[..split])
+        .await
+        .expect("the first half of the body goes out");
+    stream.flush().await.expect("it is flushed");
+
+    // The listener has the first half and the body it declared is not over. It
+    // must be reading and discarding the rest, and must not answer yet.
+    let mut probe = [0_u8; 512];
+    match tokio::time::timeout(SILENT_FOR, stream.read(&mut probe)).await {
+        Err(_) => {}
+        Ok(Ok(0)) => panic!("the listener closed the connection without answering"),
+        Ok(Ok(read)) => panic!(
+            "the listener answered {} bytes before the body it declared had ended: {}",
+            read,
+            String::from_utf8_lossy(&probe[..read])
+        ),
+        Ok(Err(error)) => panic!(
+            "the listener reset the connection with the rest of its declared body \
+             unread: {error}"
+        ),
+    }
+
+    // The rest of the declared body, and then nothing: the write side stays open,
+    // so the body ends on the length the request declared and not on a `FIN`. That
+    // is the end the pin waits for (`HttpRequestParser.cs` 54-70), and a reader
+    // that stops at the cap and answers is one that would have to be told the body
+    // is over before it could answer at all.
+    stream
+        .write_all(&wire[split..])
+        .await
+        .expect("the rest of the body goes out");
+    stream.flush().await.expect("it is flushed");
+    let mut reply = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(30), stream.read_to_end(&mut reply)).await;
+    let reply = match read {
+        Ok(Ok(_)) => reply,
+        Ok(Err(error)) => panic!("the connection failed before the listener answered: {error}"),
+        Err(_) => panic!("the listener never answered the body it was given in full"),
+    };
+    let blank = reply
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the reply carries a blank line");
+    let status = String::from_utf8_lossy(&reply[..blank]).to_string();
+    assert!(
+        status.starts_with("HTTP/1.1 413"),
+        "{status}: a body past the bound is refused while it inflates, and the refusal \
+         is read out once the body it declared has ended"
+    );
+    assert_eq!(
+        reply[blank + 4..].len(),
+        0,
+        "the 413 carries no body, as the recorded cases do"
     );
 }
 
@@ -1952,11 +2098,12 @@ async fn assert_seated(region: &Value, host: &AgentsHost) {
     let block = region["presences"].as_array().expect("presences");
     let rows = host
         .frame
-        .presence_rows()
+        .presence_rows(None)
         .expect("the rows post")
         .wait()
         .await
-        .expect("the rows answer");
+        .expect("the rows answer")
+        .rows;
     assert_eq!(
         rows.len(),
         block.len(),

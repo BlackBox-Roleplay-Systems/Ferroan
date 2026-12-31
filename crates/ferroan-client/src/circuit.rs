@@ -110,22 +110,23 @@ use ferroan_protocol::msgs::{
     AbortXfer, ActivateGestures, ActivateGroup, AgentAnimation, AgentCachedTexture,
     AgentDataUpdate, AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit,
     AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
-    AvatarInterestsReply, AvatarNotesUpdate, AvatarPropertiesReply, AvatarPropertiesRequest,
-    ChatFromViewer, ClassifiedDelete, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket,
-    CopyInventoryItem, DeRezObject, DeactivateGestures, DetachAttachmentIntoInv, DisableSimulator,
-    EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect,
-    ForceScriptControlRelease, FreezeUser, GenericMessage, GetScriptRunning,
-    GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
-    GroupActiveProposalsRequest, GroupNoticeRequest, GroupNoticesListReply,
-    GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
-    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
-    LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest,
-    ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate, ObjectAdd,
-    ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription,
-    ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate,
-    ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop,
-    ObjectSpinUpdate, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    AvatarInterestsReply, AvatarNotesUpdate, AvatarPickerReply, AvatarPickerRequest,
+    AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromViewer, ClassifiedDelete,
+    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, DeRezObject,
+    DeactivateGestures, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
+    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ForceScriptControlRelease,
+    FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
+    GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
+    GroupNoticeRequest, GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply,
+    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
+    ImprovedInstantMessage, KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest,
+    MapBlockReply, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
+    MoveInventoryItem, MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
+    ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
+    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
     ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
     ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
     ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
@@ -166,6 +167,14 @@ use uuid::Uuid;
 // not in this file, by the rule the comment below gives for Q758's; the
 // declarations, the packet arm in the decode chain and the serve loop's select
 // arm are the whole of this file's edit.
+// Q920's people-search row (P6.46): the (26) `AvatarPickerRequest` a viewer
+// posts for the grid's people finder, the job it puts on this circuit's one
+// async engine, and the (28) `AvatarPickerReply` the region's answer becomes.
+// Same rule as the two above: new methods of this row land there and not in this
+// file, and the declaration, the packet arm in the decode chain and the serve
+// loop's select arm are the whole of this file's edit.
+#[path = "circuit_avatar_picker.rs"]
+mod circuit_avatar_picker;
 #[path = "circuit_avatar_properties.rs"]
 mod circuit_avatar_properties;
 
@@ -350,6 +359,57 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// service (`UserProfileModule.cs` 1647-1655), so the cap is set by the frame post
 /// and not by a remote peer.
 const MAX_AVATAR_PROPERTIES: usize = 4;
+/// The viewer's (26) picker jobs one circuit may have admitted and not yet
+/// finished (Q920, row P6.46). C# registers `PacketType.AvatarPickerRequest`
+/// async (`LLClientView.cs` 8567, `new(HandleAvatarPickerRequest, true)`) and
+/// `ProcessPacketMethod` (777-791) puts the whole handler on the client's
+/// `m_asyncPacketProcess` job engine (555) — the one engine Q860's fix already
+/// gives this circuit, at a concurrency of one (`JobEngine.cs` 71, 75-81) over a
+/// 5000-job `BlockingCollection` (66) that drops past its end with a warning the
+/// caller discards (182-215).
+///
+/// So the job goes on [`AsyncEngine`]'s queue and not onto a spawned task as
+/// [`MAX_AVATAR_PROPERTIES`] does: unlike the (169), whose NPC arm reads three
+/// fields off a presence this region holds and calls no service
+/// (`UserProfileModule.cs` 1647-1655), `UserManagementModule.GetUserData`
+/// (`UserManagementModule.cs` 276-323 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
+/// holds an HTTP post to the account service with a 30-second deadline and a
+/// 1 MiB reply bound, and the pin runs it one at a time on the engine the (261)
+/// methods share. A cap shared with the presence and profile rows would let a
+/// flood of picker searches take slots those two had not used, so this counts its
+/// own, and [`ASYNC_QUEUE`] is sized to hold all three.
+///
+/// Four is Ferroan's own figure and not the pin's, whose queue is 5000. A request
+/// past the cap is dropped with a readout and that (26) gets no reply, which is
+/// the shape the pin's 5000-job drop has from the viewer at a far tighter figure.
+/// The pin has **no** refusal path at all — it queues and answers eventually —
+/// and `docs/found/Q920.md` records the divergence. The bound is
+/// `client.avatar-pickers`
+/// ([docs/limits/client.avatar-pickers.md](../../../docs/limits/client.avatar-pickers.md)).
+const MAX_AVATAR_PICKERS: usize = 4;
+/// The datagrams one (26) reply may leave as (Q920). `LLClientView.SendAvatarPickerReply`
+/// (`LLClientView.cs` 3096-3160 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
+/// writes the whole reply into one `UDPPacketBuffer` by hand and flushes it every
+/// time `pos` reaches `LLUDPServer.MAXPAYLOAD - 120`, 1080 (`LLUDPServer.cs`
+/// 239 and the test at 3137), each flush leaving through `SendUDPPacket` on the
+/// Task category (3110, 3141 and 3158). Nothing in the pin bounds how many
+/// flushes one search makes: `UDPPacketBuffer.BUFFER_SIZE` bounds a segment and
+/// not their number, and the list comes from the account service and the name
+/// cache, cut only by `region.avatar-picker-rows`.
+///
+/// 256 is the arithmetic's own ceiling and no more. The widest row the (28) can
+/// carry is 16 bytes of id, a one-byte length and 255 bytes of each name, 528
+/// bytes, so from `pos = 43` the 1080 threshold fires after **two** rows and a
+/// 500-row reply leaves 250 of them; the narrowest row, two empty names, is 18
+/// bytes and 58 rows fit one flush, which leaves 9. 256 is above the widest case
+/// and at the reliable window's reach ([`MAX_UNACKED`]), so it is a backstop and
+/// not a cut: a reply that legal cannot reach it, and a future raise of
+/// `region.avatar-picker-rows` or of the name width reports here rather than
+/// growing the outbox silently. The outer bound is `udp.task-outbox`'s 1024,
+/// which [`State::admits_whole`] checks for this reply as one whole message.
+/// The bound is `client.avatar-picker-datagrams`
+/// ([docs/limits/client.avatar-picker-datagrams.md](../../../docs/limits/client.avatar-picker-datagrams.md)).
+const MAX_AVATAR_PICKER_DATAGRAMS: usize = 256;
 /// The profile requests one circuit may have out at once (Q860): the
 /// (261) `avatarclassifiedsrequest`, `avatarnotesrequest`, `avatarpicksrequest`
 /// and `pickinforequest`. C# registers all four as generic-message handlers
@@ -382,7 +442,8 @@ const MAX_AVATAR_PROPERTIES: usize = 4;
 /// to the groups' two. It is not added to [`MAX_GENERIC_REQUESTS`] either, which
 /// counts the pin's other half of the same dictionary: since Q860's fix the two
 /// rows share one queue and one worker, because that is what the pin's one engine
-/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps. Q861's four profile
+/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps and Q920's third row,
+/// [`MAX_AVATAR_PICKERS`]. Q861's four profile
 /// writes count in the same eight as the four reads beside them, and not in a
 /// ninth, because the pin registers all eight write events `doAsync: true` on
 /// that same engine (`LLClientView.cs` 8544, 8570, 8713, 8714, 8723, 8725, 8727
@@ -391,24 +452,30 @@ const MAX_AVATAR_PROPERTIES: usize = 4;
 /// the answers this row's jobs finish come back on the one channel [`ASYNC_QUEUE`]
 /// sizes, and that channel's own bound is `client.async-answers`.
 const MAX_PROFILE_REQUESTS: usize = 8;
-/// The depth of **both** halves of the circuit's one generic-message engine
-/// (Q860): the queue the two bridges post jobs on, and the channel their finished
-/// answers come back on. [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`]
-/// each cap the jobs of their own row that a circuit may have admitted and not
-/// finished, and the two added is what one channel has to carry — Q861's four
+/// The depth of the circuit's one generic-message engine (Q860) and of Q920's
+/// third row on it: the queue the rows post jobs on, and the channel their
+/// finished answers come back on. [`MAX_GENERIC_REQUESTS`] and
+/// [`MAX_PROFILE_REQUESTS`] each cap the jobs of their own row that a circuit
+/// may have admitted and not finished, and the caps added is what one channel
+/// has to carry — Q861's four
 /// writes count inside the profile cap rather than beside it — so the **job**
 /// queue's `try_send` past its end cannot happen: an admitted job occupies a slot
 /// of the same depth until the worker finishes it, and the count is raised before
 /// the send and lowered after it.
 ///
 /// The **answer** channel's can, and that is the bound Q860's review fix had to
-/// give an id of its own rather than report under the two rows above. The worker
+/// give an id of its own rather than report under the rows above. The worker
 /// lowers a row's count when it sends an answer and not when the serve loop drains
 /// it, so a loop that is slow or stopped lets finished answers pile up while the
 /// counts fall back, and a later job's answer then finds the channel full. Both
 /// arms that report stay: a cap that moves without its queue must leave a readout
 /// behind rather than turn a refusal into a silent drop.
-const ASYNC_QUEUE: usize = MAX_GENERIC_REQUESTS + MAX_PROFILE_REQUESTS;
+///
+/// Q920 added a third row to this queue, [`MAX_AVATAR_PICKERS`]: packet 26 is
+/// registered async on the pin's same engine (`LLClientView.cs` 8567) and its
+/// handler holds an HTTP post to the account service, so it queues here as the
+/// (261) methods do and not on a spawned task. The depth is the three caps added.
+const ASYNC_QUEUE: usize = MAX_GENERIC_REQUESTS + MAX_PROFILE_REQUESTS + MAX_AVATAR_PICKERS;
 /// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
 /// pin's handler walks the packet's block list with no bound
 /// (`LLClientView.cs` 8967-8981) and fires one event per entry, and on a remote
@@ -1687,6 +1754,38 @@ pub enum SceneCall {
     /// its own — the region's inventory-edit check sets the two figures the
     /// file's asset ids and its privileged mask are built from.
     RequestTaskInventory { local_id: u32 },
+    /// `MoveTaskInventory` (288, Q915, P5.117): one item out of one prim's
+    /// contents into the folder the viewer named. `HandleMoveTaskInventory`
+    /// (`LLClientView.cs` 10643-10650) casts the packet and invokes
+    /// `OnMoveTaskItem` with the client, `AgentData.FolderID`,
+    /// `InventoryData.LocalID` and `InventoryData.ItemID`, and reads nothing
+    /// else of it. One post, and the answer is not a reply to this post: the
+    /// region gives the built copy to the inventory service and that add owes
+    /// the mover an `UpdateCreateInventoryItem` whatever it answered
+    /// (`Scene.Inventory.cs` 711-715), which comes back on the feed as
+    /// `AvatarPacket::CreateUpdate`. As with 289 the packet carries `AgentData`,
+    /// so `valid_packet_ids` checked both ids above and the handler runs no gate
+    /// of its own; the one thing 288's layout has that 289's does not is
+    /// `FolderID`, which travels inside `AgentData` and not in a block beside it.
+    ///
+    /// `generation` is not the packet's. It is the circuit's own identity — the
+    /// generation this region's admission made for it, the same [`CircuitExpect`]
+    /// field the estate delta carries — stamped here, before the post leaves the
+    /// circuit, because the pin's handler is queued on the *receiving* client's
+    /// own `JobEngine` (`LLClientView.cs` 786, one engine per view at 555) and a
+    /// closed circuit's engine is stopped and its queue disposed (637,
+    /// `JobEngine.cs` 123). The scene thread cannot recover that identity later:
+    /// a receive loop that was told to stop can still handle one buffered
+    /// datagram before it polls the stop again, so a drag posted after the seat
+    /// changed would otherwise be attributed to the circuit that took the seat.
+    /// The frame compares it against the generation it seated and refuses a drag
+    /// from any other (Q915's design, points 1 and 3).
+    MoveTaskInventory {
+        local_id: u32,
+        item_id: Uuid,
+        folder_id: Uuid,
+        generation: Uuid,
+    },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit
@@ -1792,6 +1891,31 @@ pub enum SceneCall {
     /// the estate connector's all-users home to the estate's other regions.
     /// Awaited, as [`SceneCall::EstateTeleportHomeOne`]'s is.
     EstateTeleportHomeAll,
+    /// `AvatarPickerRequest` (26, Q920 row P6.46): the viewer's people search.
+    /// `HandleAvatarPickerRequest` (`LLClientView.cs` 9527-9537 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) casts the packet, reads
+    /// `AgentData.AgentID`, `AgentData.QueryID` and `Utils.BytesToString(querydata.Name)`,
+    /// and raises `OnAvatarPickerRequest`; `UserManagementModule` subscribes at
+    /// 194 and answers at 240-247 with `GetUserData(query, 500, 1)` and
+    /// `SendAvatarPickerReply`. The `AgentID` is this circuit's own and the
+    /// `QueryID` rides the answer rather than the call, because the circuit does
+    /// not hold the packet by the time the region answers — the reason
+    /// [`GroupRequest::Profile`] carries its group.
+    ///
+    /// The query is the packet's text with one trailing NUL dropped and an
+    /// embedded one kept ([`message_str`]), passed to the account service
+    /// **raw**: `GetUserData` hands its `query` argument straight to
+    /// `GetUserAccounts` (287) and trims nothing, and the lower-cased form the
+    /// cache pass matches with (310) is the region's own. The two page arguments
+    /// the pin passes — 500 and 1 — are never applied by `GetUserData` (276-323)
+    /// and are not carried here.
+    ///
+    /// The answer is [`SceneReply::AvatarPicker`], and a region with no account
+    /// service answers an empty list rather than [`SceneReply::Missing`],
+    /// because the pin's guard (278-279) returns `new List<UserData>()` and
+    /// `SendAvatarPickerReply` then sends a (28) whose count byte is zero
+    /// (3106-3112).
+    AvatarPicker { query: String },
     /// `ForceScriptControlRelease` (Q930, LLClientView.cs 8572 and
     /// 9614-9617): the viewer's "Release Keys" button. The pin's handler takes
     /// the packet as `_`, reads no field of it and acts on the client's own
@@ -1813,6 +1937,19 @@ pub enum SceneCall {
     ForceScriptControlRelease,
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
+}
+
+/// One user of an (26) answer (Q920): `UserData`'s id and its two names, the
+/// three fields `LLClientView.SendAvatarPickerReply` (3096-3160 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes into the (28). The other
+/// four `GetUserData` copies onto a `UserData` — `HasGridUserTried`,
+/// `IsUnknownUser`, `IsLocal`, `DisplayName` and `NameChanged` (293-299) — reach
+/// no field of the reply and are not carried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenePickerUser {
+    pub id: Uuid,
+    pub first: String,
+    pub last: String,
 }
 
 /// One `RezObject` from the agent's inventory, as `HandlerRezObject`
@@ -2316,6 +2453,42 @@ pub enum SceneReply {
         born: String,
         image: Uuid,
     },
+    /// `UserManagementModule.GetUserData(query, 500, 1)` (276-323 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answered (Q920, row P6.46):
+    /// the users the (26) search found, in the order the pin's two passes
+    /// produced them — every account the account service answered first, each
+    /// its own id in `found` (304), then every cache entry whose first or last
+    /// name starts with the lower-cased query and whose id the account pass did
+    /// not already hold (309-319).
+    ///
+    /// A region with no account service answers an **empty** list and not
+    /// [`SceneReply::Missing`]: the pin's guard at 278-279 returns
+    /// `new List<UserData>()` before either pass runs, and
+    /// `SendAvatarPickerReply` then writes a (28) whose count byte is zero
+    /// (3106-3112). So an enabled module always answers a (26) with a (28),
+    /// whether or not the grid has an account server, and [`SceneReply::Missing`]
+    /// there would send nothing at all.
+    ///
+    /// The one configuration in which nothing goes out is one with no
+    /// subscriber: `AddRegion` subscribes `OnNewClient` only from an enabled
+    /// module (`UserManagementModule.cs` 121-136, the test at 123) and
+    /// `EventManager_OnNewClient` subscribes `OnAvatarPickerRequest` only from
+    /// there (190-195, the `+=` at 194), so `[Modules] UserManagementModule`
+    /// naming neither module — or no `[Modules]` section at all, which throws out
+    /// of `Initialise` at 97 and is caught by `DotNetCorePluginLoader.cs`
+    /// 190-194 — leaves a (26) with no handler and no reply. The region answers
+    /// that with [`SceneReply::Missing`] and not with the empty list, because the
+    /// empty list is what an *enabled* module with no account service answers and
+    /// it puts a (28) on the wire.
+    ///
+    /// The region cuts the list to **500** rows, `UserManagementModule.cs` 245's
+    /// `GetUserData(query, 500, 1)` being the pin's own stated page size, and
+    /// each name is cut to the (28)'s one-byte field width by the circuit, under
+    /// `region.avatar-picker-rows` and `client.avatar-picker-name-bytes`. The 500
+    /// is intent rather than a limit in force: `GetUserData`'s body (276-323)
+    /// never reads `page_size` or `page_number`, so the pin has no paging in this
+    /// door at all and would answer every match it found.
+    AvatarPicker(Vec<ScenePickerUser>),
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -2490,8 +2663,8 @@ enum AvatarPropertiesAnswer {
 /// the jobs ran.
 ///
 /// Each row keeps its own count and its own readout, and the queue is sized to
-/// hold both caps ([`ASYNC_QUEUE`]), because the pin's single 5000-job queue is
-/// one bound and Ferroan publishes two. The four group requests are registered
+/// hold the three caps ([`ASYNC_QUEUE`]), because the pin's single 5000-job queue
+/// is one bound and Ferroan publishes three. The four group requests are registered
 /// `true` on the pin's same engine (8534 and 8680-8682) and [`GroupRequests`]
 /// still spawns a task per request as Q758 wrote them, which is not this row's to
 /// change; a flood of generic messages therefore cannot starve group handling for
@@ -2499,8 +2672,9 @@ enum AvatarPropertiesAnswer {
 #[derive(Clone)]
 struct AsyncEngine {
     /// The one queue, bounded by [`ASYNC_QUEUE`]. One sender and not one per
-    /// bridge: both reach it by cloning the engine, so a job is on the queue
-    /// whether Q862's method, Q860's read or Q861's write raised it. The worker
+    /// bridge: all three reach it by cloning the engine, so a job is on the
+    /// queue whether Q862's method, Q860's read, Q861's write or Q920's picker
+    /// raised it. The worker
     /// holds the receiver and the answer sender, and the serve loop holds the
     /// answer receiver and, inside [`State`], the engine's only job sender — which
     /// is what ends the worker when the circuit does.
@@ -2511,6 +2685,9 @@ struct AsyncEngine {
     /// Q860's four reads and Q861's four writes admitted and not finished, against
     /// [`MAX_PROFILE_REQUESTS`] and `client.profile-requests`.
     profile: Arc<AtomicUsize>,
+    /// Q920's (26) picker searches admitted and not finished, against
+    /// [`MAX_AVATAR_PICKERS`] and `client.avatar-pickers`.
+    picker: Arc<AtomicUsize>,
 }
 
 /// One generic-message job on the circuit's one queue, and which row raised it:
@@ -2530,6 +2707,36 @@ enum AsyncJob {
     /// Q860's four profile reads and Q861's four profile writes
     /// (`circuit_profiles.rs`).
     Profile(Box<ProfileJob>),
+    /// Q920's (26) avatar-picker search (`circuit_avatar_picker.rs`). It is on
+    /// this queue and not on a spawned task as the (169) is, because
+    /// `PacketType.AvatarPickerRequest` is registered async on the pin's same
+    /// engine (`LLClientView.cs` 8567) and its handler holds an HTTP post to the
+    /// account service, as the (261) methods do.
+    Picker(Box<PickerJob>),
+}
+
+/// One queued (26) picker search (Q920): the call the worker makes, and the
+/// `QueryID` the (28) has to echo. The id rides the job and not the call because
+/// the region's answer carries the users and nothing else —
+/// `UserManagementModule.HandleAvatarPickerRequest`
+/// (`UserManagementModule.cs` 240-247 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
+/// passes `RequestID` straight to `SendAvatarPickerReply`, which writes it at
+/// offset 26 (`LLClientView.cs` 3104) — and the circuit does not hold the packet
+/// by the time the region answers.
+struct PickerJob {
+    agent: Uuid,
+    query_id: Uuid,
+    call: SceneCall,
+}
+
+/// One finished (26) search's answer, carried inside [`AsyncAnswer`]: the id the
+/// (28) echoes and the users it carries. A search that found nobody still
+/// reaches it, as an empty list, because the pin sends the count=0 packet for an
+/// empty list too (`LLClientView.cs` 3106-3112).
+#[derive(Clone, Debug)]
+struct PickerAnswer {
+    query_id: Uuid,
+    users: Vec<ScenePickerUser>,
 }
 
 /// One queued presence lookup (Q862): the call the worker makes and the way its
@@ -2564,6 +2771,8 @@ enum AsyncAnswer {
     Presence(GenericAnswer),
     /// Q860's four profile reads and Q861's four profile writes answered.
     Profile(ProfileRequest),
+    /// Q920's (26) avatar-picker search answered.
+    Picker(PickerAnswer),
 }
 
 /// One job the worker has to take to the region, Q860's read and Q861's write
@@ -2616,8 +2825,8 @@ enum ProfileRequest {
 /// sender side and the channel its finished answers arrive on, for the serve
 /// loop's select arm.
 ///
-/// One worker and not a task per request, and **one** queue for both rows rather
-/// than a queue each: the pin's engine is built per client (`LLClientView.cs`
+/// One worker and not a task per request, and **one** queue for all three rows
+/// rather than a queue each: the pin's engine is built per client (`LLClientView.cs`
 /// 555), leaves its concurrency at 1 (`JobEngine.cs` 71 and 75-81) and runs each
 /// action to completion (246) before it takes the next, and `HandleGenericMessage`
 /// invokes whichever handler the one dictionary named (9006) inside that job. So
@@ -2639,17 +2848,23 @@ fn spawn_async_engine(
     let (jobs, mut queue) = mpsc::channel::<AsyncJob>(ASYNC_QUEUE);
     let presence = Arc::new(AtomicUsize::new(0));
     let profile = Arc::new(AtomicUsize::new(0));
+    let picker = Arc::new(AtomicUsize::new(0));
     let engine = AsyncEngine {
         jobs: jobs.clone(),
         presence: Arc::clone(&presence),
         profile: Arc::clone(&profile),
+        picker: Arc::clone(&picker),
     };
     tokio::spawn(async move {
         while let Some(job) = queue.recv().await {
             // Which row raised this job, so the count it raised is the count this
             // loop lowers as its last instruction and a refusal of its queue is
             // reported under its own id.
-            let raised_presence = matches!(job, AsyncJob::Presence(_));
+            let raised = match &job {
+                AsyncJob::Presence(_) => Row::Presence,
+                AsyncJob::Profile(_) => Row::Profile,
+                AsyncJob::Picker(_) => Row::Picker,
+            };
             // A closed answer channel means the serve loop has gone and with it
             // the circuit, so nothing is asked and nothing is answered; the count
             // is still lowered, and the loop ends when the queue's own senders
@@ -2673,6 +2888,18 @@ fn spawn_async_engine(
                         circuit_profiles::answer_profile(scene(agent, call).reply().await)
                             .map(AsyncAnswer::Profile)
                     }
+                    AsyncJob::Picker(job) => {
+                        let PickerJob {
+                            agent,
+                            query_id,
+                            call,
+                        } = *job;
+                        circuit_avatar_picker::answer_picker(
+                            scene(agent, call).reply().await,
+                            query_id,
+                        )
+                        .map(AsyncAnswer::Picker)
+                    }
                 }
             };
             if let Some(answer) = answer
@@ -2681,16 +2908,16 @@ fn spawn_async_engine(
                 match error {
                     mpsc::error::TrySendError::Full(_) => {
                         // Reachable, and the reason this channel carries an id of
-                        // its own instead of reporting under the two rows: the
+                        // its own instead of reporting under the rows: the
                         // worker lowers a count when it **sends** an answer and not
                         // when the serve loop **drains** it, so a loop that is slow
                         // or stopped lets finished answers pile up while the counts
                         // fall back, and a later job's answer then finds the channel
-                        // full. The bridges' own full arms are unreachable by
+                        // full. The rows' own full arms are unreachable by
                         // contrast, an admitted job occupying a slot of the same
                         // depth until the worker finishes it. The bound named here
                         // is this channel's and not a row's, since one channel
-                        // carries both rows and its depth is the two added.
+                        // carries all three rows and its depth is the three added.
                         ferroan_diag::drop_bound(
                             ferroan_diag::CLIENT_ASYNC_ANSWERS,
                             Kind::Hard,
@@ -2702,14 +2929,28 @@ fn spawn_async_engine(
                     mpsc::error::TrySendError::Closed(_) => {}
                 }
             }
-            if raised_presence {
-                presence.fetch_sub(1, Ordering::AcqRel);
-            } else {
-                profile.fetch_sub(1, Ordering::AcqRel);
+            match raised {
+                Row::Presence => {
+                    presence.fetch_sub(1, Ordering::AcqRel);
+                }
+                Row::Profile => {
+                    profile.fetch_sub(1, Ordering::AcqRel);
+                }
+                Row::Picker => {
+                    picker.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         }
     });
     (engine, answers_rx)
+}
+
+/// Which row of [`AsyncEngine`] a job belongs to, so the worker lowers the count
+/// that job raised and no other (Q920 made it three).
+enum Row {
+    Presence,
+    Profile,
+    Picker,
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -6104,6 +6345,16 @@ impl State {
             }
         } else if packet.id == UUIDNameRequest::ID {
             self.request_names(packet)?;
+        } else if packet.id == AvatarPickerRequest::ID {
+            // Q920: the (26) people search, beside the (237) name lookup above
+            // because `UserManagementModule.EventManager_OnNewClient` subscribes
+            // to both on the same client (`UserManagementModule.cs` 190-195 at
+            // Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — the avatar
+            // picker at 194) and the packet is registered async on the pin's one
+            // engine (`LLClientView.cs` 8567).
+            if let Ok(request) = packet.decode::<AvatarPickerRequest>() {
+                self.request_avatar_picker(expect, &request)?;
+            }
         } else if packet.id == AgentThrottle::ID {
             if let Ok(throttle) = packet.decode::<AgentThrottle>() {
                 self.throttle
@@ -8015,6 +8266,40 @@ impl State {
                     expect.agent_id,
                     SceneCall::RequestTaskInventory {
                         local_id: request.inventory_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == MoveTaskInventory::ID {
+            // `HandleMoveTaskInventory` (`LLClientView.cs` 10643-10650) casts
+            // the packet to reach both blocks and invokes `OnMoveTaskItem` with
+            // the client and three fields: `AgentData.FolderID` (10647),
+            // `InventoryData.LocalID` (10648) and `InventoryData.ItemID`
+            // (10649). The decode here is that cast — a body that does not
+            // decode posts nothing, as a packet the pin could not deserialize
+            // never reaches its handler. The ids were already checked: the
+            // template gives this message `AgentData` and the pin registers it
+            // with id validation (8613), so `valid_packet_ids` above dropped a
+            // mismatched packet. `Scene.cs` 3689 wires the event to
+            // `Scene.ClientMoveTaskInventoryItem` (`Scene.Inventory.cs`
+            // 2082-2114), which resolves the prim, finds the row, puts
+            // `CanCopyObjectInventory` (2273-2309) over it and builds the copy
+            // — all of it store reads, all of it on the frame thread — and the
+            // one service call rides the region's inventory worker, which posts
+            // the `UpdateCreateInventoryItem` the pin's 714 owes and the
+            // completion 2069's prim-side removal rides.
+            if let Ok(move_task) = packet.decode::<MoveTaskInventory>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::MoveTaskInventory {
+                        local_id: move_task.inventory_data.local_id,
+                        item_id: move_task.inventory_data.item_id,
+                        folder_id: move_task.agent_data.folder_id,
+                        // This circuit's own admission generation, stamped where
+                        // the packet is handled and not where it is read: the
+                        // pin queues the handler on this client's `JobEngine`
+                        // (`LLClientView.cs` 786) and the frame must be able to
+                        // tell this circuit's drag from a replacement's.
+                        generation: expect.generation,
                     },
                 );
             }
@@ -12054,9 +12339,9 @@ async fn serve_socket_reporting(
                     None => std::future::pending().await,
                 }
             }, if async_rx.is_some() => {
-                // One arm for both rows, as the pin's one engine gives one: the
-                // answers come back in the order the jobs ran and every send here
-                // goes onto the one outbox, so a (42) the classifieds handler
+                // One arm for all three rows, as the pin's one engine gives one:
+                // the answers come back in the order the jobs ran and every send
+                // here goes onto the one outbox, so a (42) the classifieds handler
                 // wrote (`LLClientView.cs` 4411-4435) leaves before a (322) a
                 // later presence job wrote (3446-3462), and not after it as two
                 // ready arms of a `select!` would.
@@ -12083,6 +12368,14 @@ async fn serve_socket_reporting(
                     }
                     Some(AsyncAnswer::Profile(ProfileRequest::Alert { message, modal })) => {
                         state.send_agent_alert(&expect, &message, modal)?;
+                    }
+                    // Q920: the (26) search answered. The (28) goes out on the
+                    // same Task category and in the same order as the (42) and
+                    // the (322) above, because the pin's one engine wrote them
+                    // all onto the one outbox (`LLClientView.cs` 3110, 3141 and
+                    // 3158 against 4434 and 3461).
+                    Some(AsyncAnswer::Picker(answer)) => {
+                        state.send_avatar_picker_reply(&expect, answer.query_id, answer.users)?;
                     }
                     None => async_rx = None,
                 }
@@ -12963,6 +13256,10 @@ mod tests {
                 // reply is a `ReplyTaskInventory` packet the region sends to the
                 // viewer that asked.
                 | SceneCall::RequestTaskInventory { .. }
+                // Q915's task-inventory move is a post with no answer too: the
+                // reply is the `UpdateCreateInventoryItem` the inventory
+                // service's add owes the mover, and it comes back on the feed.
+                | SceneCall::MoveTaskInventory { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
@@ -13053,6 +13350,13 @@ mod tests {
                 // presences: it answers the way a region whose scene holds no such
                 // bot answers, and the arm sends nothing.
                 SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+                // Q920's (26) reads the account service and the name cache and not
+                // the frame, and this stub holds neither, so it answers the way a
+                // region with no account service answers: the empty list, which the
+                // pin still sends as one 43-byte (28) (`UserManagementModule.cs`
+                // 278-279, `LLClientView.cs` 3106-3112 at Pin10
+                // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+                SceneCall::AvatarPicker { .. } => Ok(SceneReply::AvatarPicker(Vec::new())),
                 // Q930's Release Keys is one post and no answer, as the region's
                 // own `queued` gives a post that took, and this stub holds no
                 // presence for the frame to act on either way.
