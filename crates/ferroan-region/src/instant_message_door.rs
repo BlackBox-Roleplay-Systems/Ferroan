@@ -747,15 +747,20 @@ mod tests {
     // Unit tests: the sink's own two answers, which the running region cannot
     // reach — a queue fills only under a burst the frame's own loop would have
     // drained, and a closed route only after the shutdown the region does not
-    // run in a test — and [`finds_a_client`]'s three answers, whose child and
-    // absent rows the running region cannot seat at all, for the reason
+    // run in a test — [`hand_off`]'s answer on the second queue (Q869), which
+    // fills the same way a parked store call fills it and reports on an id of
+    // its own, and [`finds_a_client`]'s three answers, whose child and absent
+    // rows the running region cannot seat at all, for the reason
     // `tests/offline_message.rs` gives under "What this test cannot witness".
     // `the_running_region_delivers_a_scripts_message` in
     // `tests/instant_message_door.rs` is the proof the row asks for.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{DoorSink, INSTANT_MESSAGE_QUEUE, Queued, finds_a_client};
-    use ferroan_diag::SCRIPT_INSTANT_MESSAGE_QUEUE;
+    use super::{
+        DoorSink, INSTANT_MESSAGE_OFFLINE_QUEUE, INSTANT_MESSAGE_QUEUE, Queued, finds_a_client,
+        hand_off,
+    };
+    use ferroan_diag::{SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE, SCRIPT_INSTANT_MESSAGE_QUEUE};
     use ferroan_scene::instant_message::{DoorError, InstantMessageDoor, OutboundMessage};
     use std::sync::mpsc::sync_channel;
     use uuid::Uuid;
@@ -781,10 +786,8 @@ mod tests {
     /// One bound's drop counter, the way the give drive's refusal counters are
     /// read: the counter is process-global and the tests share it, so what is
     /// asserted is the step and not the total.
-    fn drops() -> u64 {
-        let prefix = format!(
-            "ferroan_limit_hits_total{{limit=\"{SCRIPT_INSTANT_MESSAGE_QUEUE}\",action=\"drop\"}} "
-        );
+    fn drops(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
@@ -805,16 +808,53 @@ mod tests {
         for _ in 0..INSTANT_MESSAGE_QUEUE {
             assert!(sink.send(&message()).is_ok());
         }
-        let before = drops();
+        let before = drops(SCRIPT_INSTANT_MESSAGE_QUEUE);
         assert_eq!(
             sink.send(&message()),
             Ok(()),
             "the refusal is reported and not returned as a bound error"
         );
         assert_eq!(
-            drops(),
+            drops(SCRIPT_INSTANT_MESSAGE_QUEUE),
             before + 1,
             "the drop reports `script.instant-message-queue`"
+        );
+    }
+
+    /// [`hand_off`] on a full second queue (Q869): the message is dropped, the
+    /// bound is reported on **its own** id, and the caller is not stopped over it.
+    ///
+    /// The second queue fills the way the running region fills it. The offline
+    /// worker parks inside `undeliverable`'s store call, which has no shorter
+    /// deadline than the 30 seconds `WebUtil.cs` 297 gives the pin's own POST, so
+    /// nothing drains the queue and every hand-off after its depth finds it full —
+    /// which is what [`DoorSink::send`]'s test cannot say, that the two bounds are
+    /// separate and a readout has to tell them apart. Filling to the const and no
+    /// further also pins the const: a queue deeper than `INSTANT_MESSAGE_OFFLINE_QUEUE`
+    /// would take the last send and leave this test with no report to read.
+    #[test]
+    fn a_full_offline_queue_drops_the_message_and_reports_its_own_bound() {
+        // `_rx` is held open and never read, which is the parked worker: the store
+        // call inside it does not return for the length of the test.
+        let (tx, _rx) = sync_channel::<Queued>(INSTANT_MESSAGE_OFFLINE_QUEUE);
+        for _ in 0..INSTANT_MESSAGE_OFFLINE_QUEUE {
+            hand_off(&tx, &message());
+        }
+        let offline = drops(SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE);
+        let first = drops(SCRIPT_INSTANT_MESSAGE_QUEUE);
+
+        hand_off(&tx, &message());
+
+        assert_eq!(
+            drops(SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE),
+            offline + 1,
+            "the overflow reports `script.instant-message-offline-queue`"
+        );
+        assert_eq!(
+            drops(SCRIPT_INSTANT_MESSAGE_QUEUE),
+            first,
+            "and not the first queue's id: one message was dropped on one of two \
+             bounds and the readout has to name the one that dropped it"
         );
     }
 
