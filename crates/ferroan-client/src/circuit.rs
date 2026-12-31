@@ -110,43 +110,43 @@ use ferroan_protocol::msgs::{
     AbortXfer, AcceptFriendship, ActivateGestures, ActivateGroup, AgentAnimation,
     AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause,
     AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest, AvatarInterestsReply, AvatarNotesUpdate, AvatarPickerReply,
-    AvatarPickerRequest, AvatarPropertiesReply, AvatarPropertiesRequest, AvatarPropertiesUpdate,
-    ChatFromViewer, ClassifiedDelete, ClassifiedInfoRequest, CompleteAgentMovement,
-    CompletePingCheck, ConfirmXferPacket, CopyInventoryItem, CreateGroupReply, CreateGroupRequest,
-    CreateInventoryFolder, CreateInventoryItem, DeRezObject, DeactivateGestures, DeclineFriendship,
-    DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ForceScriptControlRelease,
-    FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
-    GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
-    GroupMembersReply, GroupMembersRequest, GroupNoticeRequest, GroupNoticesListReply,
-    GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
-    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
-    LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest,
-    ModifyLand, MoneyBalanceRequest, MoveInventoryFolder, MoveInventoryItem, MoveTaskInventory,
-    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
-    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
-    PurgeInventoryDescendents, RegionHandleRequest, RegionHandshakeReply, RemoveInventoryFolder,
-    RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
-    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezScript, RezSingleAttachmentFromInv,
-    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
-    SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
-    TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest,
-    UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
-    UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update, avatar_interests_reply,
-    avatar_properties_reply, force_object_select, group_members_reply, group_notices_list_reply,
-    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
-    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    AgentWearablesRequest, AvatarInterestsReply, AvatarInterestsUpdate, AvatarNotesUpdate,
+    AvatarPickerReply, AvatarPickerRequest, AvatarPropertiesReply, AvatarPropertiesRequest,
+    AvatarPropertiesUpdate, ChatFromViewer, ClassifiedDelete, ClassifiedInfoRequest,
+    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, CopyInventoryItem,
+    CreateGroupReply, CreateGroupRequest, CreateInventoryFolder, CreateInventoryItem, DeRezObject,
+    DeactivateGestures, DeclineFriendship, DetachAttachmentIntoInv, DisableSimulator,
+    EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect,
+    ForceScriptControlRelease, FreezeUser, GenericMessage, GetScriptRunning,
+    GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
+    GroupActiveProposalsRequest, GroupMembersReply, GroupMembersRequest, GroupNoticeRequest,
+    GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest,
+    GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage,
+    KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply,
+    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryFolder,
+    MoveInventoryItem, MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
+    ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
+    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, PickDelete, PurgeInventoryDescendents, RegionHandleRequest,
+    RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects,
+    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezScript, RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset,
+    SendXferPacket, SetAlwaysRun, SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest,
+    SoundTrigger, StartPingCheck, TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest,
+    TeleportLureRequest, TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
+    UUIDNameRequest, UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo,
+    UseCircuitCode, UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update,
+    avatar_interests_reply, avatar_properties_reply, force_object_select, group_members_reply,
+    group_notices_list_reply, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -1601,6 +1601,15 @@ pub enum SceneCall {
     /// the pin's one `m_asyncPacketProcess` engine, so it rides this same queue,
     /// this same bound and this same one-at-a-time order.
     AvatarPropertiesUpdate(SceneAvatarPropertiesUpdate),
+    /// `AvatarInterestsUpdate` (175), Q927: the five interest cells the packet's
+    /// `PropertiesData` carries, through `HandleAvatarInterestsUpdate`
+    /// (12416-12425) into `UserProfileModule.AvatarInterestsUpdate` (1595-1627) —
+    /// the write, the cache flush at 1618-1625, and the (169) the module then
+    /// re-enters on the same client at 1626. Registered async at 8728 on the same
+    /// `m_asyncPacketProcess` engine as the (174) at 8544, so it rides this same
+    /// queue, this same bound and this same one-at-a-time order, and its answer is
+    /// the refreshed page for the same reason.
+    AvatarInterestsUpdate(SceneAvatarInterestsUpdate),
     /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
     /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
     /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
@@ -2767,6 +2776,35 @@ pub struct SceneAvatarPropertiesUpdate {
     pub publish_profile: bool,
     pub publish_mature: bool,
     pub web_url: String,
+}
+
+/// `AvatarInterestsUpdate` (175) as `LLClientView.HandleAvatarInterestsUpdate`
+/// (`LLClientView.cs` 12416-12425 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) hands
+/// `OnAvatarInterestUpdate`: the packet's five `PropertiesData` fields, the three
+/// texts through `Utils.BytesToString`, which is [`message_str`]'s rule — an
+/// embedded NUL kept, one trailing one dropped, and nothing cut.
+///
+/// The subject is **not** here, for the reason [`SceneAvatarPropertiesUpdate`]
+/// gives: `UserProfileModule.AvatarInterestsUpdate` writes
+/// `UserId = remoteClient.AgentId` (1603) and never reads the packet's
+/// `AgentData.AgentID`, so the region supplies it from the circuit the packet
+/// arrived on.
+///
+/// Unlike the (174) this handler has no null test of its own — 12419 is a
+/// `?.Invoke` and not the `if (c.On… is null) return` 12388-12389's pick write
+/// carries — and it cuts neither text, as 12420-12424's `WantToText`,
+/// `SkillsText` and `LanguagesText` do not. Each of the three is a `Variable 1`
+/// field, so the packet's own length byte already bounds it to 255 bytes and the
+/// whole packet to `udp.datagram`'s 4096; that is the bound and no new one is
+/// needed, as it is for the (174).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneAvatarInterestsUpdate {
+    pub want_to_mask: u32,
+    pub want_to_text: String,
+    pub skills_mask: u32,
+    pub skills_text: String,
+    pub language: String,
 }
 
 /// One resident's profile as `UserProfileModule.ProcessRequest` (104-220) assembles
@@ -10001,6 +10039,36 @@ impl State {
                     },
                 ))?;
             }
+        } else if packet.id == AvatarInterestsUpdate::ID {
+            // `HandleAvatarInterestsUpdate` (`LLClientView.cs` 12416-12425):
+            // registered async at 8728, so the handler runs on the client's
+            // `m_asyncPacketProcess` job queue and the bridge does the same. It
+            // casts the packet (12418) and copies its five `PropertiesData`
+            // fields — the three texts through `Utils.BytesToString`, which keeps
+            // an embedded NUL and drops one trailing one ([`message_str`]) and
+            // cuts nothing, as no cut stands at 12420-12424 — and raises
+            // `OnAvatarInterestUpdate`, which `UserProfileModule.AvatarInterestsUpdate`
+            // (1595-1627) answers. The packet's own `AgentData.AgentID` is left to
+            // the same-agent check above, as for the (174), and its `SessionID` to
+            // no one.
+            //
+            // `request_profile_write` and not a post of its own, for the reason the
+            // (174)'s gives: the module's handler does work off the frame thread —
+            // the service call at 1611-1615 — so this is the (399)'s route and not
+            // the (169)'s, and it shares Q861's four and Q921's (174) queue and
+            // bound.
+            if let Ok(request) = packet.decode::<AvatarInterestsUpdate>() {
+                let properties = &request.properties_data;
+                self.request_profile_write(SceneCall::AvatarInterestsUpdate(
+                    SceneAvatarInterestsUpdate {
+                        want_to_mask: properties.want_to_mask,
+                        want_to_text: message_str(&properties.want_to_text),
+                        skills_mask: properties.skills_mask,
+                        skills_text: message_str(&properties.skills_text),
+                        language: message_str(&properties.languages_text),
+                    },
+                ))?;
+            }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
             // the method name and switches on it. `setregioninfo` gates on
@@ -15742,6 +15810,10 @@ mod tests {
                 // profile service for. `Missing` stands for the region's own answer, which
                 // `avatar_properties.rs` gives past its `subscribed()` gate.
                 SceneCall::AvatarPropertiesUpdate(_) => Ok(SceneReply::Missing),
+                // Q927: the (175) `AvatarInterestsUpdate`, which a test scene has no
+                // profile service for. `Missing` stands for the region's own answer, which
+                // `avatar_properties.rs` gives past its `subscribed()` gate.
+                SceneCall::AvatarInterestsUpdate(_) => Ok(SceneReply::Missing),
                 // Q921: the (43) `ClassifiedInfoRequest`, which a test scene has no
                 // profile service for. `Missing` stands for the region's own answer,
                 // which `classified_info.rs` gives past its `subscribed()` gate.

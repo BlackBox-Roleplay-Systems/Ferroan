@@ -75,7 +75,8 @@ use super::profile_bridge::{MR_OPEN_SIM, locked};
 use super::profile_writes::{Endpoint, Services as Writes};
 use super::*;
 use ferroan_client::{
-    SceneAvatarProfile, SceneAvatarPropertiesUpdate, SceneGroupMembership, SceneResult,
+    SceneAvatarInterestsUpdate, SceneAvatarProfile, SceneAvatarPropertiesUpdate,
+    SceneGroupMembership, SceneResult,
 };
 use ferroan_region::profiles::{SettledProfile, random_json_id};
 use ferroan_services::profiles::UserProfileProperties;
@@ -466,6 +467,120 @@ pub(super) fn avatar_properties_update(
         // this is its last use, so the (169) it re-enters runs the whole of
         // `resident` again — a cache miss now, since the flush above took `props`,
         // and a fresh fetch through the same bound.
+        avatar_properties_request(services, agent, agent)
+            .reply()
+            .await
+    })
+}
+
+/// `UserProfileModule.AvatarInterestsUpdate` (1595-1627): the (175)
+/// `AvatarInterestsUpdate` — the write, the cache flush, and the (169) the module
+/// then re-enters on the same client at 1626.
+///
+/// Q927 (row P5.108, parts 2 and 3 of Q861). This is the second of the two writes
+/// that end in [`avatar_properties_request`], and the reason it is a sibling of
+/// the (174) above and not of `profile_writes.rs`'s four is the same one
+/// `profile_writes.rs`'s header gives for the split: both need 1629's reader with
+/// its `ClientsWaitingProps` fan-out, and this module is where that reader lives.
+/// The two handlers differ in three places and nowhere else — 1601-1609's model
+/// carries six of the fourteen cells and not the (174)'s eight, 1611's method name
+/// is `avatar_interests_update`, and 1613's alert is this row's own text.
+///
+/// There is **no web-URL cut** here, and that is the pin's and not an omission:
+/// 1765-1766 blanks `newProfile.WebUrl` because the (174) carries one, and
+/// 1601-1609's initializer sets no `WebUrl`, so the member the serializer would
+/// write is already at its default and 1766's equivalent has nothing to blank.
+/// The model is therefore built the way 1601-1609 builds it — `new()` with a
+/// member initializer for the six — and the eight cells the handler does not copy
+/// go out at their defaults, dropped by the serializer exactly as they are at the
+/// pin, where `SerializeMembers` writes no default member — the two
+/// `fixtures/profiles/members.json` rows labelled `UserProfileProperties` and
+/// `UserProfileProperties defaults` are the pin's own record of that rule for this
+/// class, the second of them `{}`.
+///
+/// The refresh at 1626 is `RequestAvatarProperties(remoteClient,
+/// remoteClient.AgentId)`, so this returns the (169)'s own `SceneAnswer` for the
+/// reason the (174) above gives, and the viewer's page after editing their
+/// interests is the page 1665's cache hit answers.
+///
+/// 1597 discards `GetUserProfileServerURI`'s bool and reads only the `out`, as
+/// 1761 does, so what decides here is 1598-1599's blank test and not locality: a
+/// foreign sender whose `ProfileServerURI` 1922-1924 resolved to the empty string
+/// returns with no alert and no call, and a local one posts to the region's own
+/// configured URI. [`Endpoint::Blank`] is that empty string.
+pub(super) fn avatar_interests_update(
+    services: Services,
+    agent: Uuid,
+    update: SceneAvatarInterestsUpdate,
+) -> SceneAnswer {
+    // The dispatch gate, ahead of 1597: `OnNewClient` subscribes
+    // `OnAvatarInterestUpdate` at 430 in the same method as 428's
+    // `RequestAvatarProperties` and 429's `OnUpdateAvatarProperties`, and
+    // `RegionLoaded` (363-380) reaches all three only past both `Enabled` tests,
+    // so a region with no `[UserProfiles]` section or with no user-management
+    // module has no handler and the viewer hears nothing. The gate is
+    // `subscribed()` and not `registered()` for the reason the (174) arm gives:
+    // 428, 429 and 430 are three subscriptions in one method, so the three
+    // packets are never in different states.
+    if !services.profiles().subscribed() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        // 1597-1599: the endpoint is this method's first read and the blank test is
+        // its second, ahead of the model at 1601 and of the write itself.
+        let endpoint = match services.endpoint(agent).await {
+            Endpoint::Local => None,
+            Endpoint::Foreign(uri) => Some(uri),
+            Endpoint::Blank => return Ok(SceneReply::Missing),
+        };
+
+        // 1601-1609: the six cells. `(int)wantmask` and `(int)skillsmask` are the
+        // pin's unchecked `uint` to `int` conversions, which `as` here is the same
+        // wrap of; `Language` takes 1595's `languages` argument, which
+        // `HandleAvatarInterestsUpdate` (12424) filled from the packet's
+        // `LanguagesText`. The service's answer is discarded — 1611 tests the bool
+        // and never reads `Param` back — so `request_members_to`'s `Ok` record is
+        // dropped here as the (174) drops its own.
+        let mut props = UserProfileProperties::new();
+        props.user_id = agent;
+        props.want_to_mask = update.want_to_mask as i32;
+        props.want_to_text = update.want_to_text.clone();
+        props.skills_mask = update.skills_mask as i32;
+        props.skills_text = update.skills_text.clone();
+        props.language = update.language;
+
+        // 1611-1615: the write, and the one alert on this route. `false` is the
+        // pin's transport failing, which `ProfilesClient` answers as its three
+        // `ProfileError` variants; all three raise the same non-modal alert and
+        // none of them reaches the flush below, so a viewer whose write failed
+        // keeps its stale page for the rest of 171's 300 seconds.
+        let wrote = services
+            .profiles()
+            .request_members_to(
+                endpoint.as_deref(),
+                "avatar_interests_update",
+                &props,
+                &random_json_id(),
+            )
+            .await;
+        if wrote.is_err() {
+            return Ok(SceneReply::Alert {
+                message: "Error updating interests".to_owned(),
+                modal: false,
+            });
+        }
+
+        // 1618-1625: the flush, and the same two assignments 1780-1781 makes —
+        // `props = null` is what makes 1662's `uce.props is not null` false and
+        // 1683's `else` the next ask's path, and `ClientsWaitingProps = null` is
+        // what makes 1685's null test create a fresh set rather than find this
+        // viewer already in it at 1687-1688. As there, **no `AddOrUpdate`** runs,
+        // so the entry keeps the expiry 171 gave it.
+        locked(&services.profiles().cache(), |cache| {
+            cache.clear_props(agent, Instant::now())
+        });
+
+        // 1626: the refresh, on the asker's own id.
         avatar_properties_request(services, agent, agent)
             .reply()
             .await

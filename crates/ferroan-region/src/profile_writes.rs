@@ -2992,18 +2992,18 @@ mod tests {
         /// The web URL 1765-1766's cut blanks. No character of it is one JSON
         /// escapes, so a recorded body holds it verbatim and the cut is witnessed by
         /// its absence and not by a key name the model's serde attributes choose.
-        const WEB_URL: &str = "https://example.invalid/profile";
+        pub(super) const WEB_URL: &str = "https://example.invalid/profile";
 
         /// Port 9 on the loopback, where nothing listens. The three handles below
         /// are the ones the (173) and the presence leg reach and the (174)'s five
         /// exits do not, so a URI nothing answers is the honest stand-in and a
         /// second stub per test would witness the wrong leg.
-        const IDLE: &str = "http://127.0.0.1:9/";
+        pub(super) const IDLE: &str = "http://127.0.0.1:9/";
 
         /// The page a seeded entry holds, which a (174) must take out of it.
-        const SEEDED: &str = "the page before the write";
+        pub(super) const SEEDED: &str = "the page before the write";
 
-        fn agent() -> Uuid {
+        pub(super) fn agent() -> Uuid {
             Uuid::from_u128(0x861a_0002)
         }
 
@@ -3018,7 +3018,7 @@ mod tests {
         /// `ok` holds, the read at 128 throws, 114's `try` and 216's `catch` answer
         /// `None`, and `fetch` returns before 149's post — so a refresh over it
         /// posts nothing and witnesses nothing.
-        fn page_with_account(profiles: ProfilesClient, account: String) -> PageServices {
+        pub(super) fn page_with_account(profiles: ProfilesClient, account: String) -> PageServices {
             page(Services::new(
                 profiles,
                 account,
@@ -3028,7 +3028,7 @@ mod tests {
             ))
         }
 
-        fn page(writes: Services) -> PageServices {
+        pub(super) fn page(writes: Services) -> PageServices {
             PageServices::new(
                 writes,
                 empty_frame(),
@@ -3053,7 +3053,7 @@ mod tests {
 
         /// A cache entry holding a settled page: what 1775-1783's flush takes, and
         /// what a write the service refused must leave where it lies.
-        fn seed_props(services: &PageServices, who: Uuid) {
+        pub(super) fn seed_props(services: &PageServices, who: Uuid) {
             let cache = services.profiles().cache();
             let mut props = UserProfileProperties::new();
             props.user_id = who;
@@ -3071,7 +3071,10 @@ mod tests {
         }
 
         /// The entry's settled page, `None` when the entry is gone or holds none.
-        fn settled_props(services: &PageServices, who: Uuid) -> Option<UserProfileProperties> {
+        pub(super) fn settled_props(
+            services: &PageServices,
+            who: Uuid,
+        ) -> Option<UserProfileProperties> {
             locked(&services.profiles().cache(), |cache| {
                 cache
                     .get(who, std::time::Instant::now())
@@ -3262,6 +3265,289 @@ mod tests {
             assert!(
                 settled_props(&services, who).is_none(),
                 "the cut is above the write and not instead of it: 1775's flush ran"
+            );
+        }
+    }
+
+    /// Q927's (175) `AvatarInterestsUpdate`, beside Q921's (174) above for the same
+    /// reason that module's own header gives: the handler is
+    /// [`crate::avatar_properties::avatar_interests_update`]'s and not this
+    /// module's — both writes end in 1629's reader with its `ClientsWaitingProps`
+    /// fan-out — but the harness is this module's, so the legs live here beside
+    /// theirs and not in a third module of the same shape.
+    ///
+    /// The fixtures are `a174`'s too, promoted to `pub(super)` rather than copied:
+    /// the seated agent, the seeded page, the idle URI and the two `PageServices`
+    /// builders are the same witnesses for both writes, and one copy would let the
+    /// two drift. `a174`'s `update()` stays private to it — a (174) carries eight
+    /// cells and a (175) six, and the two builders are the point of the pair.
+    ///
+    /// What these five legs add over `a174`'s is the one difference between the two
+    /// handlers that is easy to miss and hard to see from the pin alone: 1601-1609
+    /// has **no web-URL cut**, so `AllowUserProfileWebURLs` changes nothing on this
+    /// route. Two legs say so on purpose — one asserts the posted member set whole
+    /// against the capture, and one turns the key off and requires the same six.
+    mod a175 {
+        use super::a174::{SEEDED, agent, page, page_with_account, seed_props, settled_props};
+        use super::*;
+
+        use crate::avatar_properties::avatar_interests_update;
+        use ferroan_client::SceneAvatarInterestsUpdate;
+
+        /// The five cells `fixtures/profiles/service.json`'s
+        /// "avatar_interests_update" step posts, and the six its reply echoes back.
+        /// They are the capture's and not invented: the step's request is
+        /// `{"UserId":"11111111-1111-4111-8111-111111111111","WantToMask":7,
+        /// "WantToText":"new want","SkillsMask":11,"SkillsText":"new skills",
+        /// "Language":"fr"}` and its `result` carries the same five members back,
+        /// which is the shape 1611's `JsonRpcRequest` round-trips through
+        /// `request_members_to`. A body built for a packet carrying these values is
+        /// the body the pin's own service received, member for member.
+        const WANT_TO_MASK: u32 = 7;
+        const WANT_TO_TEXT: &str = "new want";
+        const SKILLS_MASK: u32 = 11;
+        const SKILLS_TEXT: &str = "new skills";
+        const LANGUAGE: &str = "fr";
+
+        /// The six of 1595's five arguments and the circuit's own agent. `Language`
+        /// takes `languages`, which `HandleAvatarInterestsUpdate` (12424) filled
+        /// from the packet's `LanguagesText` — the one field whose name and whose
+        /// member differ, and the reason the struct field is `language` and not
+        /// `languages_text`.
+        fn interests() -> SceneAvatarInterestsUpdate {
+            SceneAvatarInterestsUpdate {
+                want_to_mask: WANT_TO_MASK,
+                want_to_text: WANT_TO_TEXT.to_owned(),
+                skills_mask: SKILLS_MASK,
+                skills_text: SKILLS_TEXT.to_owned(),
+                language: LANGUAGE.to_owned(),
+            }
+        }
+
+        /// The gate ahead of 1597, and the reason it is `subscribed()` and not
+        /// `registered()`: 428, 429 and 430 are three subscriptions `OnNewClient`
+        /// makes in one method, so a region that configured a URI and names no
+        /// user-management module has no `OnAvatarInterestUpdate` handler either —
+        /// 12419's `?.Invoke` finds an empty delegate and the viewer hears nothing.
+        /// `Missing` and no call, and the gate is this module's and not the
+        /// handler's: `circuit_dispatch.rs` answers the arm before the frame is
+        /// reached and `scene_call.rs`'s arm answers the same silence.
+        #[tokio::test]
+        async fn a_region_with_no_subscriber_answers_nothing_for_a_175() {
+            let (addr, calls, _server) = stub(SUCCESS).await;
+            let services = page(services(registered_without_user_management(addr)));
+            let answer = avatar_interests_update(services, agent(), interests());
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Missing))),
+                "the gate answers before 1597 and not from the frame: {answer:?}"
+            );
+            assert!(
+                calls.lock().expect("the calls").is_empty(),
+                "no subscriber means no call: 1611 was never reached"
+            );
+        }
+
+        /// 1597-1599's blank test, ahead of the model at 1601 and of the write. A
+        /// stranger's `ProfileServerURI` is 1922-1924's empty string, so the method
+        /// returns with no alert and no call — the same silence the (174) above
+        /// answers, reached here through the account read rather than through an
+        /// unregistered connector. The account read running once is the witness that
+        /// 1597 really called `GetUserProfileServerURI` and not that the endpoint was
+        /// short-circuited somewhere upstream.
+        #[tokio::test]
+        async fn a_stranger_s_175_reaches_no_profile_service() {
+            let (addr, calls, _profiles) = stub(SUCCESS).await;
+            let (account, account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+            let services = page(Services::new(
+                registered(addr),
+                account,
+                Uuid::from_u128(0x861a_0001),
+                empty_frame(),
+                no_arrivals(),
+            ));
+            let answer = avatar_interests_update(services, agent(), interests());
+            assert!(
+                matches!(answer.reply().await, Ok(SceneReply::Missing)),
+                "1599 returns before the model and before the write"
+            );
+            assert!(
+                calls.lock().expect("the calls").is_empty(),
+                "a blank endpoint posts nowhere: 1611 was never reached"
+            );
+            assert_eq!(
+                account_calls.lock().expect("the calls").len(),
+                1,
+                "1920's locality read ran once, as it does for the four writes and \
+                 the (174)"
+            );
+        }
+
+        /// 1611-1615's refused write: the transport failing is `false` at 1611,
+        /// which raises 1613's non-modal alert and reaches no flush, so a viewer
+        /// whose write failed keeps the page it already had for the rest of 171's
+        /// 300 seconds. The entry seeded here is the witness that 1618-1625 did not
+        /// run, and the single recorded call is the witness that 1626's refresh did
+        /// not either. The text is this row's own and not 1770's: the two handlers
+        /// alert different strings and a copy of one over the other leaves every
+        /// other leg green.
+        #[tokio::test]
+        async fn a_refused_175_raises_the_alert_and_flushes_nothing() {
+            let (addr, calls, _server) = stub(REFUSED).await;
+            let services = page(services(registered(addr)));
+            let who = agent();
+            seed_props(&services, who);
+            let answer = avatar_interests_update(services.clone(), who, interests())
+                .reply()
+                .await;
+            assert!(
+                matches!(
+                    &answer,
+                    Ok(SceneReply::Alert { message, modal: false })
+                        if message == "Error updating interests"
+                ),
+                "1613 raises this row's own text and 838's modal is 1924's blank, not \
+                 a refused write: {answer:?}"
+            );
+            assert_eq!(
+                calls.lock().expect("the calls").len(),
+                1,
+                "1611 posted once and 1626's refresh never ran"
+            );
+            assert!(
+                settled_props(&services, who).is_some(),
+                "the refused write left the flush at 1618-1625 unreached, so the \
+                 entry still holds its page"
+            );
+        }
+
+        /// The three exits a successful write runs, and the one difference between
+        /// the two handlers: the posted member set. 1601-1609's initializer carries
+        /// six of `UserProfileProperties`' fourteen cells and the (174) carries a
+        /// different eight, so the whole `params` map is asserted here and not
+        /// member by member — the eight the handler does not copy are **absent** and
+        /// not defaulted, which is the rule
+        /// [`fixtures/profiles/members.json`](../../../fixtures/profiles/members.json)'s
+        /// "UserProfileProperties defaults" row records as `{}`. A `WebUrl` in this
+        /// map would be the (174)'s cell leaking across, and the capture's own step
+        /// is the authority that none belongs.
+        ///
+        /// The refresh is why this returns the (169)'s own answer and not `Missing`:
+        /// 1626 is `RequestAvatarProperties(remoteClient, remoteClient.AgentId)`, so
+        /// the page comes back through the three packets the (169) raises, and the
+        /// second recorded call is the witness that it ran. As in `a174`, the flush
+        /// is witnessed by that second call and not by an empty entry — 1626 settles
+        /// a fresh page over the same one, so what the entry holds at the end is the
+        /// service's and the assertion is that the page it held before is gone.
+        #[tokio::test]
+        async fn a_successful_175_posts_the_capture_s_six_members_and_re_enters_the_page() {
+            let (addr, calls, _server) = stub(SUCCESS).await;
+            let (account, _account_calls, _account_server) = account_stub(ACCOUNT_ROW).await;
+            let services = page_with_account(registered(addr), account);
+            let who = agent();
+            seed_props(&services, who);
+            let answer = avatar_interests_update(services.clone(), who, interests())
+                .reply()
+                .await;
+            assert!(
+                answer.is_ok(),
+                "1626's refresh answers the (169): {answer:?}"
+            );
+            let bodies = calls.lock().expect("the calls").clone();
+            assert_eq!(
+                bodies.len(),
+                2,
+                "1626 re-entered the (169) on the asker's own id, so the stub saw \
+                 1611's write and then 149's fetch: {bodies:?}"
+            );
+            let first: Value = serde_json::from_str(&bodies[0]).expect("the envelope");
+            assert_eq!(
+                first["method"],
+                json!("avatar_interests_update"),
+                "1611's own method name, which is not 1768's, and it ran first"
+            );
+            assert_eq!(
+                first["params"],
+                json!({
+                    "UserId": who.to_string(),
+                    "WantToMask": WANT_TO_MASK,
+                    "WantToText": WANT_TO_TEXT,
+                    "SkillsMask": SKILLS_MASK,
+                    "SkillsText": SKILLS_TEXT,
+                    "Language": LANGUAGE,
+                }),
+                "1601-1609's six cells and none of the (174)'s eight: the capture's \
+                 \"avatar_interests_update\" step posts exactly these members, so a \
+                 seventh is a divergence and a missing one is a dropped cell"
+            );
+            let after = settled_props(&services, who);
+            assert!(
+                !after
+                    .as_ref()
+                    .is_some_and(|props| props.about_text == SEEDED),
+                "1618-1625's flush took the page the cache held and 1626's fetch \
+                 re-entered, so the entry no longer carries it: {after:?}"
+            );
+        }
+
+        /// 1765-1766's cut has **no counterpart** on this route, and this leg says so
+        /// on purpose rather than leaving it to omission. `AllowUserProfileWebURLs`
+        /// turns 1765-1766 on for the (174) and 152-153 on the fetch path, and
+        /// nothing turns it on for the (175): 1601-1609's initializer sets no
+        /// `WebUrl`, so the member is already at the default the serializer drops
+        /// and 1766's equivalent would have nothing to blank. A cut added here would
+        /// be a divergence from the pin rather than a fix of one, and the leg is the
+        /// mutation's witness: turn the key off and require the same six members.
+        ///
+        /// The refresh over [`services`]'s empty account URI posts nothing, as
+        /// [`page_with_account`]'s own doc records — 1866's null
+        /// `Scene.UserAccountService` throws at 128, 216's `catch` answers `None` and
+        /// `fetch` returns before 149's post — so the one recorded call is the write
+        /// and the count is a witness that no second leg slipped in beside it.
+        #[tokio::test]
+        async fn a_region_that_will_not_carry_web_urls_changes_nothing_for_a_175() {
+            let (addr, calls, _server) = stub(SUCCESS).await;
+            let config = Config::parse(&format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 AllowUserProfileWebURLs=false\n"
+            ))
+            .expect("the ini");
+            let services = page(services(
+                ProfilesClient::from_config(&config).expect("the connector"),
+            ));
+            assert!(
+                !services.profiles().allow_web_urls(),
+                "the key is what the (174)'s cut tests, and a subscribed region reads it"
+            );
+            let who = agent();
+            seed_props(&services, who);
+            let answer = avatar_interests_update(services.clone(), who, interests())
+                .reply()
+                .await;
+            assert!(answer.is_ok(), "the write still runs: {answer:?}");
+            let bodies = calls.lock().expect("the calls").clone();
+            assert_eq!(
+                bodies.len(),
+                1,
+                "1611 posted and 1626's refresh reached no service, as the empty \
+                 account URI above records: {bodies:?}"
+            );
+            let first: Value = serde_json::from_str(&bodies[0]).expect("the envelope");
+            assert_eq!(
+                first["params"],
+                json!({
+                    "UserId": who.to_string(),
+                    "WantToMask": WANT_TO_MASK,
+                    "WantToText": WANT_TO_TEXT,
+                    "SkillsMask": SKILLS_MASK,
+                    "SkillsText": SKILLS_TEXT,
+                    "Language": LANGUAGE,
+                }),
+                "the same six the key-off region above carries: there is no cut here"
+            );
+            assert!(
+                settled_props(&services, who).is_none(),
+                "the write ran to 1626, so 1618's flush took the entry and nothing \
+                 settled over it: a (175) that left the cache alone reddens here"
             );
         }
     }
