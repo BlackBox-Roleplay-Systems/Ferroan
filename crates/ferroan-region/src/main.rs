@@ -20492,9 +20492,30 @@ mod tests {
     ///   stamps nothing onto rows that do not list the item.
     ///
     /// What the walk does not observe is the attachment half of the crossed login
-    /// (Q571g's rows, `stored_attachments = None` at `circuit_dispatch.rs`): this
-    /// viewer wears no attachment at any point in it, so nothing here witnesses
-    /// that half either way. No new walk was added for it.
+    /// (Q571g's rows, `stored_attachments = None` at `circuit_dispatch.rs`
+    /// 1139-1141): this viewer wears no attachment at any point in it, so nothing
+    /// here witnesses that half either way. No new walk was added for it, and the
+    /// round 12 self-review asked for one asserting that the arriving presence
+    /// holds no attachment rows. That assertion cannot fail on the branch, and
+    /// two green tests already say so: a `None` post and an empty post are each
+    /// asserted to wear the same nothing at
+    /// `crates/ferroan-scene/src/frame/tests/attach.rs` 2344 and 2367, because
+    /// the read-back (`crates/ferroan-scene/src/frame.rs` 16886-16912) projects
+    /// the presence and an arrival that drained either wears nothing. What the
+    /// two answers differ in is `attachments_unread`
+    /// (`crates/ferroan-scene/src/frame/inbound.rs` 1272) and the job's own
+    /// `attachments`, and neither is readable from this crate — the flag is
+    /// `pub(super)` to `ferroan-scene`, and no door answers a queued job — so a
+    /// walk that witnessed the routing would have to reach it through the
+    /// `setavatar` the crossed login's next save writes. The branch was deleted
+    /// and the whole of `ferroan-region` run instead: 324 tests in this crate's
+    /// bin home and 1640 in its library home, 0 failed, which is the review's
+    /// conclusion measured rather than argued (`docs/found/Q917.md`). The
+    /// predicate the branch reads is witnessed beside it: `unreadable` at
+    /// `circuit_dispatch.rs` 1166 is the same `stale`, and the stale walk above
+    /// asserts it, with the capture's two `Wearable` keys keeping
+    /// `stored.wearables` non-empty so that assertion can only be true because
+    /// `stale` is.
     ///
     /// FIX 2 does not, and that is a fact about the walk rather than an omission
     /// from it. The hold FIX 2 fixes engages only on a post the frame **refused**;
