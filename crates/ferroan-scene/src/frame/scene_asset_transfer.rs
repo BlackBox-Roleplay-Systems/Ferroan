@@ -627,8 +627,9 @@ impl Scene {
     /// the bound the row asks for — "bounded in number per circuit" — and
     /// because taking it last would let a flood of requests fill the shared
     /// queue before any one viewer was refused. The queue slot is taken second
-    /// and is shared, and the byte figure is charged at the answer, where the
-    /// size is first known (`docs/limits/transfer.bytes.md`).
+    /// and is shared, and the byte figure is measured at the answer, where the
+    /// size is first known, against what that viewer's feed still carries
+    /// (`docs/limits/transfer.bytes.md`).
     ///
     /// Every refusal here is silence, and every one releases the inflight slot
     /// it took: the count is of reads in flight and not of requests seen
@@ -702,9 +703,14 @@ impl Scene {
     /// silence past [`TRANSFER_INFLIGHT`].
     ///
     /// The entry is created here and removed again by [`Self::release_transfer`]
-    /// once the viewer holds no read open and has been charged no bytes, so the
-    /// map holds one entry per viewer that has either, and a departure takes the
-    /// last of them (`frame.rs` 15796, beside the group-service copy).
+    /// once the viewer holds no read open, so the map holds one entry per viewer
+    /// that holds one, and a departure takes the last of them (`frame.rs` 15815,
+    /// beside the group-service copy). The byte figure is **not** in this entry:
+    /// it is the viewer's feed's own (`docs/limits/transfer.bytes.md`), measured
+    /// by [`Self::room_for_transfer`] at the answer and given back as the
+    /// circuit takes the chunks, so it dies with the seat rather than with the
+    /// tally and a re-arrival starts from zero without anything having to clear
+    /// it.
     fn reserve_transfer(&mut self, agent: Uuid) -> bool {
         let entry = self.transfers.entry(agent).or_default();
         if entry.inflight >= TRANSFER_INFLIGHT {
@@ -726,27 +732,38 @@ impl Scene {
     fn release_transfer(&mut self, agent: Uuid) {
         if let Some(entry) = self.transfers.get_mut(&agent) {
             entry.inflight = entry.inflight.saturating_sub(1);
-            if entry.inflight == 0 && entry.bytes == 0 {
+            if entry.inflight == 0 {
                 self.transfers.remove(&agent);
             }
         }
     }
 
-    /// Charge `transfer.bytes` against the viewer's arrival, refusing with
-    /// silence past [`TRANSFER_BYTES`].
+    /// Whether the viewer's feed has room for a `size`-byte answer, refusing
+    /// with silence past [`TRANSFER_BYTES`].
     ///
-    /// The figure is a session figure and not a rate: it is charged per arrival
-    /// and dies with the viewer (`docs/limits/transfer.bytes.md`), so what it
-    /// does not bound is an unbounded number of answers over a long session.
-    /// The refusal does not create an entry — a viewer refused at the bound has
-    /// still been charged nothing, and the map keeps one entry per viewer that
-    /// has anything.
-    fn charge_transfer_bytes(&mut self, agent: Uuid, size: usize) -> bool {
-        let total = self
-            .transfers
+    /// The figure is bytes **outstanding** and not bytes spent. It is what that
+    /// viewer's feed still carries of transfer answers the circuit has not
+    /// taken: `AvatarPackets` charges a chunk's data as it queues the chunk and
+    /// gives it back as [`ViewerFeed::take_avatar_packets`] hands it over
+    /// (`crates/ferroan-scene/src/avatars.rs` 956-1033), so a viewer who reads a
+    /// notecard, has it taken and reads another is charged only for the run
+    /// still waiting, and an ordinary session can keep opening items. What the
+    /// bound stops is one viewer filling its own feed with runs the circuit has
+    /// not taken — the same room `region.avatar-packets` counts entries of and
+    /// `MAX_UNACKED` holds open.
+    ///
+    /// The measurement runs before the first entry is queued and before
+    /// [`send_asset`] cuts the asset, so a viewer past the figure is refused with
+    /// silence and nothing is charged: no `TransferInfo` lands without the chunks
+    /// behind it, and the chunk loop has not allocated the run yet. The chunks
+    /// then charge themselves as they are queued, and their total is this `size`
+    /// exactly, so the run cannot pass the figure it was measured against.
+    fn room_for_transfer(&self, agent: Uuid, size: usize) -> bool {
+        let held = self
+            .viewers
             .get(&agent)
-            .map_or(0, |entry| entry.bytes)
-            .saturating_add(size);
+            .map_or(0, |viewer| viewer.link.feed.transfer_outstanding());
+        let total = held.saturating_add(size);
         if total > TRANSFER_BYTES {
             refuse(
                 ferroan_diag::TRANSFER_BYTES,
@@ -757,7 +774,6 @@ impl Scene {
             );
             return false;
         }
-        self.transfers.entry(agent).or_default().bytes = total;
         true
     }
 
@@ -772,19 +788,15 @@ impl Scene {
             }
         };
         // A viewer who left while the read was in flight takes their seat and
-        // their tally with it — `frame.rs` 15769 removes the seat and 15796 the
+        // their tally with it — `frame.rs` 15788 removes the seat and 15815 the
         // tally beside the group-service copy — and nothing cancels the queued
         // read, which is what an abort leaves behind too
         // (`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`).
         // So the answer can land on a frame that no longer seats the agent, and
-        // it is dropped here rather than charged: `charge_transfer_bytes`
-        // charges an entry it *creates*, so a late answer would write a tally
-        // for an agent the region no longer seats and nothing would remove it
-        // again — `release_transfer` runs below, ahead of the match, and cannot
-        // run a second time. `docs/limits/transfer.bytes.md` promises the map
-        // holds one entry per live viewer and no more, and a viewer who left
-        // mid-read and came back would otherwise be charged against the figure
-        // the abandoned read left.
+        // it is dropped here rather than answered: `release_transfer` runs below,
+        // ahead of the match, and cannot run a second time, so a late answer
+        // would take an in-flight slot off reads the replacement session never
+        // held.
         //
         // **The seat alone is not enough, and the generation is the second
         // half.** A viewer who left and came back is seated again by the time the
@@ -792,10 +804,12 @@ impl Scene {
         // spent against the *replacement* session's tally: `release_transfer`
         // takes a slot off reads the new arrival never held, which lets it hold
         // one more past `TRANSFER_INFLIGHT` than the bound allows for every
-        // stale answer still queued, and `send_asset_answer` charges
-        // `transfer.bytes` against a figure the departure zeroed. Neither is
-        // visible on the wire — the answers go to the seat either way — so the
-        // only witness is the two figures.
+        // stale answer still queued. That is not visible on the wire — the
+        // answers go to the seat either way — so the only witness is the figure
+        // itself. `transfer.bytes` is not in that tally and is not at stake
+        // here: it is the viewer's feed's own, a departure takes the seat and
+        // its feed together, and a re-arrival is measured against a feed that
+        // starts empty.
         //
         // The generation is the seat's own local id, which `Self::transfer_claim`
         // stamps and which attach writes and departure takes with the seat, so the
@@ -908,10 +922,9 @@ impl Scene {
         if claim.request_source == SOURCE_ASSET && asset.type_code == ASSET_TYPE_CODE_LSL_TEXT {
             return;
         }
-        // 3734-3738: nil data. The pin logs and sends nothing, so nothing is
-        // charged against `transfer.bytes` either — the figure is charged on
-        // data that exists, before `send_asset` cuts it, which is what
-        // `docs/limits/transfer.bytes.md` promises.
+        // 3734-3738: nil data. The pin logs and sends nothing, and nothing is
+        // measured against `transfer.bytes` either: the figure is what an
+        // answer's data puts on the feed, and an answer with no data puts none.
         if asset.data.is_none() {
             log::warn!(
                 "ferroan-scene: cannot send asset {} ({}) — asset data is nil",
@@ -921,7 +934,13 @@ impl Scene {
             return;
         }
         let size = asset.data.as_deref().map_or(0, |data| data.len());
-        if !self.charge_transfer_bytes(claim.agent, size) {
+        // The room is measured before the first entry is queued and before
+        // `send_asset` cuts the asset, so a refusal is silence with nothing
+        // charged, no `TransferInfo` lands ahead of chunks that were never
+        // queued, and the chunk loop has not allocated the run. The chunks then
+        // charge themselves as they are pushed, and their total is this `size`
+        // exactly, so a run cannot pass the figure it was measured against.
+        if !self.room_for_transfer(claim.agent, size) {
             return;
         }
         match send_asset(&claim, asset) {

@@ -957,12 +957,31 @@ fn camera_normal(normal: [f32; 3], squared: f32) -> [f32; 3] {
 #[derive(Debug, Default)]
 pub(crate) struct AvatarPackets {
     waiting: VecDeque<AvatarPacket>,
+    /// Bytes of transfer answer this queue still holds, against
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md).
+    ///
+    /// The figure is what the queue **carries** and not what the session has
+    /// spent: [`Self::push`] adds a chunk's data and [`Self::take`] gives it
+    /// back as the circuit takes the chunk, so a viewer who reads one notecard
+    /// after another is charged only for the runs still waiting. It lives here
+    /// and not in the scene's tally because this is the only place that knows
+    /// what has left, and a figure held where the drain cannot be seen is a
+    /// figure that never comes down.
+    transfer_bytes: usize,
 }
 
 impl AvatarPackets {
     /// Queue one packet. Past [`MAX_AVATAR_PACKETS`] the packet is refused.
     /// A minimap update replaces one still waiting at the back: the circuit
     /// has not taken the older list, and the viewer keeps only the newest.
+    ///
+    /// A [`AvatarPacket::TransferPacket`] is also accounted against
+    /// `transfer.bytes`. The accounting is not the bound: the answer's own
+    /// caller measures the whole reply against the figure before it queues the
+    /// first entry, so by the time a chunk reaches here the run has room, and
+    /// refusing one mid-run would leave the viewer a header with no data behind
+    /// it. What this does is keep the figure true in both directions, so the
+    /// next answer is measured against what the circuit has not taken.
     pub(crate) fn push(&mut self, packet: AvatarPacket) -> bool {
         if let AvatarPacket::Coarse(_) = &packet
             && let Some(last @ AvatarPacket::Coarse(_)) = self.waiting.back_mut()
@@ -980,14 +999,37 @@ impl AvatarPackets {
             );
             return false;
         }
+        if let AvatarPacket::TransferPacket(chunk) = &packet {
+            self.transfer_bytes = self
+                .transfer_bytes
+                .saturating_add(chunk.transfer_data.data.len());
+        }
         self.waiting.push_back(packet);
         true
     }
 
     /// The oldest `max` packets, in order.
+    ///
+    /// Every transfer chunk this gives back releases its own data from
+    /// [`Self::transfer_bytes`], which is what lets an ordinary session keep
+    /// opening items: the room a run took is the room the circuit taking it
+    /// frees.
     pub(crate) fn take(&mut self, max: usize) -> Vec<AvatarPacket> {
         let count = max.min(self.waiting.len());
-        self.waiting.drain(..count).collect()
+        let taken: Vec<AvatarPacket> = self.waiting.drain(..count).collect();
+        for packet in &taken {
+            if let AvatarPacket::TransferPacket(chunk) = packet {
+                self.transfer_bytes = self
+                    .transfer_bytes
+                    .saturating_sub(chunk.transfer_data.data.len());
+            }
+        }
+        taken
+    }
+
+    /// Bytes of transfer answer this queue still carries.
+    pub(crate) fn transfer_outstanding(&self) -> usize {
+        self.transfer_bytes
     }
 
     #[cfg(test)]

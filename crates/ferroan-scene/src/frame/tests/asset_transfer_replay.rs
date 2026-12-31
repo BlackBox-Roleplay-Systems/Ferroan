@@ -124,6 +124,8 @@ use crate::asset_transfer::{
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use ferroan_protocol::msgs;
+
 /// The revision the recording was made at, and the only one
 /// [REFERENCES.md](../../../../../REFERENCES.md) names for this row.
 const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -702,6 +704,20 @@ impl Rig {
     /// bound is witnessed in [`Self::post_request`], where it can be measured
     /// against the arrival that caused it.
     fn answer_queued(&mut self) -> Vec<AvatarPacket> {
+        self.answer_queue();
+        self.seen()
+    }
+
+    /// Take every job the queue holds and answer it, in order, until the queue is
+    /// empty, and leave the viewer's feed alone.
+    ///
+    /// [`Self::answer_queued`] drains the feed as its last act, which is what a
+    /// test reading the answers wants and what a test reading a **figure** the
+    /// feed holds cannot have: `transfer.bytes` is bytes outstanding, so the
+    /// moment the circuit takes the chunks the figure comes down and the
+    /// measurement of the answer that put them there is gone. This is the other
+    /// half, and [`Self::seen`] is then the test's to call.
+    fn answer_queue(&mut self) {
         let mut answered = 0usize;
         loop {
             let taken = self.inbox.try_recv();
@@ -715,7 +731,6 @@ impl Rig {
             let fetch = self.fetch(&job);
             self.scene.transfer_fetched(job, fetch);
         }
-        self.seen()
     }
 
     /// Take **one** job — the oldest in the queue — answer it, and hand back what
@@ -731,6 +746,21 @@ impl Rig {
         let fetch = self.fetch(&job);
         self.scene.transfer_fetched(job, fetch);
         Some(self.seen())
+    }
+
+    /// [`Self::answer_one`], and the byte figure the answer left on the feed
+    /// **before** the drain.
+    ///
+    /// The figure is bytes outstanding and [`Self::seen`] is what takes the
+    /// chunks, so the charge is observable at exactly one moment: after the
+    /// answer is queued and before the feed is read. A test that wants both the
+    /// charge and the packets needs them in that order.
+    fn answer_one_figured(&mut self) -> Option<(usize, Vec<AvatarPacket>)> {
+        let job = self.inbox.try_recv().ok()?;
+        let fetch = self.fetch(&job);
+        self.scene.transfer_fetched(job, fetch);
+        let charged = self.bytes();
+        Some((charged, self.seen()))
     }
 
     /// Post one request and answer every read it admitted.
@@ -796,13 +826,44 @@ impl Rig {
             .map_or(0, |tally| tally.inflight)
     }
 
-    /// The viewer's charged bytes, which `transfer.bytes` bounds at
-    /// [`TRANSFER_BYTES`] per arrival.
+    /// The bytes of transfer answer the viewer's feed still carries, which
+    /// `transfer.bytes` bounds at [`TRANSFER_BYTES`] **outstanding**: charged as
+    /// a chunk is queued and given back as [`Rig::seen`] takes it.
     fn bytes(&self) -> usize {
-        self.scene
-            .transfers
-            .get(&self.agent)
-            .map_or(0, |tally| tally.bytes)
+        self.feed.transfer_outstanding()
+    }
+
+    /// Stage `bytes` of transfer answer already on the viewer's feed, the state
+    /// a region that had served this viewer runs the circuit has not taken yet,
+    /// and hand back how many entries it pushed.
+    ///
+    /// The figure is bytes and not entries, so the staging uses the production
+    /// chunk size for the bulk and one short chunk for the remainder rather than
+    /// a single packet of the whole figure: what it stages is the figure the
+    /// circuit has not taken, and a run of real chunk sizes is the shape that
+    /// figure comes from. Nothing here is a recorded expectation — the pin bounds
+    /// nothing — and the entries are `TransferPacket`s the circuit would take, so
+    /// a later [`Rig::seen`] carries them beside the answer under test.
+    fn stage_transfer_bytes(&mut self, bytes: usize) -> usize {
+        let mut staged = 0usize;
+        let mut pushed = 0usize;
+        while staged < bytes {
+            let take = MAX_TRANSFER_BYTES_PER_PACKET.min(bytes - staged);
+            let mut packet = msgs::TransferPacket::default();
+            packet.transfer_data.transfer_id = HAND_TRANSFER_ID;
+            packet.transfer_data.channel_type = RECORDED_CHANNEL;
+            packet.transfer_data.data = vec![0xa5; take];
+            self.feed
+                .send_avatar_packet(AvatarPacket::TransferPacket(Box::new(packet)));
+            staged += take;
+            pushed += 1;
+        }
+        assert_eq!(
+            self.bytes(),
+            staged,
+            "the staging put every byte it claimed on the feed"
+        );
+        pushed
     }
 
     /// How many queue slots the region holds, which `region.transfer-jobs` bounds
@@ -2256,7 +2317,14 @@ fn the_inflight_bound_refuses_with_silence_and_releases_its_slot() {
          `refuse` reports as observed is nine while the bound stays at eight"
     );
 
-    let seen = rig.answer_queued();
+    rig.answer_queue();
+    assert_eq!(
+        rig.bytes(),
+        TRANSFER_INFLIGHT * 130,
+        "while the feed carries all eight runs: the figure is bytes **outstanding**, so eight \
+         arrivals of 130 bytes are 1040 of them until the circuit takes the chunks"
+    );
+    let seen = rig.seen();
     assert_eq!(
         seen.len(),
         TRANSFER_INFLIGHT * 2,
@@ -2266,9 +2334,14 @@ fn the_inflight_bound_refuses_with_silence_and_releases_its_slot() {
     assert_eq!(rig.waiting(), 0, "with the queue empty behind them");
     assert_eq!(
         rig.bytes(),
-        TRANSFER_INFLIGHT * 130,
-        "while the byte tally keeps its eight arrivals, which is why the entry survives \
-         `release_transfer`'s removal at 682-684: it takes the entry only when both figures are zero"
+        0,
+        "and taking the eight chunks gave every byte back, which is why the tally entry goes with \
+         them: `release_transfer` removes the entry at zero reads open and the byte figure is the \
+         feed's and not the entry's, so a session that reads and drains keeps reading"
+    );
+    assert!(
+        !rig.scene.transfers.contains_key(&rig.agent),
+        "and no entry is left behind for it"
     );
 
     rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
@@ -2416,53 +2489,59 @@ fn the_queue_bound_refuses_with_silence_and_the_workers_inbox_frees_a_slot() {
     );
 }
 
-/// `transfer.bytes`: one MiB per arrival, charged at the answer and **before**
-/// `send_asset` cuts the asset into chunks, so a refusal charges nothing.
+/// `transfer.bytes`: one MiB **outstanding** on the viewer's feed, measured at
+/// the answer and **before** `send_asset` cuts the asset into chunks, so a
+/// refusal charges nothing and no header lands ahead of chunks never queued.
 ///
 /// **Not a fixture expectation.** The pin bounds nothing here either; the largest
 /// recorded asset is 1500 bytes. The MiB is Ferroan's and `docs/limits/transfer.bytes.md`
 /// holds it.
 ///
-/// The bound is reachable only by pre-charging the tally by hand, because a
-/// 1 MiB asset at 600 bytes a chunk is 1748 feed entries and no test should carry
-/// that. The scene's own tally is the figure `charge_transfer_bytes` reads at 701,
-/// so writing it is writing the state a region that had already served this viewer
-/// would be in. The two phases below then carry the whole witness: the first is
-/// charged **exactly** the bound and is answered, and its delta is the asset's own
-/// 1500 bytes rather than the three packets it was cut into, which is the figure
-/// that says the charge happens before the cut; the second is one byte over and is
-/// refused, leaving the tally where it was.
+/// The bound is reachable only by staging a feed the circuit has not drained,
+/// because a 1 MiB asset at 600 bytes a chunk is 1748 feed entries and no test
+/// should carry that as an answer. [`Rig::stage_transfer_bytes`] pushes those
+/// entries the way a run of answers would have left them, and the two phases
+/// below then carry the whole witness: the first is staged **exactly** to the
+/// bound and is answered, and the figure moves by the asset's own 1500 bytes
+/// rather than by the three packets it was cut into, which is the figure that
+/// says the measurement happens before the cut; the second is one byte over and
+/// is refused, leaving the feed where it was.
 #[test]
-fn the_byte_bound_is_charged_at_the_answer_before_the_asset_is_cut() {
+fn the_byte_bound_is_measured_at_the_answer_before_the_asset_is_cut() {
     let _lock = crate::parcels::limits_lock();
     let before = refuse_count(&ferroan_diag::metrics(), ferroan_diag::TRANSFER_BYTES);
 
     let mut rig = Rig::seated(Vec::new(), AGENT, true)
         .with_asset(TEXTURE_ASSET, 0, 1500)
         .with_asset(ASKED_ASSET, 0, 1);
-    // Two assets so the two phases ask for different ids: `charge_transfer_bytes`
-    // is charged per arrival and the second arrival must be a different size from
-    // the first, or the delta below proves nothing.
-    rig.scene.transfers.entry(rig.agent).or_default().bytes = TRANSFER_BYTES - 1500;
+    // Two assets so the two phases ask for different ids: the figure is measured
+    // per answer and the second arrival must be a different size from the first,
+    // or the delta below proves nothing.
+    let staged = rig.stage_transfer_bytes(TRANSFER_BYTES - 1500);
 
-    let seen = rig.request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
+    rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
+    rig.answer_queue();
     assert_eq!(
-        kinds(&seen),
+        rig.bytes(),
+        TRANSFER_BYTES,
+        "the answer is measured against what the feed carries and the run adds the asset's own \
+         1500 bytes — not the three packets it was cut into, and not the {staged} entries already \
+         waiting — which is the witness that `send_asset_answer` measures at 13369-13378 **before** \
+         `send_asset` cuts it"
+    );
+    let seen = rig.seen();
+    let carried = kinds(&seen);
+    assert_eq!(
+        &carried[staged..],
         [
             "transfer_info",
             "transfer_packet",
             "transfer_packet",
             "transfer_packet"
         ],
-        "1500 bytes lands exactly on the bound, and the comparison at 664 is a strict `>`, so the \
-         arrival is answered: three chunks under 3771-3807"
-    );
-    assert_eq!(
-        rig.bytes() - (TRANSFER_BYTES - 1500),
-        1500,
-        "the tally moved by the asset's own 1500 bytes and not by the three packets it was cut into, \
-         which is the witness that `send_asset_answer` charges at 13369-13378 **before** `send_asset` \
-         cuts it"
+        "1500 bytes lands exactly on the bound, and the comparison is a strict `>`, so the arrival \
+         is answered: three chunks under 3771-3807, behind the {staged} entries the staging put \
+         there and in the order they were queued"
     );
     assert_eq!(
         refuse_count(&ferroan_diag::metrics(), ferroan_diag::TRANSFER_BYTES) - before,
@@ -2470,30 +2549,106 @@ fn the_byte_bound_is_charged_at_the_answer_before_the_asset_is_cut() {
         "and nothing was reported, because an arrival that lands exactly on the bound is not over it"
     );
 
-    let seen = rig.request(SOURCE_ASSET, asset_request_params(ASKED_ASSET));
-    assert!(
-        seen.is_empty(),
-        "one byte over the bound and the arrival is refused with silence: no `TransferInfo`, no \
-         chunks, and the viewer is told nothing"
-    );
+    let staged = rig.stage_transfer_bytes(TRANSFER_BYTES);
+    rig.post_request(SOURCE_ASSET, asset_request_params(ASKED_ASSET));
+    rig.answer_queue();
     assert_eq!(
         rig.bytes(),
         TRANSFER_BYTES,
-        "and the tally is unchanged at exactly the bound, which is the witness that a refusal charges \
-         nothing — `charge_transfer_bytes` reports and returns false at 703-712 without writing"
+        "one byte over the bound and the arrival is refused with silence, and the feed is unchanged \
+         at exactly the bound, which is the witness that a refusal charges nothing — \
+         `room_for_transfer` reports and answers false without writing"
+    );
+    let seen = rig.seen();
+    assert_eq!(
+        kinds(&seen).len(),
+        staged,
+        "and the viewer is told nothing: no `TransferInfo` among them and no chunk, which is also \
+         the witness that no header landed ahead of chunks that were never queued"
     );
     assert_eq!(
         refuse_count(&ferroan_diag::metrics(), ferroan_diag::TRANSFER_BYTES) - before,
         1,
-        "while the refusal is reported once, on the id this module owns, with the observed figure one \
-         over the bound"
+        "while the refusal is reported once, on the id this module owns, with the observed figure \
+         one over the bound"
     );
     assert_eq!(
         rig.inflight(),
         0,
-        "and the in-flight tally is back at zero, because `transfer_fetched` releases the slot before \
-         it charges the bytes — the two bounds are independent and the entry survives on the byte \
-         figure alone"
+        "and the in-flight tally is back at zero, because `transfer_fetched` releases the slot \
+         before the answer is measured — the two bounds are independent"
+    );
+    assert!(
+        !rig.scene.transfers.contains_key(&rig.agent),
+        "and no tally is left behind: `release_transfer` removes the entry at zero reads open, \
+         where the byte figure used to keep one alive on its own. The byte figure is the feed's \
+         now and a departure takes it with the seat"
+    );
+}
+
+/// One MiB spent over a session is not one MiB outstanding: a viewer who opens a
+/// notecard, reads it and opens another keeps opening notecards.
+///
+/// **Not a fixture expectation.** The pin bounds nothing here at all — `SendAsset`
+/// (3726-3808) takes the asset whole and writes `Size = Data.Length` at 3755 with
+/// no counter in sight — and the largest recorded asset is 1500 bytes. The MiB is
+/// Ferroan's and [`TRANSFER_BYTES`] holds it; what the figures below witness is
+/// Ferroan's own bound behaving as a bound on what is *out* rather than on what has
+/// *been*, which is the difference the review's reproduction turns on.
+///
+/// 128 reads of 8 KiB are exactly the MiB, so a session total answers 128 and
+/// refuses the 129th with silence — the viewer waits forever and no refusal reaches
+/// them, because every refusal in this family is the pin's own bare `return`. The
+/// drain between each read is what the circuit does with the feed in production, so
+/// the room the first 128 took is gone by the time the 129th asks.
+#[test]
+fn a_session_that_drains_the_feed_keeps_opening_items_past_the_byte_bound() {
+    let _lock = crate::parcels::limits_lock();
+    const READ: usize = 8 * 1024;
+    const READS: usize = 129;
+
+    let mut rig = Rig::seated(Vec::new(), AGENT, true).with_asset(TEXTURE_ASSET, 0, READ);
+    let mut headers = 0usize;
+    let mut refused_at = None;
+    for read in 1..=READS {
+        let seen = rig.request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
+        let carried = kinds(&seen);
+        assert!(
+            carried
+                .iter()
+                .filter(|kind| **kind == "transfer_info")
+                .count()
+                <= 1,
+            "read {read} of {READS}: one arrival answers with at most one `TransferInfo`"
+        );
+        if carried.is_empty() {
+            refused_at = Some(read);
+            break;
+        }
+        headers += 1;
+        assert_eq!(
+            rig.bytes(),
+            0,
+            "read {read} of {READS}: the drain gave the whole run back, so the figure the next \
+             answer is measured against is zero and not the {headers} reads' worth the session has \
+             spent so far"
+        );
+    }
+    assert!(
+        refused_at.is_none(),
+        "read {} of {READS} was refused with silence, and {headers} `TransferInfo` packets arrived \
+         before it: 128 reads of {READ} bytes are exactly the MiB [`TRANSFER_BYTES`] holds, so this \
+         is a figure that accumulates over a session rather than one that measures what the viewer's \
+         feed still carries. The feed was drained after every read, which in production is the \
+         circuit taking the chunks, and the room they took never came back.",
+        refused_at
+            .map(|read| read.to_string())
+            .unwrap_or_else(|| "none".to_owned())
+    );
+    assert_eq!(
+        headers, READS,
+        "every one of the {READS} reads was answered, which is the ordinary session the bound has to \
+         leave alone"
     );
 }
 
@@ -2784,17 +2939,19 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
 
     // The new session's own answer lands after it, and the road still works end
     // to end: the guard drops a stale claim and no current one.
-    let seen = rig.answer_one().expect("the new session's read is queued");
+    let (charged, seen) = rig
+        .answer_one_figured()
+        .expect("the new session's read is queued");
     assert_eq!(
         kinds(&seen),
         ["transfer_info", "transfer_packet"],
         "and the answer the new session asked for goes out whole"
     );
     assert_eq!(
-        rig.bytes(),
-        130,
-        "charged to the session that asked for it, which is the figure \
-         `docs/limits/transfer.bytes.md` bounds per arrival"
+        charged, 130,
+        "and it is charged to the feed of the session that asked for it, which is the figure \
+         `docs/limits/transfer.bytes.md` bounds: 130 bytes **outstanding**, not 130 spent, so the \
+         stale answer above left this session's figure at zero and the run starts from there"
     );
     assert_eq!(rig.inflight(), 0, "and its slot is given back");
     assert_eq!(rig.waiting(), 0, "with both queue slots freed");

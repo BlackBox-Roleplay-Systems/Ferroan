@@ -1205,12 +1205,13 @@ pub(super) struct Scene {
     /// frame queues the job, beside the viewer's own `transfer.inflight` slot;
     /// [`TransferInbox`] frees one as the worker takes it.
     pub(super) transfer_waiting: Arc<AtomicUsize>,
-    /// The two figures the transfer bounds keep per viewer: `transfer.inflight`,
-    /// the reads one viewer holds open, and `transfer.bytes`, what one arrival
-    /// may be sent (`docs/limits/transfer.inflight.md`,
-    /// `docs/limits/transfer.bytes.md`). The map holds one entry per viewer that
-    /// has either, and a departure removes the last
-    /// (`frame.rs` 15796, beside the group-service copy).
+    /// The reads one viewer holds open, `transfer.inflight`
+    /// (`docs/limits/transfer.inflight.md`). The map holds one entry per viewer
+    /// that holds a read, and a departure removes the last
+    /// (`frame.rs` 15815, beside the group-service copy). `transfer.bytes` is
+    /// not here: it is the viewer's feed's own figure, measured against what the
+    /// circuit has not taken
+    /// (`docs/limits/transfer.bytes.md`).
     pub(super) transfers: HashMap<Uuid, TransferTally>,
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
@@ -1778,13 +1779,18 @@ impl Drop for NotecardSlot {
     }
 }
 
-/// The two figures one viewer's transfer bounds keep, (Q939). They are separate
-/// because they are spent in a different order and die at a different time:
-/// `inflight` is taken per request before the queue and released when the read
-/// lands or the queue refuses it, so it counts reads **open**; `bytes` is
-/// charged once at the answer, on the data's own length, and never comes back
-/// down — it is a session figure and dies with the viewer
-/// (`docs/limits/transfer.bytes.md`). Neither is a rate.
+/// The figure one viewer's `transfer.inflight` bound keeps, (Q939). It is taken
+/// per request before the shared queue slot and released when the read lands or
+/// the queue refuses it, so it counts reads **open** and not requests seen, and
+/// it is not a rate.
+///
+/// `transfer.bytes` is **not** here. It is the bytes of transfer answer the
+/// viewer's feed still carries, charged as a chunk is queued and given back as
+/// the circuit takes it, and the queue is the only place that knows what has
+/// left (`crates/ferroan-scene/src/avatars.rs` 956-1033,
+/// `docs/limits/transfer.bytes.md`). A figure kept here instead would be a
+/// session total: it never comes down, so a viewer who opens 128 notecards and
+/// reads every one of them is refused the 129th, with silence, forever.
 ///
 /// The pin has neither figure. It spawns a thread per gated request
 /// (10203-10207) with no bound on how many a viewer may hold open, and it reads
@@ -1794,9 +1800,6 @@ impl Drop for NotecardSlot {
 pub(super) struct TransferTally {
     /// Reads this viewer holds open, `transfer.inflight`.
     pub(super) inflight: usize,
-    /// Bytes this arrival has been charged, `transfer.bytes`. Cumulative, and
-    /// reset only when the viewer leaves.
-    pub(super) bytes: usize,
 }
 
 /// One `region.transfer-jobs` slot, the [`NotecardSlot`] pattern for the

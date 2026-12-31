@@ -15802,14 +15802,14 @@ fn answer(
             // entry per live viewer, and a re-arrival stamps a fresh one over
             // the id the arrival reuses.
             scene.group_powers.remove(&agent);
-            // Q939: the two transfer figures die with their viewer, as
-            // `docs/limits/transfer.bytes.md` records. Nothing cancels a read
-            // the viewer held open — the queue is a channel with no
-            // cancellation, and an abort leaves the read answerable too — so
-            // the in-flight count goes with the seat rather than being
-            // released, and the session's byte figure goes too, so a re-arrival
-            // is charged afresh rather than against the id the arrival reuses.
-            // The abandoned read's answer still lands, and `transfer_fetched`
+            // Q939: the in-flight count dies with its viewer. Nothing cancels a
+            // read the viewer held open — the queue is a channel with no
+            // cancellation, and an abort leaves the read answerable too — so the
+            // count goes with the seat rather than being released, and a
+            // re-arrival starts from zero rather than against the reused id.
+            // `transfer.bytes` is not here: it is the viewer's feed's own figure
+            // and the feed leaves with the seat, so an abandoned read's answer
+            // charges nothing. That answer still lands, and `transfer_fetched`
             // drops it — for want of a seat while the agent is gone, and for
             // want of the generation a re-arrival stamps over the one it left.
             scene.transfers.remove(&agent);

@@ -1172,6 +1172,16 @@ impl ViewerFeed {
         self.packets().take(max)
     }
 
+    /// Bytes of transfer answer this viewer's feed still carries, the figure
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) bounds
+    /// (Q939). It comes down as [`Self::take_avatar_packets`] gives the chunks
+    /// back, so what it measures is what is **outstanding** on this circuit and
+    /// not what the session has spent: a viewer who opens a notecard, has it
+    /// taken and opens another is charged only for the run still waiting.
+    pub fn transfer_outstanding(&self) -> usize {
+        self.packets().transfer_outstanding()
+    }
+
     /// `SendEntityUpdate` for an avatar's terse flags. A full queue refuses
     /// the update (`region.entity-updates`); priorities 0 and 1 are kept.
     pub(crate) fn offer_terse(&self, priority: u8, local_id: u32) {

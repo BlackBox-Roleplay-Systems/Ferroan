@@ -94,9 +94,9 @@ and the reason the same asset is delivered through source 3.
 `MAX_ASSET_BODY` (`crates/ferroan-region/src/remote_asset.rs` 45)
 bounds what one read may bring back, at 16 MiB, and it is the
 region's figure and not the row's:
-[`transfer.bytes`](../../../docs/limits/transfer.bytes.md) bounds what
-one arrival may be sent and is charged at the answer, before the chunk
-loop runs.
+[`transfer.bytes`](../../../docs/limits/transfer.bytes.md) bounds the
+bytes of transfer answer the viewer's feed still carries, measured at
+the answer before the chunk loop runs.
 
 The worker is spawned once per region and only when both halves of it
 exist. `crates/ferroan-region/src/startup.rs` 2138–2189 takes the
@@ -111,11 +111,13 @@ which bounds the queue only while a worker holds it open. Shutdown aborts
 the task in `startup.rs`'s two paths (3385–3391 and 3881–3886), and the
 [`transfer.inflight`](../../../docs/limits/transfer.inflight.md) figure is
 not released here: `release_transfer`
-(`crates/ferroan-scene/src/frame/scene_asset_transfer.rs` 726) runs on the
-frame thread, from `admit_transfer`'s three refusals (665, 685 and 696) and
-from `transfer_fetched` (823), so a worker that dies with a job in flight
+(`crates/ferroan-scene/src/frame/scene_asset_transfer.rs` 732) runs on the
+frame thread, from `admit_transfer`'s three refusals (666, 686 and 697) and
+from `transfer_fetched` (837), so a worker that dies with a job in flight
 leaves the viewer's figure charged until departure, where
-`crates/ferroan-scene/src/frame.rs` 15815 removes the tally.
+`crates/ferroan-scene/src/frame.rs` 15815 removes the tally. `transfer.bytes`
+is not in that tally and is not released here either: it is the feed's own
+figure and the feed leaves with the seat.
 
 The door in front is this crate's `scene_call.rs`, whose two arms (926
 and 936) carry the packet's four fields and the abort's two to

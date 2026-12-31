@@ -173,14 +173,23 @@ pub const TRANSFER_JOBS: usize = 64;
 /// at once holds the whole of its own allowance and none of another's.
 pub const TRANSFER_INFLIGHT: usize = 8;
 
-/// `transfer.bytes`: the bytes of asset data one viewer may be sent across the
-/// reads it holds open. The pin has no figure — `IAssetService.Get` is bounded
+/// `transfer.bytes`: the bytes of transfer answer one viewer's feed may be
+/// carrying at once. The pin has no figure — `IAssetService.Get` is bounded
 /// only by the asset service's own document, which `AssetClient` caps at 16 MiB
 /// (`crates/ferroan-region/src/remote_asset.rs` 42) — so this is Ferroan's, and
-/// it is charged where the size is first known, at the answer, ahead of the
+/// it is measured where the size is first known, at the answer, ahead of the
 /// chunk loop that would turn it into datagrams. A refusal there costs the
 /// viewer nothing: no `TransferInfo` and no chunk has been sent, so the transfer
 /// never starts rather than starting and stopping half way.
+///
+/// **Outstanding, and not spent.** [`crate::AvatarPackets`] charges a chunk's
+/// data as it queues the chunk and gives it back as the circuit takes it, so the
+/// figure is what that viewer's feed still holds and the room a run took is the
+/// room the circuit taking it frees. A session total would not be a stricter
+/// version of this bound but a different and wrong one: the circuit drains the
+/// feed one packet at a time, so a total never comes down, and 128 reads of
+/// 8 KiB spend exactly a MiB on data long since delivered — which refuses the
+/// 129th read with silence and every read after it.
 ///
 /// **1 MiB, and the figure is the feed's and not the asset service's.** One
 /// `TransferRequest` becomes one [`crate::AvatarPacket::TransferPacket`] entry

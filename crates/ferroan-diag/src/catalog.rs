@@ -121,7 +121,7 @@ pub const TASK_INVENTORY_FILES_BYTES: &str = "task-inventory.files-bytes";
 /// is the pin's own answer to a read it has not served yet. Charged on the
 /// refusal, under the route `asset-transfer`.
 pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
-/// Bytes of asset data one viewer may be sent since they arrived
+/// Bytes of transfer answer one viewer's feed still carries
 /// (`transfer.bytes`, Q939). The pin has no figure: `SendAsset`
 /// (`LLClientView.cs` 3726-3808 at Pin10) chunks the whole of `AssetInf.Data` at
 /// 600 bytes a packet with no total in sight, and the only ceiling on what it
@@ -129,14 +129,18 @@ pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
 /// 16 MiB (`crates/ferroan-region/src/remote_asset.rs` 42) — so one viewer could
 /// ask for sixteen megabytes eight times over and the region would send all of
 /// it, paced by `ThrottleRates.Asset` (10500 B/s) and never dropped by it.
-/// Ferroan charges the answer's size against the agent's figure before it is
-/// chunked, where the figure is first known, and a viewer past it is told
-/// nothing: the pin has no partial answer to fall back on either, since
-/// `TransferInfo` and its `TransferPacket`s are cut together. The count is per
-/// arrival and dies with the viewer, the way the group-service copy does
-/// (`crates/ferroan-scene/src/frame/scene_permission_facts.rs` 122-128), so a
-/// relogin starts a fresh figure and sit-and-depart churn accumulates no entry.
-/// Charged on the refusal, under the route `asset-transfer`.
+/// Ferroan measures an answer's size before it is chunked, where the figure is
+/// first known, against what that viewer's feed still holds, and a viewer past
+/// it is told nothing: the pin has no partial answer to fall back on either,
+/// since `TransferInfo` and its `TransferPacket`s are cut together. The figure
+/// is bytes **outstanding** and not bytes spent — `AvatarPackets` charges a
+/// chunk as it queues it and gives it back as the circuit takes it
+/// (`crates/ferroan-scene/src/avatars.rs` 956-1033) — so it dies with the seat
+/// rather than with the tally, and a relogin starts from zero with nothing to
+/// clear. A session total would be a different and wrong bound: the circuit
+/// drains the feed, so the total never comes down and the 129th read of an
+/// ordinary session is refused forever. Charged on the refusal, under the route
+/// `asset-transfer`.
 pub const TRANSFER_BYTES: &str = "transfer.bytes";
 /// The asset-transfer jobs one region's queue holds and its transfer worker has
 /// not taken yet (`region.transfer-jobs`, Q939). The pin queues nothing: every
