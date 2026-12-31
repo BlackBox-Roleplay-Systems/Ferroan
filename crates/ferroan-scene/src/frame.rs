@@ -8525,6 +8525,36 @@ impl TerrainFrame {
         Arc::clone(&self.objects.groups)
     }
 
+    /// Whether an admission records the material ids its parts name (Q923).
+    ///
+    /// The region pushes its `[Materials] enable_materials` reading here once at
+    /// startup, as it does for the store's other configured flags, and the default
+    /// is off: a region that built no capability over the ids has nothing to hand
+    /// them to, and recording them anyway would fill the queue and report a drop
+    /// on every rez for work nobody will do.
+    pub fn set_materials_tracking(&self, on: bool) {
+        self.objects.set_materials_tracking(on);
+    }
+
+    /// Take the material ids the parts admitted since the last take named, in the
+    /// order the admissions named them (Q923).
+    ///
+    /// The pin raises `OnObjectAddedToScene` on the scene-load thread and its
+    /// materials module fetches every asset each new part names there
+    /// (`Scene.cs` 2843, `MaterialsModule.cs` 99 and 217 at Pin10
+    /// `7dbaf74dd6`), so it holds no queue: it holds the work. Ferroan admits on
+    /// the frame thread and reads the asset service on the region's tokio side, so
+    /// the ids wait on the store's queue and this is the door the capability's
+    /// read path takes them through — destructively, because two readers taking
+    /// the same id would resolve it twice and the store's `decode_asset` raises a
+    /// refcount rather than skipping an id it already holds.
+    ///
+    /// Empty until [`Self::set_materials_tracking`] is on and something has been
+    /// admitted since the last take.
+    pub fn pending_material_ids(&self) -> Vec<Uuid> {
+        self.objects.take_material_ids()
+    }
+
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part
     /// (`MoapModule.cs` 284–333 at Pin10). `None` is the pin's missing part
     /// (286–292), which the capability answers with its bad request. The read

@@ -3766,11 +3766,44 @@ pub const MATERIALS_REQUEST_IDS: &str = "materials.request-ids";
 /// `GetStoredMaterialInFace` (377-435) fetches the asset each face's
 /// `MaterialID` names, so the count is whatever the region's stored objects
 /// reference. The pin counts nothing and blocks its scene-load thread for every
-/// fetch; here the start would block too, so the walk stops collecting at this
-/// many distinct ids and the fill also runs under a wall-time ceiling, and a hit
-/// on either drops the rest rather than failing the start — a region that comes
-/// up with fewer legacy materials is degraded, and one that never comes up is
-/// not. The configured value is the bound and the observed value is the number of
-/// distinct ids the walk named, which is the count that crossed or the count the
-/// ceiling was reached at.
+/// fetch; here the start would block too, so this pass stops fetching at this
+/// many distinct ids and also runs under a wall-time ceiling, and a hit on either
+/// ends the pass rather than failing the start — a region that comes up with
+/// fewer legacy materials is degraded, and one that never comes up is not.
+///
+/// **The ids past the bound are deferred, not dropped.** An earlier reading of
+/// this figure ended the walk's collection with it, so a region holding two
+/// hundred and fifty six references whose assets were absent or slow lost the
+/// two hundred and fifty seventh for the life of the region: the review at
+/// `codex-review-auto-20261231-0056.md` put the recorded face's asset in place
+/// behind two hundred and fifty six dead references and it appeared in neither
+/// reply. The walk now collects to `MATERIALS_TRACKED_IDS` and this figure
+/// bounds only what one pass fetches; what the pass leaves is carried on the
+/// capability's outstanding list and worked on by the next read, under
+/// `MATERIALS_CONTINUATION_FILL`. The configured value is this pass's bound and
+/// the observed value is the number of distinct ids still outstanding when the
+/// pass ended, which is the count the next read inherits and not the count the
+/// walk named.
 pub const MATERIALS_STARTUP_ASSETS: &str = "materials.startup-assets";
+
+/// The most material ids the parts admitted since the last drain may leave for
+/// the capability to resolve (Q923): the depth of `StoredScene`'s pending queue
+/// (`crates/ferroan-scene/src/stored_scene.rs`).
+///
+/// A Ferroan bound and not a port. The pin raises `OnObjectAddedToScene` on the
+/// scene-load thread (`Scene.cs` 2843 at Pin10 `7dbaf74dd6`) and
+/// `MaterialsModule` fetches every asset each new part names before the next
+/// part arrives, so the pin holds no queue: it holds the work, and a resident
+/// rezzing faster than the asset service answers slows their own rez down.
+/// Ferroan admits on the frame thread and fetches on the region's tokio side, so
+/// the ids have to wait for something and what waits is bounded here rather than
+/// by however many objects arrive in a second. The queue dedups, so the figure
+/// counts distinct ids and not queue entries.
+///
+/// A hit reports `drop_bound` and the admission stands: the alternative is
+/// refusing a rez over a material the viewer can ask for again on its next read,
+/// and the id is simply not resolved until one does. The configured value is the
+/// depth and the observed value is how many ids the queue would have held, which
+/// says whether one burst outgrew it or the capability is not draining.
+pub const MATERIALS_PENDING_ADMISSIONS: &str = "materials.pending-admissions";
+
