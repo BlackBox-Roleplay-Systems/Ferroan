@@ -1063,10 +1063,10 @@ struct DrainedMotion {
     acceleration: [f32; 3],
     /// Whether the body was active at the last drain. The pin reads the same
     /// fact off `BodyStateFlags.JustDeactivated` (727, Pin10), which only a
-    /// body the step buffer holds can carry; this scene walks every dynamic
-    /// part, so it keeps the flag itself to tell a body that slept **this**
-    /// step — which the pin zeroes — from one that was already asleep and out
-    /// of the buffer, whose `_acceleration` the pin leaves alone.
+    /// body the step buffer holds can carry, and that buffer is filled on the
+    /// last step of a heartbeat alone (3288): the pin's flag names a body that
+    /// slept in that step only, while this one is the wider and names one that
+    /// slept anywhere in the heartbeat, and the pin leaves the earlier report.
     active: bool,
 }
 
@@ -3986,9 +3986,9 @@ impl RegionScene {
     /// dropped the first before this pass can see it, so
     /// [`DrainedMotion::active`] keeps the fact: drained while active, zeroed on
     /// the heartbeat that goes inactive, and left alone afterwards — which is the
-    /// pin's two cases in one flag. With one sample per heartbeat the flag now
-    /// spans the heartbeat rather than its last step, so a body that slept in any
-    /// step of it is the one the pin's flag would have named.
+    /// pin's two cases in one flag. One sample per heartbeat makes it wider
+    /// than the pin's, whose buffer is filled on the last step alone (3288):
+    /// the pin names a sleeper of that step and leaves an earlier one alone.
     fn drain_accelerations(&mut self, heartbeat: f32) {
         for held in self.prims.values_mut() {
             if held.weld.is_none() {
