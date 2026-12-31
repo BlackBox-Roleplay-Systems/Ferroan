@@ -525,9 +525,13 @@ public static class Program
             roles: [MemberRole(0)], group: UUID.Zero));
         // The request's own ids: `AgentData.AgentID` is the *client's* (11995),
         // not any role's, and `GroupData.RequestID` is the request's echoed back
-        // (11999). A distinct request id proves the echo and not a constant.
+        // (11999). The id is one no other case on this door carries, because the
+        // door's own default is `...0769` and a case that passed the default
+        // would be `one-role` again byte for byte: a circuit echoing a constant
+        // would then answer every recorded case correctly and the recording could
+        // not tell the echo from the constant. `...0771` witnesses the echo alone.
         cases.Add(RoleDataCase("echoed-request-id-roles", withModule: true, roles: [MemberRole(0)],
-            group: Group, requestId: UUID.Parse("00000000-0000-4000-8000-000000000769")));
+            group: Group, requestId: UUID.Parse("00000000-0000-4000-8000-000000000771")));
         // No block size on this door, so thirty roles — more than the (367)'s
         // block of 25 — cross in one packet and `RoleCount` reads thirty. Odd
         // rows carry a null title, so 12013's two branches cross inside the one
@@ -550,7 +554,7 @@ public static class Program
             pairs: [Pair.Row(RoleId(0), Id(0))], group: UUID.Zero));
         cases.Add(RoleMembersCase("echoed-request-id-pairs", withModule: true,
             pairs: [Pair.Row(RoleId(0), Id(0))], group: Group,
-            requestId: UUID.Parse("00000000-0000-4000-8000-000000000770")));
+            requestId: UUID.Parse("00000000-0000-4000-8000-000000000772")));
         // The nil member uuid, which is what the pin's importer leaves when it
         // cannot parse a stored member text
         // (`ForeignImporter.ConvertGroupRoleMembersData`, 59-70, keeps only the
