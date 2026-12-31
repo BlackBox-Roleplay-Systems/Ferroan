@@ -3786,6 +3786,15 @@ mod tests {
             Knock::Sent(Seek::NewPrim { at }) => *at,
             _ => panic!("the copy step did not send its request"),
         };
+        // The request is out and the older update is still unread. Nothing drove the
+        // observer's circuit between the send above and this point, so the datagram
+        // sits in the kernel's receive queue and in no inbox: this is the review's
+        // shape, and the assertion above witnesses only the moment before the knock.
+        assert_eq!(
+            chat.received(),
+            0,
+            "the observer's circuit read the older update before or during the request, so the test no longer holds the review's shape"
+        );
         assert!(
             (asked - OLD_COPY_PLACE).length_squared() > CLEAR_SQUARED,
             "the copy asked for a place within three placement tolerances of the old fixed place, so the older update sitting at it is its answer: {asked:?}"
@@ -3887,6 +3896,14 @@ mod tests {
             ),
             _ => panic!("the copy step did not send its request"),
         };
+        // As in the test above: the request is out and the standing prim's update is
+        // still unread, so what the wait below reads is a packet that arrived before
+        // the request and not one the region sent in answer to it.
+        assert_eq!(
+            chat.received(),
+            0,
+            "the observer's circuit read the older update before or during the request, so the full set is not the only reason the row is not a PASS"
+        );
         assert!(
             (asked - OLD_COPY_PLACE).length_squared() > CLEAR_SQUARED,
             "the copy asked for a place within three placement tolerances of the old fixed place: {asked:?}"
