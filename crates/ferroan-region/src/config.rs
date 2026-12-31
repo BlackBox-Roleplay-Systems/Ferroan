@@ -191,8 +191,9 @@ pub struct RegionConfig {
     /// The module is off, with no error, when no `[Modules]` section is present or
     /// its key names another class (`FriendsModule.cs` 152-166). A connector that
     /// *was* selected and cannot initialize — no `[Friends] Connector`, one whose
-    /// class `ServerUtils.LoadPlugin` (186-224) cannot resolve to something
-    /// Ferroan loads, no `[FriendsService]` section, or an empty URI in it — is a
+    /// assembly-and-class pair `ServerUtils.LoadPlugin` (186-224) cannot resolve
+    /// to something Ferroan loads, no `[FriendsService]` section, or an empty URI
+    /// in it — is a
     /// configuration error and stops the region, which is the pin's `Connector
     /// load error` at 187-190 reached after `FriendsServicesConnector.Initialise`
     /// throws (65-69 and 74-78) or `LoadPlugin` returns null. A Ferroan region

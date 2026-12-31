@@ -1281,7 +1281,7 @@ async fn a_friend_who_is_only_a_child_is_counted_and_hears_nothing() {
 /// having: the URI is not what selects the module. What a config that *did*
 /// select the module and then could not reach a service answers is not
 /// `NoService` but a configuration error, and such a region never starts;
-/// `src/friends.rs`'s gate test witnesses the eight shapes of that.
+/// `src/friends.rs`'s gate test witnesses the ten shapes of that.
 #[tokio::test]
 async fn an_off_connector_answers_no_service_at_every_door() {
     let service = Service::start().await;

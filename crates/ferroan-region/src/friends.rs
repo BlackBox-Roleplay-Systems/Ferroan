@@ -307,17 +307,24 @@ impl FriendsClient {
     /// `[Friends] Connector` (168-192): `InitModule` reads the key with an
     /// empty-string default and hands the text to
     /// `ServerUtils.LoadPlugin<IFriendsService>` (186-224), which splits it on
-    /// `:` and takes the class from the second field, or from the third for the
-    /// `assembly:framework:class` form at 195-205. An absent section, an absent
-    /// or blank key, and a class that resolves to no constructible
-    /// `IFriendsService` all leave `m_FriendsService` null — the last two through
-    /// `LoadPlugin`'s own `return null` at 279 and its catches at 260-271 — and
-    /// 187-190 turns that into a `Connector load error` and a region that does
-    /// not start. All three are errors here. Ferroan loads no assembly, so the
-    /// one connector it can name is the pin's remote one, and a text naming the
-    /// local `OpenSim.Services.FriendsService.dll` a standalone ini ships
-    /// (`Standalone.ini` 94-95) is the same null and the same error; that
-    /// divergence is recorded in `docs/found/Q914.md`.
+    /// `:` (195), takes the assembly from the first field or from the first two
+    /// joined with a colon for the `assembly:framework:class` form (200 and 207),
+    /// and takes the class from the second field or the third (202 and 209). It
+    /// then opens that assembly with `Assembly.LoadFrom` (240) and scans its
+    /// public types for one whose name is the class (242-272), so the assembly and
+    /// the class resolve **together** and a pair naming no such type is the null
+    /// at 278. An absent section, an absent or blank key, and a pair that resolves
+    /// to no constructible `IFriendsService` all leave `m_FriendsService` null —
+    /// the last two through `LoadPlugin`'s own `return null` at 278 and its
+    /// catches at 260-289 — and 187-190 turns that into a `Connector load error`
+    /// and a region that does not start. All three are errors here. Ferroan loads
+    /// no assembly, so the one pair it can name is the pin's remote one, and a
+    /// text naming the local `OpenSim.Services.FriendsService.dll` a standalone
+    /// ini ships (`Standalone.ini` 94-95) is the same null and the same error;
+    /// that divergence is recorded in `docs/found/Q914.md`. That assembly **with**
+    /// the remote class on the end is a mismatched pair for a different reason:
+    /// 240 opens the local assembly and 242-272 finds no `FriendsServicesConnector`
+    /// in it.
     ///
     /// `[FriendsService] FriendsServerURI` (62-81): the connector's two throws,
     /// no section at 65-69 and an empty URI at 74-78, are caught by
@@ -355,7 +362,37 @@ impl FriendsClient {
         } else {
             fields.get(2).copied().unwrap_or("")
         };
-        if class.trim() != "FriendsServicesConnector" {
+        // 200 and 207: the assembly `LoadPlugin` opens is the first field, and at
+        // three or more fields it is the first **two** joined with a colon — the
+        // Windows path form, which folds the framework field into the assembly
+        // text instead of dropping it. Owned because the joined text is not a
+        // slice of `connector`, and this runs once at the region's start.
+        // `connector` is not empty here — the blank test above returned — so
+        // `split` always yields the first field and neither `unwrap_or` fires.
+        let assembly: String = if fields.len() < 3 {
+            fields.first().copied().unwrap_or("").to_owned()
+        } else {
+            format!(
+                "{}:{}",
+                fields.first().copied().unwrap_or(""),
+                fields.get(1).copied().unwrap_or("")
+            )
+        };
+        // 240-278: the assembly is loaded **by the name the text gives it** and
+        // its public types are scanned for one whose name is the class, so the
+        // two are checked together and a pair that names no such type is the null
+        // at 278 and the `Connector load error` at 187. Ferroan loads no
+        // assembly, so the one pair it can serve is the pin's remote one:
+        // `OpenSim.Services.Connectors.dll` holds `FriendsServicesConnector`
+        // (`FriendsServicesConnector.cs` 41), and `OpenSim.Services.FriendsService.dll`
+        // holds the local `FriendsService` (`OpenSim.Services.Friends/FriendsService.cs`
+        // 37) and no class of that name. The pin's `@` argument form (212-224) is
+        // the Windows dynamic-plugin path and Ferroan's connector takes no extra
+        // constructor arguments, so a text carrying one is a mismatched pair like
+        // any other.
+        if assembly != "OpenSim.Services.Connectors.dll"
+            || class.trim() != "FriendsServicesConnector"
+        {
             return Err(value(
                 "Friends",
                 "Connector",
@@ -1603,17 +1640,19 @@ mod tests {
     /// and the module is off with no error; a present section with no key reads
     /// the default and loads. `[Friends] Connector` (168-192) is read with an
     /// empty-string default and handed to `LoadPlugin` (186-224), which resolves
-    /// the class from the second `:` field or the third for the
-    /// `assembly:framework:class` form (195-205) and returns null when nothing
-    /// constructible is found (279, and its catches at 260-271); 187-190 turns
-    /// that null into a `Connector load error`. `[FriendsService]
+    /// the assembly from the first `:` field or the first two joined with a colon
+    /// (200 and 207) and the class from the second field or the third (202 and
+    /// 209), opens that assembly (240), scans its public types for the class
+    /// (242-272) and returns null when nothing constructible is found (278, and
+    /// its catches at 260-289); 187-190 turns that null into a `Connector load
+    /// error`. `[FriendsService]
     /// FriendsServerURI` (62-81) throws at 65-69 with no section and at 74-78
     /// with an empty one, and the same 187-190 catches it. So the shapes below
-    /// divide in two: the two that leave the module off, and the eight a selected
+    /// divide in two: the two that leave the module off, and the ten a selected
     /// connector fails on — every one of them a region that does not start, which
     /// is the outcome the pin reaches by throwing. `tests/friendships.rs`
     /// witnesses the open shape against a real service and the off shape through
-    /// all three doors. The last of the eight is not the pin's: `check_uri` and
+    /// all three doors. The last of the ten is not the pin's: `check_uri` and
     /// the `Url::parse` behind it are two producers of the same `Value`, a URI
     /// that will not parse reaches both and they answer it with the same text, so
     /// only a URI that parses and is still refused tells the two lines apart.
@@ -1705,7 +1744,7 @@ mod tests {
              another class leaves the connector off with every other key present"
         );
 
-        // --- the eight a selected connector fails on ---
+        // --- the ten a selected connector fails on ---
 
         refuses(
             &ini(&format!(
@@ -1741,6 +1780,44 @@ mod tests {
         );
         refuses(&wrong_class, "Friends", "Connector");
 
+        // The assembly and the class are resolved **together**: 240 loads the
+        // assembly the text names and 242-272 scans its public types for one
+        // whose name is the class, so the local service's assembly carrying the
+        // remote connector's class finds no such type and answers the null at
+        // 278. Checking the class alone let this through with a valid URI, and a
+        // region started on it would have had no connector to call.
+        let mut local_assembly_with_the_remote_class = selected(SERVICE);
+        local_assembly_with_the_remote_class.set(
+            "Friends",
+            "Connector",
+            "OpenSim.Services.FriendsService.dll:FriendsServicesConnector",
+        );
+        let reason = refuses(
+            &local_assembly_with_the_remote_class,
+            "Friends",
+            "Connector",
+        );
+        assert!(
+            reason.contains("OpenSim.Services.Connectors.dll"),
+            "the error has to name the assembly that holds the class, because 240 \
+             opens the one the text names and not the one the class lives in; got \
+             {reason:?}"
+        );
+
+        // 207 reads the assembly of a three-field text literally as
+        // `OpenSim.Services.Connectors.dll:net45` — the Windows path form, with
+        // the framework field folded into it — so 240's `LoadFrom` is handed a
+        // path no assembly has and throws into the catch at 286, whose null at
+        // 289 is the same one 278 answers. The class is right and the pair is
+        // not, which is why the class alone was not the test.
+        let mut three_fields = selected(SERVICE);
+        three_fields.set(
+            "Friends",
+            "Connector",
+            "OpenSim.Services.Connectors.dll:net45:FriendsServicesConnector",
+        );
+        refuses(&three_fields, "Friends", "Connector");
+
         refuses(
             &ini(&format!(
                 "[Modules]\nFriendsModule = FriendsModule\n\
@@ -1758,7 +1835,7 @@ mod tests {
         unparseable.set("FriendsService", "FriendsServerURI", "not a uri");
         refuses(&unparseable, "FriendsService", "FriendsServerURI");
 
-        // The eighth shape, and the only one that is not the pin's: a URI that
+        // The tenth shape, and the only one that is not the pin's: a URI that
         // parses and is still refused. `check_uri` and the parse below it are two
         // producers of the same error and answer a URI that will not parse with
         // the same text, so this is the shape that tells them apart.
@@ -1780,18 +1857,6 @@ mod tests {
             opens(&selected(SERVICE)),
             "a module that names itself, a connector Ferroan can load and a URI the \
              connector's two guards pass are the whole of it"
-        );
-
-        let mut three_fields = selected(SERVICE);
-        three_fields.set(
-            "Friends",
-            "Connector",
-            "OpenSim.Services.Connectors.dll:net45:FriendsServicesConnector",
-        );
-        assert!(
-            opens(&three_fields),
-            "LoadPlugin (195-205) takes the class from the third field once the text \
-             has three, so the framework field is not the class"
         );
     }
 
