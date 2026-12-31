@@ -65,7 +65,7 @@
 //! list it built; that state and those three calls are Q932, the item that
 //! raises the events from contacts. This file is the array and the route the
 //! calls need, and [`TerrainFrame::collision_events`] is the door they will
-//! reach it through. `SendLandCollisionEvent` (2963-2978) and its
+//! reach it through. `SendLandCollisionEvent` (2963-2980) and its
 //! `CreateDetObjectForGround` (2887-2901) go with Q932: the ground record has
 //! no builder-side caller before the land raise does, and a port with no
 //! caller is dead code this crate's `-D warnings` refuses.
@@ -152,18 +152,24 @@ pub(super) const COLLISION_NPC_BIT: i32 = 0x20;
 /// The most collider ids one collision event's list may name (Q928), reported
 /// under `physics.collider-list` and refused at the door
 /// [`TerrainFrame::collision_events`](super::TerrainFrame::collision_events)
-/// before [`Self::create_collider_args`] runs.
+/// before `create_collider_args` runs.
 ///
 /// The pin caps nothing here. `CreateColliderArgs`
 /// (`SceneObjectPart.cs` 2903-2933 at Pin10 `7dbaf74dd6`) walks every id it is
 /// handed, and the list behind it grows without a ceiling —
 /// `AddCollider` (`PhysicsActor.cs` 137-155 at Pin9 `41f18f983b`) reaches
-/// `m_objCollisionList` through `GetValueRefOrAddDefault` and nothing removes
-/// an entry — so this is Ferroan's own bound and it is set at the contact
-/// ring's own ceiling, `MaxContactConstraints * 2` = 32,768, which is the most
-/// ids one struck part's delivered set can name: a set holds at most one entry
-/// per admitted contact report and `ActorSets::dispatch` admits no more reports
-/// than the resolved contact buffer (`physics.contacts`).
+/// `m_objCollisionList` through `GetValueRefOrAddDefault` and removes nothing
+/// itself, `Clear()` at 160-162 being the type's only removal — so this is
+/// Ferroan's own bound and it is set at the contact ring's own ceiling,
+/// `MaxContactConstraints * 2` = 32,768. That ceiling is compile-time
+/// (`REGION_MAX_CONTACT_CONSTRAINTS` 16,384 at `native.rs` 537, the cap at
+/// 2823, and the production dispatch passes that constant as its capacity at
+/// `thread.rs` 3628), so no `[Jolt] ContactBufferMax` raises it and one frame's
+/// admitted reports cannot pass it (`physics.contacts`). What is **not** proved
+/// is that a delivered set stops there: `hold_all` and `hold_asleep`
+/// (`collision.rs` 568-601) clone a previous frame's contacts in, so the list
+/// is that carry-over unioned with this frame's reports, and no reachable case
+/// past the ceiling was constructed.
 ///
 /// **It is not `ferroan_physics::TOP_COLLIDER_CAP`.** That 25 caps a different
 /// list: `JoltScene.GetTopColliders`'s scored view for the viewer
@@ -650,7 +656,7 @@ impl Scene {
 
     /// The agent whose character seat carries one local id, the resolution the
     /// pin's `Scene.GetScenePresence(uint localId)` gives a collider id
-    /// (`SceneObjectPart.cs` 2919 at Pin10 `7dbaf74dd6`). The frame's seats
+    /// (`SceneObjectPart.cs` 2921 at Pin10 `7dbaf74dd6`). The frame's seats
     /// live in [`Scene::characters`], keyed by agent, so this walks them: the
     /// seat map is bounded by the region's viewer count and the ids walked
     /// against it by [`COLLIDER_LIST_CAP`], charged at the door, so the walk is

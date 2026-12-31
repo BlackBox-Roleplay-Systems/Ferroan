@@ -2034,12 +2034,18 @@ pub const PHYSICS_COLLISION_DELIVERIES: &str = "physics.collision-deliveries";
 /// Pin10 `7dbaf74dd6`) walks to build the detect array. The pin caps no list —
 /// `AddCollider` (`PhysicsActor.cs` 137-155 at Pin9
 /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`) reaches a dictionary through
-/// `GetValueRefOrAddDefault` and nothing removes an entry — so this is
-/// Ferroan's own bound, and it is set at the contact ring's own ceiling,
-/// `MaxContactConstraints * 2` = 32,768, which is the most ids one struck
-/// part's delivered set can name: a set holds at most one entry per admitted
-/// contact report and the dispatcher admits no more than the resolved contact
-/// buffer ([`PHYSICS_CONTACTS`]). `TerrainFrame::collision_events` refuses a
+/// `GetValueRefOrAddDefault` and removes nothing itself, `Clear()` at
+/// 160-162 being the type's only removal — so this is Ferroan's own bound, and
+/// it is set at the contact ring's own ceiling, `MaxContactConstraints * 2` =
+/// 32,768. That ceiling is compile-time (`REGION_MAX_CONTACT_CONSTRAINTS`
+/// 16,384 at `native.rs` 537, the cap at 2823, and the production dispatch
+/// passes that constant as its capacity at `thread.rs` 3628), so no
+/// `[Jolt] ContactBufferMax` raises it and one frame's admitted reports cannot
+/// pass it ([`PHYSICS_CONTACTS`]). What is **not** proved is that a delivered
+/// set stops there: `hold_all` and `hold_asleep` (`collision.rs` 568-601) clone
+/// a previous frame's contacts in, so the list is that carry-over unioned with
+/// this frame's reports, and no reachable case past the ceiling was constructed.
+/// `TerrainFrame::collision_events` refuses a
 /// longer list before the array is reserved, on the same reasoning as
 /// `post_link_message`'s text bound: the only cap the path has downstream,
 /// `script.object-post-detect` at 64 records, refuses at the script thread,

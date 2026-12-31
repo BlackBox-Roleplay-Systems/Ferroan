@@ -10114,11 +10114,13 @@ impl TerrainFrame {
     /// in `scene_collision_detect`, is refused here with
     /// [`TerrainError::ColliderList`] and reported on `physics.collider-list`,
     /// before anything is built. The pin caps no list,
-    /// so the bound is Ferroan's and it is the contact ring's own ceiling: one
-    /// struck part's delivered set names at most one id per admitted contact
-    /// report and the dispatcher admits no more than the resolved contact
-    /// buffer, so no physics delivery can reach it and refusing above it costs
-    /// no event. It is charged at the door and not inside the walk because the
+    /// so the bound is Ferroan's and it is the contact ring's own ceiling,
+    /// which is compile-time and no `[Jolt] ContactBufferMax` raises. One frame's
+    /// admitted reports cannot pass it; a delivered set can also carry held-over
+    /// asleep contacts, `hold_all` and `hold_asleep` (`collision.rs` 568-601)
+    /// cloning a previous frame's in, so the ceiling is not proved to bound that
+    /// union and no reachable case past it was constructed. It is charged at the
+    /// door and not inside the walk because the
     /// walk runs twice on one list — once for the struck part and once for its
     /// root — and reserves the array to the list's full length, while the only
     /// cap the path has downstream, `script.object-post-detect`, refuses at the
