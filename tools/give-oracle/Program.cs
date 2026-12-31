@@ -744,6 +744,18 @@ static class Program
         /// `Scene.AddInventoryItem` (614-672) walks its fallback and comes back
         /// false too and 1779-1785 raises the dialog module's alert.
         bool RefuseAdd = false,
+        /// Q941: the fake's `AddItem` answers false on this case's FIRST call and
+        /// `true` on the second, which is what `LinkCase.RefuseFirstAdd` asks of
+        /// the link road and what 652-664 needs: the packet's own folder is
+        /// refused, the fallback folder takes the item, 658's
+        /// `originalFolder.IsNotZero()` holds and `ChangePlacement` (674-688) tells
+        /// the viewer the item did not go where the packet said, ahead of 1777's
+        /// reply. `RefuseAdd` above refuses every call and so reaches 1779-1785's
+        /// alert instead; `ObserveCopy` refuses a case asking for both, for the
+        /// reason `ObserveLink` refuses `AllowCreate` together with
+        /// `ScriptCreatorsAreAdminsOnly`: the recording could not say which refusal
+        /// ran.
+        bool RefuseFirstAdd = false,
         /// When set, a library service is registered whose root folder is owned by
         /// this agent and holds `Library` as its one row. That is what 1599-1601
         /// reads before the agent's own inventory and 1621-1623 reads to choose
@@ -810,6 +822,38 @@ static class Program
         /// this file wrote. See `link-lsl-creation-restricted-to-administrators`
         /// for the two settings and what the case records.
         bool ScriptCreatorsAreAdminsOnly = false);
+
+    /// <summary>
+    /// Q941: one `Scene.CreateNewInventoryItem` invocation — 1733's public
+    /// overload over the private core at 1745-1786 — as `InventoryAccessModule`'s
+    /// default branch raises it (289-294). There is no packet in this case: the
+    /// module is the caller, and its own gates (170's create permission, 173-183's
+    /// folder reads and owner test, 185-197's transaction handling, 199's presence
+    /// test) are the road's and not the entry's, so `ObserveCreate` records the
+    /// entry and installs the presence 199 guarantees rather than asking about
+    /// it. The five arguments below are what a create request carries that the
+    /// entry reads off it.
+    /// </summary>
+    record CreateCase(
+        string Name,
+        uint CallbackId,
+        /// The packet's folder: what 616's first add names and what 658's
+        /// `originalFolder.IsNotZero()` tests.
+        string FolderId,
+        string ItemName,
+        /// The new item's asset type, and the value 628's `Enum.IsDefined` tests
+        /// against `FolderType`.
+        sbyte AssetType,
+        /// The new item's inventory type, which is what the core's
+        /// `AnimationSet.enforceItemPermitions` test (1774) reads.
+        sbyte InvType,
+        string Description = "",
+        /// Q941: as in `LinkCase` and `CopyCase` — the fake's `AddItem` answers
+        /// false on this case's FIRST call and true on the second, so the fallback
+        /// walks and `ChangePlacement` (674-688) runs ahead of 1777's reply. Every
+        /// other create case would answer true on the first call; this is the one
+        /// that walks the fallback the review's FIX 6 asked to be recorded.
+        bool RefuseFirstAdd = false);
 
     /// <summary>
     /// A row's default asset type, named because a record's parameter shadows the
@@ -886,6 +930,18 @@ static class Program
     /// a shipped service returned.
     /// </summary>
     const string EditParentFolderName = "the root's parent";
+
+    /// <summary>
+    /// The session the rig's <c>WriterHarness</c> names for the three cases that
+    /// walk 661's fallback — the link's, the copy's and the create's
+    /// <c>RefuseFirstAdd</c> case — and which 13574's <c>SessionID</c> therefore
+    /// carries into the removal element. The rig's viewer has no circuit to take
+    /// one from, so the harness is told it; the recording carries the value
+    /// literally, and the two Rust replays seat their viewer over the same
+    /// constant, which is what makes the recorded bytes comparable field for
+    /// field against what Ferroan's writers build.
+    /// </summary>
+    static readonly UUID WriterSession = new("00000000-0000-4000-8000-000000000091");
 
     /// <summary>The id a packet's nil fields carry, written out because a record's
     /// default has to be a compile-time constant and a `UUID` is not one.</summary>
@@ -1239,6 +1295,29 @@ static class Program
                 Description: "A Library Row", AssetId: EditAsset.ToString(),
                 CurrentPermissions: FullPerm & ~(uint)(Mask.Copy | Mask.Transfer),
                 GroupPermissions: FullPerm)),
+        // Q941: the copy road's 661 fallback, recorded beside the link's for the
+        // review's FIX 6. The packet's folder is `EditFolderA` and 616's add is
+        // refused once, so the fallback walks; 628's test then holds — the stored
+        // row's asset type is `AssetType.Object` (6) and `FolderType` declares a 6 —
+        // and the fallback is 629's folder-for-type, the "objects" folder
+        // `EditFolderForType` builds, and not the root a link with
+        // `AssetType.Link` (24, which `FolderType` declares no) lands in. 658's
+        // `originalFolder.IsNotZero()` holds on the packet's own folder and
+        // `ChangePlacement` (674-688) tells the viewer where the item landed ahead
+        // of 1777's reply, whose callback id is the block's own.
+        //
+        // The stored row's description is spelled out rather than left at the empty
+        // default because 1627 copies it onto the new item: the bulk element's
+        // `Description` is then the closed-tag form, which is the other half of
+        // what `link-the-first-add-is-refused` records — that case's item carries no
+        // description and its element holds 13683's empty-string spelling. The two
+        // recordings between them witness both branches of the writer's string form.
+        new(
+            "copy-the-first-add-is-refused",
+            [new(89, Sender.ToString(), EditItemA.ToString(), EditFolderA.ToString(), "A Moved Copy")],
+            [new(EditItemA.ToString(), Sender.ToString(), Sender.ToString(), "Source",
+                Description: "a description", AssetId: EditAsset.ToString())],
+            RefuseFirstAdd: true),
     ];
 
     static readonly LinkCase[] Links =
@@ -1323,6 +1402,28 @@ static class Program
             ScriptCreatorsAreAdminsOnly: true),
     ];
 
+    /// <summary>
+    /// Q941: the creates, for the review's FIX 6. One case, because one shape is
+    /// what witnessing the entry's successful fallback needs: the packet's folder
+    /// is `EditFolderB` (...C1), the fake refuses 616's add once, 628's test holds
+    /// on `AssetType.Object` (6, a declared `FolderType`), 629's folder-for-type
+    /// answers the "objects" folder, 652's second add stores it, 658's
+    /// `originalFolder` is the packet's ...C1 and `ChangePlacement` tells the
+    /// viewer where the item landed ahead of 1777's reply at the case's callback
+    /// id. Q911's Rust implementation of the create road is unmerged, so nothing
+    /// replays this section yet; the recording is the pin's own and stands on its
+    /// own, which is what the FIX asked for — the create recording made
+    /// independently of the Rust implementation.
+    /// </summary>
+    static readonly CreateCase[] Creates =
+    [
+        new(
+            "create-the-first-add-is-refused",
+            28, EditFolderB.ToString(), "A Created Object",
+            (sbyte)AssetType.Object, (sbyte)InventoryType.Object,
+            RefuseFirstAdd: true),
+    ];
+
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
     static readonly int Now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -1353,6 +1454,9 @@ static class Program
         var updateRows = Updates.Select(input => new { input, expected = ObserveUpdate(input) }).ToArray();
         var copyRows = Copies.Select(input => new { input, expected = ObserveCopy(input) }).ToArray();
         var linkRows = Links.Select(input => new { input, expected = ObserveLink(input) }).ToArray();
+        // Q941: the create entry point's recording, made independently of Q911's
+        // Rust implementation, which is unmerged. Nothing replays this section yet.
+        var createRows = Creates.Select(input => new { input, expected = ObserveCreate(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -1399,6 +1503,11 @@ static class Program
                     // Q912: the links. One case per packet, because 426's
                     // `InventoryBlock` is a `Single` and not a variable list.
                     links = linkRows,
+                    // Q941: the create entry point's own recording of the fallback
+                    // `InventoryAccessModule`'s road reaches, ahead of 1777's
+                    // reply. Q911's Rust implementation is unmerged and nothing
+                    // replays it yet; the section is the pin's and stands alone.
+                    creates = createRows,
                     // Q854: the inventory events the pinned scene subscribes a
                     // client's, which is what tells the move packet's live
                     // handler from the flags packet's dead one.
@@ -1550,10 +1659,11 @@ static class Program
         public Queue<byte[]> Queue { get; set; }
         public Delegate InstantMessage { get; set; }
 
-        // Q941: the pin's own `LLClientView`, for the one case that walks 661's
-        // fallback, and null for every other one — see `WriterHarness`. The three
-        // viewer calls below forward to it where it is set and record through the
-        // proxy where it is not, so no recording this fixture already holds moves.
+        // Q941: the pin's own `LLClientView`, for the cases that walk 661's
+        // fallback — the link's, the copy's and the create's, one apiece — and
+        // null for every other case; see `WriterHarness`. The three viewer calls
+        // below forward to it where it is set and record through the proxy where
+        // it is not, so no recording this fixture already holds moves.
         public LLClientView Writer { get; set; }
 
         // Q626 folder give. The sender's tree the fixture serves, the
@@ -2139,9 +2249,18 @@ static class Program
     /// Each block is one invocation of the public method, in packet order, which is
     /// what the handler's `foreach` does. A block the method refuses (1610, 1614,
     /// or the missing `else` at 1644) sends nothing and the next one still runs.
+    ///
+    /// Q941: a case may also ask for the add's successful fallback —
+    /// <see cref="CopyCase.RefuseFirstAdd"/> — which registers the pin's own
+    /// writer as `ObserveLink` does, installs the presence 676 re-resolves and
+    /// records the elements 681 and 682 enqueue as <c>placementBodies</c>.
     /// </summary>
     static object ObserveCopy(CopyCase c)
     {
+        if (c.RefuseAdd && c.RefuseFirstAdd)
+            throw new InvalidOperationException(
+                "a copy case cannot ask for every add to be refused and for only the first to be refused at once");
+
         var config = new IniConfigSource();
         var info = new RegionInfo { RegionName = "Fixture" };
         info.RegionSettings.RegionUUID = RegionId;
@@ -2165,12 +2284,24 @@ static class Program
                 EditLibrary(rig, UUID.Parse(c.LibraryOwner), c.Library));
         }
 
+        // Q941: the counter `CopyCase.RefuseFirstAdd` closes over, as in
+        // `ObserveLink`. 616's add and 652's are the two calls one item makes, so
+        // refusing the first and answering the second is what puts the item in the
+        // fallback folder with 658's `originalFolder.IsNotZero()` still true. The
+        // counter is local to this case, so no other copy case can see it, and the
+        // short circuit keeps it at zero where the flag is false.
+        var adds = 0;
         var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
         {
             "GetItem" => GetItem(rig, items, (UUID)a[1]),
-            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], c.RefuseAdd),
+            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], c.RefuseAdd || (c.RefuseFirstAdd && adds++ == 0)),
             "GetFolderForType" => EditFolderForType(rig, (UUID)a[0], (FolderType)a[1]),
             "GetRootFolder" => EditRootFolder(rig, (UUID)a[0]),
+            // 680's read, reached only when the fallback's second add succeeded in
+            // a folder other than the packet's — which is what `RefuseFirstAdd`
+            // asks for and which no case that refuses every add reaches, 652's
+            // false answer returning before 657.
+            "GetFolder" => EditGetFolder(rig, (UUID)a[0]),
             _ => Unexpected(rig, m),
         });
         rig.Inventory = inventoryService;
@@ -2180,7 +2311,37 @@ static class Program
         rig.Events = new EventQueueGetModule();
         rig.Queue = NewQueue(rig);
 
+        // Q941: the one copy case that walks 661's fallback registers the queue and
+        // builds the pin's own writer, exactly as `ObserveLink` does for the link
+        // case — 13563-13568 and 13620-13626 both return before writing when the
+        // scene has no `IEventQueue`, and the account fake is the presence
+        // constructor's own read (`ScenePresence.cs` 1208) that `AddPresence` below
+        // triggers. The session is the same rig value and for the same reason: the
+        // rig's viewer has no circuit to take one from, so 13574's `SessionID` is
+        // `WriterSession` and the recording carries it literally.
+        WriterHarness writer = null;
+        if (c.RefuseFirstAdd)
+        {
+            scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+            {
+                "GetUserAccount" => null,
+                _ => Unexpected(rig, m),
+            }));
+            scene.RegisterModuleInterface<IEventQueue>(rig.Events);
+            writer = new WriterHarness(scene, Sender, WriterSession);
+            rig.Writer = writer.View;
+        }
+
         var copier = Client(rig, Sender, "Fixture Copier", "Fixture");
+        // 676's presence: `ChangePlacement` re-resolves the item owner's and writes
+        // on that presence's client, so the fallback case installs one. The other
+        // copy cases never reach 676 and keep the rig as it was.
+        if (c.RefuseFirstAdd) AddPresence(scene, copier);
+
+        // Q941: the depth the queue stands at before the blocks run, so what is
+        // counted and drained below is what the pin's writers put there. Nothing
+        // enqueues during setup, so this is zero.
+        var queued = rig.Queue.Count;
 
         foreach (var block in c.Items)
         {
@@ -2189,7 +2350,22 @@ static class Program
                 UUID.Parse(block.NewFolderId), block.NewName);
         }
 
-        return new
+        // Q941: the elements the pin's own writers enqueued, in the order they
+        // enqueued them — 681's removal first and 682's bulk update after, the
+        // order `ChangePlacement`'s 681-682 gives. `Placehold` replaces the item's
+        // own random id, the transaction 13632 draws, the CRC 13685 computes over
+        // them and the date the core stamps at 1629, so two runs record the same
+        // text; what is left is the pin's field order and the case's own values.
+        // The bytes do not go through `ObserveElementCrc` for the reason
+        // `BulkUpdateArrays` gives: 13685-13692's CRC masks with
+        // `PermissionMask.All` where that check recomputes over `BulkFullMask`, and
+        // a mismatch that is not one would stale what the `crc` block witnesses.
+        var enqueued = rig.Queue.Count - queued;
+        var placementBodies = new List<string>();
+        while (rig.Queue.Count > queued)
+            placementBodies.Add(Placehold(rig, rig.Queue.Dequeue()));
+
+        var result = new
         {
             calls = rig.Calls.ToArray(),
             agentAlerts = rig.AgentAlerts.ToArray(),
@@ -2198,7 +2374,14 @@ static class Program
             stored = c.Stored
                 .Select(row => DescribeStored(items[UUID.Parse(row.ItemId)]))
                 .ToArray(),
+            // Q941: as in `ObserveLink` — how many elements the pin's writers
+            // enqueued and their text. The eleven cases that never reach 661 carry
+            // zero and the empty array.
+            placementElements = enqueued,
+            placementBodies = placementBodies.ToArray(),
         };
+        writer?.Dispose();
+        return result;
     }
 
     /// <summary>
@@ -2260,7 +2443,7 @@ static class Program
         rig.Events = new EventQueueGetModule();
         rig.Queue = NewQueue(rig);
 
-        // Q941: the one case that walks 661's fallback reaches the pin's own three
+        // Q941: the case that walks 661's fallback reaches the pin's own three
         // writers. 13563-13568 and 13620-13626 both read the scene for an
         // `IEventQueue` and return before writing when there is none, so the queue
         // the rig already built for the recipient is registered here and here only.
@@ -2270,9 +2453,10 @@ static class Program
             scene.RegisterModuleInterface<IEventQueue>(rig.Events);
             // The session 13574 writes beside the agent id is the viewer's own, and
             // the rig's viewer has no circuit to take one from, so the case names
-            // one. It is a rig value and never reaches the fixture: the element it
-            // lands in is drained and counted, not recorded.
-            writer = new WriterHarness(scene, Sender, new UUID("00000000-0000-4000-8000-000000000091"));
+            // one. It is a rig value with a rig's determinism: the element that
+            // carries it is recorded as it stands below, and the replay builds its
+            // seat over the same constant.
+            writer = new WriterHarness(scene, Sender, WriterSession);
             rig.Writer = writer.View;
         }
 
@@ -2339,18 +2523,136 @@ static class Program
             scene, linker, UUID.Parse(c.TransactionId), UUID.Parse(c.FolderId), c.CallbackId,
             c.Description, c.ItemName, c.InvType, c.Type, UUID.Parse(c.OldItemId));
 
+        // Q941: the elements the pin's own writers enqueued, in the order they
+        // enqueued them — 681's removal first and 682's bulk update after, the
+        // order `ChangePlacement`'s 681-682 gives — through the same `Placehold`
+        // the give's drain runs, so two runs record the same text. As in
+        // `ObserveCopy`, these bytes stay out of `ObserveElementCrc`: 13685-13692's
+        // CRC masks with `PermissionMask.All` where that check recomputes over
+        // `BulkFullMask`, and a mismatch that is not one would stale what the
+        // `crc` block witnesses.
+        var enqueued = rig.Queue.Count - queued;
+        var placementBodies = new List<string>();
+        while (rig.Queue.Count > queued)
+            placementBodies.Add(Placehold(rig, rig.Queue.Dequeue()));
+
         var result = new
         {
             calls = rig.Calls.ToArray(),
             agentAlerts = rig.AgentAlerts.ToArray(),
             createUpdates = rig.CreateUpdates.Select(DescribeNew).ToArray(),
             callbackIds = rig.CallbackIds.ToArray(),
-            // Q941: how many elements the pin's own writers enqueued, in no order
-            // worth reading but counted. Two is 13586's and 13699's; one would mean
-            // a writer returned early at 13563 or 13620, and zero would mean 661
-            // never ran at all. The six cases without a real writer carry zero and
-            // no `removeInventoryItems` or `bulkUpdateArrays` call to match it.
-            placementElements = rig.Queue.Count - queued,
+            // Q941: how many elements the pin's own writers enqueued, and their
+            // text. Two is 13586's and 13699's; one would mean a writer returned
+            // early at 13563 or 13620, and zero would mean 661 never ran at all.
+            // The six cases without a real writer carry zero, the empty array and
+            // no `removeInventoryItems` or `bulkUpdateArrays` call to match them.
+            placementElements = enqueued,
+            placementBodies = placementBodies.ToArray(),
+        };
+        writer?.Dispose();
+        return result;
+    }
+
+    /// <summary>
+    /// Q941: what the pin's <c>Scene.CreateNewInventoryItem</c> — 1733's public
+    /// overload over the private core at 1745-1786 — does over a fake inventory
+    /// service, a fake viewer and a real presence, which is the entry point
+    /// `InventoryAccessModule`'s default branch calls (289-294). The review's
+    /// FIX 6 asked for this recording beside the copy road's, and for it to be made
+    /// independently of Q911's Rust implementation, which is unmerged.
+    ///
+    /// The masks, the zero asset id, the zero flags and the empty creator data are
+    /// the module's default branch's own for an object: `Object` (6) matches no arm
+    /// of 224's `switch` and falls to its `default`, so `flags` stays 0 and the
+    /// call carries `AllAndExport` (0x9e000) as base and current, 0 as everyone and
+    /// group, and the packet's next-owner mask — `AllAndExport` here, as a create
+    /// request that means what it says carries. The creator id is the agent's own,
+    /// as 290 passes, and the creation date is the run's own clock, as a viewer's
+    /// packet carries one; `DescribeNew`'s `creationDateIsNow` is what the core's
+    /// stamp (1769's `CreationDate = creationDate`) witnesses. The module's own
+    /// gates are the road's and not the entry's, so this records the entry and
+    /// installs the presence 199 guarantees rather than asking about it.
+    /// </summary>
+    static object ObserveCreate(CreateCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        var items = new Dictionary<UUID, InventoryItemBase>();
+        // The counter `CreateCase.RefuseFirstAdd` closes over, as in the two
+        // observers above.
+        var adds = 0;
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], c.RefuseFirstAdd && adds++ == 0),
+            "GetFolderForType" => EditFolderForType(rig, (UUID)a[0], (FolderType)a[1]),
+            "GetRootFolder" => EditRootFolder(rig, (UUID)a[0]),
+            // 680's read, reached only when the fallback's second add succeeded.
+            "GetFolder" => EditGetFolder(rig, (UUID)a[0]),
+            _ => Unexpected(rig, m),
+        });
+        rig.Inventory = inventoryService;
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        // 1781's alert, reached when both adds were refused.
+        scene.SeedDialogModule(EditDialog(rig));
+        // The presence constructor's own read, as in `ObserveLink`.
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+        {
+            "GetUserAccount" => null,
+            _ => Unexpected(rig, m),
+        }));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        // Q941: the writer block the copy's and the link's observers build, for the
+        // same reasons, the same queue registration and the same session value.
+        WriterHarness writer = null;
+        if (c.RefuseFirstAdd)
+        {
+            scene.RegisterModuleInterface<IEventQueue>(rig.Events);
+            writer = new WriterHarness(scene, Sender, WriterSession);
+            rig.Writer = writer.View;
+        }
+
+        var creator = Client(rig, Sender, "Fixture Creator", "Fixture");
+        AddPresence(scene, creator);
+
+        // Q941: the depth the queue stands at before the call, so what is counted
+        // and drained below is what the pin's writers put there. Nothing enqueues
+        // during setup, so this is zero.
+        var queued = rig.Queue.Count;
+
+        // 1733-1743's public overload, called the way the module's default branch
+        // calls it. `Now` is passed at call time and not from the case's own
+        // initialiser: `Now` is declared below the case arrays, and a static
+        // field's initialiser that read it would see zero (the trap
+        // `MoveAsset` and `RemoveFolderA` above record).
+        scene.CreateNewInventoryItem(
+            creator, Sender.ToString(), string.Empty, UUID.Parse(c.FolderId), c.ItemName, c.Description,
+            0, c.CallbackId, UUID.Zero, c.AssetType, c.InvType,
+            (uint)Mask.AllAndExport, (uint)Mask.AllAndExport, 0, (uint)Mask.AllAndExport, 0, Now);
+
+        var enqueued = rig.Queue.Count - queued;
+        var placementBodies = new List<string>();
+        while (rig.Queue.Count > queued)
+            placementBodies.Add(Placehold(rig, rig.Queue.Dequeue()));
+
+        var result = new
+        {
+            calls = rig.Calls.ToArray(),
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            createUpdates = rig.CreateUpdates.Select(DescribeNew).ToArray(),
+            callbackIds = rig.CallbackIds.ToArray(),
+            // Q941: as in the two observers above — how many elements the pin's
+            // writers enqueued and their text.
+            placementElements = enqueued,
+            placementBodies = placementBodies.ToArray(),
         };
         writer?.Dispose();
         return result;
@@ -2730,11 +3032,13 @@ static class Program
                     if (a[0] is InventoryFolderBase[] placementFolders)
                     {
                         // Q941: 682 on the client's own writer where the case has
-                        // one. What it enqueues is drained and counted and not
-                        // recorded: 13685-13692 masks with `PermissionMask.All` and
-                        // not the `BulkFullMask` `ObserveElementCrc` recomputes over,
-                        // so a byte from 13699 would land in `crc.mismatched` and
-                        // stale what that block witnesses. See `WriterHarness`.
+                        // one. What it enqueues is drained through `Placehold` by
+                        // the observer and recorded as `placementBodies`; the bytes
+                        // stay out of `ObserveElementCrc` because 13685-13692 masks
+                        // with `PermissionMask.All` and not the `BulkFullMask` that
+                        // check recomputes over, so a byte from 13699 would land in
+                        // `crc.mismatched` and stale what that block witnesses. See
+                        // `WriterHarness`.
                         if (rig.Writer is not null && a.Length > 1 && a[1] is InventoryItemBase[] placed)
                             rig.Writer.SendBulkUpdateInventory(placementFolders, placed);
                         return BulkUpdateArrays(rig);
@@ -3014,34 +3318,39 @@ static class Program
     /// <summary>
     /// Q912: <c>Scene.ChangePlacement</c>'s 682 call, the array overload of
     /// <c>SendBulkUpdateInventory</c> (13618-13700) that the single-node form at
-    /// 2843 does not cover. Only the call is recorded, and the reason is that its
-    /// bytes cannot be.
+    /// 2843 does not cover.
     ///
-    /// The rig's viewer is an `IClientAPI` proxy, so 13618 never runs and anything
-    /// recorded from it would be a transcription written here rather than the pin's
-    /// own output — a weaker claim than the give's and the moves' elements, where
-    /// the rig hands a real `EventQueueGetModule` the real item and the bytes in
-    /// `rig.Elements` are that method's. Three more things stand in the way, each on
-    /// its own enough. The rig registers no `IEventQueue` on the scene at all, so
-    /// 13620's `RequestModuleInterface` has nothing to answer and 13622-13626 would
-    /// return before writing. The element's random values — the transaction 13632
-    /// draws, the item id 1756 drew, the CRC 13685 computes and the creation date
-    /// 1841 stamps — are exactly what `Placehold` replaces, so what would survive is
-    /// the field order and the empty `FolderData` array, and the field order is this
-    /// file's reading of 13618-13700 restated as evidence. And 13685-13692's CRC is
-    /// a third mask set, `PermissionMask.All` where the give's is `BulkFullMask`;
-    /// putting it through `ObserveElementCrc` would add a mismatch that is not one
-    /// and leave `crc.element.matched` below `elements`, which is the whole of what
-    /// that block witnesses, while leaving it out would record a CRC no block pins.
+    /// In a case without a writer — every case but the three that walk 661's
+    /// fallback — only the call is recorded, and the reasons are that its bytes
+    /// cannot be. The rig's viewer is an `IClientAPI` proxy, so 13618 never runs and
+    /// anything recorded from it would be a transcription written here rather than
+    /// the pin's own output — a weaker claim than the give's and the moves'
+    /// elements, where the rig hands a real `EventQueueGetModule` the real item and
+    /// the bytes in `rig.Elements` are that method's. Three more things stand in the
+    /// way, each on its own enough. The rig registers no `IEventQueue` on the scene
+    /// at all, so 13620's `RequestModuleInterface` has nothing to answer and
+    /// 13622-13626 would return before writing. The element's random values — the
+    /// transaction 13632 draws, the item id 1756 drew, the CRC 13685 computes and
+    /// the creation date 1841 stamps — are exactly what `Placehold` replaces, so
+    /// what would survive is the field order and the empty `FolderData` array, and
+    /// the field order is this file's reading of 13618-13700 restated as evidence.
+    /// And 13685-13692's CRC is a third mask set, `PermissionMask.All` where the
+    /// give's is `BulkFullMask`; putting it through `ObserveElementCrc` would add a
+    /// mismatch that is not one and leave `crc.element.matched` below `elements`,
+    /// which is the whole of what that block witnesses, while leaving it out would
+    /// record a CRC no block pins.
     ///
-    /// What the case therefore carries is the order of the viewer's three messages —
-    /// 681's remove, this call, 686's alert — and the alert's own text, which is
-    /// what comparing "the viewer's messages in order" needs. The same reasoning
-    /// leaves `SendRemoveInventoryItems` — 681's own target, 13561-13586 — at its
-    /// call string: 13563-13568 returns before writing when the scene has no
-    /// `IEventQueue`, which the rig does not register, and had one run, the
-    /// `RemoveInventoryItem` event's 13574 `SessionID` would be the rig's fake
-    /// session and its field order this file's reading of the pin restated.
+    /// Q941: in a case that has a writer the call forwards to the pin's own 13618
+    /// first — `WriterHarness` — the queue the rig built is registered on the case's
+    /// scene, and the bytes the writers enqueue are drained through `Placehold` and
+    /// recorded as `placementBodies`: the pin's own output, its `<string />` for an
+    /// empty description at 13683 included. The same goes for
+    /// `SendRemoveInventoryItems` — 681's own target, 13561-13586 — whose element
+    /// now carries 13574's `SessionID` as the harness's own named constant and
+    /// stands in the recording as it stands. What keeps the bytes out of
+    /// `ObserveElementCrc` is still the mask: 13685-13692's CRC is
+    /// `PermissionMask.All` where that check recomputes over `BulkFullMask`, and a
+    /// mismatch that is not one would stale what the `crc` block witnesses.
     /// </summary>
     static object BulkUpdateArrays(Rig rig)
     {
@@ -3131,18 +3440,25 @@ static class Program
     /// over a bound loopback socket exactly as the dwell oracle's harness is, so
     /// all three methods run and 13586 and 13699 really do enqueue.
     ///
-    /// Only the refused-add case builds one, and only that case registers the queue
-    /// on its scene. The other six link cases record the same three call strings
+    /// Only the three fallback cases build one — the link's, the copy's and the
+    /// create's `RefuseFirstAdd` case, one apiece — and only those register the
+    /// queue on their scene. Every other case records the same three call strings
     /// through the proxy, and a queue appearing under a recording that does not ask
-    /// for it would be a change to six recordings to serve one.
+    /// for it would be a change to a dozen recordings to serve three.
     ///
-    /// What the elements are worth is that both writers ran to their `Enqueue` and
-    /// not that they returned early; the bytes are drained and counted, never
-    /// recorded, for the two reasons `BulkUpdateArrays` gives — the CRC at
-    /// 13685-13692 is `PermissionMask.All` where `ObserveElementCrc` recomputes
-    /// over `BulkFullMask` (3471), and the four values 13632's transaction, 1756's
-    /// item id, 13685's CRC and 1841's date draw are what `Placehold` replaces, so
-    /// what would survive is a field order this file already reads off the pin.
+    /// What the elements are worth is now the bytes as well as the run: the three
+    /// observers drain the queue through `Placehold` after the method they observe
+    /// and record the text as `placementBodies`, so what the replay compares
+    /// against is the pin's own field order, its `<string />` for an empty
+    /// description at 13683 and its `<uuid>` and `<binary>` forms. The four values
+    /// that differ between runs — 1756's item id, 13632's transaction, 13685's CRC
+    /// computed over them and the date the core stamps — are exactly what
+    /// `Placehold` replaces, and the `SessionID` 13574 writes beside the agent id
+    /// is this harness's own constant, named by the cases that build one and
+    /// carried in the recording as it stands. The bytes stay out of
+    /// `ObserveElementCrc` for the reason `BulkUpdateArrays` gives — the CRC at
+    /// 13685-13692 is `PermissionMask.All` where that check recomputes over
+    /// `BulkFullMask` (3471).
     /// </summary>
     sealed class WriterHarness : IDisposable
     {

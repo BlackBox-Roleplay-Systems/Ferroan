@@ -158,3 +158,29 @@ circuit test drains the socket after its sink clear and then reads 686's
 `AgentAlertMessage` and 1777's 267 in arrival order, asserting the alert is first.
 The mutation check behind both: the inverted arm reddens each at its own order
 assert and neither at any count.
+
+The review's FIX 4 and FIX 6 turned the two elements' bytes into a comparison. The
+placement bulk element wrote an empty description as the give encoder's
+`<string></string>` while the pin's writer at `LLClientView.cs` 13683 reaches the
+**string** overload (`LLSDxmlEncode.cs` 671–684) and writes `<string />`;
+[`placement.rs`](../../../crates/ferroan-scene/src/placement.rs)'s `text_element`
+now carries that form and the give's encoder is left serving its own overload. The
+fixture stored only the queue count and so passed with the difference; the rig's
+`WriterHarness` now drives a real `LLClientView` over the scene's event queue for
+the three fallback cases and records what 13585 and 13699 enqueue as
+`placementBodies`, the four varying fields — the item id, the per-element
+transaction, the CRC and the date — tokenised and everything else, including 13574's
+`SessionID` and the two string forms, literal. `every_recorded_link_replays` and
+`every_recorded_copy_replays` rebuild both elements off the notice with the arguments
+`Scene::write_placement` passes, check each varying field Ferroan built before
+tokenising it, and compare the two whole bodies in the pin's order — removal then
+bulk update. Both replays seat the viewer over the rig's `WriterSession` constant
+(`seated_session` in `inventory_ops_drive.rs`), so a seat built with `new_feed()`
+writes `<key>SessionID</key><uuid />` and reddens the removal comparison alone; an
+empty description spelled the other way, a swapped order or a field the pin's writer
+does not carry reddens the byte comparison and nowhere else. FIX 6's copy case,
+`copy-the-first-add-is-refused`, walks 661's fallback over a `RefuseFirstAdd` knob on
+`ObserveCopy` and is replayed and byte-compared beside the link's; the recorded
+create case waits on Q911's `CreateNewInventoryItem` road, which is unmerged, so
+there is no `every_recorded_create_replays` and the creates section is record-only
+for now.

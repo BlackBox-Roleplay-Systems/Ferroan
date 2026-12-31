@@ -70,14 +70,25 @@
 //! [`ViewerFeed`] to the frame, which writes on the seat it holds rather than
 //! on whichever one the owner holds when the element is written.
 //!
-//! Both writers are transcriptions of the pin's source, not recordings of it.
-//! The rig that would witness their bytes reaches `LLClientView`'s own writers
-//! for the first time under this item; until that recording lands the two
-//! elements' bytes are **pending** as `docs/found/Q941.md` states, and the one
-//! form no Ferroan writer has produced before is the empty `FolderData` array
-//! at 13637, written here the way the pin's own `OpenSim.Framework` encoder
-//! writes an empty array (`LLSDxmlEncode.cs` 419-424, `<key>NAME</key><array />`),
-//! the sibling of `LLSDxmlEncode2.AddEmptyArray` the pin's 13637 calls.
+//! Both writers are transcriptions of the pin's source, and since Q941's FIX 4
+//! and FIX 6 they are checked against recordings of it. The rig's
+//! `WriterHarness` (`tools/give-oracle/Program.cs`) drives a real `LLClientView`
+//! over the scene's own event queue for the three cases that walk 661's
+//! fallback — the link's, the copy's and the create's — so 13585 and 13699
+//! really enqueue and the recording keeps what they wrote as `placementBodies`,
+//! the four varying fields tokenised and everything else literal. The link's and
+//! the copy's are replayed against them in `ferroan-region`'s
+//! `inventory_ops_drive.rs`, which rebuilds both elements off the same notice
+//! with the arguments `Scene::write_placement` passes and compares them field
+//! for field; the create's recording waits on Q911's create road, which is
+//! unmerged. An empty description spelled the other way, a swapped order, a nil
+//! seat or a field the pin's writer does not carry reddens that comparison. The
+//! one form no Ferroan writer had produced before the recording is the empty
+//! `FolderData` array at 13637, written here the way the pin's own
+//! `OpenSim.Framework` encoder writes an empty array (`LLSDxmlEncode.cs`
+//! 419-424, `<key>NAME</key><array />`), the sibling of
+//! `LLSDxmlEncode2.AddEmptyArray` the pin's 13637 calls — and which the
+//! recording now carries literally.
 
 use std::sync::Arc;
 

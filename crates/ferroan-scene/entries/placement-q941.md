@@ -28,8 +28,15 @@ wants, and each is wrong in a way no existing block would report:
 
 The give's last is the one that matters: a placement element pushed through the
 oracle's CRC block would land in `crc.mismatched` and stale what that block
-witnesses, which is why Q941's rig counts the elements the pin's writers enqueue
-and does not record their bytes.
+witnesses, so the rig does not run one through it. Since Q941's FIX 4 and FIX 6 it
+records the placement bytes a different way — the `WriterHarness` drives a real
+`LLClientView` over the scene's own event queue for the three fallback cases, and
+the recording tokenises the CRC among the four varying fields — and
+`ferroan-region`'s replay recomputes it through `inventory_crc` over
+`PLACEMENT_CRC_MASK`, the mask this table's first row names. The give's
+`BulkFullMask` block is left untouched and the placement mask is witnessed on both
+sides: the element the replay compares is built off the same notice the pin's writer
+enqueued.
 
 The alert's leading slash is not here. `SendAgentAlertMessage` prepends it at
 3236-3237 before `Util.StringToBytes256` cuts the field at 3241, and Ferroan's

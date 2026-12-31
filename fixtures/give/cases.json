@@ -9510,6 +9510,7 @@
           }
         ],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -9575,7 +9576,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-4000-8000-0000000000c9"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -9615,6 +9618,7 @@
           }
         ],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -9680,7 +9684,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-0000-0000-000000000000"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -9720,6 +9726,7 @@
           }
         ],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -9756,7 +9763,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-0000-0000-000000000000"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -9796,6 +9805,7 @@
           }
         ],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -9861,7 +9871,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-0000-0000-000000000000"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -9901,6 +9913,7 @@
           }
         ],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -9937,7 +9950,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-0000-0000-000000000000"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -9954,6 +9969,7 @@
         ],
         "stored": [],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -9964,7 +9980,9 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "stored": []
+        "stored": [],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10004,6 +10022,7 @@
           }
         ],
         "refuseAdd": true,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -10046,7 +10065,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-0000-0000-000000000000"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10086,6 +10107,7 @@
           }
         ],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -10152,7 +10174,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-0000-0000-000000000000"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10221,6 +10245,7 @@
           }
         ],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": null,
         "library": null
       },
@@ -10339,7 +10364,9 @@
             "creationDateFromSource": true,
             "experienceId": "00000000-0000-0000-0000-000000000000"
           }
-        ]
+        ],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10356,6 +10383,7 @@
         ],
         "stored": [],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": "11111111-1111-0000-0000-000100bba000",
         "library": {
           "itemId": "00000000-0000-4000-8000-0000000000c8",
@@ -10415,7 +10443,9 @@
         "callbackIds": [
           87
         ],
-        "stored": []
+        "stored": [],
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10432,6 +10462,7 @@
         ],
         "stored": [],
         "refuseAdd": false,
+        "refuseFirstAdd": false,
         "libraryOwner": "11111111-1111-0000-0000-000100bba000",
         "library": {
           "itemId": "00000000-0000-4000-8000-0000000000c8",
@@ -10491,7 +10522,128 @@
         "callbackIds": [
           88
         ],
-        "stored": []
+        "stored": [],
+        "placementElements": 0,
+        "placementBodies": []
+      }
+    },
+    {
+      "input": {
+        "name": "copy-the-first-add-is-refused",
+        "items": [
+          {
+            "callbackId": 89,
+            "oldAgentId": "00000000-0000-4000-8000-000000000001",
+            "oldItemId": "00000000-0000-4000-8000-0000000000c2",
+            "newFolderId": "00000000-0000-4000-8000-0000000000c0",
+            "newName": "A Moved Copy"
+          }
+        ],
+        "stored": [
+          {
+            "itemId": "00000000-0000-4000-8000-0000000000c2",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "a description",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "experienceId": "00000000-0000-0000-0000-000000000000",
+            "creatorData": "",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "assetType": 6,
+            "invType": 6,
+            "creationDate": 1700000000,
+            "salePrice": 0,
+            "saleType": 0
+          }
+        ],
+        "refuseAdd": false,
+        "refuseFirstAdd": true,
+        "libraryOwner": null,
+        "library": null
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "addItem",
+          "folderForType:6",
+          "addItem",
+          "getFolder",
+          "removeInventoryItems",
+          "bulkUpdateArrays",
+          "agentAlert",
+          "createUpdate"
+        ],
+        "agentAlerts": [
+          "The item was placed in folder objects under the root\u0027s parent"
+        ],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-000000000010",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Moved Copy",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          89
+        ],
+        "stored": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000c2",
+            "assetId": "00000000-0000-4000-8000-0000000000c6",
+            "folder": "00000000-0000-4000-8000-0000000000c0",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "Source",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 0,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": false,
+            "creationDateFromSource": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "placementElements": 2,
+        "placementBodies": [
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003ERemoveInventoryItem\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ESessionID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000091\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EInventoryData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E\u00ABid\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E",
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E\u00ABid\u00BB\u003C/uuid\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000010\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000c6\u003C/uuid\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003EA Moved Copy\u003C/string\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring\u003Ea description\u003C/string\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E"
+        ]
       }
     }
   ],
@@ -10547,7 +10699,8 @@
         "callbackIds": [
           21
         ],
-        "placementElements": 0
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10571,7 +10724,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "placementElements": 0
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10595,7 +10749,8 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "placementElements": 0
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10649,7 +10804,8 @@
         "callbackIds": [
           24
         ],
-        "placementElements": 0
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10704,7 +10860,8 @@
         "callbackIds": [
           25
         ],
-        "placementElements": 0
+        "placementElements": 0,
+        "placementBodies": []
       }
     },
     {
@@ -10766,7 +10923,11 @@
         "callbackIds": [
           26
         ],
-        "placementElements": 2
+        "placementElements": 2,
+        "placementBodies": [
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003ERemoveInventoryItem\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ESessionID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000091\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EInventoryData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E\u00ABid\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E",
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E\u00ABid\u00BB\u003C/uuid\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000012\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAjgAA==\u003C/binary\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000c4\u003C/uuid\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E24\u003C/integer\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003EJacket Moved To The Root\u003C/string\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring /\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E"
+        ]
       }
     },
     {
@@ -10790,7 +10951,71 @@
         "agentAlerts": [],
         "createUpdates": [],
         "callbackIds": [],
-        "placementElements": 0
+        "placementElements": 0,
+        "placementBodies": []
+      }
+    }
+  ],
+  "creates": [
+    {
+      "input": {
+        "name": "create-the-first-add-is-refused",
+        "callbackId": 28,
+        "folderId": "00000000-0000-4000-8000-0000000000c1",
+        "itemName": "A Created Object",
+        "assetType": 6,
+        "invType": 6,
+        "description": "",
+        "refuseFirstAdd": true
+      },
+      "expected": {
+        "calls": [
+          "addItem",
+          "folderForType:6",
+          "addItem",
+          "getFolder",
+          "removeInventoryItems",
+          "bulkUpdateArrays",
+          "agentAlert",
+          "createUpdate"
+        ],
+        "agentAlerts": [
+          "The item was placed in folder objects under the root\u0027s parent"
+        ],
+        "createUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-0000-0000-000000000000",
+            "folder": "00000000-0000-4000-8000-000000000010",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "name": "A Created Object",
+            "description": "",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000001",
+            "creatorData": "",
+            "currentPermissions": 647168,
+            "basePermissions": 647168,
+            "nextPermissions": 647168,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 0,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "callbackIds": [
+          28
+        ],
+        "placementElements": 2,
+        "placementBodies": [
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003ERemoveInventoryItem\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ESessionID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000091\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EInventoryData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E\u00ABid\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E",
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E\u00ABid\u00BB\u003C/uuid\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000010\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003EA Created Object\u003C/string\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring /\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E"
+        ]
       }
     }
   ],

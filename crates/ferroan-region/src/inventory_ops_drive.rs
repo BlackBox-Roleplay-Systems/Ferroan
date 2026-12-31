@@ -5043,6 +5043,18 @@ mod tests {
     const EDIT_PARENT_FOLDER: &str = "00000000-0000-4000-8000-0000000000CA";
     const EDIT_PARENT_FOLDER_NAME: &str = "the root's parent";
 
+    /// Q941 FIX 4: the session the rig's `WriterHarness` names for the three
+    /// cases that walk 661's fallback — the link's, the copy's and the create's
+    /// `RefuseFirstAdd` case — and which 13574's `SessionID` carries into the
+    /// removal element beside the agent id. The rig's viewer has no circuit to
+    /// take one from, so the harness is told it (`WriterSession` in
+    /// `tools/give-oracle/Program.cs`), the recording carries the value
+    /// literally, and the replays that compare the bytes seat their viewer over
+    /// the same constant so the two sides are comparable field for field. A seat
+    /// built with `new_feed()` instead writes `<key>SessionID</key><uuid />` and
+    /// reddens the removal comparison alone.
+    const EDIT_WRITER_SESSION: &str = "00000000-0000-4000-8000-000000000091";
+
     /// The three states a recorded row's creation date can be in. The recording
     /// does not carry the number: `DescribeStored` (2327-2328) records the two
     /// facts that survive a second run — whether the date is this run's, which
@@ -5421,6 +5433,206 @@ mod tests {
         assert_date(item.creation_date as i64, RecordedDate::Now, what);
     }
 
+    /// The four tokens `Placehold` leaves in a recorded placement body, each the
+    /// token for one varying field: the item's random id 1756 drew, the
+    /// transaction 13632 drew per element, the CRC 13685 computed over them and
+    /// the date the core stamped. Everything else in the element is a case's own
+    /// value or a rig constant and is compared literally — the session 13574
+    /// writes among them, which is why [`EDIT_WRITER_SESSION`] is a constant on
+    /// both sides and a nil seat is a byte mismatch and not a tokenised one.
+    const TOKEN_ID: &str = "«id»";
+    const TOKEN_TRANSACTION: &str = "«transaction»";
+    const TOKEN_CRC: &str = "«crc»";
+    const TOKEN_DATE: &str = "«date»";
+
+    /// Replace the value one named element carries, and assert Ferroan built
+    /// that value. A number that also appears elsewhere in the element cannot
+    /// be canonicalised by mistake this way.
+    ///
+    /// A mirror of `ferroan-scene`'s `tokenise`, rebuilt here because that one
+    /// is test-private to another crate; it reads the same recording format and
+    /// the comment there gives the reason for the shape.
+    fn tokenise(element: &mut String, key: &str, value: &str, token: &str) {
+        let needle = format!("<key>{key}</key>");
+        let at = element
+            .find(&needle)
+            .unwrap_or_else(|| panic!("the element has no {key}"));
+        let start = at + needle.len();
+        // Past the opening tag, so the value is what sits between it and the
+        // closing bracket.
+        let open = start
+            + element[start..]
+                .find('>')
+                .unwrap_or_else(|| panic!("the {key} element has no opening tag"))
+            + 1;
+        let end = open
+            + element[open..]
+                .find('<')
+                .unwrap_or_else(|| panic!("the {key} element is not closed"));
+        assert_eq!(
+            &element[open..end],
+            value,
+            "{key}: the element carries a different value than Ferroan built"
+        );
+        element.replace_range(open..end, token);
+    }
+
+    /// Q941 FIX 4: the two bodies the pin's own writers enqueued, against the
+    /// two Ferroan's writers build from the same notice, in the pin's order.
+    ///
+    /// The recording holds 681's removal and 682's bulk update as
+    /// `Placehold` left them — the four varying fields tokenised, everything
+    /// else literal, including the `SessionID` 13574 writes off the seat and
+    /// the two string forms 13683's writer produces (`<string />` for an empty
+    /// description at 13683 and the closed tag at 13688-13689 for any other).
+    /// This rebuilds both elements off the notice with the same two arguments
+    /// `Scene::write_placement` passes — the item owner, and the seat's own
+    /// session for 681 — checks each varying field Ferroan built before
+    /// tokenising it, and then compares the whole bodies. An empty description
+    /// spelled the other way, a swapped order, a nil seat or a field the pin's
+    /// writer does not carry reddens here and nowhere else.
+    fn assert_placement_bodies(
+        notice: &ferroan_scene::placement::PlacementNotice,
+        item_id: Uuid,
+        recorded: &[String],
+        what: &str,
+    ) {
+        use base64::Engine as _;
+        assert_eq!(
+            notice.item.item_id, item_id,
+            "{what}: the notice carries the item the add answered, which is the one \
+             both bodies name"
+        );
+        assert_eq!(
+            recorded.len(),
+            2,
+            "{what}: 681's removal and 682's bulk update, in that order, and nothing \
+             else — `ChangePlacement` sends the three in that order and no other \
+             writer ran"
+        );
+        assert_eq!(
+            notice.seat.session(),
+            fixture_uuid(EDIT_WRITER_SESSION),
+            "{what}: the seat the trio writes on is the one the rig named, and \
+             13574's `SessionID` is the seat's and not a replacement's"
+        );
+        // The transaction is 13632's per-element draw, tokenised like the other
+        // three, so it is drawn here rather than read: what it witnesses is
+        // that the element carries a transaction and not which one.
+        let transaction = Uuid::new_v4();
+        let mut removal = notice.remove_element(notice.item.owner_id, notice.seat.session());
+        let mut bulk = notice.bulk_element(notice.item.owner_id, transaction);
+        tokenise(&mut removal, "ItemID", &item_id.to_string(), TOKEN_ID);
+        tokenise(&mut bulk, "ItemID", &item_id.to_string(), TOKEN_ID);
+        tokenise(
+            &mut bulk,
+            "TransactionID",
+            &transaction.to_string(),
+            TOKEN_TRANSACTION,
+        );
+        tokenise(
+            &mut bulk,
+            "CreationDate",
+            &notice.item.creation_date.to_string(),
+            TOKEN_DATE,
+        );
+        // 13685-13692's CRC over `PermissionMask.All` at all four permission
+        // arguments — [`PLACEMENT_CRC_MASK`](ferroan_scene::placement::PLACEMENT_CRC_MASK),
+        // not the two masks `create_update`'s own call sites fix — recomputed
+        // through the same function the element was built with.
+        let crc = ferroan_scene::create_update::inventory_crc(
+            notice.item.inv_type,
+            notice.item.asset_type,
+            notice.item.asset_id,
+            notice.item.group_id,
+            notice.item.owner_id,
+            notice.item.creator_id,
+            notice.item.item_id,
+            notice.item.folder,
+            ferroan_scene::placement::PLACEMENT_CRC_MASK,
+        );
+        tokenise(
+            &mut bulk,
+            "CRC",
+            &base64::engine::general_purpose::STANDARD.encode(crc.to_be_bytes()),
+            TOKEN_CRC,
+        );
+        assert_eq!(
+            (removal.as_str(), bulk.as_str()),
+            (recorded[0].as_str(), recorded[1].as_str()),
+            "{what}: the two bodies field for field, in the pin's own order"
+        );
+    }
+
+    /// Q941 FIX 5: the ordered delivery sequence against the recording's own
+    /// call list, which interleaves the viewer messages with the service calls
+    /// in the pin's order. The timeline a replay compares separately holds the
+    /// service calls alone — 681 and 682 stand in no `served` entry — and the
+    /// counts and wording compare each delivery kind separately, so a worker
+    /// posting 1777's reply ahead of 661's trio passed all of them: the
+    /// inversion the review drove. One `OpDelivery::Placement` is the
+    /// recording's `removeInventoryItems`, `bulkUpdateArrays` and `agentAlert`
+    /// in that order — 681, 682 and 686 ride the one notice, as they do at the
+    /// pin — `OpDelivery::FailedToCreate` is 1781's alert and
+    /// `OpDelivery::CreateUpdate` is 1777's reply.
+    fn assert_delivery_order(delivered: &[OpDelivery], case: &serde_json::Value, what: &str) {
+        let delivered_names: Vec<&str> = delivered
+            .iter()
+            .flat_map(|delivery| match delivery {
+                OpDelivery::Placement(_) => {
+                    vec!["removeInventoryItems", "bulkUpdateArrays", "agentAlert"]
+                }
+                OpDelivery::FailedToCreate => vec!["agentAlert"],
+                OpDelivery::CreateUpdate { .. } => vec!["createUpdate"],
+                // A give-road delivery shape; neither worker posts one, and the
+                // counts a replay keeps assert it.
+                OpDelivery::Bulk(_) => {
+                    unreachable!("{what}: this road's deliveries are the three kinds above")
+                }
+            })
+            .collect();
+        let recorded_calls = fixture_array(&case["expected"], "calls", &what);
+        let recorded_names: Vec<&str> = recorded_calls
+            .iter()
+            .filter_map(|call| call.as_str())
+            .filter(|call| {
+                matches!(
+                    *call,
+                    "removeInventoryItems" | "bulkUpdateArrays" | "agentAlert" | "createUpdate"
+                )
+            })
+            .collect();
+        assert_eq!(
+            delivered_names, recorded_names,
+            "{what}: the deliveries in the pin's own order, so a reply posted ahead of \
+             661's trio reddens here even where every count still holds"
+        );
+    }
+
+    /// The alerts the worker sent against the recording's own `agentAlerts`, in
+    /// order and with no other: a [`PlacementNotice`](ferroan_scene::placement::PlacementNotice)
+    /// carries 686's text and a `FailedToCreate` delivery is 1781's constant.
+    /// The two folder **names** in the first are the rig's own fakes and the
+    /// sentence they compose is the recording's, so neither side is read off the
+    /// other.
+    fn assert_sent_alerts(delivered: &[OpDelivery], case: &serde_json::Value, what: &str) {
+        let sent: Vec<String> = delivered
+            .iter()
+            .filter_map(|delivery| match delivery {
+                OpDelivery::Placement(notice) => Some(notice.alert()),
+                OpDelivery::FailedToCreate => {
+                    Some(ferroan_scene::inventory_ops::CREATE_FAILED_ALERT.to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            recorded_alerts(case),
+            "{what}: every alert the pin sent, in its own order, and no other"
+        );
+    }
+
     /// A frame with no map and no viewers. Q912's link worker posts to one —
     /// 1815's presence read — so the link replays carry one, and the cases that
     /// seat a viewer seat it into this. Q941's copy replays carry one too: the
@@ -5442,20 +5654,49 @@ mod tests {
     /// `PlacementSeat` and not through this return. This is `light_share_push`'s
     /// seat, and for the reason its own doc gives the seat is `Arrive` and not
     /// `Pose`.
+    ///
+    /// The feed carries **no** session: [`seated_session`] is the one that seats
+    /// a viewer over a circuit's, which is what a replay comparing the
+    /// placement bytes needs 13574's `SessionID` for.
     async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
-        seat(frame, agent, ferroan_scene::GodController::default()).await
+        seat(
+            frame,
+            agent,
+            ferroan_scene::GodController::default(),
+            Uuid::nil(),
+        )
+        .await
     }
 
-    /// [`seated`] with the viewer's [`GodController`] the caller's own, so a
-    /// case that needs a viewer carrying something the default controller does
-    /// not — Q912 FIX 7's account level — seats one without a second copy of
-    /// the seat.
+    /// [`seated`] over a feed carrying `session` — the way the region's attach
+    /// site leaves a real circuit's feed (`circuit_dispatch.rs` builds it with
+    /// [`TerrainFrame::new_feed_for`], Q941 FIX 3). The two replays that compare
+    /// the pin's recorded placement bytes seat with [`EDIT_WRITER_SESSION`],
+    /// the constant the rig's `WriterHarness` names and 13574 writes into the
+    /// removal element; every other seat stays on the nil feed, whose session
+    /// no element this test compares ever carries.
+    async fn seated_session(frame: &TerrainFrame, agent: Uuid, session: Uuid) -> Arc<ViewerFeed> {
+        seat(
+            frame,
+            agent,
+            ferroan_scene::GodController::default(),
+            session,
+        )
+        .await
+    }
+
+    /// [`seated`] with the viewer's [`GodController`] the caller's own and the
+    /// feed carrying the caller's own `session`, so a case that needs a viewer
+    /// carrying something the default controller does not — Q912 FIX 7's account
+    /// level — or a feed over a named circuit — Q941's recorded bytes — seats one
+    /// without a second copy of the seat.
     async fn seat(
         frame: &TerrainFrame,
         agent: Uuid,
         god: ferroan_scene::GodController,
+        session: Uuid,
     ) -> Arc<ViewerFeed> {
-        let feed = frame.new_feed();
+        let feed = frame.new_feed_for(session);
         let link = ViewerLink {
             rights: DeleteRights::default(),
             god,
@@ -5836,7 +6077,7 @@ mod tests {
     /// and the divergences `docs/found/Q912.md` records asserted rather than passed
     /// over.
     ///
-    /// Four of the eleven cases answer nothing, and the assertion for each is that
+    /// Four of the twelve cases answer nothing, and the assertion for each is that
     /// the replay answers nothing either, which is the shape of the pin's two bare
     /// `return`s at 1609-1614 and of the missing `else` on 1634: a source the
     /// service has nothing for, a source with no copy bit, another agent's item
@@ -5847,6 +6088,23 @@ mod tests {
     /// one that tells 1621-1623's library-owner clause apart from 1634's transfer
     /// test, because its row carries neither bit and its packet still names the
     /// library's owner.
+    ///
+    /// `copy-the-first-add-is-refused` is Q941 FIX 6's, and the one case here
+    /// whose first add is refused and whose second is answered — the road the
+    /// link's `link-the-first-add-is-refused` walks but through the copy entry
+    /// point, and the one 661's fallback this item records. 616's `AddItem`
+    /// answers false, 628's `Enum.IsDefined` holds for an object type where the
+    /// link's undeclared 24 fails it, so 629's `GetFolderForType` resolves the
+    /// type folder and not the root, 652's add answers true and 658's
+    /// `originalFolder.IsNotZero()` holds — the packet named `EditFolderA` — so
+    /// 661 runs `ChangePlacement` and the recording carries 680's `getFolder`,
+    /// 681's `removeInventoryItems`, 682's `bulkUpdateArrays`, 686's alert naming
+    /// the type folder and then 1777's create-update over the **type folder** and
+    /// not the folder the packet named. Its source row's description is spelled
+    /// out because 1627 copies it over, which is the closed-tag half of the pair
+    /// with the link case's empty one: the two together witness both string
+    /// forms 13683's writer produces, and [`assert_placement_bodies`] compares
+    /// both bodies field for field.
     ///
     /// `expected.stored` is not compared on any case. It is the source row as the
     /// fake holds it after the call, and `Scene.CopyInventoryItem` never writes the
@@ -5868,21 +6126,24 @@ mod tests {
                 "copy-two-blocks",
                 "copy-a-library-row",
                 "copy-a-library-row-of-another-agent",
+                "copy-the-first-add-is-refused",
             ],
             &[],
         );
 
-        // Q941's seat read: a fallback's moved arm resolves 676–679's seat off
-        // the frame before 680's read, so the replay carries one. No case here
-        // walks a fallback that succeeds — the one refused case refuses every
-        // add — so the seat is never read and the refusals below stay read off
-        // `delivered` and not off a feed: the create-failure alert is a delivery
-        // of the job's own since Q912 and rides the same `send` the create-update
-        // rides.
-        let frame = edit_frame();
-
         for case in &cases {
             let what = name(case);
+            // Q941's seat read: a fallback's moved arm resolves 676–679's seat
+            // off the frame before 680's read, so the one case that walks a
+            // fallback that succeeds carries a frame with a viewer seated over
+            // the rig's named session. The frame is per case so that seat cannot
+            // outlive it — the eleven cases that never reach 661 read no seat,
+            // and a viewer left on a shared frame would be a state the next case
+            // inherits and none of them asked for. The refusals below stay read
+            // off `delivered` and not off a feed either way: the create-failure
+            // alert is a delivery of the job's own since Q912 and rides the same
+            // `send` the create-update rides.
+            let frame = edit_frame();
             let blocks = fixture_array(&case["input"], "items", &what);
             let mock = MockMove::new();
             *lock(&mock.add_answer) = !fixture_flag(&case["input"], "refuseAdd", &what);
@@ -5890,6 +6151,22 @@ mod tests {
             // is what `copy-into-a-nil-folder`'s new item lands in and what the
             // refused add's second attempt lands in.
             *lock(&mock.type_folder) = Some(fixture_uuid(EDIT_OBJECT_FOLDER));
+            // Q941: the one case whose first add is refused and whose second is
+            // answered walks 661's fallback, so the two knobs stand where
+            // `every_recorded_link_replays` puts them for the link's — the
+            // counter closed over the add and the parent 680's read answers —
+            // and the seat carries the session the rig's writer names, which is
+            // what makes the recorded bodies comparable below. The root knob
+            // stays unset: 628's gate holds for an object type, so the type
+            // folder answers and 638-650 is never read.
+            if fixture_flag(&case["input"], "refuseFirstAdd", &what) {
+                *lock(&mock.refuse_first_add) = 1;
+                *lock(&mock.parent_folder) = Some((
+                    fixture_uuid(EDIT_PARENT_FOLDER),
+                    EDIT_PARENT_FOLDER_NAME.to_owned(),
+                ));
+                seated_session(&frame, editor(), fixture_uuid(EDIT_WRITER_SESSION)).await;
+            }
             for row in fixture_array(&case["input"], "stored", &what) {
                 serve_edit_row(&mock, &row);
             }
@@ -5913,6 +6190,11 @@ mod tests {
                 recorded_edit_calls(case),
                 "{what}: Ferroan's calls are the pin's, in the order the pin made them"
             );
+
+            // Q941 FIX 5: the ordered delivery sequence against the recording's
+            // own call list, as in the link replay — [`assert_delivery_order`]'s
+            // doc gives the inversion this closes.
+            assert_delivery_order(&delivered, case, &what);
 
             let lookups = recorded_type_lookups(case);
             let lookup_bodies = bodies_for(&mock, "GETFOLDERFORTYPE");
@@ -5970,35 +6252,98 @@ mod tests {
                 );
                 assert_create_update(item, row, &what);
             }
-            // The two things a copy can answer with and nothing else: a
-            // create-update per new item (1777) and the create-failure alert per
-            // add the service refused (1781). No bulk element — 1157's is the
-            // update's alone — and no third delivery.
+            // The three things a copy can answer with and nothing else: a
+            // create-update per new item (1777), the create-failure alert per add
+            // the service refused twice (1781) and — since Q941 — one placement
+            // notice per add 661 moved, which carries 681, 682 and 686 as one
+            // delivery. No bulk element — 1157's is the update's alone.
             let refusals = delivered
                 .iter()
                 .filter(|delivery| matches!(delivery, OpDelivery::FailedToCreate))
                 .count();
+            let placements = delivered
+                .iter()
+                .filter(|delivery| matches!(delivery, OpDelivery::Placement(_)))
+                .count();
             assert_eq!(
-                refusals + answers.len(),
+                refusals + placements + answers.len(),
                 delivered.len(),
-                "{what}: a copy answers create-updates and refused-add alerts, and \
-                 nothing else: {delivered:?}"
+                "{what}: a copy answers create-updates, refused-add alerts and \
+                 placement notices, and nothing else: {delivered:?}"
+            );
+            // Q941: the elements the pin's writers enqueued, counted as in the link
+            // replay — one `removeInventoryItems` and one `bulkUpdateArrays` per
+            // moved add, zero and empty for the eleven cases that never reach 661.
+            // The case with a writer compares the bytes below against what
+            // Ferroan's writers build off the notice.
+            let removals = fixture_array(&case["expected"], "calls", &what)
+                .iter()
+                .filter(|call| call.as_str() == Some("removeInventoryItems"))
+                .count();
+            let updates = fixture_array(&case["expected"], "calls", &what)
+                .iter()
+                .filter(|call| call.as_str() == Some("bulkUpdateArrays"))
+                .count();
+            let enqueued = case["expected"]["placementElements"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{what}: a recorded element count is a number"));
+            assert_eq!(
+                placements, removals,
+                "{what}: one placement per removal the pin sent, 681 and 682 riding one \
+                 `OpDelivery::Placement`"
+            );
+            assert_eq!(
+                enqueued as usize,
+                removals + updates,
+                "{what}: one element per viewer message the pin's own writers send, \
+                 and no other writer ran"
+            );
+            let bodies: Vec<String> = fixture_array(&case["expected"], "placementBodies", &what)
+                .iter()
+                .map(|body| {
+                    body.as_str()
+                        .unwrap_or_else(|| panic!("{what}: a recorded placement body is text"))
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(
+                bodies.len(),
+                enqueued as usize,
+                "{what}: one recorded body per element the rig counted, and none lost \
+                 between the queue and the recording"
             );
 
-            if adds.len() == creates.len() {
-                for (body, row) in adds.iter().zip(&creates) {
-                    assert_stored(body, row, &blocks, &what);
-                }
-            } else {
-                // `copy-the-service-refuses-the-add` is the one case whose adds and
-                // create-updates do not pair off, and the recording carries no row
-                // for either add because 1779-1785 raised the alert instead of 1777
-                // answering. What it does carry is the pair of calls, so the two
+            // The add whose body matches a reply is the add that *succeeded*, so the
+            // replies pair with the tail of `adds` and not its head — as in the link
+            // replay. For the two cases whose adds and create-updates do not pair off
+            // one to one the tail is what is left after the difference, and the
+            // key-diff below reads the pair whole.
+            assert!(
+                adds.len() >= creates.len(),
+                "{what}: every create-update has the add that made it"
+            );
+            let first_paired = adds.len() - creates.len();
+            for (body, row) in adds[first_paired..].iter().zip(&creates) {
+                assert_stored(body, row, &blocks, &what);
+            }
+            if adds.len() != creates.len() {
+                // Two cases, and the two reasons they do not pair off are different.
+                // `copy-the-service-refuses-the-add` refuses both adds, so 1779-1785
+                // raised the alert instead of 1777 answering and the recording
+                // carries no row for either; `copy-the-first-add-is-refused` answers
+                // the fallback's, so the tail pairs and the reply's item is the
+                // second add's. What both carry is the pair of calls, so the two
                 // bodies are compared against each other: `AddInventoryItem`
-                // (614-672) changes nothing but the folder between its first
-                // attempt and its fallback's, so every other key has to agree.
+                // (614-672) changes nothing but the folder between its first attempt
+                // and its fallback's, so every other key has to agree.
                 assert_eq!(adds.len(), 2, "{what}: the first add and the fallback's");
-                assert!(creates.is_empty(), "{what}: and neither is answered");
+                if !creates.is_empty() {
+                    assert_eq!(
+                        body_values(&adds[first_paired], "ID"),
+                        vec![answers[0].1.item_id.to_string()],
+                        "{what}: the reply answers the fallback's add and not the refused one"
+                    );
+                }
                 let first = form_fields(&adds[0]);
                 let second = form_fields(&adds[1]);
                 assert_eq!(
@@ -6030,38 +6375,70 @@ mod tests {
                 );
             }
 
-            assert_eq!(
-                refusals,
-                recorded_alerts(case).len(),
-                "{what}: one alert per add the service refused, which is 1781's road \
-                 and the only case that walks it is `copy-the-service-refuses-the-add`"
-            );
+            assert_sent_alerts(&delivered, case, &what);
+
+            // Q941 FIX 4: the two bodies against what Ferroan's writers build off
+            // the notice, as in the link replay. The chain runs add body → reply →
+            // notice → both bodies: the key-diff above tied the fallback's add to
+            // the reply's item where there is one, and [`assert_placement_bodies`]
+            // ties the notice to the reply's and tokenises both bodies' ids.
+            match delivered.iter().find_map(|delivery| match delivery {
+                OpDelivery::Placement(notice) => Some(notice),
+                _ => None,
+            }) {
+                Some(notice) => {
+                    assert_placement_bodies(notice, answers[0].1.item_id, &bodies, &what);
+                }
+                None => {
+                    assert!(
+                        bodies.is_empty(),
+                        "{what}: a case with no real writer records no bodies"
+                    );
+                }
+            }
         }
 
         // The wording as well as the count, and read over the whole array rather
-        // than per case so that it cannot pass vacuously: ten of these eleven cases
-        // record no alert at all, and only `copy-the-service-refuses-the-add` walks
-        // 1781's road, so a per-case loop would assert nothing on ten of them and
-        // an empty collection here would mean the fixture had lost that case.
+        // than per case so that it cannot pass vacuously: ten of these twelve cases
+        // record no alert at all, `copy-the-service-refuses-the-add` walks 1781's
+        // road and `copy-the-first-add-is-refused` walks 686's, so a per-case loop
+        // would assert nothing on ten of them and an empty collection here would
+        // mean the fixture had lost the cases that carry the two roads.
         //
         // The reason a count alone was not enough is that the worker's alert carries
         // no text — `OpDelivery::FailedToCreate` is a marker and the frame builds
         // the packet from `CREATE_FAILED_ALERT` — so the frame's own test, which
         // compares the packet against that same constant, is the code witnessing
         // itself. The recording holds the pin's literal, and this is what ties the
-        // two together.
+        // two together. The placement alert's two folder names are the rig's fakes
+        // (`Program.cs`'s `EditFolderForType` and `EditGetFolder`) and the sentence
+        // they compose is the recording's, as [`assert_sent_alerts`] says.
         let alerts: Vec<String> = cases.iter().flat_map(recorded_alerts).collect();
         assert!(
             !alerts.is_empty(),
             "no recorded copy alert at all, so the wording below would prove nothing \
-             and `copy-the-service-refuses-the-add` has left the fixture"
+             and the two cases that carry a road have left the fixture"
+        );
+        assert!(
+            alerts
+                .iter()
+                .any(|alert| alert == ferroan_scene::inventory_ops::CREATE_FAILED_ALERT),
+            "1781's alert has left the fixture, so `copy-the-service-refuses-the-add` \
+             is no longer walked"
+        );
+        let placed = ferroan_scene::placement::placement_alert(
+            DEFAULT_FOLDER_NAME,
+            Some(EDIT_PARENT_FOLDER_NAME),
+        );
+        assert!(
+            alerts.iter().any(|alert| *alert == placed),
+            "686's alert has left the fixture, so `copy-the-first-add-is-refused` is \
+             no longer walked"
         );
         for alert in &alerts {
-            assert_eq!(
-                alert.as_str(),
-                ferroan_scene::inventory_ops::CREATE_FAILED_ALERT,
-                "the alert 1781 raises is the constant's word for word, and the \
-                 recording is the only thing that says so"
+            assert!(
+                alert == ferroan_scene::inventory_ops::CREATE_FAILED_ALERT || *alert == placed,
+                "the recording carries an alert neither road raises: {alert}"
             );
         }
     }
@@ -6071,9 +6448,9 @@ mod tests {
     /// (`Scene.Inventory.cs` 1804-1848) added and told the viewer, and the two
     /// gates at 1812-1813 and 1815 that refuse one before anything is added.
     ///
-    /// Six of the seven replay, and the seventh is listed beside Q941 below instead
-    /// of walked; `recorded_edit_cases` holds the two lists to the fixture's whole
-    /// case set, so neither can grow a name the other does not carry.
+    /// All seven replay; `recorded_edit_cases` holds the walked and the listed
+    /// lists to the fixture's whole case set, so neither can grow a name the
+    /// other does not carry.
     /// `link-with-no-presence` is 1815's road and its answer is an empty call list,
     /// which is the whole of what the pin does there: 1844-1847 logs and falls out,
     /// and 1817-1835's duplicate-link check is commented out at the pin, so no
@@ -6125,9 +6502,10 @@ mod tests {
     /// 1777's create-update over the **root** and not the folder the packet named.
     /// The branch below sets the rig's three knobs from the case's own
     /// `refuseFirstAdd` and compares all eight recorded calls, the one alert and
-    /// the one create-update, the alert coming from the recording's `agentAlerts`
-    /// and the two folder names from the rig's own fakes
-    /// (`tools/give-oracle/Program.cs` 2382-2386 and 2404-2408).
+    /// the one create-update — and, since Q941 FIX 4, the two bodies the pin's
+    /// own writers enqueued against the two Ferroan's writers rebuild off the
+    /// notice (`assert_placement_bodies`), the alert coming from the recording's
+    /// `agentAlerts` and the two folder names from the rig's own fakes.
     #[tokio::test]
     async fn every_recorded_link_replays() {
         let cases = recorded_edit_cases(
@@ -6160,11 +6538,14 @@ mod tests {
             // barrier follows: 1815's presence read and — for the one case that
             // walks a successful fallback — Q941's 676–679 seat read, which
             // `placement_notice` answers with the feed this seat carries. The
-            // feed value itself is not kept: since Q912 the create-failure alert
-            // is a delivery of the job's own and `perform_link` sends it through
-            // `send`, so no replay reads a feed.
+            // feed value itself is not kept — since Q912 the create-failure
+            // alert is a delivery of the job's own and `perform_link` sends it
+            // through `send` — but its **session** is read now: the seat carries
+            // it into 13574's `SessionID`, and the one case that records a
+            // removal compares the bytes, so every present case seats over the
+            // rig's named session and the other six never read it.
             if present {
-                seated(&frame, editor()).await;
+                seated_session(&frame, editor(), fixture_uuid(EDIT_WRITER_SESSION)).await;
             }
             let mock = MockMove::new();
             *lock(&mock.type_folder) = Some(fixture_uuid(EDIT_OBJECT_FOLDER));
@@ -6237,47 +6618,10 @@ mod tests {
             );
 
             // Q941 FIX 5: the ordered delivery sequence against the recording's
-            // own call list, which interleaves the viewer messages with the
-            // service calls in the pin's order. The timeline above compares the
-            // service calls alone — 681 and 682 stand in no `served` entry — and
-            // the counts and wording below compare each delivery kind separately,
-            // so a worker posting 1777's reply ahead of 661's trio passed all of
-            // them: the inversion the review drove, against this test and the
-            // circuit session test in `main.rs`. One `OpDelivery::Placement` is
-            // the recording's `removeInventoryItems`, `bulkUpdateArrays` and
-            // `agentAlert` in that order — 681, 682 and 686 ride the one notice,
-            // as they do at the pin — `OpDelivery::FailedToCreate` is 1781's
-            // alert and `OpDelivery::CreateUpdate` is 1777's reply.
-            let delivered_names: Vec<&str> = delivered
-                .iter()
-                .flat_map(|delivery| match delivery {
-                    OpDelivery::Placement(_) => {
-                        vec!["removeInventoryItems", "bulkUpdateArrays", "agentAlert"]
-                    }
-                    OpDelivery::FailedToCreate => vec!["agentAlert"],
-                    OpDelivery::CreateUpdate { .. } => vec!["createUpdate"],
-                    // A give-road delivery shape; `perform_link` sends none.
-                    OpDelivery::Bulk(_) => {
-                        unreachable!("{what}: a link's deliveries are the three kinds above")
-                    }
-                })
-                .collect();
-            let recorded_calls = fixture_array(&case["expected"], "calls", &what);
-            let recorded_names: Vec<&str> = recorded_calls
-                .iter()
-                .filter_map(|call| call.as_str())
-                .filter(|call| {
-                    matches!(
-                        *call,
-                        "removeInventoryItems" | "bulkUpdateArrays" | "agentAlert" | "createUpdate"
-                    )
-                })
-                .collect();
-            assert_eq!(
-                delivered_names, recorded_names,
-                "{what}: the deliveries in the pin's own order, so a reply posted ahead of \
-                 661's trio reddens here even where every count below still holds"
-            );
+            // own call list, which [`assert_delivery_order`] compares — its doc
+            // gives the inversion this closes, which passed every count below it
+            // and the circuit session test in `main.rs` alike.
+            assert_delivery_order(&delivered, case, &what);
 
             // Q941: 661's three messages and the alert 1781 raises, both counted and
             // worded off the recording. 680's `getFolder` is a service call and is
@@ -6285,9 +6629,9 @@ mod tests {
             // in no `served` entry, so what is left to compare here is one
             // `OpDelivery::Placement` per recorded `removeInventoryItems` — 681 and 682
             // riding the one notice, as they do at the pin — and the wording of every
-            // alert the pin sent and no other. The two folder **names** in that wording
-            // are the rig's own fakes (`Program.cs` 2385 and 2407) and the sentence they
-            // compose is the recording's, so neither side is read off the other.
+            // alert the pin sent and no other, which [`assert_sent_alerts`] compares
+            // and whose doc gives the reason the two folder names are the rig's and
+            // the sentence is the recording's.
             let placements = delivered
                 .iter()
                 .filter(|delivery| matches!(delivery, OpDelivery::Placement(_)))
@@ -6304,8 +6648,7 @@ mod tests {
             // Q941: and the count the rig took off the pin's own writers. The rig
             // builds a real `LLClientView` for this case and registers the queue it
             // already had on the scene, so 13586 and 13699 really enqueue and the
-            // case records how many; `WriterHarness`'s doc gives the two reasons the
-            // bytes are drained and not kept. The expected number is read off the
+            // case records how many. The expected number is read off the
             // recording and not written here — one element per `removeInventoryItems`
             // and one per `bulkUpdateArrays` — which is zero for the six cases that
             // have no real writer and carry no call of either.
@@ -6322,21 +6665,27 @@ mod tests {
                 "{what}: one element per viewer message the pin's own writers send, \
                  and no other writer ran"
             );
-            let sent: Vec<String> = delivered
+            // Q941 FIX 4: and the bodies themselves. `WriterHarness`'s doc used to
+            // give two reasons the bytes were drained and not kept; the first —
+            // that a recorded body would pin one run's random ids — is what
+            // `Placehold` now removes, so the case records what the pin's writers
+            // enqueued as `placementBodies` and the one case with a writer
+            // compares them below against what Ferroan's writers build.
+            let bodies: Vec<String> = fixture_array(&case["expected"], "placementBodies", &what)
                 .iter()
-                .filter_map(|delivery| match delivery {
-                    OpDelivery::Placement(notice) => Some(notice.alert()),
-                    OpDelivery::FailedToCreate => {
-                        Some(ferroan_scene::inventory_ops::CREATE_FAILED_ALERT.to_owned())
-                    }
-                    _ => None,
+                .map(|body| {
+                    body.as_str()
+                        .unwrap_or_else(|| panic!("{what}: a recorded placement body is text"))
+                        .to_owned()
                 })
                 .collect();
             assert_eq!(
-                sent,
-                recorded_alerts(case),
-                "{what}: every alert the pin sent, in its own order, and no other"
+                bodies.len(),
+                enqueued as usize,
+                "{what}: one recorded body per element the rig counted, and none lost \
+                 between the queue and the recording"
             );
+            assert_sent_alerts(&delivered, case, &what);
 
             let adds = bodies_for(&mock, "ADDITEM");
             let creates = fixture_array(&case["expected"], "createUpdates", &what);
@@ -6431,6 +6780,27 @@ mod tests {
                     .any(|delivery| matches!(delivery, OpDelivery::FailedToCreate)),
                 "{what}: and no refused-add alert, because the add answered"
             );
+            // Q941 FIX 4: the two bodies against what Ferroan's writers build off
+            // the notice the delivery carries. The one case with a real writer has
+            // a `Placement` delivery and two recorded bodies; the other six have
+            // neither, and the `bodies.len()` assert above already tied the empty
+            // array to the zero count. The id passed in is the reply's own, which
+            // the assert above tied to the add's, so the chain runs add body →
+            // reply → notice → both bodies.
+            match delivered.iter().find_map(|delivery| match delivery {
+                OpDelivery::Placement(notice) => Some(notice),
+                _ => None,
+            }) {
+                Some(notice) => {
+                    assert_placement_bodies(notice, answers[0].1.item_id, &bodies, &what);
+                }
+                None => {
+                    assert!(
+                        bodies.is_empty(),
+                        "{what}: a case with no real writer records no bodies"
+                    );
+                }
+            }
         }
     }
 
@@ -7248,6 +7618,7 @@ mod tests {
             &frame,
             agent,
             ferroan_scene::GodController::default().with_user_level(crate::staff::GOD_USER_LEVEL),
+            Uuid::nil(),
         )
         .await;
         let (timeline, delivered) = link_run_on(&frame, ferroan_scene::INV_TYPE_LSL, &gates).await;
