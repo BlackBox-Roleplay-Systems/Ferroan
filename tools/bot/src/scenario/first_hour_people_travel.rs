@@ -515,13 +515,21 @@ fn reason_of(failed: &TeleportFailed) -> String {
 }
 
 /// The friendship step's predicate: the region reporting the observer online to the
-/// viewer who accepted them.
+/// viewer who accepted them, on the circuit that accepted.
 ///
-/// The agent block is read and not merely counted. `AddFriendship` sends the friend it
-/// stored (757, 770 at Pin10), so a notification naming anybody else is the region
-/// reporting an avatar this step did not accept, and a row that took it would be a
-/// PASS for a friendship between two other people.
-fn friendship_read(packet: &IncomingPacket, _arrived: Where, observer: Uuid) -> Read {
+/// Two things tell this notification apart from traffic, and the pin gives both. The
+/// circuit is one: `AddFriendship` calls `SendAgentOnline` on `client`, the client that
+/// approved, on **both** of its branches -- the local one at 757 and the remote one at
+/// 770 -- and never on the friend's, so a 322 on the observer's circuit is a packet
+/// about this step arriving at the wrong viewer and a packet on the walker's is the
+/// answer. The agent block is the other, and it is read and not merely counted: the
+/// same call sends the friend it stored, so a notification naming anybody else is the
+/// region reporting an avatar this step did not accept, and a row that took it would be
+/// a PASS for a friendship between two other people.
+fn friendship_read(packet: &IncomingPacket, arrived: Where, observer: Uuid) -> Read {
+    if arrived != Where::Owner {
+        return Read::Other;
+    }
     if packet.id != OnlineNotification::ID {
         return Read::Other;
     }
@@ -862,8 +870,28 @@ mod tests {
         ));
         let none = packet_of(OnlineNotification::ID, &notifying(&[]));
         assert!(matches!(
-            friendship_read(&none, Where::Chat, observer()),
+            friendship_read(&none, Where::Owner, observer()),
             Read::Wrong(_)
+        ));
+    }
+
+    #[test]
+    fn a_notification_on_the_other_circuit_is_not_the_accepting_viewer_s_answer() {
+        // `AddFriendship` sends `SendAgentOnline` to the client that approved, on both
+        // of its branches (757 and 770 at Pin10) and never to the friend, so the
+        // observer's own circuit carries no answer this step is owed. A predicate that
+        // took either circuit would let the second viewer's traffic answer for a packet
+        // the walker was never told, and the module says the circuit is one of the two
+        // things that tell this notification apart from traffic.
+        let named = packet_of(OnlineNotification::ID, &notifying(&[observer()]));
+        assert!(matches!(
+            friendship_read(&named, Where::Chat, observer()),
+            Read::Other
+        ));
+        let none = packet_of(OnlineNotification::ID, &notifying(&[]));
+        assert!(matches!(
+            friendship_read(&none, Where::Chat, observer()),
+            Read::Other
         ));
     }
 

@@ -1269,8 +1269,8 @@ fn no_builder(step: &Step) -> &'static str {
         // Q936's other four. `make-friendship` and `end-friendship` are not here,
         // they are knocked on by [`people_travel`].
         "find-person" => {
-            "the pin answers a search only for a prey that is still a friend, and the step \
-             before it in this walk ends that friendship"
+            "the pin answers a search only for a prey that is still a friend, and this \
+             walk's own end-friendship step, three steps earlier, ended that friendship"
         }
         "create-group" | "join-group" | "leave-group" => {
             "the group module is switched off in the pin's region defaults and this row seeds \
