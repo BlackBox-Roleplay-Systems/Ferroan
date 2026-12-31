@@ -11193,21 +11193,41 @@ mod tests {
             // module and is not `HGMessageTransferModule`'s `Name`, so this is the
             // same shape as no section for one reader and not for the other.
             ("\n", true, false, true),
-            ("MessageTransferModule=MessageTransferModule\n", true, false, true),
+            (
+                "MessageTransferModule=MessageTransferModule\n",
+                true,
+                false,
+                true,
+            ),
             // The hypergrid shape: the plain module returns at 79 and the HG one
             // finds its own name, so a region on another grid sends through the
             // route with `hypergrid` set and stores nothing for a local recipient.
-            ("MessageTransferModule=HGMessageTransferModule\n", false, true, true),
+            (
+                "MessageTransferModule=HGMessageTransferModule\n",
+                false,
+                true,
+                true,
+            ),
             // A handler of the grid's own: neither module is enabled, the scene
             // holds no transfer module, and the region must send nothing.
-            ("MessageTransferModule=OtherTransferModule\n", false, false, false),
+            (
+                "MessageTransferModule=OtherTransferModule\n",
+                false,
+                false,
+                false,
+            ),
             // The key written empty. `GetString` returns `""` and not its default,
             // so both guards fail and this reads like the shape above and not like
             // the section being absent.
             ("MessageTransferModule=\n", false, false, false),
             // The name misspelt by case: `Config::get` is case-sensitive and so is
             // the pin's `!=`, and neither module is enabled.
-            ("MessageTransferModule=hgmsgtransfermodule\n", false, false, false),
+            (
+                "MessageTransferModule=hgmsgtransfermodule\n",
+                false,
+                false,
+                false,
+            ),
         ];
         for (messaging, enabled, hypergrid, registers) in shapes {
             let region = region_from(messaging);

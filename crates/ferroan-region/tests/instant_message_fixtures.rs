@@ -975,9 +975,7 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         .collect();
     assert_eq!(
         kinds,
-        BTreeSet::from([
-            "wire", "route", "send", "inbound", "deliver", "offline",
-        ]),
+        BTreeSet::from(["wire", "route", "send", "inbound", "deliver", "offline",]),
         "the recorder's kinds changed"
     );
     for kind in &kinds {

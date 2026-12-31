@@ -4659,7 +4659,8 @@ mod tests {
         assert!(
             squashed.contains("GridSendOffRegionDoor::new(Arc::clone(&route))")
                 && squashed.contains("Some(route)}else{")
-                && squashed.contains("ScriptInstantMessage::install(frame,grid_route,offline_arm,)"),
+                && squashed
+                    .contains("ScriptInstantMessage::install(frame,grid_route,offline_arm,)"),
             "the two senders are not handed the same route, so a region holds one \
              queue per sender and the pin's one region-wide `m_messageTransferModule` \
              (`Scene.cs` 183 at Pin10) has no Ferroan counterpart"
