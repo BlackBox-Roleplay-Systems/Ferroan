@@ -49,6 +49,11 @@ use ferroan_config::Config;
 use crate::config::RegionConfigError;
 
 const SECTION: &str = "ClientStack.LindenCaps";
+/// The two `[Modules]` keys the build window's two modules are loaded under.
+/// `RegionModulesControllerPlugin.cs` 259 builds the key as `"Setup_" +
+/// node.ID`, and `PluginRegistration.cs` 39 and 50 give the two ids.
+const BUNCH_OF_CAPS_SELECTOR: &str = "Setup_BunchOfCapsModule";
+const MESH_UPLOAD_FLAG_SELECTOR: &str = "Setup_MeshUploadFlagModule";
 
 /// The names a region grants, in the order the pin's modules register them.
 ///
@@ -102,6 +107,41 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // on every region's cap set (`BunchOfCaps.cs` 231-232), in the same
     // unconditional group and before the section check below.
     grants.grant("DispatchRegionInfo", CapTarget::Local);
+    // The build window's three capabilities are registered by the same
+    // `RegisterRegionServiceHandlers` (BunchOfCaps.cs 192-199 at Pin10) and in
+    // the same group as DispatchRegionInfo: each is a `SimpleOSDMapHandler` at
+    // a random path per agent, with no `[ClientStack.LindenCaps]` switch in
+    // front of it. `GetObjectPhysicsData` and `GetObjectCost` read `object_ids`;
+    // `ResourceCostSelected` reads `selected_roots` or `selected_prims`. Q919.
+    //
+    // The group is **not** unconditional, and the switch is the module selector
+    // rather than a cap setting: `PluginRegistration.cs` 39 registers
+    // `BunchOfCapsModule` as a non-shared region module, and
+    // `RegionModulesControllerPlugin.cs` 116 asks `CheckModuleEnabled` (256-284)
+    // before it adds the module at all, so `[Modules] Setup_BunchOfCapsModule =
+    // disabled` leaves the module uninitialized and every name it would have
+    // registered ungranted. Q919's fifth finding measured all four names still
+    // granted under that setting. The selector is read through
+    // [`crate::config::setup_module_enabled`], the pin's own rule and the one
+    // the presence gate already uses, so `Disabled` and a class that is not the
+    // module's suppress the names too.
+    //
+    // Only the three names this row owns are suppressed. `BunchOfCapsModule`
+    // also registers the upload path, the two agent-inventory savers and
+    // `DispatchRegionInfo`, which earlier rows grant from their own measurements
+    // and which a row may not withdraw from under another row's selector; the
+    // narrowing is recorded in `docs/found/Q919.md`.
+    if crate::config::setup_module_enabled(
+        config.get("Modules", BUNCH_OF_CAPS_SELECTOR),
+        crate::config::BUNCH_OF_CAPS_MODULE_CLASS,
+    ) {
+        grants.grant(crate::object_costs::PHYSICS_DATA_CAP, CapTarget::Local);
+        grants.grant(crate::object_costs::OBJECT_COST_CAP, CapTarget::Local);
+        grants.grant(
+            crate::object_costs::RESOURCE_COST_SELECTED_CAP,
+            CapTarget::Local,
+        );
+    }
     // WorldMapModule.OnRegisterCaps registers MapLayer on every agent's cap set
     // at a random path (`WorldMapModule.cs` 272), in the same unconditional
     // group: it is the module's own event, not a `[ClientStack.LindenCaps]`
@@ -127,6 +167,33 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
     crate::object_media::grant(&mut grants, config)?;
+    // MeshUploadFlagModule registers its one name on the region's own event
+    // too (MeshUploadFlagModule.cs 73-80 and 109-119 at Pin10), so the grant
+    // sits with the media grant's rather than under the section check below.
+    // Its gate differs from the media module's in the default: `Enabled` starts
+    // true in the constructor (55-58), `Initialise` returns without touching it
+    // when `[Mesh]` is absent (62-66), and a `[Mesh]` section without the key
+    // leaves it on because `GetBoolean` is handed `Enabled` as its default
+    // (69). The pin's shipped configuration carries `[Mesh] AllowMeshUpload =
+    // true` (RegionServerDefaults.ini 1139-1143), so a stock region grants the
+    // name. Q919.
+    //
+    // The module selector stands in front of that read, as it stands in front of
+    // the build window's three names above: `PluginRegistration.cs` 50 registers
+    // `MeshUploadFlagModule`, and a disabled module is skipped at
+    // `RegionModulesControllerPlugin.cs` 267 **before** `Initialise` runs, so
+    // `[Mesh] AllowMeshUpload` is never read for it and its uncaught Nini
+    // `ArgumentException` never reaches the start. Checking the selector first
+    // is therefore not only the grant's rule but the order the pin reads them
+    // in: a region configured `Setup_MeshUploadFlagModule = disabled` with a
+    // malformed `[Mesh]` section starts here where the pin starts it, and does
+    // not grant the name either way. Q919's fifth finding.
+    if crate::config::setup_module_enabled(
+        config.get("Modules", MESH_UPLOAD_FLAG_SELECTOR),
+        crate::config::MESH_UPLOAD_FLAG_MODULE_CLASS,
+    ) {
+        crate::mesh_upload_flag::grant(&mut grants, config)?;
+    }
     // ExperienceModule registers its fourteen caps from RegionLoaded's
     // OnRegisterCaps when `[Experience] Enabled` reads as the string `true`,
     // on the region's own event and independent of the `[ClientStack.LindenCaps]`
@@ -752,6 +819,122 @@ Cap_GetAsset = localhost
             baked_target("[ClientStack.LindenCaps]\nCap_UploadBakedTexture = \" localhost\"\n"),
             Some(CapTarget::External(" localhost".to_owned()))
         );
+    }
+
+    /// Q919's fifth finding, on the pin's own rule. `PluginRegistration.cs` 39
+    /// and 50 register the two modules as non-shared region modules and
+    /// `RegionModulesControllerPlugin.cs` 116 asks `CheckModuleEnabled` (256-284)
+    /// before adding either, so a `disabled` selector leaves the module
+    /// uninitialized and the names it would have registered ungranted.
+    ///
+    /// Each setting suppresses **only** the names its own module owns: the three
+    /// build-window capabilities belong to `BunchOfCapsModule` and the mesh flag
+    /// to `MeshUploadFlagModule`, and neither withdrawal reaches the other's
+    /// names or the earlier rows' names in the same unconditional group. The
+    /// selector takes the pin's whole rule through
+    /// [`crate::config::setup_module_enabled`], so `Disabled` — which is not the
+    /// one word — and a class that is not the module's suppress the names too,
+    /// while an empty class and the module's own full type name do not.
+    #[test]
+    fn a_disabled_build_window_module_suppresses_only_its_own_names() {
+        const BUNCH_CLASS: &str = "OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsModule";
+        const MESH_CLASS: &str = "OpenSim.Region.ClientStack.LindenCaps.MeshUploadFlagModule";
+        /// The four names Q919 adds, in the order the policy grants them.
+        const ALL: [&str; 4] = [
+            crate::object_costs::PHYSICS_DATA_CAP,
+            crate::object_costs::OBJECT_COST_CAP,
+            crate::object_costs::RESOURCE_COST_SELECTED_CAP,
+            crate::mesh_upload_flag::MESH_UPLOAD_FLAG_CAP,
+        ];
+
+        let stock = grants("[Startup]\n");
+        for name in ALL {
+            assert!(stock.contains(name), "{name} missing from a stock region");
+        }
+
+        // The review's two measurements, each on its own: all four names stayed
+        // granted under both settings, which is the finding.
+        for (text, withdrawn) in [
+            ("[Modules]\nSetup_BunchOfCapsModule = disabled\n", &ALL[..3]),
+            (
+                "[Modules]\nSetup_MeshUploadFlagModule = disabled\n",
+                &ALL[3..],
+            ),
+        ] {
+            let granted = grants(text);
+            for name in ALL {
+                assert_eq!(
+                    granted.contains(name),
+                    !withdrawn.contains(&name),
+                    "{name} under {text:?}: the pin leaves the module \
+                     uninitialized, so its names are ungranted"
+                );
+            }
+            // The names another module or an earlier row registers stay
+            // granted: this withdrawal is Q919's and no wider.
+            for name in ["NewFileAgentInventory", "DispatchRegionInfo"] {
+                assert!(granted.contains(name), "{name} under {text:?}");
+            }
+        }
+
+        // The pin's whole selector rule and not only the one word: `Disabled`
+        // is not `disabled`, so it falls to the class branch at 271-280, which
+        // refuses it as a class that is not the module's. An empty class and the
+        // module's own full type name load it; any other class does not.
+        for (value, loaded) in [
+            ("disabled".to_owned(), false),
+            ("Disabled".to_owned(), false),
+            ("9000/".to_owned(), true),
+            ("9000/SomeOther.Module".to_owned(), false),
+            (format!("9000/{BUNCH_CLASS}"), true),
+            (BUNCH_CLASS.to_owned(), true),
+        ] {
+            let text = format!("[Modules]\nSetup_BunchOfCapsModule = {value}\n");
+            assert_eq!(
+                grants(&text).contains(crate::object_costs::OBJECT_COST_CAP),
+                loaded,
+                "Setup_BunchOfCapsModule = {value:?}"
+            );
+        }
+        for (value, loaded) in [
+            ("disabled".to_owned(), false),
+            ("Disabled".to_owned(), false),
+            (format!("9000/{MESH_CLASS}"), true),
+            (MESH_CLASS.to_owned(), true),
+            (
+                "OpenSim.Region.ClientStack.LindenCaps.OtherModule".to_owned(),
+                false,
+            ),
+        ] {
+            let text = format!("[Modules]\nSetup_MeshUploadFlagModule = {value}\n");
+            assert_eq!(
+                grants(&text).contains(ALL[3]),
+                loaded,
+                "Setup_MeshUploadFlagModule = {value:?}"
+            );
+        }
+    }
+
+    /// The selector is read **before** the disabled module's configuration,
+    /// because the pin skips the module at `RegionModulesControllerPlugin.cs`
+    /// 267 and `MeshUploadFlagModule.Initialise` never runs. A malformed
+    /// `[Mesh] AllowMeshUpload` is the Nini `ArgumentException` the pin's own
+    /// uncaught throw makes end startup (`fixtures/viewer-bakes/cases.json`,
+    /// `mesh_upload_flag`'s `yes` configuration, which the oracle's README
+    /// records as refused by Nini and caught by no `try` in the controller); a
+    /// region that does not load the module must not read that value at all, so
+    /// it starts here and grants nothing.
+    #[test]
+    fn a_disabled_mesh_module_does_not_read_the_mesh_section() {
+        let text = "[Modules]\nSetup_MeshUploadFlagModule = disabled\n\
+                    [Mesh]\nAllowMeshUpload = yes\n";
+        let granted = cap_grants(&Config::parse(text).unwrap())
+            .unwrap_or_else(|error| panic!("a disabled module reads no [Mesh]: {error}"));
+        assert!(!granted.contains(crate::mesh_upload_flag::MESH_UPLOAD_FLAG_CAP));
+        // The control: the same `[Mesh]` section under a module that loads is
+        // the pin's start-ending throw, and the grant policy reports it.
+        let loaded = "[Startup]\n[Mesh]\nAllowMeshUpload = yes\n";
+        assert!(cap_grants(&Config::parse(loaded).unwrap()).is_err());
     }
 
     #[test]
