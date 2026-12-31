@@ -26199,7 +26199,14 @@ mod tests {
         );
         assert_eq!(
             move_task_field(&lookups[0], "TYPE"),
-            ferroan_scene::inventory_transfer::FOLDER_TYPE_TRASH.to_string(),
+            // The figure and not the constant. `FOLDER_TYPE_TRASH` is what the
+            // worker under test passes, so comparing the request against it stays
+            // green when the constant and the worker move together: measured with
+            // the constant planted to 6, the test passed. 14 is the figure
+            // libopenmetaverse's `OpenMetaverse.Types/Enums.cs` 146 carries, which
+            // `crates/ferroan-scene/src/take.rs` 90-94 cites at a commit outside
+            // the pin, and it is the figure the stub's own folder answer carries.
+            "14",
             "1916 asks for FolderType.Trash and not for the row's own asset type \
              {asset_type}: the stub answers every lookup with the same Trash \
              folder, so the count above cannot tell the two apart"
@@ -26300,7 +26307,8 @@ mod tests {
         for lookup in &lookups {
             assert_eq!(
                 move_task_field(lookup, "TYPE"),
-                ferroan_scene::inventory_transfer::FOLDER_TYPE_TRASH.to_string(),
+                // The figure, for the reason the first delete's assertion gives.
+                "14",
                 "neither read asked for the copyable row's own asset type \
                  {asset_type} instead: {lookup}"
             );
