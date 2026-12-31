@@ -271,6 +271,28 @@ pub const UDP_MAP_HOLD: &str = "udp.map-hold";
 /// held, and the rows a refused list would have added when the sum is what
 /// refused it; both are soft, a delay and a refusal respectively.
 pub const UDP_GROUP_MEMBER_HOLD: &str = "udp.group-member-hold";
+/// The (role, member) pairs one circuit may hold across every (373) answer
+/// waiting for the task outbox (Q763, row P5.25). The same bound as
+/// `udp.group-member-hold` over the same queue and the same configured figure,
+/// and a separate id because the held rows are a different list: the two share
+/// one policy in `State::take_member_blocks` and differ in the block they cut —
+/// 32 pairs to the (374), 25 member rows to the (367) — so a readout that named
+/// only one of them would leave the operator to guess which request had waited.
+///
+/// `HandleGroupRoleMembersRequest` (`LLClientView.cs` 12024-12068) reads
+/// `mappings.Count` once at 12034, writes that number into every packet's
+/// `AgentData.TotalPairs` at 12049 and walks the whole list with
+/// `while (mappings.Count > 0)` at 12036, cutting 32 pairs to a packet at
+/// 12039-12040. Each packet goes to `LLUDPClient.EnqueueOutgoing`, which bounds
+/// nothing (`LLUDPClient.cs` 156, 513-528), so a refusal of the tail would
+/// contradict the count the head advertises. What binds is the count and not the
+/// width: a full block is the 1,087-byte datagram the recording measures, so
+/// 3,125 packets —
+/// the 100,000 rows `groups.store-rows` admits — cross `udp.task-outbox`'s 1,024
+/// and `udp.unacked`'s 256 is not what stops them, a single-datagram message
+/// bypassing the window check by design. The tail waits here and leaves as
+/// `State::drain_task` empties the outbox, in the order the handler wrote it.
+pub const UDP_GROUP_ROLE_MEMBER_HOLD: &str = "udp.group-role-member-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";

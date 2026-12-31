@@ -101,9 +101,10 @@ use crate::world_map::{
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_AVATAR_HOLD, UDP_CIRCUIT_INBOX,
-    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_GROUP_MEMBER_HOLD, UDP_LAND_ADMISSION, UDP_MAP_HOLD,
-    UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX,
-    UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED, UDP_WEARABLES_PENDING,
+    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_GROUP_MEMBER_HOLD, UDP_GROUP_ROLE_MEMBER_HOLD,
+    UDP_LAND_ADMISSION, UDP_MAP_HOLD, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS,
+    UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED,
+    UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AbortXfer, ActivateGestures, ActivateGroup, AgentAnimation, AgentCachedTexture,
@@ -117,6 +118,7 @@ use ferroan_protocol::msgs::{
     GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
     GroupActiveProposalsRequest, GroupMembersReply, GroupMembersRequest, GroupNoticeRequest,
     GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest,
+    GroupRoleDataReply, GroupRoleDataRequest, GroupRoleMembersReply, GroupRoleMembersRequest,
     GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage,
     KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply,
     MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem,
@@ -139,8 +141,8 @@ use ferroan_protocol::msgs::{
     UUIDGroupNameRequest, UUIDNameRequest, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
     ViewerEffect, agent_group_data_update, avatar_interests_reply, avatar_properties_reply,
     force_object_select, group_members_reply, group_notices_list_reply, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    group_role_data_reply, group_role_members_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -301,8 +303,10 @@ pub const MAX_NAME_REPLIES: usize = 1024;
 /// the last writer that could push past this bound on its own and it checks it
 /// too.
 const MAX_TASK_OUTBOX: usize = 1024;
-/// The member rows one circuit may hold across every (366) answer waiting for
-/// the task outbox (Q762, `udp.group-member-hold`). The figure is the store's
+/// The rows one circuit may hold across every answer waiting for the task
+/// outbox — the (366) member lists Q762 built this for and, from Q763, the
+/// (374) role-member lists, which join the same sum under their own readout id
+/// ([`HeldRows::hold_id`]). The figure is the store's
 /// own: `groups.store-rows` refuses a member read past 100,000 rows, so one list
 /// cannot exceed it and a cap of this circuit's on a **single** list would only
 /// refuse a list the pin answers — the refusal Q824 took back off the service's
@@ -452,6 +456,22 @@ const GROUP_PROFILE_REWIND: Duration = Duration::from_millis(7_000);
 /// already carries the readout for the read that would pass it. Q824's row
 /// records why no count of the service's sits on the member lists.
 const GROUP_MEMBERS_BLOCK: usize = 25;
+/// The (role, member) pairs one `GroupRoleMembersReply` (374) carries,
+/// `LLClientView.cs` 12038-12040: `int pairs = mappings.Count;` cut to 32 when
+/// it is longer (Q763, row P5.25). Like [`GROUP_MEMBERS_BLOCK`] this is the
+/// pin's own number and not a bound of Ferroan's, so it carries no limit id —
+/// nothing is refused at it and the walk goes to the end of the list. What it
+/// does fix is the packet's size on the way out: a block is two uuids, 32 bytes,
+/// so a full one leaves as the 1,087-byte datagram the recording measures — 62
+/// bytes of header, message number and `AgentData`, one count byte and 32 pairs
+/// — under both the 1,200 the packing fills a datagram to and the 1,400 wire
+/// MTU, so the splitter never cuts one and
+/// [udp.split-datagrams](../../../../docs/limits/udp.split-datagrams.md) is not
+/// what bounds this door. The list's own bound is the store's,
+/// `groups.store-rows` at 100,000 rows per read, which is what makes the packet
+/// count finite: at most 3,125 (374)s one (373) can produce, and the hold below
+/// is what keeps that many from losing their tail.
+const GROUP_ROLE_MEMBERS_BLOCK: usize = 32;
 /// Home reads one circuit may have in flight (Q482c). The seat queue bounds
 /// queued commands, but a drained command leaves the queue while its read
 /// runs, so the concurrent-read count needs its own bound — the
@@ -1369,6 +1389,24 @@ pub enum SceneCall {
     /// answer carrying the whole member list; the blocks of 25 are the circuit's
     /// (`LLClientView.cs` 11954-11956).
     GroupMembers(Uuid),
+    /// `GroupRoleDataRequest` (371): the group whose roles the packet asks for
+    /// (Q763). `HandleGroupRoleDataRequest` (11987-12022) reads
+    /// `GroupData.GroupID` alone and passes it to `IGroupsModule`
+    /// `GroupRoleDataRequest` (11999) with the requester's own id as text, so
+    /// the post carries the group and nothing else. The (372) echoes the
+    /// packet's `GroupID` and `RequestID`, which the circuit keeps. One post,
+    /// one answer carrying the whole role list; the block count is the list's
+    /// length (12003).
+    GroupRoleData(Uuid),
+    /// `GroupRoleMembersRequest` (373): the group whose (role, member) pairs the
+    /// packet asks for (Q763). `HandleGroupRoleMembersRequest` (12024-12068)
+    /// reads `GroupData.GroupID` alone and invokes `GroupRoleMembersRequest`
+    /// (12031-12032), whose service call narrows the list by the requester's own
+    /// membership (472-482) — an outsider reads only the members of a visible
+    /// role. The reply echoes the packet's `GroupID` and `RequestID` and carries
+    /// the whole count in every packet's `TotalPairs` (12049), so the circuit
+    /// keeps both ids and cuts 32 pairs per packet where the answer lands.
+    GroupRoleMembers(Uuid),
     /// `GroupProfileRequest` (351): the group the packet asks about. The
     /// circuit reads the ten-second suppression before it posts, as the pin's
     /// handler does (11888-11889).
@@ -2050,6 +2088,55 @@ pub struct SceneGroupMember {
     pub is_owner: bool,
 }
 
+/// One role of a group: the six fields
+/// `LLClientView.HandleGroupRoleDataRequest` (`LLClientView.cs` 11987-12022)
+/// copies out of one `GroupRolesData` (`GroupData.cs` 111-119) into one
+/// `GroupRoleDataReplyPacket.RoleDataBlock` (Q763), each read off the store by
+/// `GroupsDataUtils.GroupRolesData` (`GroupsDataUtils.cs` 371-403).
+///
+/// `title` is `String` and not `Option<String>` for the reason
+/// [`SceneGroupMember`] gives: the pin writes
+/// `d.Title == null ? [] : Util.StringToBytes256(d.Title)` (12013) and the two
+/// spellings a missing title arrives in — a null and the empty text — reach the
+/// same bytes, the empty array. `description` has no such test and goes through
+/// `Util.StringToBytes1024` (12014), a wider cut than the two 255-byte fields
+/// beside it.
+///
+/// `members` is the C# `int` (`GroupData.cs` 118) and the block's field is the
+/// packet's own `Members`, which the pin fills with `(uint)d.Members` (12016) —
+/// a reinterpretation of a possibly negative count and not a saturation, so the
+/// circuit's own conversion has to be the same one. It arrives as the service's
+/// `RoleMemberCount` (`GroupsService.cs` 1086).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupRole {
+    pub role_id: Uuid,
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub powers: u64,
+    pub members: i32,
+}
+
+/// One (role, member) pair of a group, as
+/// `LLClientView.HandleGroupRoleMembersRequest` (12024-12068) copies it into one
+/// `GroupRoleMembersReplyPacket.MemberDataBlock` (Q763), from a
+/// `GroupRoleMembersData` (`GroupData.cs` 121-125).
+///
+/// `member_id` is the uuid and not the service's text, for the reason
+/// [`SceneGroupMember`]'s `agent_id` gives: both connectors narrow the stored
+/// principal through `ForeignImporter.ConvertGroupRoleMembersData`
+/// (`Addons/OpenSim.Addons.Groups/ForeignImporter.cs` 59-70), which calls
+/// `Util.ParseUniversalUserIdentifier` (`Util.cs` 3928-4009) and keeps only its
+/// uuid, before the region sees the row. The region does the same narrowing with
+/// `ferroan_region::groups::member_agent_id` and answers the nil for a text it
+/// refuses, so no pair is lost or invented between the store and the packet.
+/// `role_id` is already a uuid on both sides and needs no narrowing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupRoleMember {
+    pub role_id: Uuid,
+    pub member_id: Uuid,
+}
+
 /// One row of `GroupsModule.GroupTitlesRequest`'s answer (804-826): the title
 /// of one role the requesting avatar holds in the group, and whether that role
 /// is the group's selected one. A non-member holds no role and so answers an
@@ -2223,6 +2310,23 @@ pub enum SceneReply {
     /// least one: the two are told apart by the list's length and not by the
     /// answer's variant.
     GroupMembers(Vec<SceneGroupMember>),
+    /// `GroupsModule.GroupRoleDataRequest` (866-873) answered (Q763): every role
+    /// of the group, in the service's own order, for the circuit to put into one
+    /// (372). An empty list still answers one packet, with `RoleCount` zero and
+    /// no `RoleData` block, which is what `HandleGroupRoleDataRequest`'s
+    /// unconditional `OutPacket` (12021) does for a group with no roles; a region
+    /// with no groups module answers [`SceneReply::Missing`] and sends nothing
+    /// (11989-11990).
+    GroupRoles(Vec<SceneGroupRole>),
+    /// `GroupsModule.GroupRoleMembersRequest` (875-889) answered (Q763): every
+    /// (role, member) pair of the group, in the service's own order, whole and
+    /// not already cut, because the pin reads the count once at 12034 before its
+    /// loop and writes that total into every (374)'s `TotalPairs` (12049). An
+    /// empty list answers an empty list and not [`SceneReply::Missing`]: the
+    /// pin's `while (mappings.Count > 0)` (12036) sends no packet for it, so the
+    /// two are told apart by the list's length and not by the answer's variant,
+    /// exactly as [`SceneReply::GroupMembers`] is.
+    GroupRoleMembers(Vec<SceneGroupRoleMember>),
     /// `GroupsModule.GroupTitlesRequest` (804-826) answered: the titles the
     /// requesting avatar holds in the group, in the service's own order.
     GroupTitles(Vec<SceneGroupTitle>),
@@ -2420,6 +2524,26 @@ enum GroupRequest {
         group: Uuid,
         request_id: Uuid,
         members: Vec<SceneGroupMember>,
+    },
+    /// `GroupRoleDataRequest` (371) (Q763): the ids the 372 echoes and the whole
+    /// role list. One packet however long the list is, so nothing is held and the
+    /// answer rides whole.
+    RoleData {
+        group: Uuid,
+        request_id: Uuid,
+        roles: Vec<SceneGroupRole>,
+    },
+    /// `GroupRoleMembersRequest` (373) (Q763): the ids the 374s echo and the
+    /// whole pair list, which [`State::send_group_role_members`] cuts into
+    /// packets of 32 pairs. The list rides the answer whole rather than already
+    /// cut for the reason [`GroupRequest::Members`] gives — the pin reads the
+    /// count once at 12034, before its loop, and writes it into every packet's
+    /// `TotalPairs` at 12049 — and because the cut is 32 here and 25 there, so
+    /// the two lists cannot share a cut.
+    RoleMembers {
+        group: Uuid,
+        request_id: Uuid,
+        pairs: Vec<SceneGroupRoleMember>,
     },
     /// `GroupTitlesRequest` (375): the ids the 376 echoes and the title list.
     Titles {
@@ -3096,12 +3220,84 @@ struct HeldMembers {
     agent_id: Uuid,
     group: Uuid,
     request_id: Uuid,
+    /// The whole list's length, which every block advertises: the (367)'s
+    /// `GroupData.MemberCount` (11950, 11967) and the (374)'s `AgentData`
+    /// `TotalPairs` (12034, 12049), both read once before the loop. A C# `int`
+    /// on both sides, so the (374)'s `(uint)` cast at 12049 is the circuit's own
+    /// `as u32` at the cut and not a second count.
     total: i32,
-    rows: VecDeque<SceneGroupMember>,
+    rows: HeldRows,
     /// Whether this list has reported the hold already. One episode and not a
     /// new one per pass the tail stays held, the shape [`HeldMap::reported`] and
     /// [`State::held_avatar`] follow.
     reported: bool,
+}
+
+/// What one hold's rows are, and so the block the pass cuts them into and the id
+/// the readout names.
+///
+/// Q762's hold was built for one list, the (366) member rows. Q763's (374)
+/// pairs join it rather than keeping a second queue of the same shape, because
+/// the two lists agree on everything the policy is made of — each advertises a
+/// count the whole list holds, each leaves in packets the outbox may not have
+/// room for, each must leave in the order the pin wrote them, and each is
+/// bounded by the same store figure — and differ only in the block's width and
+/// the readout's id. An enum carries that difference in one place; two queues
+/// would carry the whole policy, the bound, the drain order and the once-per-
+/// episode readout twice, and the second copy would be the one a later change
+/// forgot.
+enum HeldRows {
+    /// (366) member rows, cut [`GROUP_MEMBERS_BLOCK`] at a time and reported
+    /// under [udp.group-member-hold](../../../../docs/limits/udp.group-member-hold.md).
+    Members(VecDeque<SceneGroupMember>),
+    /// (374) (role, member) pairs, cut [`GROUP_ROLE_MEMBERS_BLOCK`] at a time
+    /// and reported under
+    /// [udp.group-role-member-hold](../../../../docs/limits/udp.group-role-member-hold.md).
+    RoleMembers(VecDeque<SceneGroupRoleMember>),
+}
+
+impl HeldRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Members(rows) => rows.len(),
+            Self::RoleMembers(rows) => rows.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The block this kind of list cuts to: the pin's own number on each side
+    /// (11954-11956 and 12038-12040), and not a bound of Ferroan's.
+    fn block(&self) -> usize {
+        match self {
+            Self::Members(_) => GROUP_MEMBERS_BLOCK,
+            Self::RoleMembers(_) => GROUP_ROLE_MEMBERS_BLOCK,
+        }
+    }
+
+    /// The limit id this kind of list reports when one of its blocks waits. The
+    /// two ids share one configured figure and one bound, and differ in what the
+    /// held rows are, so a readout names the list that waited and not merely
+    /// that some list did.
+    fn hold_id(&self) -> &'static str {
+        match self {
+            Self::Members(_) => UDP_GROUP_MEMBER_HOLD,
+            Self::RoleMembers(_) => UDP_GROUP_ROLE_MEMBER_HOLD,
+        }
+    }
+
+    fn drain(&mut self, count: usize) {
+        match self {
+            Self::Members(rows) => {
+                rows.drain(..count);
+            }
+            Self::RoleMembers(rows) => {
+                rows.drain(..count);
+            }
+        }
+    }
 }
 
 /// One block cut off the head member list: the datagrams it encoded to, and the
@@ -7479,6 +7675,26 @@ impl State {
             if let Ok(request) = packet.decode::<GroupMembersRequest>() {
                 self.request_group_members(expect, &request)?;
             }
+        } else if packet.id == GroupRoleDataRequest::ID {
+            // `HandleGroupRoleDataRequest` (LLClientView.cs 11987-12022): the
+            // module-null return is the region's, and the packet's
+            // `GroupData.GroupID` is the only id the handler reads, so the post
+            // carries the group and nothing else. Registered async at 8684, so
+            // the bridge runs off this loop and the one (372) is built where the
+            // answer lands.
+            if let Ok(request) = packet.decode::<GroupRoleDataRequest>() {
+                self.request_group_role_data(expect, &request)?;
+            }
+        } else if packet.id == GroupRoleMembersRequest::ID {
+            // `HandleGroupRoleMembersRequest` (12024-12068): the same module-null
+            // return and the same single id read. The list is narrower than the
+            // (366)'s by the service's own visibility rule (472-482), which is
+            // the region's and not this arm's. Registered async at 8685, so the
+            // bridge runs off this loop and the blocks of 32 pairs are cut where
+            // the answer lands.
+            if let Ok(request) = packet.decode::<GroupRoleMembersRequest>() {
+                self.request_group_role_members(expect, &request)?;
+            }
         } else if packet.id == GroupProfileRequest::ID {
             // `HandleGroupProfileRequest` (11881-11939): the ten-second rule is
             // this circuit's state and is read and written before the bridge is
@@ -9717,7 +9933,7 @@ impl State {
                 // to the next one rather than looping on a block it cannot cut.
                 MemberCut::Lost(rows) => {
                     if let Some(hold) = self.held_members.front_mut() {
-                        hold.rows.drain(..rows);
+                        hold.rows.drain(rows);
                     }
                 }
                 MemberCut::Block(MemberBlock { payloads, rows }) => {
@@ -9732,7 +9948,7 @@ impl State {
                     }
                     self.pending_task.extend(payloads);
                     if let Some(hold) = self.held_members.front_mut() {
-                        hold.rows.drain(..rows);
+                        hold.rows.drain(rows);
                     }
                 }
             }
@@ -9742,6 +9958,12 @@ impl State {
     /// The hold's readout for a block that waits: once per list and not once per
     /// pass the list stays held, the shape [`HeldMap::reported`] follows and the
     /// reason [`HeldMembers::reported`] is on the hold rather than beside it.
+    ///
+    /// The id is the held list's own and not one figure for the queue
+    /// ([`HeldRows::hold_id`]): a (366) member list and a (374) role-member list
+    /// share the bound and the shape, and the readout has to say which one
+    /// waited or the two are told apart only by the operator's own knowledge of
+    /// what the viewer had asked for.
     fn report_member_hold(&mut self) {
         let Some(hold) = self.held_members.front_mut() else {
             return;
@@ -9752,7 +9974,7 @@ impl State {
         hold.reported = true;
         let agent = hold.agent_id.to_string();
         ferroan_diag::hit(&ferroan_diag::Hit {
-            id: UDP_GROUP_MEMBER_HOLD,
+            id: hold.rows.hold_id(),
             kind: Kind::Soft,
             configured: MAX_MEMBER_HELD_ROWS as u64,
             observed: hold.rows.len() as u64,
@@ -9765,36 +9987,71 @@ impl State {
     /// Cut the head list's next block and encode it, leaving the rows where they
     /// are so the caller drains them only once the block has gone.
     ///
-    /// The block is built exactly as `LLClientView.cs` 11963-11980 builds it and
-    /// in the pin's field order; the two comments below are the pin's own two
-    /// shapes for a text field, which this port reproduces and
+    /// The member block is built exactly as `LLClientView.cs` 11963-11980 builds
+    /// it and in the pin's field order; the two comments below are the pin's own
+    /// two shapes for a text field, which this port reproduces and
     /// [Q661 measured in the conversion itself](../../../fixtures/alert-bytes/README.md).
+    /// The role-member block is built the same way from 12043-12063 and carries
+    /// no text at all — two uuids per block — so its width is the pin's and not
+    /// a function of what the group stores.
     fn cut_next_member_block(&mut self) -> MemberCut {
         let Some(hold) = self.held_members.front() else {
             return MemberCut::Empty;
         };
-        let rows = hold.rows.len().min(GROUP_MEMBERS_BLOCK);
-        let mut reply = GroupMembersReply::default();
-        reply.agent_data.agent_id = hold.agent_id;
-        reply.group_data.group_id = hold.group;
-        reply.group_data.request_id = hold.request_id;
-        reply.group_data.member_count = hold.total;
-        for member in hold.rows.iter().take(rows) {
-            reply.member_data.push(group_members_reply::MemberData {
-                agent_id: member.agent_id,
-                contribution: member.contribution,
-                // `Util.StringToBytes256(m.OnlineStatus)` (11977), with no null
-                // test: the span of a null string is the empty span.
-                online_status: string_to_bytes(&member.online_status, 255),
-                agent_powers: member.agent_powers,
-                // `m.Title == null ? [] : Util.StringToBytes256(m.Title)`
-                // (11979): the null arm and the empty arm are the same bytes.
-                title: string_to_bytes(&member.title, 255),
-                is_owner: member.is_owner,
-            });
-        }
-        match encode_payload(&reply) {
-            Ok(payloads) => MemberCut::Block(MemberBlock { payloads, rows }),
+        let count = hold.rows.len().min(hold.rows.block());
+        // Each arm encodes its own reply, and not one arm builds a reply the
+        // shared tail encodes: the two packets are different types and the tail
+        // would have to take them as an enum of their own, which is the same
+        // branching moved rather than removed. `encode_payload` is generic over
+        // the message, so the tail below is one `match` over one `Result`.
+        let encoded = match &hold.rows {
+            HeldRows::Members(rows) => {
+                let mut reply = GroupMembersReply::default();
+                reply.agent_data.agent_id = hold.agent_id;
+                reply.group_data.group_id = hold.group;
+                reply.group_data.request_id = hold.request_id;
+                reply.group_data.member_count = hold.total;
+                for member in rows.iter().take(count) {
+                    reply.member_data.push(group_members_reply::MemberData {
+                        agent_id: member.agent_id,
+                        contribution: member.contribution,
+                        // `Util.StringToBytes256(m.OnlineStatus)` (11977), with no null
+                        // test: the span of a null string is the empty span.
+                        online_status: string_to_bytes(&member.online_status, 255),
+                        agent_powers: member.agent_powers,
+                        // `m.Title == null ? [] : Util.StringToBytes256(m.Title)`
+                        // (11979): the null arm and the empty arm are the same bytes.
+                        title: string_to_bytes(&member.title, 255),
+                        is_owner: member.is_owner,
+                    });
+                }
+                encode_payload(&reply)
+            }
+            HeldRows::RoleMembers(rows) => {
+                let mut reply = GroupRoleMembersReply::default();
+                reply.agent_data.agent_id = hold.agent_id;
+                reply.agent_data.group_id = hold.group;
+                reply.agent_data.request_id = hold.request_id;
+                // `TotalPairs = (uint)mappingsCount` (12049): the count was read
+                // once before the loop at 12034 and is never negative, being a
+                // list length, so the cast reinterprets nothing.
+                reply.agent_data.total_pairs = hold.total as u32;
+                for pair in rows.iter().take(count) {
+                    reply
+                        .member_data
+                        .push(group_role_members_reply::MemberData {
+                            role_id: pair.role_id,
+                            member_id: pair.member_id,
+                        });
+                }
+                encode_payload(&reply)
+            }
+        };
+        match encoded {
+            Ok(payloads) => MemberCut::Block(MemberBlock {
+                payloads,
+                rows: count,
+            }),
             // `encode_payload` reports every refusal it can make through one of
             // these two — `TooLarge` from the datagram check, `Split` from the
             // splitter — and both have written their own readout before they
@@ -9802,7 +10059,7 @@ impl State {
             // loses nothing here because the pin splits and enqueues every
             // datagram it makes; a block past both bounds is past what any
             // circuit carries.
-            Err(_) => MemberCut::Lost(rows),
+            Err(_) => MemberCut::Lost(count),
         }
     }
 
@@ -12244,6 +12501,29 @@ async fn serve_socket_reporting(
                     }) => {
                         state.send_group_members(&expect, group, request_id, members)?;
                     }
+                    Some(GroupRequest::RoleData {
+                        group,
+                        request_id,
+                        roles,
+                    }) => {
+                        // `HandleGroupRoleDataRequest` (12021): one (372) per
+                        // request however many roles the group carries, out on
+                        // `ThrottleOutPacketType.Task`.
+                        state.send_group_role_data(&expect, group, request_id, roles)?;
+                    }
+                    Some(GroupRequest::RoleMembers {
+                        group,
+                        request_id,
+                        pairs,
+                    }) => {
+                        // `HandleGroupRoleMembersRequest` (12036-12067): one
+                        // (374) per 32 pairs, each carrying the whole count, out
+                        // on `ThrottleOutPacketType.Task`, and none at all for an
+                        // empty list. The pair list joins the same hold as the
+                        // (367)'s member rows, for the reason
+                        // [`State::send_group_members`] gives.
+                        state.send_group_role_members(&expect, group, request_id, pairs)?;
+                    }
                     Some(GroupRequest::Titles {
                         group,
                         request_id,
@@ -13239,6 +13519,8 @@ mod tests {
                 SceneCall::ActivateGroup(_)
                 | SceneCall::GroupNames(_)
                 | SceneCall::GroupMembers(_)
+                | SceneCall::GroupRoleData(_)
+                | SceneCall::GroupRoleMembers(_)
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_)
                 | SceneCall::GroupNoticesList(_)
