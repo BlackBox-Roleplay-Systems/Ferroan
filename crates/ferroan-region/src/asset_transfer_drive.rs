@@ -232,7 +232,10 @@ mod tests {
     use axum::response::IntoResponse;
     use ferroan_scene::asset_transfer::TransferClaim;
     use ferroan_scene::notecard::ASSET_TYPE_NOTECARD;
+    use ferroan_scene::terse::ViewerFeed;
+    use ferroan_scene::{AvatarLook, AvatarPacket, DeleteRights, ViewerLink};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32};
     use std::time::Duration;
 
     /// The viewer the worker asks under, the item and the asset it asks for,
@@ -379,12 +382,33 @@ mod tests {
         }
     }
 
-    /// Both services on one listener: `/xinventory` answers `GETITEM` under
-    /// [`ItemAnswer`], and `/assets/{id}` serves the asset under [`AssetAnswer`]
-    /// — an id it does not know is [`UNKNOWN`] here and is a 404 for every other,
-    /// which is the same null. Every request is recorded, so the read the worker
-    /// ran is observable from outside it.
+    /// The asset the mock's `/assets/{id}` route answers with, in the three
+    /// figures the answer is built from: the id `SendAsset` writes at parameter
+    /// offset 0 for source `Asset` (3747), the type code it writes at 16 (3749)
+    /// and the bytes it cuts into chunks.
+    #[derive(Clone)]
+    struct ServedAsset {
+        id: Uuid,
+        type_code: i8,
+        data: Vec<u8>,
+    }
+
+    /// Both services on one listener, answering with the defaults every row
+    /// above runs on: [`AssetAnswer::Served`] is [`ASSET`], a notecard and
+    /// [`asset_body`].
     async fn mock_services(item: ItemAnswer, asset: AssetAnswer) -> (String, Arc<Recorded>) {
+        mock_services_with(item, asset, None).await
+    }
+
+    /// [`mock_services`] with the asset it serves replaced. `served` is `None`
+    /// for every row above and carries the recording's own id, type and bytes
+    /// for the row at the foot of this file, which compares the answer against
+    /// the recording rather than against a body this file chose.
+    async fn mock_services_with(
+        item: ItemAnswer,
+        asset: AssetAnswer,
+        served: Option<ServedAsset>,
+    ) -> (String, Arc<Recorded>) {
         let recorded = Arc::new(Recorded::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -425,9 +449,11 @@ mod tests {
 
         let assets = {
             let recorded = Arc::clone(&recorded);
+            let served = served.map(Arc::new);
             axum::routing::get(
                 move |axum::extract::Path(id): axum::extract::Path<String>| {
                     let recorded = Arc::clone(&recorded);
+                    let served = served.clone();
                     async move {
                         recorded
                             .assets
@@ -435,8 +461,8 @@ mod tests {
                             .unwrap()
                             .push(format!("/assets/{id}"));
                         match asset {
-                            AssetAnswer::Served => asset_reply(false),
-                            AssetAnswer::NilData => asset_reply(true),
+                            AssetAnswer::Served => asset_reply(false, served.as_deref()),
+                            AssetAnswer::NilData => asset_reply(true, served.as_deref()),
                             AssetAnswer::Missing => {
                                 axum::http::StatusCode::NOT_FOUND.into_response()
                             }
@@ -504,17 +530,27 @@ mod tests {
     /// `<Data>` that is present and not nil clears it
     /// (`crates/ferroan-services/src/asset/xml.rs` 168-178), so a nil element is
     /// the document `SendAsset` refuses at 3734-3738 and not the null.
-    fn asset_document(nil_data: bool) -> Vec<u8> {
+    ///
+    /// `served` is `None` for every row above and answers with [`ASSET`], a
+    /// notecard and [`asset_body`]; the row at the foot of this file replaces all
+    /// three with the recording's, because the header it compares against names
+    /// an id of the recording's own and a type code `SendAsset` writes at
+    /// parameter offset 16 (3749).
+    fn asset_document(nil_data: bool, served: Option<&ServedAsset>) -> Vec<u8> {
+        let (id, type_code, data) = match served {
+            None => (ASSET, ASSET_TYPE_NOTECARD as i8, asset_body()),
+            Some(served) => (served.id, served.type_code, served.data.clone()),
+        };
         let asset = ferroan_services::Asset {
-            id: ASSET,
+            id,
             name: "the card".to_owned(),
             description: String::new(),
-            type_code: ASSET_TYPE_NOTECARD as i8,
+            type_code,
             local: false,
             temporary: false,
             creator_id: Uuid::nil().to_string(),
             flags: 0,
-            data: asset_body(),
+            data,
             upload_attempts: 0,
         };
         let document = String::from_utf8(ferroan_services::encode_asset(&asset))
@@ -534,11 +570,11 @@ mod tests {
         .into_bytes()
     }
 
-    fn asset_reply(nil_data: bool) -> axum::response::Response {
+    fn asset_reply(nil_data: bool, served: Option<&ServedAsset>) -> axum::response::Response {
         (
             axum::http::StatusCode::OK,
             [(axum::http::header::CONTENT_TYPE, "text/xml")],
-            asset_document(nil_data),
+            asset_document(nil_data, served),
         )
             .into_response()
     }
@@ -971,6 +1007,456 @@ mod tests {
             waiting.load(std::sync::atomic::Ordering::Acquire),
             0,
             "both jobs were taken off the queue and freed their slots"
+        );
+    }
+
+    /// The pin [`docs/REFERENCES.md`](../../../docs/REFERENCES.md) names, which
+    /// the recording below was made at and which the assertion at the foot of
+    /// this row holds.
+    const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    /// The recording's own structs, narrowed to the one case this row drives.
+    /// [`asset_transfer_replay.rs`](../../ferroan-scene/src/frame/tests/asset_transfer_replay.rs)
+    /// reads the same file with wider structs for its fifteen cases; these carry
+    /// the six fields one source-2 answer needs and nothing else.
+    #[derive(serde::Deserialize)]
+    struct XferFixture {
+        revision: String,
+        transfer_cases: Vec<XferCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct XferCase {
+        name: String,
+        setup: XferSetup,
+        steps: Vec<XferStep>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct XferSetup {
+        agent: String,
+        transfer_id: String,
+        channel_type: i32,
+        /// The asset the world holds, `None` on the cases that name an id nothing
+        /// stored and on the estate covenant's, which names a `Texture` and a nil
+        /// id and so carries an asset the recording does not describe.
+        asset: Option<XferAsset>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct XferAsset {
+        asset_id: String,
+        /// The recording spells the asset type `type`, the C# property name
+        /// `SendAsset` writes at parameter offset 16 (3749).
+        #[serde(rename = "type")]
+        asset_type: i8,
+        bytes: usize,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct XferStep {
+        op: String,
+        /// Only a request step carries this and the two below; the recording's
+        /// one abort step carries a transfer id and a channel type instead, so
+        /// the fixture is read whole and every field is optional but the op and
+        /// the answers.
+        source_type: Option<i32>,
+        /// The whole ninety-six-byte parameter block.
+        params: Option<String>,
+        /// OpenMetaverse's own `ToBytes()` pushed through the pin's `ZeroEncode`
+        /// (LLUDPServer.cs 711-750), so decoding it is the viewer's side of the
+        /// recording and not a transcription of it.
+        request: Option<String>,
+        sent: Vec<XferSent>,
+    }
+
+    /// One answer the pin's outbox held. Every field is optional because the
+    /// fixture is read whole and its fifteen cases answer four different kinds.
+    #[derive(serde::Deserialize)]
+    struct XferSent {
+        kind: String,
+        message: i32,
+        transfer_id: Option<String>,
+        channel_type: Option<i32>,
+        target_type: Option<i32>,
+        status: Option<i32>,
+        size: Option<i32>,
+        params: Option<String>,
+        params_len: Option<i32>,
+        packet: Option<i32>,
+        data: Option<String>,
+    }
+
+    /// A recording's hex, which is lower-case and even-length.
+    fn hex(text: &str) -> Vec<u8> {
+        assert!(
+            text.len().is_multiple_of(2),
+            "the recording's hex is even-length: {text}"
+        );
+        (0..text.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                    .unwrap_or_else(|_| panic!("the recording's hex is base 16: {text}"))
+            })
+            .collect()
+    }
+
+    /// Bytes as the recording spells them.
+    fn unhex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// A uuid as the recording spells it. The fixture carries the hyphenated
+    /// form in `setup` and the bare one in `sent`, because `sent` is read off the
+    /// packet's own serialisation and the wire has no hyphens; comparing bytes
+    /// rather than strings keeps the two from being mistaken for one another.
+    fn unuuid(id: &Uuid) -> String {
+        unhex(id.as_bytes())
+    }
+
+    /// Attach a viewer so the frame's delivery door is observable: the attach
+    /// registers the viewer in the scene's registry and `Scene.send` checks
+    /// nothing but that registry, so an answer rides with no presence behind it
+    /// (`attachment_save.rs`'s helper, which `buy_drive.rs`'s tests copy too).
+    async fn attach(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Wearer".to_owned(),
+                last_name: "Notecard".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+            rights: DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        feed
+    }
+
+    /// The transfer answers on the wearer's feed, read once the header has
+    /// arrived and the feed has gone quiet.
+    ///
+    /// The frame delivers on its own thread, so the await of the request is not
+    /// the delivery, and `take_avatar_packets` removes what it hands over — so
+    /// every poll's packets are kept and the predicate reads their union
+    /// (`attachment_save.rs`'s note). The quiet period is what says the run is
+    /// over: one answer is a header and its chunks, so once the header is in and
+    /// nothing more follows for [`QUIET`], the comparison below reads a finished
+    /// sequence rather than a half one, and a region that answers with fewer
+    /// chunks fails on the comparison and names the figure rather than timing
+    /// out. Anything else on the feed — the attach's seeds among them — is left
+    /// out, because this row compares the answer and not the session.
+    async fn transfer_answer(feed: &ViewerFeed) -> Vec<AvatarPacket> {
+        const QUIET: Duration = Duration::from_millis(300);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut arrived: Vec<AvatarPacket> = Vec::new();
+        let mut header_at: Option<tokio::time::Instant> = None;
+        loop {
+            for packet in feed.take_avatar_packets(usize::MAX) {
+                match packet {
+                    AvatarPacket::TransferInfo(_) => {
+                        header_at = Some(tokio::time::Instant::now());
+                        arrived.push(packet);
+                    }
+                    AvatarPacket::TransferPacket(_) => arrived.push(packet),
+                    _ => {}
+                }
+            }
+            if let Some(heard) = header_at
+                && tokio::time::Instant::now() - heard >= QUIET
+            {
+                return arrived;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no complete transfer answer reached the wearer in 20 s: {} packet(s) arrived, \
+                 the header {}",
+                arrived.len(),
+                if header_at.is_some() {
+                    "arrived and the feed never went quiet"
+                } else {
+                    "never arrived"
+                },
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// A recorded viewer request into a running local region, and the pin's own
+    /// answer back out of it, compared field by field.
+    ///
+    /// The twelve rows above post a job to a channel this file owns and the
+    /// scene's twenty-four drive `TerrainFrame::transfer_request` against a feed
+    /// it reads; neither reaches the line between them, the worker's
+    /// `frame.transfer_fetched(job, fetch)` below, without which an admitted job
+    /// is queued, fetched and dropped and the viewer waits forever. Both can
+    /// pass with that line disconnected. So this row posts the pin's own (153)
+    /// through `TerrainFrame::transfer_request` — the door the circuit's arm
+    /// reaches — with the bytes the recording carries on the wire, and reads the
+    /// (154) and its chunks back off the wearer's feed against what
+    /// `TestLLUDPServer` recorded at Pin10 for the same request.
+    ///
+    /// The case is `transfer_asset_plain`, source `Asset` (2): the one recorded
+    /// source `HandleTransferRequest` runs with no permission gate at all
+    /// (10198), so reproducing it needs no part staged, no permissions module
+    /// subscribed and no inventory read. The mock beside it serves both services
+    /// and both URIs, as a region's startup requires, and the row asserts the
+    /// inventory endpoint was never asked — which is the pin's behaviour on this
+    /// source and not an omission here. The item road is the twelve above and
+    /// the scene's twenty-four.
+    ///
+    /// The category is not read. It is the circuit's figure and not the frame's,
+    /// and [`xfer-transfer`](../../../docs/testing/oracles/xfer-transfer.md)
+    /// records all four of these answers at `ThrottleOutPacketType.Asset` (6),
+    /// which is what the circuit's asset bucket spends for them.
+    #[tokio::test]
+    async fn a_running_region_serves_a_recorded_request_with_the_pins_own_answer() {
+        let fixture: XferFixture =
+            serde_json::from_str(include_str!("../../../fixtures/xfer/observations.json"))
+                .expect("the xfer fixture parses");
+        assert_eq!(
+            fixture.revision, PIN10,
+            "the recording is from the pin docs/REFERENCES.md names"
+        );
+        let case = fixture
+            .transfer_cases
+            .iter()
+            .find(|case| case.name == "transfer_asset_plain")
+            .expect("the recording carries transfer_asset_plain");
+        assert_eq!(
+            case.steps.len(),
+            1,
+            "the case is one request and its own answer"
+        );
+        let step = &case.steps[0];
+        assert_eq!(step.op, "transfer_request");
+
+        // The request off the wire and not off the setup block, so the four
+        // fields below are the ones a viewer sent and not the ones this file
+        // wrote into a struct.
+        let wire = step
+            .request
+            .as_deref()
+            .expect("a request step carries its datagram");
+        let packet =
+            ferroan_protocol::parse_packet(&hex(wire)).expect("the recorded datagram parses");
+        assert_eq!(
+            packet.id,
+            ferroan_protocol::MsgId::Low(153),
+            "the recording's request is a `TransferRequest`"
+        );
+        let request = packet
+            .decode::<ferroan_protocol::msgs::TransferRequest>()
+            .expect("the body is a (153)")
+            .transfer_info;
+        assert_eq!(request.transfer_id, uuid(&case.setup.transfer_id));
+        assert_eq!(request.channel_type, case.setup.channel_type);
+        assert_eq!(
+            request.source_type,
+            step.source_type.expect("a request step carries its source")
+        );
+        assert_eq!(
+            request.params,
+            hex(step
+                .params
+                .as_deref()
+                .expect("a request step carries its block")),
+            "the ninety-six bytes the step carries and the ones the packet decodes to are one \
+             block, and it is the block 10225-10227 reads three ids out of"
+        );
+
+        // The asset the pin stored and `LocalAssetServiceConnector.Get` read
+        // back: the recording's own id and type, and its own bytes, which are
+        // the three chunks' payloads concatenated.
+        let asset = case
+            .setup
+            .asset
+            .as_ref()
+            .expect("the case's world holds an asset");
+        let recorded_header = step
+            .sent
+            .iter()
+            .find(|sent| sent.kind == "transfer_info")
+            .expect("the recording's answer opens with a (154)");
+        assert_eq!(
+            recorded_header.message, 154,
+            "the recording's header is a (154), the message number its own wire id `ffff009a` \
+             reads as"
+        );
+        let recorded_chunks: Vec<&XferSent> = step
+            .sent
+            .iter()
+            .filter(|sent| sent.kind == "transfer_packet")
+            .collect();
+        assert!(
+            !recorded_chunks.is_empty(),
+            "the answer carries chunks to compare"
+        );
+        let body: Vec<u8> = recorded_chunks
+            .iter()
+            .flat_map(|chunk| hex(chunk.data.as_deref().expect("a chunk carries its payload")))
+            .collect();
+        assert_eq!(
+            body.len(),
+            asset.bytes,
+            "the chunks' payloads are the whole asset and not a piece of it"
+        );
+        let served = ServedAsset {
+            id: uuid(&asset.asset_id),
+            type_code: asset.asset_type,
+            data: body,
+        };
+
+        let (base, recorded) =
+            mock_services_with(ItemAnswer::Served, AssetAnswer::Served, Some(served)).await;
+        let (assets, inventory) = clients(&base);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let agent = uuid(&case.setup.agent);
+        let feed = attach(&frame, agent).await;
+        let inbox = frame
+            .transfer_inbox()
+            .expect("the frame hands the region's worker its inbox");
+        let _worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            inventory,
+            Library::absent(),
+        );
+
+        frame
+            .transfer_request(
+                agent,
+                request.transfer_id,
+                request.channel_type,
+                request.source_type,
+                request.params.clone(),
+            )
+            .expect("the frame admits a request from an attached viewer");
+
+        let answer = transfer_answer(&feed).await;
+        let headers: Vec<&ferroan_protocol::msgs::TransferInfo> = answer
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::TransferInfo(info) => Some(&**info),
+                _ => None,
+            })
+            .collect();
+        let chunks: Vec<&ferroan_protocol::msgs::TransferPacket> = answer
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::TransferPacket(chunk) => Some(&**chunk),
+                _ => None,
+            })
+            .collect();
+
+        // The header, field by field. `params` is the one figure 3747 and 3749
+        // write and the one a wrong source arm gets wrong: source 2 names the
+        // asset it fetched and its type, and source 3 copies the viewer's own
+        // block instead.
+        assert_eq!(
+            headers.len(),
+            1,
+            "the pin's answer is one (154) and the recording holds one"
+        );
+        let header = &headers[0].transfer_info;
+        assert_eq!(
+            unuuid(&header.transfer_id),
+            recorded_header
+                .transfer_id
+                .as_deref()
+                .expect("a transfer id"),
+            "the header names the transfer the viewer asked for"
+        );
+        assert_eq!(
+            header.channel_type,
+            recorded_header.channel_type.expect("a channel type")
+        );
+        assert_eq!(
+            header.target_type,
+            recorded_header.target_type.expect("a target type")
+        );
+        assert_eq!(header.status, recorded_header.status.expect("a status"));
+        assert_eq!(header.size, recorded_header.size.expect("a size"));
+        assert_eq!(
+            header.params.len(),
+            recorded_header.params_len.expect("a parameter length") as usize,
+            "the header's parameter block is the length the recording's own body check counted"
+        );
+        assert_eq!(
+            unhex(&header.params),
+            recorded_header
+                .params
+                .as_deref()
+                .expect("a parameter block"),
+            "the header's parameters are the asset id and its type the pin wrote at 3747 and 3749"
+        );
+
+        // The chunks, in order and whole.
+        assert_eq!(
+            chunks.len(),
+            recorded_chunks.len(),
+            "the recording cut the asset into {} chunk(s) and the region cut it into another \
+             number",
+            recorded_chunks.len()
+        );
+        for (index, (got, expected)) in chunks.iter().zip(recorded_chunks.iter()).enumerate() {
+            let got = &got.transfer_data;
+            assert_eq!(
+                unuuid(&got.transfer_id),
+                expected.transfer_id.as_deref().expect("a transfer id"),
+                "chunk {index} names the same transfer as the header"
+            );
+            assert_eq!(
+                got.channel_type,
+                expected.channel_type.expect("a channel type")
+            );
+            assert_eq!(
+                got.packet,
+                expected.packet.expect("a packet number"),
+                "chunk {index} is the pin's own position in the run"
+            );
+            assert_eq!(
+                got.status,
+                expected.status.expect("a status"),
+                "chunk {index}'s status is 0 while more come and 1 on the last (3793-3800)"
+            );
+            assert_eq!(
+                expected.message, 17,
+                "chunk {index} is a (17), the message number the pin's single-byte high id `11` \
+                 reads as"
+            );
+            let want = hex(expected.data.as_deref().expect("a payload"));
+            assert_eq!(
+                got.data.len(),
+                want.len(),
+                "chunk {index} carries the length the recording cut it to"
+            );
+            assert_eq!(
+                unhex(&got.data),
+                expected.data.as_deref().expect("a payload"),
+                "chunk {index} carries the pin's own bytes and not a re-cut of them"
+            );
+        }
+
+        // The two reads the region made, and the one it did not.
+        assert_eq!(
+            recorded.paths(),
+            [format!("/assets/{}", asset.asset_id)],
+            "the worker asked the asset service for the id `MakeAssetRequest` picked (13306)"
+        );
+        assert_eq!(
+            recorded.bodies(),
+            Vec::<String>::new(),
+            "source 2 runs no gate at 10198, so the inventory service is served and never asked"
         );
     }
 }

@@ -123,7 +123,7 @@ The door in front is this crate's `scene_call.rs`, whose two arms (926
 and 936) carry the packet's four fields and the abort's two to
 `TerrainFrame::transfer_request` and `transfer_abort`
 (`crates/ferroan-scene/src/frame.rs` 8758 and 8780) and return no
-reply, as Q735's and Q856's do. The twelve tests in
+reply, as Q735's and Q856's do. The thirteen tests in
 `asset_transfer_drive.rs`'s `mod tests` (230) hold the two reads
 against one mock listener carrying both services, every request
 recorded so the read the worker ran is observable from outside it: the
@@ -136,7 +136,29 @@ and `the_worker_runs_the_read_the_job_named` drives `spawn` itself and
 reads back `METHOD=GETITEM&ID=…&PRINCIPAL=…` and `/assets/{id}` from
 the two services.
 
-Three of the twelve hold the two stores against each other, on the tree
+The thirteenth spans the door the other twelve sit behind. They post a
+job to a channel the file owns and read the services; none of them
+reaches `frame.transfer_fetched(job, fetch)` (158), and all of them
+pass with that line disconnected.
+`a_running_region_serves_a_recorded_request_with_the_pins_own_answer`
+attaches a viewer to a running `TerrainFrame`, posts the recording's own
+(153) — decoded off the wire bytes rather than off the fixture's setup
+block — through `TerrainFrame::transfer_request`, and reads the (154)
+and its three (17)s back off the wearer's feed, comparing every field of
+every one against what `TestLLUDPServer` recorded at Pin10 for the same
+request: the transfer id, the channel, the target type, the status, the
+size, the parameter block's length and its twenty bytes, and per chunk
+its number, its status, its length and its bytes. The case is
+`transfer_asset_plain`, source `Asset` (2), the one recorded source
+`HandleTransferRequest` runs with no permission gate at all (10198), so
+the row needs no part staged and no permissions module subscribed; the
+mock serves both services and the row asserts the inventory endpoint
+was never asked, which is the pin's behaviour on this source. Its
+mutation is the callback disconnected, and it reddens that row alone
+while the other twelve stay green — the twelve passing with the answer
+never posted is the hole the row closes.
+
+Three of the thirteen hold the two stores against each other, on the tree
 `library_with_the_cards` writes from the pin's own two library files:
 `the_pins_welcome_notecard_row_answers_the_inventory_miss` answers an
 inventory null with the Welcome notecard's row and the permissions its
