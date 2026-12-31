@@ -4360,6 +4360,39 @@ mod tests {
         (addr, held, serve, release_tx)
     }
 
+    /// The membership service refusing every read: one listener answering HTTP
+    /// 503 to whatever is posted to it and recording the bodies, so a leg that
+    /// never asked is red rather than merely quiet.
+    ///
+    /// A refusal and not an empty answer is the point.
+    /// `GroupsServiceRemoteConnector.MakeRequest` (`GroupsServiceRemoteConnector.cs`
+    /// 709-727) runs the reply through `WebUtil.EnsureSuccessStatusCode`
+    /// (`WebUtil.cs` 1278-1291), whose throw its own catch rethrows at 1288-1291,
+    /// so a non-2xx is a failed read and `groups.rs` 1474-1478 ports it as an
+    /// `Err`. An empty but well-formed answer would take the `Ok(Vec::new())` arm
+    /// at `groups.rs` 3662-3664 and prove nothing about 216's `catch`.
+    async fn failing_groups_stub() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().expect("the calls").push(body);
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
     /// The account service Q921's resident (169) reads: the one `/accounts`
     /// route `grid::get_account` posts a `METHOD=getaccount` form to
     /// (`grid.rs` 898-902), answered with the XML the pinned connector parses
@@ -6639,6 +6672,109 @@ mod tests {
         );
 
         serve.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// 155-157's membership read failing, over a real circuit: no page goes out
+    /// and the cache takes no entry.
+    ///
+    /// `ProcessRequest`'s whole body is inside 114's `try`, and the groups read at
+    /// 157 is the last statement before the lock block at 160. A throw from it
+    /// reaches 216's `catch`, which logs and returns: 164-171 never assign the five
+    /// cells, 171's `AddOrUpdate` never runs, and 174-213 never send, so the asker
+    /// stays in `ClientsWaitingProps` at 1689 and hears nothing. The entry the
+    /// waiting list belongs to was created at 1697-1700 with `props` still null, so
+    /// the next ask is not 1660's cache hit either — 1687-1688's `Contains` finds
+    /// the asker already on the list and answers nothing, and the membership
+    /// service is asked once and not twice.
+    ///
+    /// The configuration is
+    /// `a_169_for_a_resident_answers_the_page_the_service_answered`'s with a
+    /// `[Groups]` section naming [`failing_groups_stub`] instead of no groups
+    /// module at all, so the difference between the two tests is the failing read
+    /// and not the harness. `a_169_with_no_account_service_answers_nothing_which_is_the_pin_s_throw`
+    /// above is the same shape for the other throw this handler carries.
+    #[tokio::test]
+    async fn a_failing_membership_read_answers_no_page_and_caches_no_entry() {
+        let (addr, calls, serve) = profile_stub().await;
+        let (accounts, _account_calls, account_serve) = account_stub().await;
+        let (groups_addr, group_calls, groups_serve) = failing_groups_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 [UserAccountService]\nUserAccountServerURI=http://{accounts}/\n\
+                 [Groups]\nEnabled=true\nModule=Groups Module V2\n\
+                 ServicesConnectorModule=Groups Remote Service Connector\n\
+                 GroupsServerURI=http://{groups_addr}/\n"
+            ),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        // A seated resident, as the test above uses: a presence 1968-1971's
+        // `IsFriendOnline` finds and an account 128's read answers, so `ok` is
+        // still true at 155 and the groups read is reached rather than skipped.
+        let target = harness.admit_other().await;
+        let target_socket = open(&harness, target).await;
+        movement(&target_socket, target, 2).await;
+        wait_arrival(&target_socket).await;
+
+        // The arrival walk reads the two seated agents' memberships through the
+        // same connector 157 does, so the count this test compares against is the
+        // one after it finished and not zero.
+        let walked = group_calls.lock().expect("the calls").len();
+        properties_request(&socket, &asker, target.agent_id, 3).await;
+        assert_eq!(
+            replies_heard(&socket).await,
+            (0, 0),
+            "a page went out whose groups read had failed, which 216's `catch` \
+             prevents: 157's throw leaves `ProcessRequest` before 160-172's cache \
+             write and before 174-213's sends"
+        );
+        assert_eq!(
+            calls.lock().expect("the calls").len(),
+            1,
+            "the fetch reached 146-147's `GetProfileData` before 155, so the page \
+             was built and only the throw stopped it"
+        );
+        assert_eq!(
+            group_calls.lock().expect("the calls").len(),
+            walked + 1,
+            "157's read was not made, so the silence above is a groups module this \
+             region never held and not 216's `catch`"
+        );
+
+        // The entry holds no `props`, so the second ask is 1683's `else` and not
+        // 1660's cache hit, and 1687-1688 answers it with nothing.
+        properties_request(&socket, &asker, target.agent_id, 4).await;
+        assert_eq!(
+            replies_heard(&socket).await,
+            (0, 0),
+            "the second ask raised a page, which 1687-1688's `Contains` prevents"
+        );
+        assert_eq!(
+            group_calls.lock().expect("the calls").len(),
+            walked + 1,
+            "the second ask fetched again, so the first one settled an entry after \
+             all and 1660 served the second from it"
+        );
+        assert_eq!(
+            calls.lock().expect("the calls").len(),
+            1,
+            "the profile service was asked twice, so the first fetch settled an \
+             entry the second one read from"
+        );
+
+        groups_serve.abort();
+        serve.abort();
+        account_serve.abort();
         harness.finish().await.unwrap();
     }
 

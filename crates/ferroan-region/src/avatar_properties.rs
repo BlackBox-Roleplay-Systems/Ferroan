@@ -57,17 +57,19 @@
 //! else, dropping the cached `UserFlags & 0xff`. The entry is
 //! [TB467](../../../docs/tranquillity-bugs/tb467-a-cached-page-replaces-the-flags-and-not-the-bit.md).
 //!
-//! Two divergences are **deliberate**, and this header is their record rather
-//! than the note's, because both are this module's own choice and neither is a
-//! feature the pin has. A group-membership read that fails answers the page
-//! **without its (173)**, where the pin's throw reaches 216's `catch` and aborts
-//! the whole request so that nothing goes out. And a foreign target's account
-//! answers three wrong cells — flags `0`, no birth text and `HG Visitor` —
-//! because answering `None` instead would take 128 to 141-142's `ok = false` and
-//! 146's skip, and every cell of a foreign page would be the 150 text. A third,
-//! the region that configures a profile service and no account service, is
-//! **reproduced** rather than diverged from and [the crate README](../README.md)
-//! records it.
+//! One divergence is **deliberate**, and this header is its record rather than
+//! the note's, because it is this module's own choice and not a feature the pin
+//! has. A foreign target's account answers three wrong cells — flags `0`, no
+//! birth text and `HG Visitor` — because answering `None` instead would take 128
+//! to 141-142's `ok = false` and 146's skip, and every cell of a foreign page
+//! would be the 150 text.
+//!
+//! A group-membership read that fails is no longer one. It answers `None` and the
+//! request dies where the pin's does, in 216's `catch`, so no page goes out and no
+//! entry is settled; it used to answer the page **without its (173)**. The region
+//! that configures a profile service and no account service was never a
+//! divergence at all — 1866-1867's null dereference lands in the same `try` — and
+//! is **reproduced**, which [the crate README](../README.md) records.
 
 use super::profile_bridge::{MR_OPEN_SIM, locked};
 use super::profile_writes::{Endpoint, Services as Writes};
@@ -474,15 +476,20 @@ struct Fetched {
     /// answered nothing. The online bit is not in it: 174-177 lands after 171.
     flags: u32,
     /// 169's `uce.avatarGroups`, and null on the wire's terms whenever 156's
-    /// `ok && m_groupsModule is not null` did not hold or the read failed.
+    /// `ok && m_groupsModule is not null` did not hold. A read that **failed** does
+    /// not reach here: 157's throw is 216's `catch`, and [`fetch`] answers `None`
+    /// so that neither 160-172's cache write nor 174-213's sends run.
     avatar_groups: Option<Vec<SceneGroupMembership>>,
 }
 
 /// 121-157 in order: the endpoint, the account, the profile service, the groups.
 ///
 /// `None` is the pin's 114's `try` and 216's `catch`: the read threw, the log
-/// carries it and no packet goes out. Only one thing here throws at the pin, the
-/// null `Scene.UserAccountService` at 1866, and it is handled below.
+/// carries it and no packet goes out. Two things here throw at the pin and both
+/// are written down rather than thrown. The null `Scene.UserAccountService` at
+/// 1866, handled below; and 157's membership read, whose
+/// `WebUtil.EnsureSuccessStatusCode` throw (`WebUtil.cs` 1278-1291) the remote
+/// groups connector answers as an `Err` (`groups.rs` 1474-1478).
 async fn fetch(services: &Services, target: Uuid) -> Option<Fetched> {
     // 121-122: `GetUserProfileServerURI(req.agent, out serverURI)` and the
     // `Length > 0` test. A blank URI is 1924's blank for a foreign sender the
@@ -583,15 +590,24 @@ async fn fetch(services: &Services, target: Uuid) -> Option<Fetched> {
                     .collect(),
             ),
             Err(error) => {
-                // The pin's read throws into 216's catch and aborts the whole
-                // request, so no packet goes out at all. Ferroan answers the page
-                // without its (173), which is the first of the two deliberate
-                // divergences this module's header records.
+                // 157's read throws into 114's `try`, and 216's `catch` logs it and
+                // the method returns: 160-172's lock block never runs, so no cell is
+                // assigned and 171's `AddOrUpdate` caches nothing, and 174-213 never
+                // send. The asker stays in `ClientsWaitingProps` at 1689 and its next
+                // ask finds its own id there at 1687 and returns at 1688, until 171's
+                // 300 seconds — which never ran — leave the entry.
+                //
+                // A refused read is not an empty one. `GroupsServiceRemoteConnector`'s
+                // `MakeRequest` runs the reply through
+                // `WebUtil.EnsureSuccessStatusCode` (`WebUtil.cs` 1278-1291) and its own
+                // catch rethrows, so a non-2xx is an `Err` here (`groups.rs`
+                // 1474-1478) and a well-formed empty answer is `Ok(vec![])`, which
+                // keeps the (173) off the page exactly as 186-187's null test does.
                 tracing::warn!(
                     "ferroan-region: the group membership rows for {target} could not be read, \
-                     so the page goes out with no groups: {error}"
+                     so the page is not built and nothing is cached: {error}"
                 );
-                None
+                return None;
             }
         };
     }
