@@ -28,6 +28,7 @@
 
 use std::time::Instant;
 
+use super::attachment_changes::AttachmentChange;
 use super::scene_detach::SCRIPT_PERMISSIONS_TO_REMOVE;
 use super::*;
 
@@ -446,13 +447,17 @@ impl Scene {
         if from_item.is_nil() {
             // 934: `PrepareScriptInstanceForSave(so, true)` — no counterpart.
             // 936–943: the lock, the appearance detach (which finds no record
-            // for a nil item and answers false), the save queue behind it and
-            // the presence lift.
-            let changed = self
+            // for a nil item and answers none), the save queue behind it and
+            // the presence lift. The record Q887 keeps is behind the same
+            // answer, so this arm records nothing for the reason it lifts
+            // nothing: a nil item id matches no record, and the model never
+            // holds one.
+            let lifted = self
                 .presences
                 .get_mut(&agent)
-                .is_some_and(|avatar| avatar.appearance_attachments.detach_attachment(from_item));
-            if changed {
+                .and_then(|avatar| avatar.appearance_attachments.detach_attachment(from_item));
+            if let Some(point) = lifted {
+                self.note_attachment_change(agent, AttachmentChange::taken_off(point, from_item));
                 self.queue_appearance_save(agent, now);
             }
             // The state 945's delete reads, taken before the lift below, for
@@ -497,12 +502,15 @@ impl Scene {
         // counterpart, and neither has the pin's own note that the snapshot
         // runs outside the lock.
         // 965: the lock is structural, as it is for the ground detach.
-        // 970–972: the appearance detach and the save queue behind it.
-        let changed = self
+        // 970–972: the appearance detach and the save queue behind it. The
+        // record Q887 keeps is behind the same answer, and the point it carries
+        // is the one the lifted record sat at.
+        let lifted = self
             .presences
             .get_mut(&agent)
-            .is_some_and(|avatar| avatar.appearance_attachments.detach_attachment(from_item));
-        if changed {
+            .and_then(|avatar| avatar.appearance_attachments.detach_attachment(from_item));
+        if let Some(point) = lifted {
+            self.note_attachment_change(agent, AttachmentChange::taken_off(point, from_item));
             self.queue_appearance_save(agent, now);
         }
         // 974: `sp.RemoveAttachment(so)` — the presence list, the group-side

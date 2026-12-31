@@ -2419,6 +2419,142 @@ fn a_re_arrival_that_reads_the_rows_clears_the_unread_mark() {
     );
 }
 
+// --- Q887 (P2.13g1): the changes an unread presence makes --------------------
+
+/// The scene Q887's three arcs read: one attachable group, the module installed
+/// and the save channel kept — and a login whose `getavatar` failed, so the
+/// presence arrives marked unread and wears nothing because it knows nothing
+/// (Q571g's third FIX above).
+fn unread_wearer_scene() -> (Scene, tokio::sync::mpsc::Receiver<AppearanceSave>) {
+    let (mut scene, _feed, save_rx) =
+        attach_scene(vec![attach_group(ATTACH_TEST_TAIL, worn_item())]);
+    assert!(
+        answer(
+            Request::StoredAttachments {
+                agent: wearer(),
+                rows: None,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the failed read reaches the frame's own door"
+    );
+    arrive(&mut scene);
+    assert!(
+        scene.presences[&wearer()].attachments_unread,
+        "the arrival marked the presence, or the case below reads the wrong leg"
+    );
+    (scene, save_rx)
+}
+
+/// The first arc on the frame's side: a wear made after the failed login read
+/// is a change of its own on the job, beside the `None`, and it carries the
+/// point the chain resolved and the group's item id in the form
+/// [`AttachmentChange::worn`] was given — the raw point with the append bit
+/// still on, which is what `ShowAttachInUserInventory` (1414) hands
+/// `SetAttachment` and what the worker's merge strips.
+///
+/// Driven through the packet-112 post and the save queue's own deadline, not
+/// through `note_attachment_change`: the record has to arrive by the wearer's
+/// own wear for the worker's merge to have anything to read.
+#[test]
+fn a_wear_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() {
+    let (mut scene, save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1);
+
+    let job = armed_save(&mut scene, save_rx);
+    assert_eq!(
+        job.attachments, None,
+        "the presence still knows nothing, so the job carries no list"
+    );
+    assert_eq!(
+        job.changes,
+        vec![crate::AttachmentChange::worn(1, worn_item())],
+        "and the wear rides beside it as the one change the wearer made"
+    );
+}
+
+/// The second arc, and the one the row is named for. A take-off after the
+/// failed read is a change of its own too, and the point it carries is the one
+/// the lifted record sat at — the map key `DetachAttachment` (724–745) already
+/// found — so the worker can lift the item out of the rows it reads back and
+/// the item does not come back at the next login.
+///
+/// The wear comes first because the take-off has something to lift: an item the
+/// presence never wore answers `None` and records nothing, as 859's `changed`
+/// answer reads it.
+#[test]
+fn a_take_off_after_a_failed_login_read_reaches_the_job_as_an_explicit_change() {
+    let (mut scene, save_rx) = unread_wearer_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+
+    attach_post(&mut scene, wearer(), local, 1);
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: local,
+        },
+        &mut scene,
+    );
+
+    let job = armed_save(&mut scene, save_rx);
+    assert_eq!(job.attachments, None, "the job still carries no list");
+    assert_eq!(
+        job.changes,
+        vec![
+            crate::AttachmentChange::worn(1, worn_item()),
+            crate::AttachmentChange::taken_off(1, worn_item()),
+        ],
+        "both halves of the wearer's session ride, in the order they were made"
+    );
+}
+
+/// The leg Q571g's preservation belongs to, and the gate that keeps it: a
+/// presence whose rows **were** read records no change, because its own model
+/// already carries the wear and its save writes the model. Without that gate a
+/// read presence would carry a delta as well as its rows, and the two would be
+/// two answers to one question.
+#[test]
+fn a_presence_whose_rows_were_read_records_no_change_beside_its_rows() {
+    let (mut scene, _feed, save_rx) =
+        attach_scene(vec![attach_group(ATTACH_TEST_TAIL, worn_item())]);
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(
+        !scene.presences[&wearer()].attachments_unread,
+        "the arrival read the rows"
+    );
+
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+    attach_post(&mut scene, wearer(), local, 1);
+
+    let job = armed_save(&mut scene, save_rx);
+    assert!(
+        job.changes.is_empty(),
+        "a presence that read its rows records nothing"
+    );
+    assert_eq!(
+        job.attachments,
+        Some(vec![
+            WornAttachment {
+                point: 1,
+                item: worn_item()
+            },
+            WornAttachment {
+                point: 4,
+                item: stored_row_item(0x00a1)
+            },
+        ]),
+        "and the wear reaches the write as a row of the model, in key order"
+    );
+}
+
 // --- the arrival walk and the two client rezzes (Q571e1) ---------------------
 
 /// The four doors the region's arrival walk reaches, each driven through the

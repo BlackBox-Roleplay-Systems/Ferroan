@@ -1605,6 +1605,22 @@ pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// bound admits no copy and publishes no item id, which the pin's own 844–846
 /// guard reads as a temporary attachment the drop refuses, and reports here.
 pub const REGION_ATTACH_COPY_WAITS: &str = "region.attach-copy-waits";
+/// The explicit attachment changes one presence may carry before its delta is
+/// given up on (`region.attachment-changes`, Q887). One entry is one wear or one
+/// take-off the wearer made while the presence's stored `_ap_` rows were unknown,
+/// because the region's login `getavatar` failed, and the save job carries the
+/// list so the worker can merge it into the rows it read back
+/// (`crates/ferroan-scene/src/frame/attachment_changes.rs`). A presence whose
+/// rows were read records nothing: its own model carries the change and its save
+/// writes the model. The count is decided from outside — every wear and take-off
+/// a viewer asks for appends one and nothing in a session bounds them — so 128 is
+/// the bound, the headroom three wear and take-off cycles over the pin's
+/// `Constants.MaxAgentAttachments` (38, `Source/OpenSim.Framework/Constants.cs`
+/// 33) need. A change past the bound is refused and the delta is given up on for
+/// the rest of the presence's life, so the next save carries no change and the
+/// worker preserves the stored rows it read rather than writing a delta this
+/// frame no longer holds in full; the report names the agent.
+pub const REGION_ATTACHMENT_CHANGES: &str = "region.attachment-changes";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
 /// job is one worn attachment leaving the scene. Three ways an avatar leaves

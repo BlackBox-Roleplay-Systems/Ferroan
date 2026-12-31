@@ -1262,6 +1262,15 @@ pub(super) struct Avatar {
     /// presence never saw. A successful post clears it, so a re-arrival that
     /// reads the rows wears them and saves them.
     pub(super) attachments_unread: bool,
+    /// The explicit attachment changes this presence made while
+    /// `attachments_unread` held (Q887): one record per wear and per take-off,
+    /// in the order the wearer made them, which the save job carries so the
+    /// region's worker can merge them into the rows it read back before it
+    /// writes. A presence whose rows were read records nothing, because its own
+    /// appearance model already carries the change and its save writes the
+    /// model. The record, its bound and the refusal the bound reports are
+    /// `super::attachment_changes`.
+    pub(super) attachment_changes: super::attachment_changes::AttachmentChanges,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -1943,6 +1952,7 @@ impl Avatar {
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             attachments_unread: false,
+            attachment_changes: super::attachment_changes::AttachmentChanges::default(),
             got_attachments_data: false,
             viewer_address: None,
         }

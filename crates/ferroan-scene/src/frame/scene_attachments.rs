@@ -29,6 +29,7 @@
 
 use super::*;
 
+use super::attachment_changes::AttachmentChange;
 use super::scene_state::AttachCopyWait;
 
 impl TerrainFrame {
@@ -1394,15 +1395,24 @@ impl Scene {
         } else {
             0
         };
+        let raw_point = i32::from(point) | flag;
         let changed = self.presences.get_mut(&agent).is_some_and(|avatar| {
             avatar
                 .appearance_attachments
-                .set_attachment(i32::from(point) | flag, item, Uuid::nil())
+                .set_attachment(raw_point, item, Uuid::nil())
         });
         // 1415–1422: the save queue behind the `changed` answer. The pin's
         // `AvatarFactory is not null` test is Ferroan's `queue_appearance_save`,
         // which skips a child presence before queueing.
         if changed {
+            // Q887: the wear is one explicit change of its own, recorded beside
+            // the queue it arms and behind the same `changed` answer. The pin
+            // needs no record — 1414 wrote `sp.Appearance` and 923 persists that
+            // same object — and a presence whose rows were read records nothing
+            // either, because its model already carries the wear and its save
+            // writes the model. Only the presence the login `getavatar` failed
+            // carries one, and that is the presence whose save has to.
+            self.note_attachment_change(agent, AttachmentChange::worn(raw_point, item));
             self.queue_appearance_save(agent, Instant::now());
         }
     }
