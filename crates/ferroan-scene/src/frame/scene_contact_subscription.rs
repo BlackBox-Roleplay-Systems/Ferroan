@@ -153,10 +153,12 @@ impl Scene {
     ///
     /// 5425-5429 merges the part's own word with its root's, and 5432-5437 cuts
     /// the merge by the part's kind. The kind is read off the descriptor and
-    /// not off the store: `sensor` is the pin's `VolumeDetectActive` and
-    /// `phantom` is the group's PHANTOM bit.
+    /// not off the store: `sensor` is the pin's `VolumeDetectActive` as
+    /// Ferroan spells it and `phantom` is the group's PHANTOM bit.
     ///
-    /// The pin's getter for the first (310-318) reads the JointLP2P bit and
+    /// The two spellings of the first are not the same test, and the difference
+    /// is worth stating because the two modules that read it do not read it the
+    /// same way. The pin's getter (310-318) reads the JointLP2P bit and
     /// nothing else — `primFlagVolumeDetect` is that bit, and the comment above
     /// it records the C# calling it the wrong flag. Ferroan's `sensor` is
     /// `prim_flags::volume_on`, which ORs in the part's `volume_detect` field
