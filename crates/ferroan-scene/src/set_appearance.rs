@@ -65,6 +65,7 @@
 //! The pure parts of that are here. The frame owns the deadlines, the look and
 //! the channel; this module is the arithmetic and the job shapes.
 
+use crate::frame::attachment_changes::AttachmentChange;
 use ferroan_types::{TextureEntry, TextureFaceSet, WireError};
 use uuid::Uuid;
 
@@ -279,7 +280,7 @@ pub struct WornAttachment {
 /// read, and nothing worn — and the two must not meet at the same write, or one
 /// transient service failure would take a resident's saved attachments off at
 /// the next save. The pin has no such write to make: its connector answers a
-/// failed call with `null` (`AvatarServicesConnector.cs` 99–137) and the
+/// failed call with `null` (`AvatarServicesConnector.cs` 99–140) and the
 /// appearance it would hand `SetAppearance` is never built, so the row is never
 /// rewritten from a lookup that failed. Ferroan seats the avatar anyway (D6 —
 /// the login must not be refused on a service hiccup), and this is the half of
@@ -288,6 +289,14 @@ pub struct WornAttachment {
 /// statement about the inventory lookup, not about what the avatar is wearing",
 /// and the slot keeps the wearable already in it (`AvatarFactoryModule.cs`
 /// 968–985, the rule at 979).
+///
+/// Q887 finishes the third answer. Keeping the stored rows is right for a save
+/// nothing changed, and wrong for one that did: a wear made after the failed
+/// read is in the presence's model and nowhere else the worker can reach, so
+/// the job carries the explicit changes beside it and the worker merges them
+/// into the rows it read back before it writes. The pin has no such merge,
+/// because 923 persists the appearance object 1414 already wrote; the merge is
+/// the price of Ferroan reading the row back instead of holding one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearanceSave {
     pub agent: Uuid,
@@ -298,6 +307,15 @@ pub struct AppearanceSave {
     /// (568–580) — which is the order the pin's grouped write emits them in, or
     /// `None` when the presence never read them and the stored rows stand.
     pub attachments: Option<Vec<WornAttachment>>,
+    /// The explicit changes the presence made while its rows were unknown
+    /// (Q887), in the order the wearer made them: one [`AttachmentChange`] per
+    /// wear and per take-off. Empty on every path but the failed login read. A
+    /// presence whose rows were read carries its wears in
+    /// [`Self::attachments`] already, and a look-only save on an unread presence
+    /// carries nothing here and so leaves the stored rows standing exactly as
+    /// Q571g made it. The worker merges this list into the rows it read back
+    /// before it writes, and only when [`Self::attachments`] is `None`.
+    pub changes: Vec<AttachmentChange>,
 }
 
 #[cfg(test)]

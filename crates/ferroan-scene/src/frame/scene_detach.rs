@@ -30,6 +30,7 @@
 
 use std::collections::BTreeMap;
 
+use super::attachment_changes::AttachmentChange;
 use super::*;
 
 /// One `AvatarAttachment` (`Source/OpenSim.Framework/AvatarAttachment.cs`
@@ -148,8 +149,10 @@ impl AppearanceAttachments {
                 return false;
             }
             // 668–670: the record leaves so the append below cannot add a
-            // second one, and the asset id is still written.
-            self.detach_attachment(existing.item);
+            // second one, and the asset id is still written. This lift is the
+            // model's own and not a change the wearer made, so Q887's record
+            // does not take it.
+            let _ = self.detach_attachment(existing.item);
         }
         if point & 0x80 != 0 {
             self.append(AttachmentRecord::new(point & 0x7F, item, asset));
@@ -221,33 +224,35 @@ impl AppearanceAttachments {
 
     /// `AvatarAppearance.DetachAttachment` (724–745): lift the record whose
     /// item matches — the first in key order — and the point's entry with it
-    /// once the list runs empty (736–738). The answer is whether a record
-    /// was there, and it is the `changed` the ground form's save queue reads
-    /// (`AttachmentsModule.cs` 859–861).
-    pub(super) fn detach_attachment(&mut self, item: Uuid) -> bool {
-        let Some((&point, _)) = self
+    /// once the list runs empty (736–738). The answer is the point the lifted
+    /// record sat at, or `None` when there was no record; `is_some()` is the
+    /// `changed` the ground form's save queue reads (`AttachmentsModule.cs`
+    /// 859–861) and, from Q887, the point the explicit change record carries
+    /// beside the item. The pin's method answers `bool` alone, and the point is
+    /// the map key the search above already found, so carrying it out costs no
+    /// second pass and no divergence: no record ever sits at point 0, since
+    /// [`Self::set_attachment`] refuses it (640–641) and the login replay goes
+    /// through the same refusal.
+    pub(super) fn detach_attachment(&mut self, item: Uuid) -> Option<i32> {
+        let (&point, _) = self
             .points
             .iter()
-            .find(|(_, list)| list.iter().any(|record| record.item == item))
-        else {
-            return false;
-        };
+            .find(|(_, list)| list.iter().any(|record| record.item == item))?;
         // The key the search above found is still there — nothing runs
         // between the two reads — but `expect` is denied outside
         // `cfg(test)` (Cargo.toml 42, allowed only under test at
-        // lib.rs 85), and the `else` says the same thing without the
-        // lint. A miss here would mean the search above and this read
-        // disagree, which the frame loop's single owner forbids.
-        let Some(list) = self.points.get_mut(&point) else {
-            return false;
-        };
+        // lib.rs 85), and the `?` says the same thing without the lint:
+        // `None` is the answer the pin's caller reads as `changed == false`.
+        // A miss here would mean the search above and this read disagree,
+        // which the frame loop's single owner forbids.
+        let list = self.points.get_mut(&point)?;
         if let Some(index) = list.iter().position(|record| record.item == item) {
             list.remove(index);
         }
         if list.is_empty() {
             self.points.remove(&point);
         }
-        true
+        Some(point)
     }
 
     /// `AvatarAppearance.RemoveAttachment` (747–768): the same lift at one
@@ -443,12 +448,26 @@ impl Scene {
         }
         // 858–861: the appearance detach, and the save queue behind it. The
         // `IsNotZero` test at 858 is tautological here — 845 refused the nil
-        // — and the pin reads `changed` from the detach alone.
-        let changed = self
+        // — and the pin reads `changed` from the detach alone, whose Rust
+        // answer is the point the lifted record sat at (Q887). That point rides
+        // into the explicit change record beside the item, so a take-off made
+        // while the login read failed is a change the worker can merge into the
+        // rows it read back and the item does not come back at the next login.
+        //
+        // Q887's review FIX 2: the change bound's gate sits in front of the lift,
+        // so a take-off the record cannot carry is refused and the wearer keeps
+        // the item on. Refusing after the lift would leave the model saying "off"
+        // and the stored row saying "on", and the item would come back at the
+        // next login — the divergence this record exists to close.
+        if !self.admits_attachment_change(agent) {
+            return;
+        }
+        let lifted = self
             .presences
             .get_mut(&agent)
-            .is_some_and(|avatar| avatar.appearance_attachments.detach_attachment(from_item));
-        if changed {
+            .and_then(|avatar| avatar.appearance_attachments.detach_attachment(from_item));
+        if let Some(point) = lifted {
+            self.note_attachment_change(agent, AttachmentChange::taken_off(point, from_item));
             self.queue_appearance_save(agent, now);
         }
         // 863: `so.RootPart.Shape.LastAttachPoint = (byte)so.AttachmentPoint`,
@@ -994,20 +1013,23 @@ mod tests {
     }
 
     /// `DetachAttachment` lifts the record and the empty point with it
-    /// (724–745), answers false for an item nothing wears (744), and leaves
-    /// the other records at a point that still carries one.
+    /// (724–745), answers `None` for an item nothing wears (744) — which is the
+    /// `false` its `changed` callers read — and leaves the other records at a
+    /// point that still carries one. What it answers on a hit is the point the
+    /// record sat at (Q887), which is the map key and so the stripped point on
+    /// an append.
     #[test]
     fn a_detach_lifts_the_record_and_the_empty_point() {
         let mut worn = AppearanceAttachments::default();
         assert!(worn.set_attachment(4 | 0x80, item(7), asset(7)));
         assert!(worn.set_attachment(4 | 0x80, item(8), asset(8)));
-        assert!(worn.detach_attachment(item(7)));
+        assert_eq!(worn.detach_attachment(item(7)), Some(4));
         let records = worn.get_attachments();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].item, item(8));
-        assert!(!worn.detach_attachment(item(7)), "already lifted");
-        assert!(!worn.detach_attachment(item(9)), "never worn");
-        assert!(worn.detach_attachment(item(8)));
+        assert_eq!(worn.detach_attachment(item(7)), None, "already lifted");
+        assert_eq!(worn.detach_attachment(item(9)), None, "never worn");
+        assert_eq!(worn.detach_attachment(item(8)), Some(4));
         assert!(worn.get_attachments().is_empty());
     }
 
