@@ -8787,7 +8787,7 @@ impl TerrainFrame {
     /// circuit's own session (Q941).
     ///
     /// `session` is the `CircuitExpect::session_id` the region's attach site
-    /// holds (`ferroan-region`'s `circuit_dispatch.rs` 1084), the value
+    /// holds (`ferroan-region`'s `circuit_dispatch.rs` 1135), the value
     /// `LLClientView.SessionId` (404) carries and `SendRemoveInventoryItems`
     /// writes at 13574. The frame has no other handle on it: the circuit stamps
     /// it onto the packets it sends and never posts it, and

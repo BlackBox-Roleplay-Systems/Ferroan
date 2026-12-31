@@ -27,7 +27,7 @@ writing on the arriving circuit would name a session that is not the one 13574
 writes whenever the two differ, which is every time another agent's item is moved.
 The session reaches the feed at attach instead:
 [`TerrainFrame::new_feed_for`](../src/frame.rs) is the only production builder of a
-viewer's feed and `circuit_dispatch.rs` 1084 hands it the circuit's `session_id`.
+viewer's feed and `circuit_dispatch.rs` 1135 hands it the circuit's `session_id`.
 
 681 and 682 end in `eq.Enqueue` (`LLClientView.cs` 13586, 13699) and ride the
 agent's event queue through the region-installed sink, which is

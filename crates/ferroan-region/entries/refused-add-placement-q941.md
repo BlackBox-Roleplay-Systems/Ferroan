@@ -53,7 +53,7 @@ one item takes 658–662's fallback and posts, the other two are `Added` and tel
 viewer nothing, and 682's element names the folder the fallback resolved and not the
 new folder 2260 had built the item in.
 
-`circuit_dispatch.rs` 1084 now builds the viewer's feed with
+`circuit_dispatch.rs` 1135 now builds the viewer's feed with
 [`TerrainFrame::new_feed_for`](../../../crates/ferroan-scene/src/frame.rs), which
 carries the arriving circuit's `session_id`, so the `SessionId` 13574 writes is the
 session of the connection holding the item owner and not a nil. The three cases above
@@ -61,7 +61,7 @@ build their own seats and so cannot witness that hand-off, which is why
 `the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session` in
 `main.rs` exists beside Q912's rig: it seats the viewer by logging it in over a real
 circuit — nothing in the test names a session — then walks a 426 whose 616 add the
-stub refuses, and reads 681's element off the sink the region installs. Reverting 1084
+stub refuses, and reads 681's element off the sink the region installs. Reverting 1135
 to `new_feed()` writes `<key>SessionID</key><uuid />` and reddens it alone; the two
 worker cases and `terse.rs`'s feed test stay green either way, the first because they
 call `new_feed_for` themselves and the second because it builds feeds through

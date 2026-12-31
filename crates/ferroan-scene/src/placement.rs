@@ -162,7 +162,7 @@ impl PlacementNotice {
     /// `frame/scene_placement.rs` resolves `Scene::viewers` by the item's owner
     /// at delivery and takes the feed's session off it, and that feed carries
     /// the session of the circuit that opened the seat
-    /// (`circuit_dispatch.rs` 1084 stamps it at attach). A viewer that
+    /// (`circuit_dispatch.rs` 1135 stamps it at attach). A viewer that
     /// reconnected before this element is written therefore carries a different
     /// one, which is the seat's and not the packet's (Q941).
     ///

@@ -39,7 +39,7 @@
 //!
 //! The session reaches the feed at attach: [`TerrainFrame::new_feed_for`] is the
 //! only production builder of a viewer's feed and
-//! `circuit_dispatch.rs` 1084 hands it the circuit's `session_id`, so the value
+//! `circuit_dispatch.rs` 1135 hands it the circuit's `session_id`, so the value
 //! 13574 writes is the session of the connection that holds the item owner now.
 //!
 //! `frame.rs` carries this `mod` line, the [`Request::InventoryPlacement`]

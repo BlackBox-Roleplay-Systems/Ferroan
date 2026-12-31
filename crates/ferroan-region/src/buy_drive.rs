@@ -1235,7 +1235,7 @@ mod tests {
 
     /// [`attach_buyer`] over a feed that carries `session`, the value
     /// `TerrainFrame::new_feed_for` stamps at the region's attach site
-    /// (`circuit_dispatch.rs` 1084). Q941's case seats one of those because 13574
+    /// (`circuit_dispatch.rs` 1135). Q941's case seats one of those because 13574
     /// writes the session into 681's element, and a nil there is the seam's
     /// default and not a circuit's.
     async fn attach_buyer_seated(
@@ -3494,7 +3494,7 @@ mod tests {
         };
 
         let root_folder_id = Uuid::from_u128(0xF3);
-        // The seat's own session, the value `circuit_dispatch.rs` 1084 stamps at
+        // The seat's own session, the value `circuit_dispatch.rs` 1135 stamps at
         // attach and 13574 writes into 681's element.
         let session = Uuid::from_u128(0x942);
         let (base, services) = mock_services_first_add_refused(root_folder_id, 1).await;
