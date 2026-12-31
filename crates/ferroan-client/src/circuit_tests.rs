@@ -24693,6 +24693,24 @@ async fn the_region_handle_reply_waits_for_the_land_bucket_and_leaves_when_it_re
                     "the reply carries the identifier the request named, passed \
                      through at 128 and not read back off the row"
                 );
+                // The header, which the body comparison above deliberately stops
+                // short of. The two facts this crate's notes claim for a (310) —
+                // that it goes out reliable and that it is not zero-coded — are
+                // read off the datagram that actually left and not restated from
+                // the constant that feeds it.
+                assert!(
+                    packet.reliable(),
+                    "packet 310 leaves on the reliable path: the viewer waits on \
+                     it before it shows a landmark list, so a lossy send would \
+                     hang that list rather than degrade it"
+                );
+                assert_eq!(
+                    packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+                    0,
+                    "and plain, the coding the template marks a (310) \
+                     `Unencoded`, which `encode_payload` takes its own coding \
+                     from"
+                );
                 sent_reply = true;
             }
         }

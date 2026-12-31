@@ -2194,13 +2194,28 @@ mod tests {
     /// Its last [`REPLY_BODY_BYTES`] are the message's whole body —
     /// `ReplyBlock` is a `UUID` and a `uint64` and nothing else — which is what
     /// the byte comparison below takes. Taking it from the tail is what keeps
-    /// that comparison off the header, whose layout this test has no business
-    /// asserting and whose sequence the circuit assigns for itself.
+    /// that comparison off the sequence, which the circuit assigns for itself
+    /// and no two encoders could share. The header's first byte is compared
+    /// after all, and not the whole header: its reliability and coding bits are
+    /// the pin's, fixed by the template's marking of a (310), so the recording
+    /// carries them and the comparison below reads them off the recording rather
+    /// than restating them from Ferroan's own template.
     const RECORDED_REGION_HANDLE_REPLY: &[u8] =
         include_bytes!("../../../fixtures/oracle/packet/RegionIDAndHandleReply.bin");
 
     /// `ReplyBlock`'s body length: a `UUID` and a `uint64`.
     const REPLY_BODY_BYTES: usize = 24;
+
+    /// The two bits of a header's first byte that a (310)'s reliability and its
+    /// coding are read from: [`ferroan_protocol::PacketFlags::RELIABLE`], which
+    /// the template's `Trusted` marking asks for, and
+    /// [`ferroan_protocol::PacketFlags::ZEROCODED`], which its `Unencoded`
+    /// marking withholds. The other two bits are left out because they are not
+    /// the message's: `RESENT` belongs to a retry and `ACK` to whatever the
+    /// sender was carrying behind it, so a capture and a live datagram can
+    /// differ on them without either being wrong about a (310).
+    const HANDLE_REPLY_MARKED_BITS: u8 =
+        ferroan_protocol::PacketFlags::RELIABLE | ferroan_protocol::PacketFlags::ZEROCODED;
 
     /// The frame every Q916 viewer test starts from: one presence at the
     /// arrival's own position, as the lure tests above post. The circuit's
@@ -2300,10 +2315,22 @@ mod tests {
             &RECORDED_REGION_HANDLE_REPLY[RECORDED_REGION_HANDLE_REPLY.len() - REPLY_BODY_BYTES..],
             "Ferroan's (310) body is the pinned library's, byte for byte"
         );
-        let answered = parse_packet(sent)
-            .unwrap()
-            .decode::<RegionIDAndHandleReply>()
-            .unwrap();
+        let answered_packet = parse_packet(sent).unwrap();
+        // The header's marked bits, read off the pinned encoder's own capture
+        // rather than restated from Ferroan's template. A (310) that left
+        // unreliable, or zero-coded where the template marks it `Unencoded`,
+        // would carry the same 24 body bytes and pass every comparison above:
+        // the body is the message's content and says nothing about how it was
+        // sent. This is the one part of the header that is the message's and
+        // not the session's, so it is the part worth comparing.
+        assert_eq!(
+            answered_packet.flags & HANDLE_REPLY_MARKED_BITS,
+            RECORDED_REGION_HANDLE_REPLY[0] & HANDLE_REPLY_MARKED_BITS,
+            "the reply's reliability and coding are the pinned encoder's: the \
+             recording's first byte carries {} and so must this",
+            RECORDED_REGION_HANDLE_REPLY[0] & HANDLE_REPLY_MARKED_BITS
+        );
+        let answered = answered_packet.decode::<RegionIDAndHandleReply>().unwrap();
         assert_eq!(
             answered.reply_block.region_id, recorded_request.request_block.region_id,
             "the reply carries the identifier the request named, as 132 passes it through"
