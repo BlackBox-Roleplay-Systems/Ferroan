@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml;
 using System.Xml.Serialization;
 using OpenMetaverse;
 using OpenSim.Framework;
@@ -251,8 +252,349 @@ static class Program
             "mixed-flags",
             "33333333-4444-5555-6666-777777777778",
             9);
+        WriteStoreReplies(directory, revision);
         PilotMode.Write(directory, revision);
         return cases.Count;
+    }
+
+    /// <summary>
+    /// The store replies <c>AssetServicesConnector.Store</c> reads at 355, each
+    /// written the way a service writes it and each read back through the pin's
+    /// own reader at <c>WebUtil.cs</c> 1674 and 1712 —
+    /// <c>XmlSerializer(typeof(string)).Deserialize</c> over the response stream,
+    /// which is what <c>MakeRequest&lt;AssetBase, string&gt;</c> runs. The
+    /// recorded answer is what that reader returned on the runtime this host
+    /// carries, so <c>store-replies.json</c> is a capture and not Ferroan's
+    /// reading of itself.
+    /// </summary>
+    /// <remarks>
+    /// Q911's review marks two of these FIX: a replacement UUID serialized as a
+    /// UTF-16 string document, which the decoder refused for want of UTF-8 and
+    /// the reference answered with the replacement, and a UTF-8 <c>&lt;string
+    /// &gt;</c> marked <c>xsi:nil="true"</c> and carrying a UUID, from which the
+    /// reference answered null and the decoder assigned the UUID. The rest pin
+    /// the rules those two sit in — which of the byte-order mark, the
+    /// declaration's name and the bytes decides the encoding, and what a nil
+    /// element still has to be — and the four the reference reads and Ferroan
+    /// refuses are recorded here so the divergence is a fixture and not a claim.
+    /// </remarks>
+    static void WriteStoreReplies(string directory, string revision)
+    {
+        const string Xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        const string Id = "00112233-4455-6677-8899-aabbccddeeff";
+        const string Replacement = "00000000-0000-0000-0000-000009110dea";
+        // Util.UTF8, the encoding ServerUtils.SerializeResult writes with.
+        Encoding utf8 = new UTF8Encoding(true);
+
+        JsonArray cases = new();
+
+        // The pin's writer over its own encoding, which is the document
+        // scalar/string-id.xml already records, and over the two UTF-16 orders.
+        AddReply(cases, "utf8-writer", SerializeResult(new XmlSerializer(typeof(string)), Id, utf8));
+        AddReply(
+            cases,
+            "utf16le-writer-replacement",
+            SerializeResult(new XmlSerializer(typeof(string)), Replacement, Encoding.Unicode));
+        AddReply(
+            cases,
+            "utf16be-writer",
+            SerializeResult(new XmlSerializer(typeof(string)), Id, Encoding.BigEndianUnicode));
+
+        // The review's 186 bytes: the declaration and document in UTF-16LE with
+        // no mark, which is what Encoding.Unicode.GetBytes writes and the only
+        // thing that can decide the order.
+        AddReply(
+            cases,
+            "utf16le-declaration-no-mark",
+            Encoding.Unicode.GetBytes(Declaration("utf-16") + $"<string>{Id}</string>"));
+        // The same 186 bytes carrying the replacement id, which is the body the
+        // review serialized and says the reference answered with. Both ids are
+        // 36 characters, so both documents are the length the review names.
+        AddReply(
+            cases,
+            "utf16le-declaration-no-mark-replacement",
+            Encoding.Unicode.GetBytes(Declaration("utf-16") + $"<string>{Replacement}</string>"));
+        // The same document under a mark, in both orders.
+        AddReply(
+            cases,
+            "utf16le-bom-no-declaration",
+            Concat(Encoding.Unicode.GetPreamble(), Encoding.Unicode.GetBytes($"<string>{Id}</string>")));
+        AddReply(
+            cases,
+            "utf16be-bom-no-declaration",
+            Concat(
+                Encoding.BigEndianUnicode.GetPreamble(),
+                Encoding.BigEndianUnicode.GetBytes($"<string>{Id}</string>")));
+        // No mark and no declaration, so the bytes alone decide.
+        AddReply(cases, "utf16le-no-mark-no-declaration", Encoding.Unicode.GetBytes($"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "utf16be-no-mark-no-declaration",
+            Encoding.BigEndianUnicode.GetBytes($"<string>{Id}</string>"));
+        // The two .NET names for the little-endian order over no mark and no
+        // other evidence, and a non-ASCII character over the big-endian order's
+        // bytes, so the decode is checked and not only the structure.
+        AddReply(
+            cases,
+            "unicode-declaration-no-mark",
+            Encoding.Unicode.GetBytes(Declaration("unicode") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "utf16be-no-mark-nonascii",
+            Encoding.BigEndianUnicode.GetBytes($"<string>a{Id}\u00e9</string>"));
+
+        // A mark over the other order's bytes, and a declaration over the other
+        // order's bytes. Each is an error in the reference.
+        AddReply(
+            cases,
+            "utf8-bom-over-utf16",
+            Concat(utf8.GetPreamble(), Encoding.Unicode.GetBytes($"<string>{Id}</string>")));
+        AddReply(
+            cases,
+            "utf16le-bom-over-utf8",
+            Concat(Encoding.Unicode.GetPreamble(), Encoding.UTF8.GetBytes($"<string>{Id}</string>")));
+        AddReply(
+            cases,
+            "utf16-declaration-over-utf8-bytes",
+            Encoding.UTF8.GetBytes(Declaration("utf-16") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "utf16le-declaration-over-be-bytes",
+            Encoding.BigEndianUnicode.GetBytes(Declaration("utf-16le") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "utf16be-declaration-over-le-bytes",
+            Encoding.Unicode.GetBytes(Declaration("utf-16be") + $"<string>{Id}</string>"));
+        // .NET's own names for the two UTF-16 orders, each over the other one's
+        // bytes: `unicode` is little endian and `unicodefffe` big.
+        AddReply(
+            cases,
+            "unicode-declaration-over-be-bytes",
+            Encoding.BigEndianUnicode.GetBytes(Declaration("unicode") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "unicodefffe-declaration-over-le-bytes",
+            Encoding.Unicode.GetBytes(Declaration("unicodefffe") + $"<string>{Id}</string>"));
+        // A mark and a declaration that contradict each other.
+        AddReply(
+            cases,
+            "utf8-bom-declaration-utf16",
+            Concat(utf8.GetPreamble(), Encoding.UTF8.GetBytes(Declaration("utf-16") + $"<string>{Id}</string>")));
+        AddReply(
+            cases,
+            "utf16le-bom-declaration-utf8",
+            Concat(
+                Encoding.Unicode.GetPreamble(),
+                Encoding.Unicode.GetBytes(Declaration("utf-8") + $"<string>{Id}</string>")));
+        // The declaration's own spelling: whitespace around each `=`, single
+        // quotes, and no `encoding` attribute at all.
+        AddReply(
+            cases,
+            "declaration-spaced-equals",
+            Encoding.UTF8.GetBytes("<?xml version = \"1.0\" encoding = \"utf-16\" ?>\n" + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "declaration-single-quotes",
+            Encoding.UTF8.GetBytes("<?xml version='1.0' encoding='utf-8'?>\n" + $"<string>{Id}</string>"));
+        AddReply(cases, "declaration-no-encoding", Encoding.UTF8.GetBytes("<?xml version=\"1.0\"?>\n" + $"<string>{Id}</string>"));
+        // A name that is not an encoding on this runtime, which the reference
+        // throws on because the pin registers no code-page provider.
+        AddReply(
+            cases,
+            "windows-1252-declaration",
+            Encoding.UTF8.GetBytes(Declaration("windows-1252") + $"<string>{Id}</string>"));
+
+        // The names the reference resolves and Ferroan does not. UTF-32 is
+        // witnessed under a mark and under a declaration. The four single-byte
+        // names are each witnessed twice, and the second row is the one that
+        // matters: an ASCII-only body is valid UTF-8, so the reference reading it
+        // in the name it declares and Ferroan refusing it are both answers about
+        // the *name*. The high-byte rows are the shape a real reply would take,
+        // and there the lone 0xE9 is not UTF-8 and this decoder refuses the bytes
+        // before it ever reaches the name.
+        AddReply(
+            cases,
+            "utf32-mark",
+            Concat(Encoding.UTF32.GetPreamble(), Encoding.UTF32.GetBytes(Declaration("utf-32") + $"<string>{Id}</string>")));
+        AddReply(
+            cases,
+            "utf32-declaration-no-mark",
+            Encoding.UTF32.GetBytes(Declaration("utf-32") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "us-ascii-declaration",
+            Encoding.UTF8.GetBytes(Declaration("us-ascii") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "ascii-declaration",
+            Encoding.UTF8.GetBytes(Declaration("ascii") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "iso-8859-1-declaration",
+            Encoding.UTF8.GetBytes(Declaration("iso-8859-1") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "latin1-declaration",
+            Encoding.UTF8.GetBytes(Declaration("latin1") + $"<string>{Id}</string>"));
+        AddReply(
+            cases,
+            "iso-8859-1-high-byte",
+            Encoding.GetEncoding("iso-8859-1").GetBytes(Declaration("iso-8859-1") + $"<string>a{Id}\u00e9</string>"));
+        AddReply(
+            cases,
+            "us-ascii-high-byte",
+            Encoding.GetEncoding("us-ascii").GetBytes(Declaration("us-ascii") + $"<string>a{Id}\u00e9</string>"));
+
+        // --- FIX 2: xsi:nil --------------------------------------------------
+
+        // What the pin's writer writes for a null string, in UTF-8 and in
+        // UTF-16LE. The prefix is generated, so the resolution has to key on the
+        // namespace URI and not on `xsi`.
+        AddReply(cases, "nil-writer-utf8", SerializeResult(new XmlSerializer(typeof(string)), null, utf8));
+        AddReply(
+            cases,
+            "nil-writer-utf16le",
+            SerializeResult(new XmlSerializer(typeof(string)), null, Encoding.Unicode));
+        // The review's second probe: a UTF-8 `<string>` marked nil and carrying
+        // the recorded id, which the reference answers null from.
+        AddReply(cases, "nil-declared-true", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\">{Id}</string>");
+        // The replacement id, which is the one the landmark rig serves and the
+        // one an item must not be moved onto.
+        AddReply(
+            cases,
+            "nil-replacement",
+            $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\">{Replacement}</string>");
+        // The value rule: `1` is nil, `0` and `false` are not, and the value is
+        // trimmed of XML whitespace before it is compared.
+        AddReply(cases, "nil-declared-1", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"1\">{Id}</string>");
+        AddReply(cases, "nil-declared-false", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"false\">{Id}</string>");
+        AddReply(cases, "nil-declared-zero", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"0\">{Id}</string>");
+        AddReply(cases, "nil-declared-padded-true", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\" true \">{Id}</string>");
+        AddReply(cases, "nil-declared-padded-false", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\" false \">{Id}</string>");
+        // What is not nil: an uppercase `TRUE`, an empty value and `yes`, all of
+        // which the reference throws on.
+        AddReply(cases, "nil-declared-true-uppercase", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"TRUE\">{Id}</string>");
+        AddReply(cases, "nil-declared-empty", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"\">{Id}</string>");
+        AddReply(cases, "nil-declared-yes", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"yes\">{Id}</string>");
+        // A prefix that names some other namespace, an undeclared prefix, and an
+        // unprefixed `nil` in no namespace: the reference reads content from all
+        // three, and Ferroan refuses the first two and ignores the third.
+        AddReply(cases, "nil-wrong-namespace", $"<string xmlns:xsi=\"urn:wrong\" xsi:nil=\"true\">{Id}</string>");
+        AddReply(cases, "nil-undeclared-prefix", $"<string xsi:nil=\"true\">{Id}</string>");
+        AddReply(cases, "nil-unprefixed-no-namespace", $"<string nil=\"true\">{Id}</string>");
+        // A nil element is still a document: a child element and a comment inside
+        // one are discarded, and a truncated end tag or trailing content throws.
+        AddReply(cases, "nil-with-child", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\"><a>x</a></string>");
+        AddReply(cases, "nil-with-comment", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\"><!-- c -->{Id}</string>");
+        AddReply(cases, "nil-self-closed", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\"/>");
+        AddReply(cases, "nil-self-closed-truncated", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\">{Id}</stri");
+        AddReply(cases, "nil-self-closed-trailing", $"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\"/>trailing");
+        // Two `nil` attributes in two namespaces. The reference answers from the
+        // xsi one whichever order they are written in, and this decoder reads the
+        // first it finds, so this order — the xsi one first, as the pin's writer
+        // emits it — is the one the two agree on.
+        AddReply(
+            cases,
+            "nil-twice",
+            $"<string xmlns:xsi=\"{Xsi}\" xmlns:f=\"urn:f\" xsi:nil=\"true\" f:nil=\"true\">{Id}</string>");
+        // Nil in UTF-16, under the writer's own shape and under a hand-built one
+        // carrying an id.
+        AddReply(
+            cases,
+            "nil-utf16le-with-id",
+            Concat(
+                Encoding.Unicode.GetPreamble(),
+                Encoding.Unicode.GetBytes($"<string xmlns:xsi=\"{Xsi}\" xsi:nil=\"true\">{Id}</string>")));
+
+        // No runtime in the record: verify compares this tree byte for byte, so a
+        // host detail here would fail it on every .NET patch. The runtime the
+        // answers came from is recorded in docs/found/Q911.md instead.
+        JsonObject document = new()
+        {
+            ["format"] = 1,
+            ["tranquillity"] = revision,
+            ["reader"] = "WebUtil.cs 1674 and 1712: XmlSerializer(typeof(string)).Deserialize",
+            ["cases"] = cases
+        };
+        File.WriteAllText(
+            Path.Combine(directory, "store-replies.json"),
+            document.ToJsonString(JsonOptions) + "\n");
+    }
+
+    /// <summary>
+    /// One recorded reply: the body as hex, then the answer the pin's reader
+    /// returned. Every key is a plain JSON value and <c>value</c> is never null,
+    /// so a reader takes one shape and not two: <c>threw</c> false with
+    /// <c>is_null</c> false carries the string in <c>value</c>; <c>threw</c>
+    /// false with <c>is_null</c> true is the serializer's null result; and
+    /// <c>threw</c> true carries <c>exception_type</c>. Only <c>FullName</c> for
+    /// the exception, because the message can name a generated assembly path.
+    /// </summary>
+    static void AddReply(JsonArray cases, string name, byte[] body)
+    {
+        string value = "";
+        string exceptionType = "";
+        bool threw = false;
+        try
+        {
+            value = ReadStoreReply(body);
+        }
+        catch (Exception exception)
+        {
+            threw = true;
+            exceptionType = exception.GetType().FullName ?? "";
+        }
+
+        cases.Add(new JsonObject
+        {
+            ["name"] = name,
+            ["bytes_hex"] = Convert.ToHexString(body),
+            ["threw"] = threw,
+            ["is_null"] = !threw && value is null,
+            ["value"] = value ?? "",
+            ["exception_type"] = exceptionType
+        });
+    }
+
+    /// <summary>
+    /// A body written as text: UTF-8 with no byte-order mark, which is what
+    /// <c>Encoding.UTF8</c> writes and what a hand-built document in the pin's
+    /// handler shape looks like on the wire.
+    /// </summary>
+    static void AddReply(JsonArray cases, string name, string text) =>
+        AddReply(cases, name, Encoding.UTF8.GetBytes(text));
+
+    /// <c>WebUtil.cs</c> 1674 and 1712: the deserializer
+    /// <c>AssetServicesConnector.cs</c> 355's
+    /// <c>MakeRequest&lt;AssetBase, string&gt;</c> runs over the response stream.
+    static string ReadStoreReply(byte[] body)
+    {
+        XmlSerializer deserializer = new(typeof(string));
+        using MemoryStream stream = new(body);
+        return (string)deserializer.Deserialize(stream);
+    }
+
+    /// <c>ServerUtils.cs</c> 163-176 with the encoding the case names, because
+    /// the pin's own writer takes <c>Util.UTF8</c> as a constant and a reply in
+    /// another encoding can only come from a server that is not this one.
+    static byte[] SerializeResult(XmlSerializer serializer, object value, Encoding encoding)
+    {
+        MemoryStream stream = new();
+        XmlTextWriter writer = new(stream, encoding) { Formatting = Formatting.Indented };
+        serializer.Serialize(writer, value);
+        writer.Flush();
+        writer.Dispose();
+        return stream.ToArray();
+    }
+
+    static string Declaration(string encoding) => $"<?xml version=\"1.0\" encoding=\"{encoding}\"?>\n";
+
+    static byte[] Concat(byte[] first, byte[] second)
+    {
+        byte[] all = new byte[first.Length + second.Length];
+        Buffer.BlockCopy(first, 0, all, 0, first.Length);
+        Buffer.BlockCopy(second, 0, all, first.Length, second.Length);
+        return all;
     }
 
     /// <summary>
