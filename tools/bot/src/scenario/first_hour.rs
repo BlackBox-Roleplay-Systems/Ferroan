@@ -519,6 +519,13 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
 
 /// The walk itself. It writes the recording before it returns, so a run that
 /// failed halfway still leaves a file the xtask half can judge.
+///
+/// The one path that writes none is the account before the first step, and it is
+/// the run's failure rather than the walk's: a circuit that cannot be read there
+/// has observed nothing, so there is no row to write and the error is the whole
+/// report -- as it is for [`super::enter`] failing above it. When the cause is the
+/// socket's own bound, `ferroan-diag` has already carried that under
+/// `bot.socket-drain` by the time the error comes back.
 async fn walk(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Result<(), String> {
     let gaps = read_gaps();
     let untried = read_untried();
@@ -528,8 +535,12 @@ async fn walk(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Res
     // viewer's presence the same way (`tools/bot/src/scenario/observer.rs` 318).
     built.walker.who = Some(harness.owner.principal_id);
     // Everything both circuits hold before the first step, so that no prim the
-    // region was already serving can answer a build, a link or a copy.
-    account_circuits(owner, chat, &mut built);
+    // region was already serving can answer a build, a link or a copy. This is the
+    // one call that belongs to no step, so it drains and rechecks nothing: a
+    // readiness is a property of an object step and not of the walk, and every
+    // object step accounts for both circuits again before it sends and records FAIL
+    // rather than sending its request without an account.
+    drain_circuits(owner, chat, &mut built).await?;
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
         let row = step_once(harness, owner, chat, step, &gaps, &untried, &mut built).await;
@@ -824,7 +835,9 @@ async fn knock(
             // Before the request and on both circuits, for the reason
             // [`account_circuits`] gives: a prim the region was already serving is
             // not the box this step rezzes, however exactly it sits at `placed`.
-            account_circuits(owner, chat, built);
+            if let Err(stop) = account_circuits(owner, chat, built, step.id).await {
+                return stop;
+            }
             match owner
                 .send(&world::box_at(agent, placed, Vec3::splat(1.0)), true)
                 .await
@@ -851,7 +864,9 @@ async fn knock(
             let placed = HERE + Vec3::Y * 4.0;
             let second = world::box_at(agent, placed, Vec3::splat(1.0));
             // Before the second box, for the reason [`account_circuits`] gives.
-            account_circuits(owner, chat, built);
+            if let Err(stop) = account_circuits(owner, chat, built, step.id).await {
+                return stop;
+            }
             if let Err(error) = owner.send(&second, true).await {
                 return Knock::Refused(error.to_string());
             }
@@ -865,7 +880,9 @@ async fn knock(
             // And again before the link: [`built_local`] returned on the first
             // packet that named the child and left the rest of the inbox unread, so
             // the circuit holds traffic from before the link as well.
-            account_circuits(owner, chat, built);
+            if let Err(stop) = account_circuits(owner, chat, built, step.id).await {
+                return stop;
+            }
             match owner.send(&link_of(agent, root, child), true).await {
                 Ok(()) => Knock::Sent(Seek::Linked { root, child }),
                 Err(error) => Knock::Refused(error.to_string()),
@@ -877,8 +894,13 @@ async fn knock(
             };
             // The replay the review gave, and the one [`account_circuits`] exists
             // for: the link step's wait answered on its own reply and left a prim
-            // at the copy's place queued in this inbox, unread and unrecorded.
-            account_circuits(owner, chat, built);
+            // at the copy's place queued in this inbox, unread and unrecorded. Its
+            // second replay put that prim on the *observer's* circuit and left it in
+            // that circuit's socket receive queue rather than its inbox, which is why
+            // the account pulls the sockets and not only the inboxes.
+            if let Err(stop) = account_circuits(owner, chat, built, step.id).await {
+                return stop;
+            }
             match owner.send(&duplicate_of(agent, local), true).await {
                 Ok(()) => Knock::Sent(Seek::NewPrim { at: copy_place() }),
                 Err(error) => Knock::Refused(error.to_string()),
@@ -1422,23 +1444,62 @@ async fn lead(
 }
 
 /// Every packet one circuit already holds, into the walk's record and out of its
-/// inbox.
+/// inbox -- and every datagram that circuit's socket already holds, into that
+/// inbox first.
 ///
 /// [`note_known`] and not a loop of its own, so this drain and the ones after it
 /// are bounded the same way and charge the same bound. It is bounded from outside
-/// twice over and neither bound is a bound on accumulation: the session's own inbox
-/// cap drops the oldest datagram past it, and the prim set is
+/// three times over and none of the three is a bound on accumulation:
+/// [`Session::drain_readable`] takes a bounded number of datagrams off the socket
+/// and refuses past it under `bot.socket-drain`, the session's own inbox cap drops
+/// the oldest packet past it, and the prim set is
 /// [`super::edit_transform::KNOWN_PRIMS`] distinct UUIDs, refused through
 /// `ferroan-diag` under `bot.known-prims` and marked `Built::exhausted` so the
 /// refusal is reported once.
-fn account_queued(session: &mut Session, built: &mut Built) {
+///
+/// The pull is what closes the door a drain of the inbox alone cannot see. A
+/// datagram the region has sent and the session has not driven is in the kernel's
+/// receive queue and in no inbox, so `poll_inbox` finds nothing there, the request
+/// goes out, and the step's own wait then drives that very circuit and reads the
+/// stale packet as if the region had reported it in answer. The review replayed
+/// exactly that on the observer's circuit while the owner held the link reply, and
+/// the copy recorded PASS on a region that sent nothing further.
+async fn account_queued(session: &mut Session, built: &mut Built) -> Result<(), String> {
+    session
+        .drain_readable()
+        .await
+        .map_err(|error| error.to_string())?;
     while let Some(packet) = session.poll_inbox() {
         note_known(built, &packet);
         built.walker.note(&packet, built.walker.who);
     }
+    Ok(())
 }
 
-/// Account for what both circuits already hold, before an object request goes out.
+/// Account for what both circuits already hold, before the walk begins and before
+/// each object request goes out.
+///
+/// Both circuits, because the inbox holding the stale packet is not always the one
+/// this step's wait reads first, and every one of the three object steps polls both
+/// under [`Where::Either`]. It runs before the request and never after: a packet
+/// the region sends in answer to it is the answer, and one it sends before it is
+/// traffic from before.
+///
+/// A circuit that cannot be read is the walk's own failure and not the region's, so
+/// it comes back as an `Err` carrying the circuit's error rather than as an empty
+/// account: a step that sent its request without one would be reading whatever the
+/// region happened to send next.
+async fn drain_circuits(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+) -> Result<(), String> {
+    account_queued(owner, built).await?;
+    account_queued(chat, built).await
+}
+
+/// Account for what both circuits already hold before an object request goes out,
+/// and say whether the request may still be sent.
 ///
 /// [`slice`] returns on the first packet that answers and leaves the rest of the
 /// inbox unread, so a packet that arrived during the previous step's wait is still
@@ -1447,16 +1508,38 @@ fn account_queued(session: &mut Session, built: &mut Built) {
 /// link reply followed by an existing prim at the copy's place, both arriving in
 /// the link step, and the copy recorded PASS on a region that then sent nothing
 /// afterwards. Recording every drain a wait *runs* does not reach a packet a wait
-/// stopped reading early, which is the gap this closes.
+/// stopped reading early, which is the gap this closes; [`account_queued`] then
+/// closes the one behind it, a datagram still in the socket's receive queue.
 ///
-/// Both circuits, because the inbox holding the stale packet is not always the one
-/// this step's wait reads first, and every one of the three object steps polls both
-/// under [`Where::Either`]. It runs before the request and never after: a packet
-/// the region sends in answer to it is the answer, and one it sends before it is
-/// traffic from before.
-fn account_circuits(owner: &mut Session, chat: &mut Session, built: &mut Built) {
-    account_queued(owner, built);
-    account_queued(chat, built);
+/// The readiness is rechecked here and not only where [`knock`] first asks it,
+/// because **the account itself can reach the prim bound**: a walk starting at
+/// 100 000 known prims with one more queued at the copy's place has that prim
+/// refused by [`fill_known`] while this drain runs, which sets `Built::exhausted`
+/// and leaves the walk unable to tell the copy from a prim it just refused to
+/// record. The request would then go out anyway and a second update for that same
+/// prim would earn the PASS, since [`new_prim_read`] asks the set the account had
+/// just stopped filling. So the answer is [`Knock::Unready`] and nothing is sent,
+/// which records FAIL for the reason [`Knock::Unready`] gives rather than MISSING
+/// for a step whose packet never left. `id` is the step being knocked on, so the
+/// one authority at [`knock`]'s head stays the one authority here too and a fourth
+/// object step needs no second copy of this rule.
+///
+/// `Err` is the [`Knock`] the caller returns unchanged: [`Knock::Unready`] when the
+/// account reached the bound, and [`Knock::Refused`] when [`drain_circuits`] could
+/// not read a circuit, since an account that could not be taken is not an account.
+async fn account_circuits(
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    id: &str,
+) -> Result<(), Knock> {
+    drain_circuits(owner, chat, built)
+        .await
+        .map_err(Knock::Refused)?;
+    match object_step_unready(built, id) {
+        Some(how) => Err(Knock::Unready(how)),
+        None => Ok(()),
+    }
 }
 
 /// The prim this step rezzed, if the packet carries one, and the local id it was
@@ -3679,7 +3762,12 @@ mod tests {
             "the standing prim was recorded before the account ran, so nothing below witnesses the account"
         );
 
-        account_circuits(&mut owner, &mut chat, &mut built);
+        assert!(
+            account_circuits(&mut owner, &mut chat, &mut built, "copy-object")
+                .await
+                .is_ok(),
+            "neither circuit fails on a loopback, so the account cannot have refused"
+        );
         assert_eq!(
             built.known.len(),
             1,
@@ -3688,6 +3776,225 @@ mod tests {
         assert!(
             built.known.contains(&Uuid::from_u128(7)),
             "a prim queued on the chat circuit was not accounted for, so an object step would read it as one the region reported after the request"
+        );
+    }
+
+    /// A stale update still in a circuit's **socket receive queue** when the request
+    /// goes out is accounted for too -- the door a drain of the inbox alone cannot
+    /// see, and the one the review's second replay of FIX 3 found.
+    ///
+    /// The two tests above both put the standing prim somewhere `poll_inbox` can
+    /// reach it: in the owner's inbox behind the link reply, and in the observer's
+    /// inbox after a drive. A datagram the region has sent and the session has not
+    /// driven is in neither, so the inbox drain finds nothing, the request goes out,
+    /// and the step's own wait then drives that very circuit and reads the stale
+    /// packet as if the region had reported it in answer. The review replayed that
+    /// shape over loopback: the owner held the link reply while the observer's socket
+    /// already held an update for a standing prim at the copy's place, the region
+    /// sent nothing further, and the copy recorded PASS.
+    ///
+    /// The witness is the account and not only the verdict, because a verdict alone
+    /// is also satisfied by an account that found nothing and a wait that then read
+    /// nothing -- and the second of those is the half that made the review's replay
+    /// pass for a fix. `received()` counts a datagram only once `receive_datagram`
+    /// has taken it off the socket (`tools/bot/src/session.rs` 573, inside
+    /// `receive_datagram` at 562), so it reads 0
+    /// before the account and 1 after, and the set holds the prim the account pulled.
+    ///
+    /// The precondition is measured rather than assumed, and the test cannot pass on
+    /// an empty queue either way. A datagram sent to a socket bound on this host was
+    /// readable by `select` with a zero timeout on five trials out of five, and
+    /// [`Session::drive`] spends its whole budget rather than returning early, so the
+    /// slice of the *owner* circuit below leaves fifty milliseconds for any kernel
+    /// scheduling the send still owes -- against a delivery that takes microseconds.
+    /// Were delivery ever not to complete, the `chat.received()` pair is what says
+    /// so: it reads 0 before the account and 1 after, and a queue that stayed empty
+    /// fails the second instead of quietly satisfying the first.
+    #[tokio::test]
+    async fn a_readable_datagram_on_a_circuit_is_accounted_for_before_the_request() {
+        let (mut owner, _silent) = loopback().await;
+        let (mut chat, region) = loopback().await;
+        let peer = chat.local_addr().unwrap();
+        let copied = copy_place();
+        let (root, standing) = (4u32, 9u32);
+        let mut built = Built {
+            first: Some(root),
+            ..Default::default()
+        };
+
+        // The standing prim, sent to the observer's circuit and left there: nothing
+        // drives that circuit between this send and the account, so the datagram is
+        // in the kernel's receive queue and in no inbox.
+        send_prim(&region, peer, standing, copied, 1).await;
+        owner
+            .drive(SLICE)
+            .await
+            .expect("a loopback circuit does not fail");
+
+        assert_eq!(
+            chat.received(),
+            0,
+            "the observer's circuit read the datagram before the account ran, so nothing below witnesses the account"
+        );
+        assert!(
+            built.known.is_empty(),
+            "the standing prim was recorded before the account ran, so nothing below witnesses it"
+        );
+
+        // The copy step, through the door the walk uses and not through a drain
+        // written beside it.
+        let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        let knocked = knock(&harness(), &mut owner, &mut chat, step, &mut built).await;
+        match &knocked {
+            Knock::Sent(Seek::NewPrim { at }) => assert_eq!(
+                *at, copied,
+                "the copy asked for another place, so the wait below looks for the wrong answer"
+            ),
+            _ => panic!("the copy step did not send its request for the copy's place"),
+        }
+
+        assert_eq!(
+            chat.received(),
+            1,
+            "the account did not reach the datagram the observer's socket was holding"
+        );
+        assert!(
+            built.known.contains(&Uuid::from_u128(u128::from(standing))),
+            "a prim still in the observer's socket receive queue was not accounted for, so the copy's wait would read it as one the region reported after the request"
+        );
+
+        // The region sends nothing after the request, so the copy stays unanswered
+        // rather than answering with the packet that was already on the wire. Both
+        // circuits are polled, as [`wait_for_answer`] polls them for a step whose
+        // [`circuit_of`] is [`Where::Either`], and the loop is bounded so that a test
+        // with nothing to wait for fails on its own assertion rather than on
+        // `STEP_WAIT`.
+        let circuit = circuit_of("copy-object");
+        let seek = Seek::NewPrim { at: copied };
+        let mut heard = Heard::default();
+        for _ in 0..10 {
+            if circuit.permits(Where::Owner)
+                && slice(
+                    &mut owner,
+                    "copy-object",
+                    &seek,
+                    &mut built,
+                    Where::Owner,
+                    &mut heard,
+                )
+                .await
+            {
+                break;
+            }
+            if circuit.permits(Where::Chat)
+                && slice(
+                    &mut chat,
+                    "copy-object",
+                    &seek,
+                    &mut built,
+                    Where::Chat,
+                    &mut heard,
+                )
+                .await
+            {
+                break;
+            }
+        }
+        assert!(
+            heard.error.is_none(),
+            "the copy's wait failed on its own circuit rather than staying silent: {}",
+            heard.error.unwrap_or_default()
+        );
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            heard.answer.is_none() && verdict == Verdict::Missing,
+            "the silent copy recorded {verdict}: {note}"
+        );
+    }
+
+    /// An account that reaches the prim bound stops the copy being sent, which is the
+    /// review's second FIX and the other half of the same replay.
+    ///
+    /// The readiness was asked once, at the head of [`knock`], and the drain ran
+    /// after it. A walk starting at the bound with one more prim queued at the copy's
+    /// place therefore passed the head's check, had that prim refused by
+    /// [`fill_known`] *while the account ran* -- which sets [`Built::exhausted`] --
+    /// and sent its request anyway. A second update for that same prim then earned
+    /// the PASS, because [`new_prim_read`] asks the set the account had just stopped
+    /// filling and a prim it refused to record is not in it.
+    ///
+    /// The recheck answers [`Knock::Unready`], nothing goes out, and the row is a
+    /// FAIL and not a MISSING -- no packet left for an answer to be missing -- from
+    /// the same one authority the head of [`knock`] uses, so a fourth object step
+    /// needs no second copy of the rule.
+    #[tokio::test]
+    async fn an_account_that_reaches_the_prim_bound_stops_the_copy_being_sent() {
+        let (mut owner, _silent) = loopback().await;
+        let (mut chat, region) = loopback().await;
+        let peer = chat.local_addr().unwrap();
+        // The bound itself, read from the one place it is written rather than from
+        // the note that quotes it, so the number below cannot drift from
+        // [`super::edit_transform::KNOWN_PRIMS`] and [`KNOWN_PRIMS_FULL`] together.
+        const BOUND: u64 = crate::scenario::edit_transform::KNOWN_PRIMS;
+        let bound = usize::try_from(BOUND).expect("the bound fits a usize");
+        let mut built = Built {
+            first: Some(4),
+            // The bound is reached and the flag is not yet set, which is the state a
+            // walk arrives in once the region has reported every prim it holds: the
+            // head's check says nothing, so the step is knocked on and the account is
+            // what finds out.
+            known: (1..=u128::from(BOUND)).map(Uuid::from_u128).collect(),
+            ..Default::default()
+        };
+
+        // One more prim than the bound allows, queued at the place the copy asks for.
+        // Its full id is past the set's, so the account refuses it and marks the walk
+        // exhausted instead of recording it.
+        let extra = u32::try_from(BOUND + 1).expect("the bound leaves room for one more");
+        send_prim(&region, peer, extra, copy_place(), 1).await;
+        // The same measured settle the test above uses: fifty milliseconds for the
+        // kernel to finish a delivery that takes microseconds, on the circuit that is
+        // *not* holding the datagram, so nothing reads it.
+        owner
+            .drive(SLICE)
+            .await
+            .expect("a loopback circuit does not fail");
+        assert!(
+            !built.exhausted,
+            "the bound was reached before the account ran, so nothing below witnesses the recheck"
+        );
+
+        let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        let knocked = knock(&harness(), &mut owner, &mut chat, step, &mut built).await;
+        let unready = match &knocked {
+            Knock::Unready(how) => *how,
+            _ => panic!(
+                "the copy step sent its request after its own account had reached the bound of {bound} distinct prims"
+            ),
+        };
+        assert_eq!(
+            unready, KNOWN_PRIMS_FULL,
+            "the copy did not say why it was not knocked on in the bound's own words"
+        );
+        assert!(
+            built.exhausted,
+            "the account did not mark the walk exhausted, so the recheck had nothing to find"
+        );
+
+        // The row it makes, and the verdict it makes: a FAIL carrying the bound's own
+        // note, and not a MISSING that `fixtures/first-hour/gaps.txt` could excuse.
+        let row = row_of(
+            step,
+            knocked,
+            Heard::default(),
+            &read_gaps(),
+            &read_untried(),
+        );
+        assert_eq!(row.verdict, Verdict::Fail, "{}", row.note);
+        assert!(
+            row.note.contains(&BOUND.to_string()),
+            "the row does not name the bound it stopped at: {}",
+            row.note
         );
     }
 
@@ -3711,13 +4018,15 @@ mod tests {
     /// Both halves need a region side that answers the second box, because
     /// [`built_local`] drives the owner circuit until `STEP_WAIT` and nothing else
     /// here answers a circuit. [`ReplyingRegion`] is that side. What neither half
-    /// reaches is the account's **chat** circuit on the second call: nothing drives
-    /// that circuit between the two accounts, so a datagram in flight for it is
-    /// still in the kernel's queue rather than in the inbox and the second account
-    /// has nothing there to take. The chat drain of the *first* account is reachable
-    /// -- the queued link reply below is on that circuit -- and [`knock`] takes it
-    /// off before [`built_local`] runs, which is what makes the child this test
-    /// insists on the one the region answered with and not one it was serving.
+    /// reaches is the account's **chat** circuit on the second call, and not for the
+    /// reason it was once missed for: the account pulls the socket before the inbox,
+    /// so a datagram the kernel has already delivered to that circuit is taken and
+    /// recorded instead of being left for the step's own wait to read as an answer.
+    /// What a pull cannot take is a datagram the region has not sent yet, and here
+    /// the second account finds the chat queue empty because the *first* account
+    /// took the queued link reply off it before [`built_local`] ran -- which is what
+    /// makes the child this test insists on the one the region answered with and not
+    /// one it was serving.
     ///
     /// Both halves are measured rather than argued, each under `timeout` and each
     /// with the file restored from a byte copy whose md5 matches at both ends.

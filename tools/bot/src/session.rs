@@ -86,6 +86,8 @@ pub enum SessionError {
     SeedTask,
     #[error("the previous circuit visit still has too many buffered datagrams")]
     PriorCircuitBacklog,
+    #[error("the circuit's socket still has too many datagrams to read in one pull")]
+    SocketDrainBacklog,
     #[error("prim arrival capture is full")]
     ArrivalCaptureFull,
 }
@@ -251,6 +253,46 @@ impl Session {
     /// The next packet that was not part of the handshake, if one is waiting.
     pub fn poll_inbox(&mut self) -> Option<IncomingPacket> {
         self.inbox.pop_front().map(|(_, packet)| packet)
+    }
+
+    /// Read every datagram the circuit's socket already holds, and no more.
+    ///
+    /// What separates this from [`Self::drive`] is that it never waits. `drive`
+    /// spends its budget polling for a datagram and reads one per slice, so a caller
+    /// that has to account for what a circuit carries *before* it sends a request
+    /// would both spend a wait doing it and -- the worse half -- read a packet the
+    /// region has not sent yet, the wait still being open when one arrives. This
+    /// reads what is already in the kernel's receive queue and returns at the first
+    /// `WouldBlock`, so it costs no wait and cannot reach past the moment it is
+    /// called. The packets it reads land in the inbox like any other, and a caller
+    /// that wants them accounted for still has to drain that afterwards.
+    ///
+    /// Bounded at [`MAX_INBOX`] datagrams, the count the inbox already holds, and
+    /// reported through `ferroan-diag` under [`ferroan_diag::BOT_SOCKET_DRAIN`] when
+    /// the queue holds more than that: a socket with that many unread datagrams is a
+    /// region talking faster than the caller reads it, and stopping there quietly
+    /// would leave queued the very packets the caller came to account for. The shape
+    /// is [`Self::resume_as_root`]'s prior-circuit backlog loop and not a new one.
+    pub async fn drain_readable(&mut self) -> Result<(), SessionError> {
+        let mut buf = [0u8; ferroan_protocol::packet::MAX_DATAGRAM];
+        for index in 0..=MAX_INBOX {
+            match self.circuit.try_recv_from(&mut buf) {
+                Ok(_) if index == MAX_INBOX => {
+                    ferroan_diag::refuse(
+                        ferroan_diag::BOT_SOCKET_DRAIN,
+                        ferroan_diag::Kind::Hard,
+                        MAX_INBOX as u64,
+                        (MAX_INBOX + 1) as u64,
+                        "bot",
+                    );
+                    return Err(SessionError::SocketDrainBacklog);
+                }
+                Ok((len, from)) => self.receive_datagram(&buf[..len], from).await?,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
     }
 
     /// The next waiting packet with the `Instant` its datagram arrived, for a
