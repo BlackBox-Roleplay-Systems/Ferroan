@@ -677,16 +677,21 @@ fn drop_recording_keeps_the_pinned_structure() {
             .filter(|line| line.starts_with(prefix))
             .count()
     };
-    // Twelve module cases, eleven framework cases, the eight heard details
+    // Twelve module cases, twelve framework cases, the eight heard details
     // and the nine alert lines the cumulative re-reads hold; seven counts
     // at no limit, and one object total seen from the root and its child.
+    // Q889's spin case is the twelfth framework case: ten `fomega` lines —
+    // the four products on the root and on the child, the impulse's read and
+    // the step's — over the one `fstep` it drives.
     assert_eq!(cx_lines("case "), 12);
-    assert_eq!(cx_lines("fcase "), 11);
+    assert_eq!(cx_lines("fcase "), 12);
     assert_eq!(cx_lines("heard "), 8);
     assert_eq!(cx_lines("alert "), 9);
     assert_eq!(cx_lines("count "), 7);
     assert_eq!(cx_lines("object "), 1);
     assert_eq!(cx_lines("object-child "), 1);
+    assert_eq!(cx_lines("fomega "), 10);
+    assert_eq!(cx_lines("fstep "), 1);
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
