@@ -19,6 +19,7 @@ mod datagram_log;
 mod entity_feed;
 mod estate_owner_message;
 mod group_chat;
+mod group_notice_send;
 mod map_items;
 mod material;
 mod task_batch;
@@ -78,6 +79,7 @@ pub use group_chat::{
     DIALOG_SESSION_ADD, DIALOG_SESSION_DROP, DIALOG_SESSION_GROUP_START, DIALOG_SESSION_SEND,
     Packet as GroupChatPacket, is_session_dialog,
 };
+pub use group_notice_send::{DIALOG_GROUP_NOTICE, Packet as GroupNoticeSendPacket};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use map_items::{MapItem, item_replies, item_type};
 pub use names::{

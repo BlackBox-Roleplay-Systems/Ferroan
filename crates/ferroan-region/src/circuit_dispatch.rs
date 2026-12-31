@@ -19,6 +19,7 @@
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
 use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::group_notice_send::{GroupNoticeSend, MAX_NOTICE_POSTS, group_notice_post};
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
@@ -151,6 +152,19 @@ pub(super) async fn dispatch_circuits(
     // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
     // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+    // Q942 (row P5.28a): the places a group notice create path may hold in flight,
+    // one region's worth, and a second counter of its own and not a share of the
+    // one above. The two answer different packets — 427's `GroupNotice` arm and
+    // `GroupsMessagingModule.OnInstantMessage` (649-725) — and the pin runs both on
+    // the same client job queue, whose bound (`JobEngine.cs` 66, 5000 jobs) is one
+    // count of jobs and not a weight, so each handler gets the same figure and
+    // neither's flood spends the other's places. A notice's work is heavier than a
+    // session packet's — one membership read, one write and one read per delivered
+    // member — which is why the figure is recorded in its own file under
+    // `docs/limits/` and not borrowed by reference. The deliveries the fan-out makes
+    // take places from Q754's `region.group-chat-deliveries` budget and this row
+    // gives them no second counter.
+    let group_notice_posts = Arc::new(Semaphore::new(MAX_NOTICE_POSTS));
     // UserProfileModule (P5.107, Q860): the four generic messages the module
     // registers — the (42) classifieds, the (176) notes, the (178) picks and the
     // (184) pick record — are answered from the profiles connector and not from
@@ -225,6 +239,17 @@ pub(super) async fn dispatch_circuits(
                 region_id: config.id,
             },
         );
+        // Q942 (row P5.28a): the group notice create path, `GroupsModule`'s
+        // `GroupNotice` arm (427-533). It is built here and not beside the module
+        // above because it needs the frame twice — for the 436, 442, 482 and 491
+        // alerts, and for the 524 root read and 526 send that
+        // `GroupNoticeDelivery` carries — and the delivery is the library's seam,
+        // not a second one of this file's. The inventory client is the arrival
+        // walk's, the one 485's `GetItem` has: a region naming no
+        // `[InventoryService] InventoryServerURI` has none, and the arm answers that
+        // read with the pin's null item rather than losing the notice.
+        let group_notices =
+            GroupNoticeSend::new(groups.clone(), Arc::clone(&frame), walk_inventory.clone());
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -396,6 +421,19 @@ pub(super) async fn dispatch_circuits(
             }
             if let SceneCall::GroupNotice(notice) = call {
                 return group_notice_request(groups.clone(), Arc::clone(&frame), agent, notice);
+            }
+            // Q942 (row P5.28a): a viewer's group notice, `im.dialog` 32, which the
+            // circuit decoded off the same `ImprovedInstantMessage` a chat session's
+            // four ride and which `GroupsModule.OnInstantMessage`'s `GroupNotice` arm
+            // (427-533) answers. The pin raises it from
+            // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) on the
+            // client's own task; the circuit posts this fire-and-forget and drops the
+            // answer it is handed, so the arm's async connector calls ride a spawned
+            // task under the region's own count of places, exactly as the four above
+            // do. The viewer reads no answer either: what it sees is the alerts 436,
+            // 442, 482 and 491 raise and the notice messages 526 sends.
+            if let SceneCall::GroupNoticeSend(packet) = call {
+                return group_notice_post(&group_notices, &group_notice_posts, agent, packet);
             }
             // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
             // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)

@@ -1320,6 +1320,62 @@ pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
 /// element meets first and the only hard one, then the soft `event.queue` at
 /// 256 elements and `event.queue-bytes` at 4 MiB per agent.
 pub const REGION_GROUP_CHAT_DELIVERIES: &str = "region.group-chat-deliveries";
+/// Members one group notice fan-out walks (Q942). The create path
+/// (`GroupsModule.OnInstantMessage`'s `GroupNotice` arm, Pin10
+/// `7dbaf74dd6`, `Addons/OpenSim.Addons.Groups/GroupsModule.cs` 427-533) asks the
+/// groups connector for every member of the group at 515 and walks that list at
+/// 515-531, sending one `CreateGroupNoticeIM` to each member who accepts notices
+/// and holds `ReceiveNotices` (518) — to the agent's active root client at 524-526
+/// where there is one, and to `m_noticeSender`'s away queue at 527-531 where there
+/// is not. The pin bounds nothing: `GETGROUPMEMBERS` carries no cap of the
+/// service's own (`docs/limits/groups.reply-rows.md`, Q824), so the only bound
+/// above the list is the store's `groups.store-rows` — 100,000 rows in one read —
+/// and one viewer's instant message could put that many sends on the frame's
+/// request channel, which `TerrainFrame::request`
+/// (`crates/ferroan-scene/src/frame.rs` 12977-12979) leaves unbounded and refuses
+/// only when the region is stopping. Ferroan cuts 515's answer at 1,024 before the
+/// walk and reports the count the cut left behind, and walks that cut list. The
+/// figure is `region.group-chat-fanout`'s, which Q754 chose for the same
+/// amplification under a different module, and it is this row's own id because
+/// the readout names the module and the bound has its own file: a notice cut
+/// reported under the group chat id would send a reader to
+/// `GroupsMessagingModule.SendMessageToGroup`. It is past this region's
+/// `MaxAgents` (100 by default, `RegionInfo.cs` 698) by an order of magnitude and
+/// past every count the fixture records, so no group a real region holds is cut.
+/// The deliveries themselves are not counted here: they take a place from the
+/// budget `region.group-chat-deliveries` holds, which this row reuses unchanged
+/// and does not give a second counter of its own.
+pub const REGION_GROUP_NOTICE_FANOUT: &str = "region.group-notice-fanout";
+/// Group notice create paths one region holds in flight (Q942). The pin runs
+/// `OnInstantMessage` on the client's own async packet queue
+/// (`LLClientView.cs` 9126-9149 over the engine 555 and 786 builds), bounded at
+/// 5000 jobs and dropping past that (`JobEngine.cs` 66 and 182-216), and its four
+/// connector calls — `GetAgentGroupMembership` (433), `AddGroupNotice` (503),
+/// `GetGroupMembers` (515) and one `GetGroupNotice` per delivered member (522's
+/// `CreateGroupNoticeIM`, whose read is at 1169) — are synchronous inside the
+/// handler. Ferroan's are async and the
+/// circuit posts the packet fire-and-forget (`post_scene` in `circuit.rs` drops
+/// the answer it is handed), so the create path rides a spawned task per packet
+/// and this bounds the tasks in flight per region; the ceiling is
+/// `region.group-chat-posts`'s, the same eight, because both hold one viewer
+/// packet against a walk of the group's members and the pin runs both handlers on
+/// that one queue. Without it the amplification is not the frame's channel but
+/// the connector and the store: eight packets each walking 1,024 members is 8,192
+/// deliveries under `region.group-chat-deliveries`, but a thousand notice packets
+/// in flight would be a thousand `AddGroupNotice` writes and a thousand member
+/// lists, which no other bound in the path counts. Past the cap the packet is
+/// dropped with this reported and the module never sees it; nothing the viewer can
+/// read changes either way, because the pin gives a dropped packet no answer and a
+/// notice that was not stored is not stored on a retry either. Only a packet that
+/// reaches the create path spends a place: the post reads
+/// `GroupsClient::registered` and `notices_enabled` — the pin's
+/// `m_GroupsModule is null` and 429-430's `!m_groupNoticesEnabled` — before it
+/// takes one, so a region with no groups connector, or one whose
+/// `[Groups] NoticesEnabled` is false, which is not the shipped default but is the
+/// shipped switch, spends none and starts no task. The readout's observed value is
+/// the ceiling plus one, because the permit that refused the packet carries no
+/// count of what was already in flight.
+pub const REGION_GROUP_NOTICE_POSTS: &str = "region.group-notice-posts";
 /// The age a viewer's group-service copy may reach before the frame reports it
 /// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
 /// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,

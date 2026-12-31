@@ -41,6 +41,7 @@ pub mod give_drive;
 pub mod global_pos;
 pub mod grid;
 pub mod group_chat;
+pub mod group_notice_delivery;
 pub mod group_powers_drive;
 pub mod groups;
 pub mod hg_arrival;

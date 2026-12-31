@@ -127,6 +127,14 @@ mod profile_bridge;
 // connector, the cache and the one circuit worker instead.
 mod profile_writes;
 
+// Q942 (row P5.28a): the group notice create path. It is in the binary and not in
+// the library beside `group_notice_delivery`, which carries the seam the pin's two
+// delivery sites share, because the fan-out reuses `group_notices::notice_im` —
+// Q767's port of `CreateGroupNoticeIM` (1153-1207) — and that is a module of the
+// binary. The two read the same connector and post through the same frame, so the
+// binary's copy takes a `GroupNoticeDelivery` and not a second root walk.
+mod group_notice_send;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]

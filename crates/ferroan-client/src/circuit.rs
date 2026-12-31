@@ -849,6 +849,14 @@ pub enum SceneCall {
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
     /// the viewer is two event-queue elements, and neither is a packet.
     GroupChat(crate::group_chat::Packet),
+    /// `ImprovedInstantMessage` whose dialog is `GroupNotice`, 32 (Q942). One
+    /// post, no answer: the create path (`GroupsModule.cs` 427-533) stores a row
+    /// and sends the members who accept notices an instant message each, and what
+    /// the viewer that sent it gets back is either nothing at all — every refusal
+    /// at 436, 442, 482 and 491 answers an alert, and 430, 448 and 475 answer
+    /// nothing — or the notice the group now holds, which reaches it through the
+    /// fan-out at 513-531 like every other member's.
+    GroupNoticeSend(crate::group_notice_send::Packet),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -6133,10 +6141,10 @@ impl State {
             // check, which is what `LLClientView.ValidIDs` does, so the sender
             // is `expect.agent_id` and the packet's own agent id is the same
             // value. The offer (Q625), the module's three other arms
-            // (Q665: accept 5, decline 6, task accept 10, task decline 11) and
-            // a group chat session's four (Q753) have a Ferroan path; the
-            // remaining dialogs post nothing, as the pin's `switch` falls
-            // through for them.
+            // (Q665: accept 5, decline 6, task accept 10, task decline 11), a
+            // group chat session's four (Q753) and a group notice (Q942) have a
+            // Ferroan path; the remaining dialogs post nothing, as the pin's
+            // `switch` falls through for them.
             if let Ok(request) = packet.decode::<ImprovedInstantMessage>() {
                 let block = &request.message_block;
                 let dialog = block.dialog;
@@ -6234,6 +6242,34 @@ impl State {
                             message: message_str(&block.message),
                             offline: u8::from(block.offline != 0),
                             position: block.position.to_array(),
+                            bucket: block.binary_bucket.clone(),
+                        }),
+                    );
+                } else if dialog == crate::group_notice_send::DIALOG_GROUP_NOTICE {
+                    // Q942: a group notice. The pin's `GroupsModule` reads this
+                    // dialog's arm of `OnInstantMessage` (427-533), which the
+                    // client raises `OnInstantMessage` for at `LLClientView.cs`
+                    // 9148 with the same `GridInstantMessage` the two branches
+                    // above build, so the five fields below are 9132-9145 read
+                    // off the same block by the same switch. The dialog is not
+                    // carried because one dialog has one post, and the notice id
+                    // is not taken from `MessageBlock.ID`: 453 mints its own.
+                    //
+                    // The bucket rides whole and unbounded here. Its first byte
+                    // and its length are 458's test, its decode is 467's, and
+                    // every bound it meets is the decode's own
+                    // (`ferroan_llsd`'s input budget and the region's bucket
+                    // caps); capping it in the switch would put a second,
+                    // different cut in front of the one the pin makes.
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::GroupNoticeSend(crate::group_notice_send::Packet {
+                            from_agent: expect.agent_id,
+                            to_group: block.to_agent_id,
+                            from_agent_name: ferroan_protocol::field_to_string(
+                                &block.from_agent_name,
+                            ),
+                            message: message_str(&block.message),
                             bucket: block.binary_bucket.clone(),
                         }),
                     );
@@ -12619,6 +12655,12 @@ mod tests {
                 // Q753's group chat session dialogs are posts too: the module
                 // answers them on the event queue, not with a scene reply.
                 | SceneCall::GroupChat(_)
+                // Q942's group notice is a post with no answer either: the
+                // create path stores a row and sends the members who accept
+                // notices, and the sender's own outcome is an alert or nothing
+                // (`GroupsModule.cs` 436, 442, 482, 491 and the three silent
+                // returns at 430, 448 and 475), never a reply to this packet.
+                | SceneCall::GroupNoticeSend(_)
                 | SceneCall::EstateChangeInfo(_)
                 // Q726's estate commands answer Applied too: the restart is the
                 // pin's void delegate, and the home and kick raises answer
