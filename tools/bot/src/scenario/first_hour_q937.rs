@@ -20,9 +20,10 @@
 //!   *transaction* item update earns. This step knocks the other arm of
 //!   `Scene.UpdateInventoryItem`'s 1144-1158, the one with a zero transaction id,
 //!   which Q912 already ported. Its answer is not on the circuit either: both
-//!   regions queue it, which is why [`wait_for_bulk`] polls the agent's event
-//!   queue and why this module's first run recorded MISSING on both servers until
-//!   it did.
+//!   regions hand a bulk inventory update to the agent's event queue, which is why
+//!   [`wait_for_bulk`] polls it. **Neither region ever queues one for this step**,
+//!   and the second run is what settled that; *What the shirt step's subject is*
+//!   below says why, and why the poll stays.
 //!
 //! Everything here is a child of [`super`] so that it can reach the walk's own
 //! machinery — [`super::SLICE`], [`super::note_known`], [`super::name_of`] —
@@ -73,15 +74,36 @@
 //! other never knocking on its door. The refusal is recorded here and in
 //! `docs/found/Q937.md` as a gap this walk found and could not knock on.
 //!
-//! The relabelling is the reference's own and not a trick. `Scene.Inventory.cs`
+//! The relabelling is the reference's own and not a trick: `Scene.Inventory.cs`
 //! 1127 assigns `item.InvType = itemUpd.InvType` **before** the wearable rule at
-//! 1135, and `inventory_ops_drive.rs` assigns `stored.inv_type` in the same order,
-//! so a block that names type 18 and fills the folded nibble turns whatever item
-//! it names into a wearable and sets `sendUpdate` on both servers.
+//! 1135, and `inventory_ops_drive.rs` assigns `stored.inv_type` in the same order.
+//! What the rule then does with it is the whole of this step's determination, and
+//! it is **nothing**.
 //!
-//! Three conditions the rule reads are arranged rather than assumed. The item's
-//! own flags are zero after an upload on both sides: the pin creates the
-//! `InventoryItemBase` at `BunchOfCaps.cs` 1105 and assigns `item.Flags` only
+//! 1035 runs first and unconditionally -- `item.Flags = (item.Flags & ~(uint)255) |
+//! (itemUpd.Flags & (uint)255)` -- so by 1135 the stored item's low nibble *is* the
+//! block's low nibble. The rule asks of that one value that it be `== 0` and of the
+//! block's that it be `!= 0`, which cannot both hold: `sendUpdate` stays false, 1141
+//! stores the item and 1157 is never reached. No value of the block's flags revives
+//! it, and neither can any of the four `|=` between the two: the smallest
+//! `InventoryItemFlags` they add is `ObjectSlamSale` 4096 and the largest is
+//! `SharedSingleReference` 2^30, with no bit of any of them inside `0xf`
+//! (`fixtures/give/cases.json`'s `enums.inventoryItemFlags`, the recorded witness
+//! for the OpenMetaverse assembly 1.2.0.0, which the pin's tree does not carry).
+//!
+//! **This is a measurement and not a reading.** The give oracle runs the pin, and
+//! `fixtures/give/cases.json`'s `updates` case `update-wearable-folded-nibble` is
+//! this step's own shape -- a stored wearable with flags 0, a block naming
+//! `InvType.Wearable` with `flags` 15, the whole `PermissionMask.FoldedMask` -- and
+//! records `bulkUpdates: []` from Pin10 `7dbaf74dd6`. `tools/give-oracle/Program.cs`
+//! 996-1002 names that row as the witness, and `docs/found/Q912.md` line 6 states
+//! the rule's unreachability. Ferroan runs the same branch and changes nothing, so
+//! the two columns agree and the agreement is not evidence of a port.
+//!
+//! Three conditions the rule reads are still arranged rather than assumed, because
+//! the row has to be the shape the fixture records and not a shape of this walk's
+//! own. The item's own flags are zero after an upload on both sides: the pin creates
+//! the `InventoryItemBase` at `BunchOfCaps.cs` 1105 and assigns `item.Flags` only
 //! inside `if (istest)` (1111-1114), where `istest` is `IsAtestUpload &&
 //! ConfigOptions.enableFreeTestUpload` (677) and is false on the shipped
 //! configuration; Ferroan's `upload_complete` stores `flags: 0`. The block's nibble
@@ -91,8 +113,8 @@
 //! after the `& item.BasePermissions`; echoing the values the item already holds
 //! makes each of those three comparisons a no-op on both servers.
 //!
-//! What the two servers then do with it is a tie, and it is a tie of a kind a
-//! circuit cannot see. The pin's reply is `remoteClient.SendBulkUpdateInventory
+//! Where an answer would go, had the branch been alive, is a tie and a tie of a kind
+//! a circuit cannot see. The pin's reply is `remoteClient.SendBulkUpdateInventory
 //! (item)` (1156-1157), which at `LLClientView.cs` 2855-2859 is three lines that
 //! hand the item to `IEventQueue` and write **nothing on the circuit**. The one
 //! implementation of that interface, `EventQueueGetModule`, writes the element to
@@ -104,19 +126,32 @@
 //! sink `startup.rs` 2356-2366 installs -- a sink whose own comment names the
 //! pin's method. Neither writes the 281 on a circuit.
 //!
-//! So the answer reaches a viewer only through a poll of the agent's event queue,
-//! and a step that reads circuits alone records MISSING on both servers whatever
-//! either of them does. That is what this walk's first run found: both columns came
-//! back MISSING with the note "no answer within 15 s", which reads as two regions
-//! failing the same step and is one bot reading the wrong channel.
-//! [`wait_for_bulk`] is that poll -- it drives both circuits while each one is in
-//! flight, so a region that answers on a circuit still answers -- and the row now
-//! measures the two regions against each other on the channel the pin writes.
+//! [`wait_for_bulk`] is that poll, and it stays although this step can never read an
+//! answer out of it. It drives both circuits while each one is in flight, so a
+//! region that answers on a circuit still answers; and it is what turned the first
+//! run's symmetric MISSING from a timeout into a measurement. The second run's
+//! capture shows the agent's queue reached twice inside the wait, and the two
+//! regions' captures agree on the shape: the first poll answered 200 with four
+//! elements -- `ParcelProperties`, `EnableSimulator`, `EstablishAgentCommunication`
+//! and `ObjectPhysicsProperties`, the standing traffic a login leaves behind -- and
+//! the second, carrying the first batch's ack, came back 404 with an empty body
+//! sixteen seconds later, which is each region's own nothing-queued answer (the
+//! pin's `NoEvents` and `NoAgent` both return `HttpStatusCode.NotFound`, and
+//! Ferroan answers the same status). No `BulkUpdateInventory` on either side. The
+//! queue was live and the element was not in it. Read from circuits alone the row
+//! would say only that nothing arrived.
 //!
-//! The step is still **not** named in `gaps.txt`, and that is the reason the run
-//! had to be read rather than patched. A Ferroan-side MISSING is the one verdict a
-//! gaps line excuses; this one would have been excused by a line, and the line
-//! would have recorded the bot's own defect as a gap in the region.
+//! The step is still **not** named in `gaps.txt`, and after the second run for a
+//! stronger reason than after the first. A Ferroan-side MISSING is the one verdict a
+//! gaps line excuses, so a line naming Q931 would have silenced it; but Q931 ports
+//! the *transaction* arm, and that arm is the one the pin's own fixture shows
+//! sending nothing **even where the landmark rules made `sendUpdate` true**
+//! (`update-under-a-transaction-id`, whose stored row is a landmark and whose block
+//! renames it). No item builds this door, because at this revision the reference
+//! does not open it. The compare refuses on the reference side, which no gaps line
+//! excuses, and that refusal is a determination about the pin and not a defect of
+//! the row -- the shape `look-at-profile` already has, which Q922 left standing for
+//! Q860 rather than reconfiguring the grid to hide it.
 //!
 //! # Bounds
 //!
@@ -707,8 +742,14 @@ const SHIRT_DESCRIPTION: &[u8] = b"edited and saved by the first-hour walk\0";
 /// change to one cannot leave the other standing for a name nothing posts.
 const SHIRT_NAME_TEXT: &str = "Q937 shirt";
 
-/// Upload an item, relabel it as a wearable and save it, and wait for the region
-/// to send the item back.
+/// Upload an item, relabel it as a wearable, save it, and wait for the region to
+/// send the item back. **The region does not send it back**, on either server, and
+/// the module header says why with the fixture that witnesses it: 1035 has already
+/// merged the block's low byte when 1135 reads it, so the wearable branch cannot
+/// fire and `sendUpdate` stays false. This step still knocks, still posts the edit
+/// and still waits, because a packet that went out and was not answered is what
+/// earns MISSING and what makes the wait a measurement of a live event queue; the
+/// row it records is the determination, and no gaps line names it.
 ///
 /// The subject is an uploaded texture and not a clothing item; see the module
 /// header for why, and for the two assignments of `InvType` that make the
@@ -719,7 +760,10 @@ const SHIRT_NAME_TEXT: &str = "Q937 shirt";
 /// (1144-1146) and to a debug line on Ferroan's (`inventory_ops_drive.rs`
 /// 1075-1089), which holds the reply until an upload the walk never started
 /// completes; that arm is Q931's and this step does not knock on it. The zero id
-/// takes the `else if (sendUpdate)` arm on both, which is the arm Q912 ported.
+/// takes the `else if (sendUpdate)` arm on both, which is the arm Q912 ported -- and
+/// the fixture's `update-under-a-transaction-id` shows the other arm sending nothing
+/// even where the landmark rules had made `sendUpdate` true, so Q931 is not this
+/// step's door either.
 async fn shirt(
     harness: &Harness,
     owner: &mut Session,
@@ -953,6 +997,12 @@ async fn drive_both(
 
 /// Wait [`first_hour::STEP_WAIT`] for the region to hand the edited item back, and
 /// read it off the agent's **event queue** as well as off both circuits.
+///
+/// Today that wait ends empty on both servers and the module header says why: the
+/// wearable branch at 1135 cannot fire, so neither region queues the element. The
+/// poll is kept anyway, and the second run is what shows it is worth keeping -- it
+/// is what makes the row's silence a measurement of a queue that was reached and
+/// read, and not a timeout on two circuits nobody looked at.
 ///
 /// Neither region writes a bulk inventory update on a circuit, so a circuit wait
 /// alone can only run out: the pin hands the item to `IEventQueue`
