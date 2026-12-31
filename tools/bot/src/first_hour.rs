@@ -894,7 +894,14 @@ pub fn parse_recording(bytes: &[u8]) -> Result<Vec<Observed>, String> {
 /// and `a_note_whose_bound_lands_inside_a_character_is_cut_back_to_the_one_before`
 /// puts the bound inside a character to hold it.
 pub fn cut_note(note: &str) -> String {
-    let mut end = note.len().min(NOTE_BYTES);
+    cut_to(note, NOTE_BYTES)
+}
+
+/// [`cut_note`] at a bound of the caller's own, for a note composed of two facts
+/// that each have to keep room. A result is at most `bytes` *plus* the ellipsis,
+/// so a caller composing two of them reserves an ellipsis for each.
+pub fn cut_to(note: &str, bytes: usize) -> String {
+    let mut end = note.len().min(bytes);
     while end > 0 && !note.is_char_boundary(end) {
         end -= 1;
     }

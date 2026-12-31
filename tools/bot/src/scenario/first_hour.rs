@@ -549,30 +549,64 @@ fn row_of(
 /// Read what a wait heard as the row's verdict.
 ///
 /// An answer wins over everything, so a region that sends a stray packet before
-/// the real one still records PASS. A wrong reply beats a circuit failure and both
-/// beat silence, because each of the three is a different fact about the server:
-/// the first says the region answered and not with what was asked for, the second
-/// says the circuit itself broke, and the third -- the only one that earns
-/// MISSING -- says the wait ran its whole [`first_hour::STEP_WAIT`] with no
-/// failure and no reply. A MISSING is the one verdict a gaps line can excuse, so
-/// folding a broken circuit into it let a failure of this bot stand in for a door
-/// the server never opened.
+/// the real one still records PASS. A wrong reply, a circuit failure and silence
+/// are three different facts about the server: the first says the region answered
+/// and not with what was asked for, the second says the circuit itself broke, and
+/// the third -- the only one that earns MISSING -- says the wait ran its whole
+/// [`first_hour::STEP_WAIT`] with no failure and no reply. A MISSING is the one
+/// verdict a gaps line can excuse, so folding a broken circuit into it let a
+/// failure of this bot stand in for a door the server never opened.
+///
+/// The first two are not either/or. [`slice`] keeps a wrong reply *and* returns
+/// `true` when its next receive fails, so one wait can hold both, and this used to
+/// return the wrong-reply note and never reach the failure -- which is how a FAIL
+/// row came to omit the connection-refused cause that was in hand. Both are now
+/// reported, each half bounded by [`both_of`] so that [`row_of`]'s tail cut cannot
+/// take the cause.
 fn resolve(heard: &Heard) -> (Verdict, String) {
     if let Some(name) = &heard.answer {
         return (Verdict::Pass, format!("the region answered {name}"));
     }
-    if let Some(wrong) = &heard.wrong {
-        return (
+    match (&heard.wrong, &heard.error) {
+        (Some(wrong), Some(error)) => (Verdict::Fail, both_of(wrong, error)),
+        (Some(wrong), None) => (
             Verdict::Fail,
             format!("the region answered, and it is not this: {wrong}"),
-        );
+        ),
+        (None, Some(error)) => (Verdict::Fail, format!("the circuit failed: {error}")),
+        (None, None) => (
+            Verdict::Missing,
+            format!("no answer within {} s", first_hour::STEP_WAIT.as_secs()),
+        ),
     }
-    if let Some(error) = &heard.error {
-        return (Verdict::Fail, format!("the circuit failed: {error}"));
-    }
-    (
-        Verdict::Missing,
-        format!("no answer within {} s", first_hour::STEP_WAIT.as_secs()),
+}
+
+/// The words that put one wrong reply and one circuit failure in a single note.
+///
+/// [`first_hour::cut_note`] cuts a note's tail, so a note made of two facts has to
+/// bound the first one or the cut takes the second -- and the second is the
+/// receive failure's cause, the half this pair exists to keep. The wrong reply
+/// therefore never takes more than [`WRONG_SHARE`] and the cause takes whatever
+/// the wrong reply did not use, which is every byte of the note left after both
+/// halves' words and both ellipses are reserved. Every reason this crate writes
+/// fits inside [`WRONG_SHARE`], so today the split costs the cause nothing; when
+/// one does not, each half that did not fit says so with its own ellipsis rather
+/// than vanishing.
+fn both_of(wrong: &str, error: &str) -> String {
+    /// The words a lone wrong reply carries, kept identical so the composed note
+    /// reads as the same sentence with the cause appended.
+    const WRONG_HEAD: &str = "the region answered, and it is not this: ";
+    const WRONG_TAIL: &str = "; the circuit failed: ";
+    const ELLIPSIS: usize = "…".len();
+    /// The most of the note a wrong reply may take.
+    const WRONG_SHARE: usize = first_hour::NOTE_BYTES / 2;
+
+    let wrong = first_hour::cut_to(wrong, WRONG_SHARE);
+    let room = first_hour::NOTE_BYTES
+        .saturating_sub(WRONG_HEAD.len() + wrong.len() + WRONG_TAIL.len() + 2 * ELLIPSIS);
+    format!(
+        "{WRONG_HEAD}{wrong}{WRONG_TAIL}{}",
+        first_hour::cut_to(error, room)
     )
 }
 
@@ -2324,7 +2358,8 @@ mod tests {
             "the note does not name what answered: {}",
             answered.note
         );
-        // A wrong reply beats a failure.
+        // A wrong reply and a failure at once report both, the verdict a FAIL
+        // either way.
         let refused = row_of(
             step,
             Knock::Sent(seek),
@@ -2341,6 +2376,76 @@ mod tests {
             refused.note.contains("another avatar"),
             "the note does not say what came back: {}",
             refused.note
+        );
+    }
+
+    /// A wrong reply and a receive failure at once keep both facts.
+    ///
+    /// [`resolve`] returned the wrong-reply note and never reached the failure, so
+    /// a wait that saw a stray packet and then lost its circuit recorded a row that
+    /// did not say the circuit had been lost; the review reproduced a FAIL row with
+    /// its connection-refused cause missing from it. Two facts and one bounded
+    /// field is also a bound problem in its own right: [`row_of`] cuts the note's
+    /// tail, so a note composed of two facts has to bound the first half here or
+    /// the cut takes the second, and the second is the one this exists to keep.
+    #[test]
+    fn a_wrong_reply_and_a_circuit_failure_both_reach_the_row() {
+        let step =
+            crate::first_hour::Step::find("instant-message").expect("instant-message is a step");
+        let gaps = vec![];
+        let untried = vec![];
+        let seek = Seek::Message {
+            who: Uuid::nil(),
+            to: Uuid::nil(),
+            text: IM_TEXT,
+        };
+
+        let both = row_of(
+            step,
+            Knock::Sent(seek),
+            Heard {
+                wrong: Some("an instant message addressed to another avatar".to_owned()),
+                error: Some("connection refused (os error 111)".to_owned()),
+                ..Default::default()
+            },
+            &gaps,
+            &untried,
+        );
+        assert_eq!(both.verdict, Verdict::Fail, "{}", both.note);
+        assert!(
+            both.note
+                .contains("an instant message addressed to another avatar"),
+            "the row lost the wrong reply: {}",
+            both.note
+        );
+        assert!(
+            both.note.contains("connection refused (os error 111)"),
+            "the row lost the receive failure's cause: {}",
+            both.note
+        );
+
+        // A wrong reply long enough to fill the note must not take the cause with
+        // it, and the composed note must still fit the bound `row_of` cuts to.
+        let long = row_of(
+            step,
+            Knock::Sent(seek),
+            Heard {
+                wrong: Some("w".repeat(crate::first_hour::NOTE_BYTES * 2)),
+                error: Some("connection refused (os error 111)".to_owned()),
+                ..Default::default()
+            },
+            &gaps,
+            &untried,
+        );
+        assert!(
+            long.note.len() <= crate::first_hour::NOTE_BYTES,
+            "the composed note is not bounded: {} bytes",
+            long.note.len()
+        );
+        assert!(
+            long.note.contains("connection refused"),
+            "the bound took the cause: {}",
+            long.note
         );
     }
 
