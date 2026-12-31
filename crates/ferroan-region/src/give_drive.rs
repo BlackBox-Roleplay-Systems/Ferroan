@@ -75,15 +75,20 @@
 //!
 //! `Scene.AddInventoryItem`'s `ChangePlacement` branch — the alert and the
 //! remove-and-re-add a viewer gets when the first `AddItem` was refused and the
-//! fallback moved the item (658–662, the method at 674) — is not ported **here**:
-//! this worker keeps the pin's own `bool`, which 1431 discards, and posts nothing.
-//! The reason is no longer that the messages have no Ferroan form — Q941 ported
-//! all three, and this crate's other inventory callers post them through the
-//! frame — but that on a give the pin would tell the recipient to remove an item
-//! it never received and re-add one it did, `originalFolder.IsNotZero()` being
-//! true on every path that reaches 661 because 1398–1421 has just filled the
-//! folder in. `docs/found/Q625.md` records the branch and `docs/found/Q941.md`
-//! the messages; `add_inventory_item`'s own doc carries the same measurement.
+//! fallback moved the item (658–662, the method at 674) — is posted here as on
+//! every other road (Q941 FIX 1). The pin calls the shared add with
+//! `trigger=false` at 1431 and 661 sits outside that test, so a give's fallback
+//! sends the three exactly as a create's does: [`give_service`] matches the
+//! add's outcome, resolves the notice through
+//! [`crate::take_drive::placement_notice`] and posts it through
+//! [`TerrainFrame::inventory_placement`] before the 1433–1440 removal runs — the
+//! order 661-inside-1431 gives. What the
+//! pin does on this road is still odd, and is reproduced rather than fixed:
+//! `originalFolder.IsNotZero()` is true on every path that reaches 661 because
+//! 1398–1421 has just filled the folder in, so the recipient is told to remove
+//! an item it never received and re-add one it did. `docs/found/Q625.md` records
+//! the branch and `docs/found/Q941.md` the messages; `add_inventory_item`'s own
+//! doc carries the same measurement.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -152,6 +157,7 @@ async fn give_job(
     let outcome = match &job.target {
         GiveTarget::Item(item_id) => {
             give_service(
+                frame,
                 *item_id,
                 offer.sender,
                 offer.recipient,
@@ -192,15 +198,20 @@ async fn give_job(
 
 /// The service half of one admitted offer, in the pin's order. Split out from
 /// [`give_job`] so a test can drive the reads, the store and the removal
-/// against a service without a frame; the answer is the one
-/// [`TerrainFrame::give_done`] takes.
+/// against a service; `frame` is the one the placement notice rides — a
+/// successful fallback posts 661's three viewer messages through it before the
+/// no-copy removal below runs, the order 661-inside-1431 gives, and a frame
+/// with no seat answers the closed 677 gate and posts nothing. The answer is
+/// the one [`TerrainFrame::give_done`] takes.
 ///
 /// `folder` is `GiveInventoryItem`'s `recipientFolderId` (1206-1207): zero on
 /// the module's item branch, which resolves the folder at 1398-1421, and the
 /// new folder's id on the folder branch (1510, 1568, 1577), which stores every
 /// copy there and skips the resolution — the copy's folder is not zero, so
 /// 1398's test fails.
+#[allow(clippy::too_many_arguments)]
 async fn give_service(
+    frame: &TerrainFrame,
     item_id: Uuid,
     sender: Uuid,
     recipient: Uuid,
@@ -300,7 +311,29 @@ async fn give_service(
     // 1429-1431: `TransferInventoryAssets` has no subscriber on a stock region
     // (only the Hypergrid inventory access module takes one), and
     // `AddInventoryItem` stores the copy.
-    add_inventory_item(&mut copy, inventory).await;
+    match add_inventory_item(&mut copy, inventory).await {
+        GiveAdd::Moved { folder } => {
+            // 661, inside the add 1431 called and ahead of the removal below:
+            // the recipient is told where the copy landed before the offer
+            // continues, and the give's own answer through `give_done` follows
+            // the three on the frame's one channel, as the module's reply
+            // follows the method at the pin. The seat resolves inside
+            // `placement_notice` before 680's read; a closed 677 gate — no seat
+            // holds the recipient — answers no notice and posts nothing, as the
+            // pin's `return` at 677 does.
+            let reply = crate::buy_drive::create_update_item(&to_inv_item(&copy));
+            if let Some(notice) =
+                crate::take_drive::placement_notice(frame, inventory, &reply, &folder).await
+                && let Err(error) = frame.inventory_placement(notice)
+            {
+                tracing::error!(
+                    "ferroan-region: the placement of given item {} was not posted: {error}; the recipient is not told which folder it went to",
+                    copy.id
+                );
+            }
+        }
+        GiveAdd::Stored | GiveAdd::Refused => {}
+    }
 
     // 1433-1440: a source the recipient may not copy is removed after the copy
     // is stored, and kept when permissions are bypassed.
@@ -568,6 +601,7 @@ async fn give_folder_service(
             }
             items_given += 1;
             if let GiveOutcome::Refused(text) = give_service(
+                frame,
                 item.id,
                 sender,
                 recipient,
@@ -845,28 +879,43 @@ fn to_inv_folder(copy: &FolderCopy, recipient: Uuid) -> InvFolder {
 
 /// `Scene.AddInventoryItem(item, false)` (614-672): store the copy, and when
 /// the service refuses, resolve a folder of the asset type or the root and
-/// store again. The answer is the pin's own boolean, which `GiveInventoryItem`
-/// discards.
+/// store again. The answer is the pin's own boolean — which `GiveInventoryItem`
+/// discards at 1431 — refined into what 661 needs beyond it: the folder the
+/// fallback landed the copy in, on the one arm where 661 runs at all.
 ///
-/// The fallback's `ChangePlacement` (661, the method at 674-688) is **not** here,
-/// and Q941 measured that rather than assumed it: 661 sits outside the `trigger`
-/// test the rest of the fallback's notifications sit behind, so the pin sends the
-/// three viewer messages on a give's fallback exactly as it does on a create's, and
-/// `GiveInventoryItem`'s 1431 discards the boolean but not what 661 sends.
+/// The fallback's `ChangePlacement` (661, the method at 674-688) is **not** here
+/// — [`give_service`] posts it, from [`GiveAdd::Moved`]'s folder — and Q941
+/// measured that rather than assumed it: 661 sits outside the `trigger` test the
+/// rest of the fallback's notifications sit behind, so the pin sends the three
+/// viewer messages on a give's fallback exactly as it does on a create's, and
+/// 1431 discards the boolean but not what 661 sends.
 ///
-/// The divergence is deliberate and the module note carries the reason.
-/// `originalFolder.IsNotZero()` is true on every path that reaches 661, because
-/// 1398-1421 has just filled the folder in, so what the pin does is tell the
-/// recipient to remove an item it never received and re-add one it did — the
-/// recipient's inventory holding the copy in neither folder until the bulk update
-/// lands. Ferroan stores the copy and says nothing. What Q941 records here is only
-/// that the difference is known and measured against the pin, and that closing it
-/// is a behaviour change of its own and not part of an item whose subject is the
-/// three messages a refused add already sends.
-async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) -> bool {
+/// `originalFolder.IsNotZero()` is true on every path that reaches 661 on a
+/// give, because 1398-1421 has just filled the folder in, so what the pin does
+/// is tell the recipient to remove an item it never received and re-add one it
+/// did — the recipient's inventory holding the copy in neither folder until the
+/// bulk update lands. That quirk is reproduced, not fixed (`docs/found/Q625.md`
+/// records the branch, `docs/found/Q941.md` the messages), and the module note
+/// carries the same measurement.
+#[derive(Debug)]
+enum GiveAdd {
+    /// 616's add took the copy where the caller named it, or 657's
+    /// `originalFolder.IsNotZero()` did not hold and the fallback ran from a
+    /// zero folder. Either way nothing tells the recipient where the item went.
+    Stored,
+    /// 658-662's fallback stored the copy in `folder` and 657 held, so 661 runs
+    /// and the recipient is told. `folder` is the pin's `f`: 680 reads
+    /// `f.Owner` and `f.ParentID` off it, 683 reads `f.Name`, and 682's element
+    /// carries the folder id 658 wrote into the item.
+    Moved { folder: InvFolder },
+    /// Both stores failed, or the fallback found no folder to store in (650).
+    Refused,
+}
+async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) -> GiveAdd {
     let mut item = to_inv_item(copy);
-    if !copy.folder.is_nil() && inventory.add_item(&item).await.unwrap_or(false) {
-        return true;
+    let attempted = !copy.folder.is_nil();
+    if attempted && inventory.add_item(&item).await.unwrap_or(false) {
+        return GiveAdd::Stored;
     }
     // 625-650: the folder the first store was refused in.
     let mut found = None;
@@ -892,20 +941,30 @@ async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) ->
                     copy.owner,
                     copy.id
                 );
-                return false;
+                return GiveAdd::Refused;
             }
             Err(error) => {
                 tracing::warn!(
                     "ferroan-region: the root-folder read failed for {}: {error}",
                     copy.owner
                 );
-                return false;
+                return GiveAdd::Refused;
             }
         },
     };
     copy.folder = folder.id;
     item.folder = folder.id;
-    inventory.add_item(&item).await.unwrap_or(false)
+    if inventory.add_item(&item).await.unwrap_or(false) {
+        if attempted {
+            GiveAdd::Moved { folder }
+        } else {
+            // 657's `originalFolder.IsNotZero()` is false: the caller named no
+            // folder for 661 to tell the recipient was wrong about.
+            GiveAdd::Stored
+        }
+    } else {
+        GiveAdd::Refused
+    }
 }
 
 /// The stored row `AddItem` posts (616): every field the connector writes,
@@ -1363,8 +1422,18 @@ mod tests {
         *lock(&give.item) = Some(item_reply(FULL));
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome =
-            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
         assert_eq!(
             give.methods(),
             [
@@ -1414,8 +1483,18 @@ mod tests {
         *lock(&give.item) = Some(item_reply(NO_COPY));
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome =
-            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
         assert!(
             matches!(outcome, GiveOutcome::Given(_)),
             "the copy is still given"
@@ -1442,7 +1521,17 @@ mod tests {
         *lock(&give.item) = Some(item_reply(NO_COPY));
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let _ = give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, true).await;
+        let _ = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            true,
+        )
+        .await;
         assert!(
             !give.methods().contains(&"METHOD=DELETEITEMS".to_owned()),
             "a bypass keeps the source"
@@ -1456,8 +1545,18 @@ mod tests {
     async fn a_missing_item_is_refused_without_another_call() {
         let give = MockGive::new();
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome =
-            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
         assert_eq!(give.methods(), ["METHOD=GETITEM"]);
         let GiveOutcome::Refused(text) = &outcome else {
             panic!("the scene's own text: {outcome:?}");
@@ -1476,8 +1575,18 @@ mod tests {
         *lock(&give.item) = Some(item_reply(FULL));
         *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome =
-            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
         assert_eq!(
             give.methods(),
             [
@@ -1499,8 +1608,18 @@ mod tests {
         let give = MockGive::new();
         *lock(&give.item) = Some(item_reply(FULL));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome =
-            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
         assert_eq!(
             give.methods(),
             [
@@ -1525,8 +1644,18 @@ mod tests {
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         *lock(&give.adds) = vec![false, true];
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome =
-            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
         assert_eq!(
             give.methods(),
             [
@@ -1556,8 +1685,18 @@ mod tests {
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         *lock(&give.adds) = vec![false, false];
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome =
-            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
         assert_eq!(
             give.methods(),
             [
@@ -1578,6 +1717,175 @@ mod tests {
             .expect("the removal");
         assert!(delete.contains(&format!("PRINCIPAL={SENDER}")), "{delete}");
         assert!(delete.contains(&format!("ITEMS[]={ITEM}")), "{delete}");
+    }
+
+    /// Q941 FIX 1: a give's fallback tells the seated recipient where the copy
+    /// landed, and the no-copy source is still removed after it. 661 is inside
+    /// the shared add 1431 called and outside its `trigger` test, so the pin
+    /// posts the three ahead of the 1433-1440 removal; this drives the same
+    /// road through the worker's own HTTP path. The service log witnesses the
+    /// order: 680's parent read — the `GETFOLDER` — rides between the second
+    /// `ADDITEM` and the `DELETEITEMS`, so the trio posts where 661 does and
+    /// not after the offer continued. What only this case can say is that the
+    /// give road posts the trio to the recipient the copy belongs to at all,
+    /// with the seat's own session and not a nil; the elements' bytes are
+    /// `placement.rs`'s own tests, and the unseated cases above keep the
+    /// closed 677 gate's `methods()` honest.
+    #[tokio::test]
+    async fn a_refused_give_add_tells_the_recipient_where_it_landed() {
+        use ferroan_scene::AvatarPacket;
+
+        let give = MockGive::new();
+        *lock(&give.item) = Some(item_reply(NO_COPY));
+        *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
+        *lock(&give.adds) = vec![false, true];
+        let (_base, client) = mock_service(give.clone()).await;
+
+        // The construction is the take witness's: the sink the region installs
+        // at startup goes in before the attach, the seat is built with
+        // `new_feed_for` so its session is not nil, and the attach's own
+        // announce is not the subject. The recipient is the copy's owner, so
+        // 676's presence read and the sink's addressee are one agent.
+        let session = Uuid::from_u128(0x941);
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let feed = frame.new_feed_for(session);
+        frame
+            .attach(
+                RECIPIENT,
+                ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Rita".into(),
+                        last_name: "Receiver".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+                    rights: DeleteRights::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
+        // The barrier over the frame's one channel: every post the give made has
+        // been applied when this answers, so what is read below is the whole
+        // delivery and not its first half.
+        frame.frames().unwrap().wait().await.unwrap();
+
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDER",
+                "METHOD=DELETEITEMS"
+            ],
+            "the fallback store, then 680's parent read, then the removal: the trio rides between the add 1431 made and the removal 1433-1440 runs"
+        );
+        assert!(matches!(outcome, GiveOutcome::Given(_)), "{outcome:?}");
+
+        let recorded = elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "681's removal and 682's bulk update, and no third element: {recorded:?}"
+        );
+        assert_eq!(
+            recorded[0].0, RECIPIENT,
+            "681's element is the recipient's own"
+        );
+        assert_eq!(
+            recorded[1].0, RECIPIENT,
+            "682's element is the recipient's own"
+        );
+        let (removal, bulk) = (&recorded[0].1, &recorded[1].1);
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!("<key>SessionID</key><uuid>{session}</uuid>")),
+            "13574's SessionID is the seated feed's own and not a nil: {removal}"
+        );
+        assert!(
+            bulk.contains("<string>BulkUpdateInventory</string>"),
+            "the second element is 13618's bulk update: {bulk}"
+        );
+        assert!(
+            bulk.contains(&format!("<key>FolderID</key><uuid>{OBJECT_FOLDER}</uuid>")),
+            "682's element carries the folder the fallback resolved: {bulk}"
+        );
+        // The id the element must carry is read back off what the service was
+        // asked, not off the notice: the copy the fallback stored, and not the
+        // source the sender gave.
+        let stored = lock(&give.recorded)
+            .iter()
+            .rfind(|body| body.contains("METHOD=ADDITEM"))
+            .cloned()
+            .expect("the fallback store");
+        let stored_id = form_uuid(&stored, "ID");
+        assert!(
+            bulk.contains(&format!("<key>ItemID</key><uuid>{stored_id}</uuid>")),
+            "682's element carries the one item the fallback stored: {bulk}"
+        );
+        assert!(
+            !bulk.contains(&ITEM.to_string()) && !removal.contains(&ITEM.to_string()),
+            "neither element names the source item the sender gave: {removal} {bulk}"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            packets.len(),
+            1,
+            "686's alert is the only packet on the recipient's feed — the give's own answer rides `give_done`, which this test does not call: {packets:?}"
+        );
+        let AvatarPacket::AgentAlertModal(alert, modal) = &packets[0] else {
+            panic!("686's alert is the packet on the recipient's feed: {packets:?}");
+        };
+        assert!(!modal, "686 passes `false`, as 3232's modal caller does");
+        assert_eq!(
+            alert.as_str(),
+            "The item was placed in folder fixture",
+            "683-685's sentence over the fallback folder's name, with no parent clause: the nil parent 680 read folds to the null the sentence skips"
+        );
     }
 
     /// A frame with no seat: the presence gate at 211 answers false and the

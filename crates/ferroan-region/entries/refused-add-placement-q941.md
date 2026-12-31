@@ -19,13 +19,17 @@ then performs 680's `InventoryService.GetFolder(f.Owner, f.ParentID)` and answer
 parent's name is then simply absent from 683–685's sentence and the item is still
 placed.
 
-Three roads post the notice and then their own reply, in that order, so the frame
+Four roads post the notice and then their own reply, in that order, so the frame
 writes 681, 682 and 686 before packet 267 as 661 does: `take_drive.rs`'s
 `copy_bundle` (the take's copy, through
 [`TerrainFrame::inventory_placement`](../../../crates/ferroan-scene/src/frame/scene_placement.rs),
-because a copy holds no job place and no captured circuit of its own), and
-`buy_drive.rs`'s `copy_job` and `contents_job` (the buy's two adds). The fourth road
-is Q912's edit worker: `inventory_ops_drive.rs`'s `create_new_inventory_item`
+because a copy holds no job place and no captured circuit of its own),
+`buy_drive.rs`'s `copy_job` and `contents_job` (the buy's two adds), and
+`give_drive.rs`'s `give_service` (the give's store, Q941 FIX 1: the trio rides
+between the add 1431 called and the no-copy removal 1433–1440, the order
+661-inside-the-add gives, and the give's own answer follows through `give_done`).
+The fifth road is Q912's edit worker: `inventory_ops_drive.rs`'s
+`create_new_inventory_item`
 matches the three outcomes and sends
 [`OpDelivery::Placement`](../../../crates/ferroan-scene/src/inventory_ops.rs) ahead
 of `OpDelivery::CreateUpdate`. That arm deliberately does **not** ride the circuit
@@ -37,16 +41,20 @@ The seat it resolved rides the notice as an `Arc<ViewerFeed>` (Q941 FIX 3), so t
 three write on the seat 679 saved and not on whichever seat holds the owner when
 the delivery lands.
 
-Three cases drive the take and the buy's two posts, because a frame with no viewer
-seated drops what it is posted and the recorded link case was the only one that
-reached 661: `a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply`
-in `take_drive.rs`,
+Four cases drive the take, the buy's two posts and the give's one, because a frame
+with no viewer seated drops what it is posted and the recorded link case was the
+only one that reached 661:
+`a_refused_take_add_tells_the_owner_where_it_landed_before_the_reply` in
+`take_drive.rs`,
 `a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply` and
-`a_refused_first_contents_add_tells_the_buyer_and_answers_no_item` in `buy_drive.rs`.
+`a_refused_first_contents_add_tells_the_buyer_and_answers_no_item` in `buy_drive.rs`,
+and `a_refused_give_add_tells_the_recipient_where_it_landed` in `give_drive.rs`.
 Each seats the item's owner over a feed carrying a circuit's session, installs the
 sink the region installs at startup, and reads back the two elements and the packets
 — what they witness is the road (676's owner, 13574's session, the order ahead of
-packet 267, the two folder names 683 and 685 compose) and not the elements' bytes,
+the caller's own answer — packet 267 on the take and buy roads, the removal the
+give's service log shows between the second `ADDITEM` and the `DELETEITEMS` — the
+two folder names 683 and 685 compose) and not the elements' bytes,
 which [`placement.rs`](../../../crates/ferroan-scene/src/placement.rs)'s own tests
 carry.
 
@@ -89,8 +97,19 @@ leading slash and 255-byte cut are the client stack's, as
 already documents (`Util.cs` 2880–2883 cuts the field to 255 and the packet's field
 is 256 bytes, the extra being the null).
 
-`give_drive.rs` keeps its own add and keeps not sending the three. Q941 measured
-that rather than assumed it — 661 is not gated by the `trigger` test, so the pin
-does send them on a give's fallback — and corrected the comment to say so. Closing
-the difference is a behaviour change of its own; see
+`give_drive.rs` kept its own add and kept not sending the three until Q941 FIX 1
+closed the difference the measurement named: 661 is not gated by the `trigger`
+test, so the pin does send them on a give's fallback, and 1431 discards the
+boolean but not what 661 sends. `give_service` now matches the add's outcome —
+`GiveAdd`'s `Stored`, `Moved { folder }` and `Refused`, the pin's own `bool`
+refined into what 661 needs beyond it — and posts the trio through the same
+notice before the no-copy removal runs, and
+`a_refused_give_add_tells_the_recipient_where_it_landed` witnesses the road: the
+refused first store, the fallback, the seated recipient's two elements and alert,
+and the no-copy source still removed after, with the mutation check behind the
+test — reporting the fallback as a refusal reddens it alone, which is the
+pre-fix behaviour. What the pin does on this road is still odd —
+`originalFolder.IsNotZero()` being true on every path that reaches 661 because
+1398–1421 has just filled the folder in, so the recipient is told to remove an
+item it never received — and that is reproduced, not fixed; see
 [docs/found/Q941.md](../../../docs/found/Q941.md).
