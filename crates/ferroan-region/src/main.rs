@@ -127,6 +127,14 @@ mod profile_bridge;
 // connector, the cache and the one circuit worker instead.
 mod profile_writes;
 
+// Q920 (row P6.46): the people-search bridge. The (26) `AvatarPickerRequest` is
+// `UserManagementModule.HandleAvatarPickerRequest` (240-247) and the whole of its
+// work is `GetUserData` (276-323), which reads the account service and the name
+// cache and not the frame — so like Q758's four group requests, Q860's (261)
+// reads and Q862's `requestonlinenotification` it gets its own file rather than an
+// arm in this one.
+mod avatar_picker;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -5531,6 +5539,837 @@ mod tests {
             "the bystander heard a reply that belonged to the viewer that asked"
         );
 
+        harness.finish().await.unwrap();
+    }
+
+    /// The avatar-picker recording at `fixtures/avatar-picker/picker.json`, read
+    /// as JSON: sixteen user lists, the (28) the pinned sender wrote for each, and
+    /// the name-array widths beside them. These three tests read two of the cases
+    /// and the pin they were taken at; the client's own copy of this shape is a
+    /// `#[cfg(test)]` module beside the sender it tests and reads the same file
+    /// with its own eyes, as [`botprofile_recording`] says of the other.
+    fn picker_recording() -> Value {
+        serde_json::from_str(include_str!("../../../fixtures/avatar-picker/picker.json"))
+            .expect("fixtures/avatar-picker/picker.json parses")
+    }
+
+    /// One named case of [`picker_recording`], with the pin asserted first: the
+    /// bytes below are only evidence of the sender this row's header names.
+    fn picker_case(recording: &Value, name: &str) -> Value {
+        assert_eq!(
+            recording["pin"]
+                .as_str()
+                .expect("the recording names its pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is from the pin this row's header names"
+        );
+        recording["cases"]
+            .as_array()
+            .expect("the cases")
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording holds a case named {name}"))
+            .clone()
+    }
+
+    /// One user of a case, as the row the stub answers and the row the (28) must
+    /// carry. The fixture's own names and ids are invented by `PickerCases.cs` and
+    /// name nobody (`fixtures/avatar-picker/README.md`).
+    fn recorded_user(case: &Value, index: usize) -> (Uuid, String, String) {
+        let user = &case["users"][index];
+        (
+            Uuid::parse_str(user["id"].as_str().expect("the row's id")).expect("a recorded id"),
+            user["first"]
+                .as_str()
+                .expect("the row's first name")
+                .to_owned(),
+            user["last"]
+                .as_str()
+                .expect("the row's last name")
+                .to_owned(),
+        )
+    }
+
+    /// The sixteen wire bytes `UUID.ToBytes` writes for `id`, which is what the
+    /// (28)'s agent and query fields and every row's id carry
+    /// (`LLClientView.cs` 3103-3104 and 3119). [`ferroan_protocol::Writer`] is the
+    /// encoder the sender itself uses, so the same call produces both halves of
+    /// the comparison and no second opinion of the byte order enters.
+    fn wire_uuid(id: Uuid) -> [u8; 16] {
+        let mut writer = ferroan_protocol::Writer::new();
+        writer.uuid(id);
+        writer.buf.try_into().expect("a UUID is sixteen bytes")
+    }
+
+    /// The recorded (28) for a case, as the body past its message number, with the
+    /// oracle's viewer replaced by the circuit's own agent id.
+    ///
+    /// The six-byte header and the four-byte message number are stripped and the
+    /// number is checked against the type this leg reads, so what is left starts at
+    /// the agent field: offsets 0..16 and 16..32 inside it are the two ids, 32 the
+    /// count byte and 33 the first row. The recording's agent field is the id its
+    /// own harness seated, which is not this region's viewer, so the field is
+    /// substituted rather than the comparison weakened — and the recorded bytes
+    /// there are first asserted to be the recording's own viewer's, which is what
+    /// makes the substitution a substitution and not a hole. Header bytes 1-4 are
+    /// the sequence number and are not compared, as the client's own copy of this
+    /// comparison does not compare them.
+    fn picker_expected_body(case: &Value, asker: Uuid, recording: &Value) -> Vec<u8> {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+        use ferroan_protocol::packet::HEADER_SIZE;
+        let datagrams = case["datagrams"].as_array().expect("the case's datagrams");
+        assert_eq!(
+            datagrams.len(),
+            1,
+            "{}: these legs read the cases that answer with one (28); the split and \
+             the flush are the client's own tests' business",
+            case["name"].as_str().expect("the case is named")
+        );
+        // The recording carries one form per datagram and not the two the
+        // profiles recording carries, because the (28) is `Unencoded` in the
+        // template and the three-argument `SendUDPPacket` the sender calls never
+        // reaches `ZeroEncode` (`fixtures/avatar-picker/picker.json`,
+        // `template.why_plain_bytes_only`). So [`recorded_body`], which reads
+        // `plain_hex` beside the coded one, is not this fixture's shape and the
+        // header and the message number are taken off `hex` here instead.
+        let datagram = &datagrams[0];
+        let whole = recorded_hex(datagram["hex"].as_str().expect("the recorded hex"));
+        assert_eq!(
+            whole.len(),
+            datagram["len"].as_u64().expect("the recorded length") as usize,
+            "the recorded hex and the recorded length disagree"
+        );
+        let mut number = Vec::new();
+        AvatarPickerReply::ID.encode(&mut number);
+        assert_eq!(
+            whole
+                .get(HEADER_SIZE..HEADER_SIZE + number.len())
+                .expect("the recorded datagram is shorter than its own header and number"),
+            &number[..],
+            "the recording's packet number is not the one this leg reads"
+        );
+        let mut body = whole[HEADER_SIZE + number.len()..].to_vec();
+        let viewer = Uuid::parse_str(
+            recording["viewer"]
+                .as_str()
+                .expect("the recording's viewer"),
+        )
+        .expect("a recorded viewer");
+        assert_eq!(
+            body[..16],
+            wire_uuid(viewer),
+            "the recording's agent field is its own viewer's and not something else"
+        );
+        body[..16].copy_from_slice(&wire_uuid(asker));
+        body
+    }
+
+    /// One (28)'s rows as `(id, first, last)` off the **body**, read the way
+    /// `LLClientView.SendAvatarPickerReply` wrote them (3114-3135): a one-byte
+    /// count at body offset 32 — 42 in the datagram — and then per row sixteen id
+    /// bytes and two `Variable 1` name fields whose length byte counts the NUL
+    /// `Utils.StringToBytes` leaves.
+    ///
+    /// The id stays as bytes and not a `Uuid`, because the comparison these make
+    /// is against [`wire_uuid`] and a decode would put the protocol's own reader
+    /// between the two. The body must end on the last row its count named: a
+    /// trailing byte is a row the count did not name.
+    fn picker_rows(body: &[u8]) -> Vec<(Vec<u8>, String, String)> {
+        let count = usize::from(body.get(32).copied().expect("a (28) holds a count byte"));
+        let mut rows = Vec::new();
+        let mut at = 33;
+        for _ in 0..count {
+            let id = body.get(at..at + 16).expect("a row holds an id").to_vec();
+            at += 16;
+            let first = picker_name(body, &mut at);
+            let last = picker_name(body, &mut at);
+            rows.push((id, first, last));
+        }
+        assert_eq!(
+            at,
+            body.len(),
+            "the (28) ends on the row its count byte named"
+        );
+        rows
+    }
+
+    /// One `Variable 1` name field at `at`, which moves past it.
+    fn picker_name(body: &[u8], at: &mut usize) -> String {
+        let len = usize::from(
+            body.get(*at)
+                .copied()
+                .expect("a name field holds a length byte"),
+        );
+        *at += 1;
+        let field = body
+            .get(*at..*at + len)
+            .expect("the length byte names bytes the (28) holds");
+        *at += len;
+        let (terminator, text) = field
+            .split_last()
+            .expect("a StringToBytes field is never empty, the terminator included");
+        assert_eq!(
+            *terminator, 0,
+            "the field ends on the NUL StringToBytes left"
+        );
+        String::from_utf8(text.to_vec()).expect("a name field is UTF-8")
+    }
+
+    /// A (26) for `expect`'s circuit carrying `query` as its `Data.Name` byte
+    /// field, NUL-terminated the way `Utils.StringToBytes` leaves it, and
+    /// `query_id` as the id the (28) must echo.
+    ///
+    /// The packet's own `AgentData.AgentID` is the viewer's own and cannot be
+    /// another avatar's here, because the circuit's packet check drops a
+    /// `NotTrusted` message whose id is not the circuit's; what the (28) carries
+    /// is the **circuit's** agent, which is the field
+    /// [`picker_expected_body`] substitutes.
+    async fn picker_request(
+        socket: &tokio::net::UdpSocket,
+        expect: &CircuitExpect,
+        query: &str,
+        query_id: Uuid,
+        sequence: u32,
+    ) {
+        use ferroan_protocol::msgs::AvatarPickerRequest;
+        let mut packet = AvatarPickerRequest::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.query_id = query_id;
+        packet.data.name = terminated(query);
+        send(socket, &packet, sequence).await;
+    }
+
+    /// The (28) for one query id, as the whole datagram, or nothing when the
+    /// window closes without one.
+    ///
+    /// The window is the one [`reply_pair`] gives a positive leg and the one
+    /// [`replies_heard`] gives a negative one, and the id is what picks: two
+    /// queries asked on one circuit answer with two (28)s and the circuit
+    /// retransmits a reliable packet this socket never acknowledges, so arrival
+    /// order alone cannot tell the second answer from the first one's retransmit.
+    /// The query id sits at whole-datagram offsets 26..42
+    /// (`LLClientView.cs` 3104, `QueryID.ToBytes(data, 26)`).
+    async fn picker_reply(
+        socket: &tokio::net::UdpSocket,
+        query_id: Uuid,
+        window: Duration,
+    ) -> Option<Vec<u8>> {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+        let want = wire_uuid(query_id);
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 65536];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == AvatarPickerReply::ID => {
+                        if bytes.get(26..42).is_some_and(|at| at == want.as_slice()) {
+                            return Some(bytes[..len].to_vec());
+                        }
+                    }
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        None
+    }
+
+    /// Whether any (28) reaches a socket inside `window`: the negative half of the
+    /// first test below, held to the three seconds [`replies_heard`] uses, and not
+    /// vacuous there either, because the same region answers the asker's own (26)
+    /// within ten seconds beside it.
+    async fn picker_reply_heard(socket: &tokio::net::UdpSocket, window: Duration) -> bool {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 65536];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == AvatarPickerReply::ID => return true,
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        false
+    }
+
+    /// A `[Modules]` section carrying one of the shipped standalone region's keys
+    /// and **not** `UserManagementModule`, which is `Standalone.ini` 7-33's shape:
+    /// the section present, the key absent, and the base module's own-Name default
+    /// at `UserManagementModule.cs` 97 against its `Name` at 111-114 enabling it.
+    ///
+    /// Every picker test below carries one, and the section is not decoration. An
+    /// ini with no `[Modules]` section makes `Configs["Modules"]` answer null, 97
+    /// dereferences it with no null test and throws — TB427 — which
+    /// `DotNetCorePluginLoader.cs` 169-194 catches per plugin, so `AddRegion`'s
+    /// test at 123 fails, `OnNewClient` is never subscribed (133),
+    /// `EventManager_OnNewClient` never subscribes `OnAvatarPickerRequest` (194) and
+    /// a (26) reaches a region with no subscriber and draws no (28). The key
+    /// `AuthenticationServices` is Standalone.ini 11's, quoted as the file spells
+    /// it, and nothing in Ferroan reads it; the point of the section is its heading.
+    const PICKER_MODULES: &str =
+        "[Modules]\nAuthenticationServices = \"LocalAuthenticationServicesConnector\"\n";
+
+    /// The account service Q920's (26) is answered by: one route, the rows it was
+    /// given, and every request body recorded.
+    ///
+    /// The reply is built the way the pinned server builds it.
+    /// `UserAccountServerPostHandler.GetAccounts` (`UserAccountServerPostHandler.cs`
+    /// 164-197 at Pin10) answers `result = "null"` when the query is blank or the
+    /// store holds no row and `account0`, `account1`, … each holding the account's
+    /// `ToKeyValuePairs()` when it holds some, and `GetUserAccounts` reads exactly
+    /// that shape: `UserAccountServicesConnector.cs` 171-174 skips a `result` of
+    /// `"null"` and 176-188 then walks the reply's **values** and keeps the
+    /// dictionaries. [`ferroan_region::grid::account_search`] is that walk, and
+    /// `avatar_picker.rs`'s own stub builds the same reply through
+    /// `ferroan_http::build_xml_response`; this one is the same shape over a route
+    /// the whole region posts to, and it answers every other method the way the
+    /// server answers a missing account (152-155) so the arrival's own `getaccount`
+    /// reads stay honest.
+    ///
+    /// The rows are answered whatever the query is. Matching is the store's
+    /// (`UserAccountServerPostHandler.cs` 166-168 trims and searches) and a stub
+    /// that searched would be re-implementing a leg these tests are not about; what
+    /// the query is worth here is the term the region posted, which
+    /// [`posted_field`] reads back out of the recorded body.
+    async fn account_search_stub(
+        rows: Arc<Mutex<Vec<(Uuid, String, String)>>>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, Server) {
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&bodies);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let (recorded, rows) = (Arc::clone(&recorded), Arc::clone(&rows));
+                async move {
+                    recorded.lock().expect("the stub's log").push(body.clone());
+                    let fields = ferroan_http::parse_query_string(&body).expect("a form body");
+                    let mut answer = FieldMap::new();
+                    let searching = matches!(fields.get("METHOD"), Some(Field::Str(method))
+                        if method == "getaccounts");
+                    let rows = if searching {
+                        rows.lock().expect("the rows").clone()
+                    } else {
+                        Vec::new()
+                    };
+                    if rows.is_empty() {
+                        answer.insert("result".into(), Field::Str("null".into()));
+                    } else {
+                        for (index, (principal, first, last)) in rows.iter().enumerate() {
+                            let mut account = FieldMap::new();
+                            account.insert("PrincipalID".into(), Field::Str(principal.to_string()));
+                            account.insert("FirstName".into(), Field::Str(first.clone()));
+                            account.insert("LastName".into(), Field::Str(last.clone()));
+                            answer.insert(format!("account{index}"), Field::Map(account));
+                        }
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                        ferroan_http::build_xml_response(&answer)
+                            .expect("the stub answers LLSD the region reads"),
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), bodies, Server(serve))
+    }
+
+    /// The `getaccounts` posts the stub recorded, in order. The arrival's own
+    /// `getaccount` posts land in the same log and are not searches, so the log is
+    /// filtered and not counted whole.
+    fn searches(bodies: &Mutex<Vec<String>>) -> Vec<String> {
+        bodies
+            .lock()
+            .expect("the stub's log")
+            .iter()
+            .filter(|body| posted_field(body, "METHOD") == "getaccounts")
+            .cloned()
+            .collect()
+    }
+
+    /// The picker gate's whole witness in one assertion: no search posted **and** no
+    /// (28) heard.
+    ///
+    /// Split into two asserts the first to fail would hide the second's figure, and
+    /// the review's 30 December probe saw both at once against a region carrying
+    /// `[Modules] UserManagementModule=Disabled` — one account search and one packet
+    /// 28 — so a reproduction has to show both. The message carries the two observed
+    /// figures and not the bodies, because a body is a form-encoded string and the
+    /// figure is what says whether the gate held.
+    fn assert_no_picker_witness(bodies: &Mutex<Vec<String>>, heard: bool, why: &str) {
+        let posted = searches(bodies);
+        assert!(
+            posted.is_empty() && !heard,
+            "{why}. Observed {} account search(es) posted to the stub and a (28) \
+             heard on the asker's socket = {heard}",
+            posted.len()
+        );
+    }
+
+    /// One term of a posted form body, decoded. [`ferroan_http::parse_query_string`]
+    /// is the region's own parser and the one the harness's mock service reads with,
+    /// so a term read here is read the way the service read it — `+` and `%20`
+    /// alike become a space, which is what makes "the query went over raw" a claim
+    /// about the text and not about the encoding.
+    fn posted_field(body: &str, name: &str) -> String {
+        let fields = ferroan_http::parse_query_string(body).expect("the stub was posted a form");
+        match fields.get(name) {
+            Some(Field::Str(text)) => text.clone(),
+            _ => panic!("the post carried no {name} term: {body}"),
+        }
+    }
+
+    /// Q920's people search on the production route, and the door's whole: a (26)
+    /// on a seated viewer's circuit, the circuit's packet arm for
+    /// `AvatarPickerRequest::ID`, `request_avatar_picker`'s job on the circuit's one
+    /// async engine, `circuit_dispatch`'s arm for it, `avatar_picker`'s account leg,
+    /// the account service `[UserAccountService]` names, and the (28) that comes
+    /// back on the socket that asked — the recording's bytes, to the circuit that
+    /// asked and to nobody else.
+    ///
+    /// The two halves beside it cannot see this one. `avatar_picker.rs`'s tests
+    /// drive the function and their answer is the region's list, so they see neither
+    /// the packet nor the engine nor the dispatch arm nor the (28);
+    /// `circuit_avatar_picker.rs`'s compare the (28) against the recording and see
+    /// neither the region nor the account service. This is the leg the brief's door
+    /// rule asks for, and the three tests below are its three halves: the account
+    /// leg byte for byte against the recording's `one-user-ascii`, the cache leg
+    /// with the dedup the pin's `foundUsers` makes (309-319), and the guard at
+    /// 278-279 answered as the recording's `zero-users` while the cache holds an
+    /// entry that matches.
+    ///
+    /// Nothing is stored, and that is the answer to what a people search leaves
+    /// rather than an omission: `GetUserData` (276-323) reads the account service
+    /// and the name cache and writes neither, so the search leaves no row, no cache
+    /// entry and no session state, and the (28) is the whole of it.
+    #[tokio::test]
+    async fn a_26_from_a_seated_viewer_answers_the_recorded_28_to_that_circuit_alone() {
+        use ferroan_protocol::{PacketFlags, msgs::AvatarPickerReply};
+
+        let recording = picker_recording();
+        let case = picker_case(&recording, "one-user-ascii");
+        let rows: Vec<(Uuid, String, String)> =
+            (0..case["users"].as_array().expect("the case's users").len())
+                .map(|index| recorded_user(&case, index))
+                .collect();
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(rows))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}"),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        // The second root in the region, who never asked and whose name the cache
+        // holds beside the asker's: `Other Resident`.
+        let bystander = harness.admit_other().await;
+        let bystander_socket = open(&harness, bystander).await;
+        movement(&bystander_socket, bystander, 2).await;
+        wait_arrival(&bystander_socket).await;
+
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        // Neither cache entry matches this query, so every row that answers came
+        // from the service and not from the cache pass at 309-319.
+        picker_request(&socket, &asker, "  ReSidEnT  ", query_id, 3).await;
+        let reply = picker_reply(&socket, query_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the (26)");
+
+        // The post: one search, the method the pin's connector spells, the
+        // region's own scope, and the query verbatim.
+        let found = searches(&bodies);
+        assert_eq!(found.len(), 1, "one (26) posted one search: {found:?}");
+        let body = &found[0];
+        assert_eq!(
+            posted_field(body, "METHOD"),
+            "getaccounts",
+            "the method `UserAccountServicesConnector.cs` 139 spells"
+        );
+        assert_eq!(
+            posted_field(body, "query"),
+            "  ReSidEnT  ",
+            "the query went over raw, neither trimmed nor lower-cased: `GetUserData` \
+             hands its argument straight to `GetUserAccounts` (287) and 142 posts it \
+             as it arrives"
+        );
+        assert_eq!(
+            posted_field(body, "ScopeID"),
+            "00000000-0000-0000-0000-000000000000",
+            "the region's own scope, which the fixture region names no `ScopeID` for \
+             and so reads as nil (config.rs 1200)"
+        );
+
+        // The (28), byte for byte against the recording.
+        let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        assert_eq!(
+            packet.flags & PacketFlags::RELIABLE,
+            PacketFlags::RELIABLE,
+            "`Helpers.MSG_RELIABLE` (3090): the pin sent it reliable"
+        );
+        assert_eq!(
+            packet.flags & PacketFlags::ZEROCODED,
+            0,
+            "the template declares the (28) `Unencoded`, and the three-argument \
+             `SendUDPPacket` the sender calls (3110) never reaches `ZeroEncode`"
+        );
+        assert!(
+            packet.extra.is_empty(),
+            "the pin wrote no extra header, and `parse_packet` reads its length byte"
+        );
+        assert_eq!(
+            packet.body,
+            picker_expected_body(&case, asker.agent_id, &recording),
+            "the (28) is not the recording's bytes for this case: the literal, the \
+             query id, the count byte and the row"
+        );
+        let (want_id, want_first, want_last) = recorded_user(&case, 0);
+        let answered = picker_rows(&packet.body);
+        assert_eq!(
+            answered.len(),
+            1,
+            "the cache's two entries match nothing, so the service's one row is the \
+             whole of the answer"
+        );
+        assert_eq!(
+            answered[0].0,
+            wire_uuid(want_id).to_vec(),
+            "the row's id is the service's"
+        );
+        assert_eq!(
+            answered[0].1, want_first,
+            "the row's first name is the service's and not the cache's"
+        );
+        assert_eq!(
+            answered[0].2, want_last,
+            "the row's last name is the service's and not the cache's"
+        );
+
+        // Nobody else heard it. The bystander was seated, moved and waited for
+        // before the request went, so its circuit has been quiet and open the whole
+        // time, and the three seconds below are the window the asker's answer took.
+        assert!(
+            !picker_reply_heard(&bystander_socket, Duration::from_secs(3)).await,
+            "the bystander heard a (28) that belonged to the viewer that asked"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// The cache leg, and the dedup that makes it the second pass rather than a
+    /// second source.
+    ///
+    /// `GetUserData` (276-323) asks the account service first and keeps the ids it
+    /// answered in `foundUsers` (300), then walks `m_userCacheByID.Values` (309)
+    /// and skips an id already in that set (313-314) before the prefix match (310).
+    /// The first phase puts the viewer's **own** id in the service's answer under a
+    /// different name and asks for a query the cache holds, so a region that ran
+    /// the two passes without the set would answer two rows and one of them would
+    /// carry the cache's names. The second phase empties the service, which the
+    /// pin reads as `result = "null"` (181) and skips (288), and asks again: the
+    /// cache is then the only source and answers alone.
+    ///
+    /// The second phase's row is asserted as one row with the cached id and the
+    /// cached names and not byte for byte against the recording, because no case
+    /// there holds a user named `Fixture Resident`. Its bytes are the sender's own
+    /// writing of a one-row list, which the client's tests bind against every case
+    /// the recording holds.
+    #[tokio::test]
+    async fn a_26_answers_the_region_s_name_cache_and_answers_a_service_row_once() {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+
+        let recording = picker_recording();
+        let first = picker_case(&recording, "one-user-ascii");
+        let second = picker_case(&recording, "zero-users");
+        let viewer = Uuid::parse_str("00000000-0000-4000-8000-000000000001")
+            .expect("the admission fixture's agent");
+        let rows = Arc::new(Mutex::new(vec![(
+            viewer,
+            "Service".to_owned(),
+            "Row".to_owned(),
+        )]));
+        let (account, bodies, _stub) = account_search_stub(Arc::clone(&rows)).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}"),
+        )
+        .await;
+        // The seated viewer is `Fixture Resident` and the region's cache holds it
+        // by the time this returns (`circuit_dispatch.rs` 1227 caches every
+        // arrival's names), which is what the second phase reads.
+        let (asker, socket) = seated_viewer(&harness).await;
+
+        // One: the service answers the viewer's own id under a name the cache does
+        // not hold, and the query matches the cache's entry too.
+        let first_id = Uuid::parse_str(first["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        picker_request(&socket, &asker, "Fixture", first_id, 3).await;
+        let reply = picker_reply(&socket, first_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the (26)");
+        let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        let answered = picker_rows(&packet.body);
+        assert_eq!(
+            answered.len(),
+            1,
+            "the service answered the viewer's own id and the cache holds it too, so \
+             313-314 must skip the cache's row: {answered:?}"
+        );
+        assert_eq!(
+            answered[0].0,
+            wire_uuid(viewer).to_vec(),
+            "the one row is the viewer's id"
+        );
+        assert_eq!(
+            (answered[0].1.as_str(), answered[0].2.as_str()),
+            ("Service", "Row"),
+            "and the names are the service's, not the cache's `Fixture Resident`"
+        );
+        assert_eq!(
+            searches(&bodies).len(),
+            1,
+            "one search for the first (26), and the cache leg posted nothing of its own"
+        );
+
+        // Two: the service answers nothing, which 288 skips, and the cache is the
+        // only source left.
+        rows.lock().expect("the rows").clear();
+        let second_id = Uuid::parse_str(second["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        picker_request(&socket, &asker, "Fixture", second_id, 4).await;
+        let reply = picker_reply(&socket, second_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the second (26)");
+        let packet = parse_packet(&reply).expect("the second (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        assert_eq!(
+            packet.body[..32],
+            picker_expected_body(&second, asker.agent_id, &recording)[..32],
+            "the second (28) holds the recording's own query id, the circuit's agent \
+             and a zero count before its rows"
+        );
+        let answered = picker_rows(&packet.body);
+        assert_eq!(
+            answered.len(),
+            1,
+            "with the service answering null, the cache pass at 309-319 answers alone"
+        );
+        assert_eq!(
+            (
+                answered[0].0.clone(),
+                answered[0].1.as_str(),
+                answered[0].2.as_str()
+            ),
+            (wire_uuid(viewer).to_vec(), "Fixture", "Resident"),
+            "the row is the cached arrival's, id and both names as the cache holds them"
+        );
+        assert_eq!(
+            searches(&bodies).len(),
+            2,
+            "the second (26) posted its own search, and the cache leg still posted nothing"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// The guard, and the reason this test needs a route and not only a unit test:
+    /// the empty answer is only the guard's if the cache really holds a matching
+    /// entry, and only the route knows that.
+    ///
+    /// `GodAccount::plain()` writes no `[UserAccountService]` section and this test
+    /// writes none, so `RegionConfig` reads an empty URI (config.rs 1169-1170) and
+    /// the pin's guard at 278-279 has nothing to ask: it returns
+    /// `new List<UserData>()` **before either pass**, so the cache pass at
+    /// 309-319 does not run and no HTTP call is made. The seated viewer's own name
+    /// is in the cache by then and the query matches it, so a region that ran the
+    /// cache pass would answer one row and a 78-byte (28). What answers is the
+    /// recording's `zero-users`: 43 bytes, a count byte of zero, and nothing else.
+    #[tokio::test]
+    async fn a_26_with_no_account_service_answers_the_recorded_empty_28_before_the_cache() {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            // The `[Modules]` section and nothing else: a region with no account
+            // service, which is the guard's precondition, and a module that is
+            // enabled, which is the subscription's. Without the section this would
+            // be silent for the wrong reason — no subscriber rather than 278-279 —
+            // and the empty (28) below would never arrive.
+            PICKER_MODULES.to_owned(),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let reply = picker_reply(&socket, query_id, Duration::from_secs(10))
+            .await
+            .expect("the region answered the (26) with the empty list");
+        let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+        assert_eq!(packet.id, AvatarPickerReply::ID, "the answer is a (28)");
+        assert!(
+            picker_rows(&packet.body).is_empty(),
+            "the cache holds `Fixture Resident` and the query matches it, and the \
+             guard at 278-279 returns before 309-319"
+        );
+        assert_eq!(
+            packet.body,
+            picker_expected_body(&case, asker.agent_id, &recording),
+            "the empty (28) is the recording's own past its header: the literal, the \
+             circuit's agent, the query id and the zero count byte"
+        );
+        assert_eq!(
+            reply.len(),
+            case["datagrams"][0]["len"]
+                .as_u64()
+                .expect("the recorded length") as usize,
+            "43 bytes: the pin's zero-user arm fixes the width at 3109 and the \
+             record loop at 3116-3153 never runs"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// Q920 finding 1, row P6.46: `[Modules] UserManagementModule` deciding whether
+    /// there is an answer at all.
+    ///
+    /// The review's 30 December probe ran a region carrying
+    /// `[Modules] UserManagementModule=Disabled` against a local UDP socket and saw
+    /// one account search and one (28). Neither should happen. The pin has two user
+    /// management modules and one key, and each turns itself on only when the value
+    /// equals **its own** `Name` — `UserManagementModule.cs` 97-104 against 111-114,
+    /// `HGUserManagementModule.cs` 46-60 — so a value naming neither leaves both off,
+    /// `AddRegion`'s test at 123 fails, `OnNewClient` is never subscribed (133),
+    /// `EventManager_OnNewClient` never subscribes `OnAvatarPickerRequest` (194), and
+    /// a (26) reaches a region with no subscriber. `GetUserData` (276-323) is a method
+    /// on a module that was never loaded, so nothing is posted and
+    /// `SendAvatarPickerReply` (3096-3160) is never reached.
+    ///
+    /// The silence is `SceneReply::Missing` and not the empty list, and the
+    /// difference is on the wire. `circuit_avatar_picker.rs` 289-294 answers `None`
+    /// for `Missing` and the circuit sends nothing; the frame's own fall-through arm
+    /// (`scene_call.rs` 726-755) answers an empty list, which puts a 43-byte
+    /// count-zero (28) on the wire — the shape the test above compares against the
+    /// recording's `zero-users`. An enabled module with no account service answers
+    /// that; a disabled one answers nothing.
+    ///
+    /// The account service is configured, so the gate is the only thing that can
+    /// make this silent, and the stub records every body it is posted so "no search"
+    /// is a witness and not an absence of one. The enabled half of the contrast is
+    /// the three tests above, which carry [`PICKER_MODULES`] and answer.
+    #[tokio::test]
+    async fn a_26_draws_no_reply_when_the_module_key_names_no_module() {
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(Vec::new()))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserAccountService]\nUserAccountServerURI={account}\n\
+                 [Modules]\nUserManagementModule=Disabled\n"
+            ),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let heard = picker_reply_heard(&socket, Duration::from_secs(3)).await;
+        assert_no_picker_witness(
+            &bodies,
+            heard,
+            "a region whose `[Modules]` key names no module has no subscriber for a \
+             (26): `GetUserData` (276-323) is a method on a module that was never \
+             loaded, so nothing is posted and `SendAvatarPickerReply` (3096-3160) \
+             is never reached",
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The same silence from an absent `[Modules]` **section**, which is TB427's
+    /// shape and a different reason for the same answer.
+    ///
+    /// Nini answers null for a section the file does not hold, `UserManagementModule.cs`
+    /// 97 dereferences it with no null test and `Initialise` throws, and
+    /// `DotNetCorePluginLoader.cs` 169-194 catches every exception per plugin and
+    /// moves on. So the pin's region starts — without the module, and with a log line
+    /// that says "Failed to load registered plugin" and nothing about a picker.
+    /// Ferroan does not throw and does not log the plugin's failure either; what it
+    /// reproduces is the consequence, that a (26) draws no (28).
+    ///
+    /// This is the one configuration in which the region is running, a viewer is
+    /// seated and the account service is reachable, and the people search is still
+    /// unanswered — which is why [`PICKER_MODULES`] is on the three tests above that
+    /// do answer and on no other, and why the review's probe could see a (28) at all
+    /// only by naming a module. This test carries the opposite of it: a section with
+    /// the key set to a value naming no module.
+    #[tokio::test]
+    async fn a_26_draws_no_reply_when_the_modules_section_is_absent() {
+        let recording = picker_recording();
+        let case = picker_case(&recording, "zero-users");
+        let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+            .expect("a recorded query id");
+        let (account, bodies, _stub) = account_search_stub(Arc::new(Mutex::new(Vec::new()))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserAccountService]\nUserAccountServerURI={account}\n"),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        picker_request(&socket, &asker, "Fixture", query_id, 3).await;
+        let heard = picker_reply_heard(&socket, Duration::from_secs(3)).await;
+        assert_no_picker_witness(
+            &bodies,
+            heard,
+            "no `[Modules]` section throws out of Initialise at 97, the loader \
+             catches it per plugin and the region starts without a subscriber, so \
+             the module never reached `m_Enabled = true` at 100",
+        );
         harness.finish().await.unwrap();
     }
 

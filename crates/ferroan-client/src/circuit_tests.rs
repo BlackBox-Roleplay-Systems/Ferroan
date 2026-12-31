@@ -1359,6 +1359,13 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // presences, so it answers the way a region whose scene holds no such
             // bot answers: nothing, and no packet.
             SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+            // Q920's (26) reads the account service and the name cache and not
+            // the frame, and this stub holds neither, so it answers the way a
+            // region with no account service answers: the empty list, which the
+            // pin still sends as one 43-byte (28) (`UserManagementModule.cs`
+            // 278-279, `LLClientView.cs` 3106-3112 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+            SceneCall::AvatarPicker { .. } => Ok(SceneReply::AvatarPicker(Vec::new())),
             // Q930's Release Keys is one post and no answer, as the region's own
             // `queued` gives a post that took, and this stub holds no presence for
             // the frame to act on either way.
@@ -27896,20 +27903,27 @@ async fn a_presence_request_does_not_overtake_a_held_profile_read() {
 }
 
 /// The shared answer channel's own bound, which Q860's review fix had to give an
-/// id of its own rather than report under the two rows it is built from:
+/// id of its own rather than report under the rows it is built from:
 /// `client.async-answers`, its row `docs/limits/client.async-answers.md`.
 ///
 /// The worker lowers a row's count when it **sends** an answer and not when the
-/// serve loop **drains** it, so the two admission caps do not bound what that
+/// serve loop **drains** it, so the three admission caps do not bound what that
 /// channel can hold. A serve loop that is slow or stopped lets finished answers
 /// pile up to the channel's depth while the counts fall back to zero, and the next
 /// job's answer then finds it full and is dropped — the viewer never getting a
 /// reply the region already sent.
 ///
-/// Both caps holding throughout is the point and not a detail of the setup: the
-/// two bridges' own full arms are unreachable, an admitted job occupying a slot of
+/// All three caps holding throughout is the point and not a detail of the setup:
+/// the rows' own full arms are unreachable, an admitted job occupying a slot of
 /// the same depth until the worker finishes it, so this is the one place a refusal
-/// can happen while both counts are inside their caps.
+/// can happen while every count is inside its cap.
+///
+/// Q920 added the third row to this queue and the channel's depth is the three
+/// caps added, so filling it takes all three — eight of Q862's presence half,
+/// eight of Q860's and Q861's profile row and four of Q920's picker — and the
+/// answer that does not fit is the twenty-first. Filling it with two rows alone
+/// would leave four places free and pass on a channel half the depth the bound
+/// names.
 ///
 /// The expectation is Ferroan's own bound and its readout, and not a figure read
 /// off the wire: the pin has no counterpart queue at all, `HandleGenericMessage`
@@ -27919,10 +27933,10 @@ async fn a_presence_request_does_not_overtake_a_held_profile_read() {
 /// wire. What the pin witnesses is the sharing — one engine, one job at a time —
 /// and the drop is Ferroan's answer to a serve loop that has stopped draining.
 ///
-/// The witness is the pair of assertions either side of the seventeenth job:
+/// The witness is the pair of assertions either side of the twenty-first job:
 /// removing the `drop_bound` in that arm reddens the second, and shrinking the
-/// channel below the two caps reddens the first, which says sixteen answers fit
-/// and nothing was dropped before the seventeenth.
+/// channel below the three caps reddens the first, which says twenty answers fit
+/// and nothing was dropped before the twenty-first.
 #[tokio::test(start_paused = true)]
 async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that_id() {
     let expect = CircuitExpect {
@@ -27952,6 +27966,10 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
                     offline: Vec::new(),
                 },
             )),
+            // Q920's row. An empty list still answers `Some`, so the four answers
+            // this row puts on the channel are four and not the `None` a `Missing`
+            // would leave (`answer_picker` at `circuit_avatar_picker.rs` 289-294).
+            SceneCall::AvatarPicker { .. } => Ok(SceneReply::AvatarPicker(Vec::new())),
             _ => Ok(SceneReply::Missing),
         };
         SceneAnswer::Ready(reply)
@@ -27971,6 +27989,19 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
         .expect("the engine is installed");
     let presence_inflight = Arc::clone(&installed.presence);
     let profile_inflight = Arc::clone(&installed.profile);
+    let picker_inflight = Arc::clone(&installed.picker);
+
+    // The figures this test drives, written out and not read from the consts they
+    // stand for, so a cap that moves without its limits row reddens here rather
+    // than passing green on a smaller channel. The depth is the three added, and
+    // the job queue and the answer channel are the same figure.
+    assert_eq!(MAX_GENERIC_REQUESTS, 8, "Q862's row on this queue");
+    assert_eq!(MAX_PROFILE_REQUESTS, 8, "Q860's and Q861's row");
+    assert_eq!(MAX_AVATAR_PICKERS, 4, "Q920's row");
+    assert_eq!(
+        ASYNC_QUEUE, 20,
+        "the one job queue and the one answer channel are this deep"
+    );
 
     let before = limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop");
     let io = FakeIo::default();
@@ -27994,34 +28025,45 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
         )
         .await;
     }
+    // Q920's four, its own cap. Raised here and not through a packet: what this
+    // test needs from them is the four answers, and the (26) decode has its own
+    // tests in `circuit_avatar_picker.rs` and on the region's own route.
+    for _ in 0..MAX_AVATAR_PICKERS {
+        let mut request = AvatarPickerRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.data.name = b"someone\0".to_vec();
+        state.request_avatar_picker(&expect, &request).unwrap();
+    }
 
-    // The worker answers all sixteen into the channel this test never drains.
+    // The worker answers all twenty into the channel this test never drains.
     for _ in 0..4096 {
-        if finished.load(Ordering::Acquire) == 16 {
+        if finished.load(Ordering::Acquire) == 20 {
             break;
         }
         tokio::task::yield_now().await;
     }
     assert_eq!(
         finished.load(Ordering::Acquire),
-        16,
+        20,
         "the worker finished every admitted job"
     );
     assert_eq!(
         (
             profile_inflight.load(Ordering::Acquire),
-            presence_inflight.load(Ordering::Acquire)
+            presence_inflight.load(Ordering::Acquire),
+            picker_inflight.load(Ordering::Acquire)
         ),
-        (0, 0),
-        "both counts are back to zero, which is what lets a seventeenth job in"
+        (0, 0, 0),
+        "all three counts are back to zero, which is what lets a twenty-first job in"
     );
     assert_eq!(
         limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop"),
         before,
-        "sixteen answers fit the channel, so nothing was dropped before the seventeenth"
+        "twenty answers fit the channel, so nothing was dropped before the twenty-first"
     );
 
-    // The seventeenth. Its row's count is free, so it is admitted, answered, and
+    // The twenty-first. Its row's count is free, so it is admitted, answered, and
     // its answer finds the channel full.
     handle_packet(
         &mut state,
@@ -28039,30 +28081,33 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
     assert_eq!(
         limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop"),
         before + 1,
-        "the seventeenth answer is dropped under the channel's own id and not under either row's"
+        "the twenty-first answer is dropped under the channel's own id and not under \
+         any of the three rows'"
     );
     assert_eq!(
         (
             profile_inflight.load(Ordering::Acquire),
-            presence_inflight.load(Ordering::Acquire)
+            presence_inflight.load(Ordering::Acquire),
+            picker_inflight.load(Ordering::Acquire)
         ),
-        (0, 0),
+        (0, 0, 0),
         "the dropped answer's job still settles its own count"
     );
 
-    // The drop cost the seventeenth answer and none of the sixteen: the channel
+    // The drop cost the twenty-first answer and none of the twenty: the channel
     // still holds every one the worker sent before it.
     let mut kept = 0;
     while let Ok(answer) = answers.try_recv() {
         match answer {
             AsyncAnswer::Profile(ProfileRequest::Classifieds { .. })
-            | AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(_)) => kept += 1,
+            | AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(_))
+            | AsyncAnswer::Picker(_) => kept += 1,
             other => panic!("the engine answered {other:?}"),
         }
     }
     assert_eq!(
-        kept, 16,
-        "the sixteen answers the channel already held are intact"
+        kept, 20,
+        "the twenty answers the channel already held are intact"
     );
 }
 

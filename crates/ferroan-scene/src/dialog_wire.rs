@@ -42,7 +42,8 @@
 
 use ferroan_diag::{Action, Hit, Kind, REGION_DIALOG_TELEPORT_TEXT, hit};
 use ferroan_protocol::{
-    msgs, string_to_bytes, string_to_bytes_uncapped, string_to_bytes_uncapped_within,
+    msgs, string_to_bytes, string_to_bytes_uncapped, string_to_bytes_uncapped_len,
+    string_to_bytes_uncapped_within,
 };
 use uuid::Uuid;
 
@@ -117,22 +118,34 @@ const TELEPORT_NAME_ROUTE: &str = "teleport-names";
 /// `the_bound_moves_no_encoded_byte` from this one.
 ///
 /// `whole` is the array the rule would have sized, read off the input rather
-/// than by calling it: the rule answers the **empty** array when the input's
-/// first character is a NUL, however long the input is, and an empty array is
-/// not a cut. A readout carrying a width for a field the rule left empty would
-/// say the bound fired when nothing was narrowed, so a leading NUL takes the
-/// uncapped path at any length and reports nothing. `region_info::string_to_bytes`
-/// reports a NUL stop as well as a cut, and the difference is which side owns
-/// the stop: there the stop is that function's own cut, so the field really
-/// holds less than the text, while here the stop belongs to the ported rule,
-/// which reports nothing because the recording witnesses it caps nothing.
+/// than by calling it, and it is [`string_to_bytes_uncapped_len`] plus its one
+/// terminator or zero: the rule answers the **empty** array when that count is
+/// zero, which is an empty input or one that is a single NUL, and an empty array
+/// is not a cut. A NUL that is *first* is not that case. The rule sizes the array
+/// from the whole text and copies into it up to the first NUL it has not passed,
+/// so a leading NUL with characters after it answers the whole text's length plus
+/// one zero bytes carrying nothing in, and past the width it is cut and reported
+/// like any other input.
+///
+/// An earlier version of this paragraph said the opposite -- that a leading NUL
+/// took the uncapped path at any length and reported nothing -- which generalised
+/// the `str1` sweep's `nul-only` row, whose input is one NUL, past what that row
+/// measures. `fixtures/avatar-picker/picker.json`'s `two-nuls` row answers two
+/// bytes and not the empty array, and Q754 measured the same padding on the
+/// two-argument overload -- "the assembly pads a leading NUL to length+1", at
+/// `crates/ferroan-region/entries/group-chat-fanout-q754.md` 15. Q920 put the
+/// shared rule on that measured footing and this builder follows it, so the
+/// allocation a leading NUL asks for is bounded and reported here as anywhere
+/// else.
+///
+/// `region_info::string_to_bytes` reports a NUL stop as well as a cut, and the
+/// difference is which side owns the stop: there the stop is that function's own
+/// cut, so the field really holds less than the text, while here the stop belongs
+/// to the ported rule, which reports nothing because the recording witnesses it
+/// caps nothing.
 fn teleport_name(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
-    let whole = if bytes.first() == Some(&0) {
-        0
-    } else {
-        bytes.len().saturating_add(1)
-    };
+    let count = string_to_bytes_uncapped_len(text);
+    let whole = if count == 0 { 0 } else { count + 1 };
     if whole <= TELEPORT_NAME_BYTES {
         return string_to_bytes_uncapped(text);
     }
@@ -963,8 +976,9 @@ mod tests {
     /// [`TELEPORT_NAME_BYTES`] here, a name under the width answers what the rule
     /// answers and reports nothing, the counter moves by two for the name
     /// past it — the packet carries two names and the builder bounds both — and
-    /// a name past the width whose first character is a NUL reports nothing,
-    /// the rule having answered the empty array for it.
+    /// a name past the width whose first character is a NUL reports the cut like
+    /// any other, the rule having sized its array from the whole text and copied
+    /// nothing into it.
     ///
     /// The reported numbers are the width and the array the rule would have
     /// sized, so a readout says what the field holds and what the script asked
@@ -1005,18 +1019,23 @@ mod tests {
         assert_eq!(quiet.data.object_name.len(), 255);
         assert_eq!(quiet.data.sim_name.len(), 255);
 
-        // Past the width, an input whose first character is a NUL: the rule
-        // answers the empty array for it at any length, so there is no array to
-        // narrow and nothing cut. A width in the readout here would claim the
-        // bound fired on a field the rule had already left empty.
+        // Past the width, an input whose first character is a NUL. The rule
+        // sizes the array from the whole text and copies into it up to the first
+        // NUL it has not passed, so this one is 302 zero bytes carrying nothing
+        // and the bound narrows it: the cut is reported and the field holds the
+        // width's worth of zero bytes. The encoded bytes are the same either way,
+        // which `the_bound_moves_no_encoded_byte`'s ninth case holds; what the
+        // bound keeps out of the packet is the rest of the allocation.
         let nul = script_teleport_request(&teleport_named(&format!("\0{}", "t".repeat(300))));
         assert_eq!(
             crate::parcels::limit_hits(REGION_DIALOG_TELEPORT_TEXT, "truncate"),
-            after,
-            "an input whose first character is a NUL answers the empty array at \
-             any length, which is the rule and not a cut"
+            after + 2,
+            "a leading NUL is not the empty array, so a name past the width that \
+             begins with one reports the cut like any other"
         );
-        assert!(nul.data.object_name.is_empty());
-        assert!(nul.data.sim_name.is_empty());
+        assert_eq!(nul.data.object_name.len(), TELEPORT_NAME_BYTES);
+        assert!(nul.data.object_name.iter().all(|byte| *byte == 0));
+        assert_eq!(nul.data.sim_name.len(), TELEPORT_NAME_BYTES);
+        assert!(nul.data.sim_name.iter().all(|byte| *byte == 0));
     }
 }
