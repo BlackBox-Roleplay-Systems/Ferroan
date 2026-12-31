@@ -3268,7 +3268,8 @@ mod tests {
     use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
     use super::group_bridge::{
-        group_activate, group_members, group_names, group_profile, group_titles,
+        arrival_active_group, group_activate, group_members, group_names, group_profile,
+        group_titles,
     };
     use super::*;
 
@@ -22265,6 +22266,79 @@ mod tests {
             .await
         }
 
+        /// The gated groups-connector harness (Q451's review FIX A): the remote
+        /// groups pair the config pass registers, over a stub that records the
+        /// form it was sent and then parks on `gate`, so a test can hold the
+        /// membership answer the region's arrival seat reads and decide when it
+        /// lands. `None` for the gate answers at once, which is
+        /// [`Harness::with_groups`]'s shape with a live stub behind it. Only that
+        /// read parks: the region posts a second `GETMEMBERSHIP` form, the zero
+        /// requester's, before it serves a circuit, and parking it would hold the
+        /// handshake rather than the answer — [`is_arrival_membership_read`] names
+        /// the difference and the recording witnesses it.
+        ///
+        /// The reply is the pinned connector's own recorded bytes for the East
+        /// member (`fixtures/group-memberships/active-membership.json`, Pin10
+        /// `7dbaf74dd6`), and the stub answers it for whichever agent it is
+        /// asked, as `with_avatar_service`'s answers every agent the same rows:
+        /// the service's answer is this test's fixture, the reading of it is
+        /// `groups.rs`'s witness and its landing on a part is
+        /// `the_arrival_names_the_group_a_deed_before_the_first_387_uses`'s. Its
+        /// listener is dropped with the test runtime, as the mock grid service's
+        /// handle is.
+        async fn with_groups_gated(
+            scene: Option<Arc<TerrainFrame>>,
+            posts: Arc<Mutex<Vec<String>>>,
+            gate: Option<Arc<tokio::sync::Semaphore>>,
+        ) -> Self {
+            let response = recorded_membership_response();
+            let recorded = Arc::clone(&posts);
+            let app = axum::Router::new().route(
+                "/groups",
+                axum::routing::post(move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let gate = gate.clone();
+                    let response = response.clone();
+                    async move {
+                        // Only the arrival's read parks. The region posts the zero
+                        // requester's `ALL=true` form before it serves a circuit,
+                        // and parking that one holds the handshake instead of the
+                        // membership answer, so the gate waits on
+                        // [`is_arrival_membership_read`] and not on the method.
+                        let gate = if is_arrival_membership_read(&body) {
+                            gate
+                        } else {
+                            None
+                        };
+                        recorded.lock().unwrap().push(body);
+                        // The record is pushed before the gate, so a test that has
+                        // seen the form has also seen the caller reach the
+                        // connector and park here.
+                        if let Some(gate) = gate {
+                            gate.acquire_owned().await.unwrap().forget();
+                        }
+                        (axum::http::StatusCode::OK, response)
+                    }
+                }),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let uri = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!(
+                    "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\nGroupsServerURI={uri}\n"
+                ),
+            )
+            .await
+        }
+
         /// The profiles-module harness (Q885): `[UserProfiles]
         /// ProfileServiceURL`, the one key `UserProfileModule.Initialise`
         /// (275-315) reads to decide whether the module is on. A non-empty text
@@ -32546,6 +32620,47 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         GroupsClient::open(&config).await.unwrap()
     }
 
+    /// The reply bytes the pinned `GroupsServiceRemoteConnector` got for the
+    /// East member, read out of the Q745 recording rather than written down a
+    /// second time (`fixtures/group-memberships/active-membership.json`), so the
+    /// stub a gated harness serves is the C# service's own answer and not a
+    /// round trip of this crate's reader. The pin is asserted here as `groups.rs`'s
+    /// own reader asserts it, which is what makes a fixture moved to another
+    /// revision fail the test that serves it rather than answer for one.
+    fn recorded_membership_response() -> String {
+        let recording: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/group-memberships/active-membership.json"
+        ))
+        .unwrap();
+        assert!(recording["pin"].as_str().unwrap().starts_with("7dbaf74dd6"));
+        let member = &recording["agents"][0];
+        assert_eq!(member["label"].as_str().unwrap(), "member");
+        let request = member["remote"]["request"].as_str().unwrap();
+        // The recording's own request is the shape [`is_arrival_membership_read`]
+        // picks out, which is what ties that predicate to the C# connector and not
+        // to a guess about it.
+        assert!(request.contains("METHOD=GETMEMBERSHIP"));
+        assert!(!request.contains("ALL=true"), "{request}");
+        member["remote"]["response"].as_str().unwrap().to_owned()
+    }
+
+    /// Whether a recorded post is the membership read the arrival seat makes.
+    ///
+    /// `remote_active_membership` (`src/groups.rs` 1556-1568) sends `AgentID` and
+    /// `RequestingAgentID` as the same agent and no `ALL` key, which is the form
+    /// `fixtures/group-memberships/active-membership.json` records; the zero
+    /// requester's form at 1534-1550 carries `ALL=true`. The region posts that one
+    /// before a circuit is served, so a stub that parks on `METHOD=GETMEMBERSHIP`
+    /// alone parks the startup read with it and no handshake ever goes out — which
+    /// is how this witness first failed, three seconds into a `RegionHandshake`
+    /// wait and with the arrival's read never made. The same predicate keeps the
+    /// wait honest in the other direction: a poll that matched on `METHOD` alone
+    /// would see the startup post, leave the loop at once and assert nothing about
+    /// the read the fix added.
+    fn is_arrival_membership_read(body: &str) -> bool {
+        body.contains("METHOD=GETMEMBERSHIP") && !body.contains("ALL=true")
+    }
+
     /// A frame for the (386) handler's group-powers post (Q876).
     /// `RemoteConnectorCacheWrapper.cs` 385-397 keys the fetch it answers by
     /// agent and writes the answer into `m_Cache`, so a Ferroan (386) read that
@@ -33176,6 +33291,378 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         scratch.assert_removed();
     }
 
+    /// Where the two arrival-deed tests below put their box, and the ids the
+    /// script start names.
+    const ARRIVAL_DEED_AT: [f32; 3] = [128.0, 130.0, 25.0];
+    const ARRIVAL_DEED_PART: u128 = 0x451_0000_0000_000B;
+    const ARRIVAL_DEED_ITEM: u128 = 0x451_0000_0000_000C;
+    const ARRIVAL_DEED_ASSET: u128 = 0x451_0000_0000_000D;
+
+    /// The frame the two arrival-deed tests ride: one box holding one running LSL
+    /// item, owned by `agent` and masked the way the scene replay's flags-0 rig
+    /// masks its host (`DTO_MASKS_ALL`), so the deed's own gates read the rights
+    /// they read there and refuse nothing but the group.
+    fn arrival_deed_frame(agent: Uuid) -> (Arc<TerrainFrame>, ferroan_scene::RegionScriptItem) {
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(ARRIVAL_DEED_PART);
+        part.owner_id = agent;
+        part.name = "own-box".to_owned();
+        part.group_position = ARRIVAL_DEED_AT;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.rezzer_id = agent;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        let mut row = ferroan_scene::blank_item(1);
+        row.item_id = Uuid::from_u128(ARRIVAL_DEED_ITEM);
+        row.inv_type = ferroan_scene::INV_TYPE_LSL;
+        row.asset_type = ferroan_scene::notecard::ASSET_TYPE_LSL_TEXT;
+        row.running = true;
+        part.items.push(row);
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .expect("the frame opened"),
+        );
+        (
+            frame,
+            ferroan_scene::RegionScriptItem {
+                item_id: Uuid::from_u128(ARRIVAL_DEED_ITEM),
+                part_id: Uuid::from_u128(ARRIVAL_DEED_PART),
+                asset_id: Uuid::from_u128(ARRIVAL_DEED_ASSET),
+            },
+        )
+    }
+
+    /// The box's script: the flags-0 deed to `agent`, then a say carrying the
+    /// deed's own answer, so the wait below ends on the deed and not on a clock.
+    /// The call's shape is the fixture's own
+    /// (`fixtures/script-oracle/derez-transfer-ownership-present-flags0.lsl`).
+    fn arrival_deed_script(agent: Uuid) -> String {
+        format!(
+            "default\n{{\n    state_entry()\n    {{\n        llSay(0, \"flags0=\" + (string)(llTransferOwnership((key)\"{agent}\", 0, [])));\n    }}\n}}\n"
+        )
+    }
+
+    /// Start the box's deed script and answer the lines it said on channel 0.
+    /// The start's own outcome is asserted here, so a test below reads one text
+    /// and one failure: an empty text is a script that never ran.
+    async fn arrival_deed_say(
+        frame: &TerrainFrame,
+        item: ferroan_scene::RegionScriptItem,
+        script: &str,
+    ) -> String {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: ferroan_scene::RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        let outcome = frame
+            .start_region_script(
+                item,
+                script.as_bytes(),
+                true,
+                sink,
+                ferroan_scene::EngineLayout::new("InWorldz.Phlox"),
+            )
+            .expect("the frame is running")
+            .wait()
+            .await
+            .expect("the frame answered");
+        assert!(
+            matches!(outcome, ferroan_scene::RegionScriptOutcome::Started { .. }),
+            "the deed script did not start: {outcome:?}"
+        );
+        let mut says = Vec::new();
+        let mut wait = Duration::from_secs(60);
+        while let Ok(note) = rx.recv_timeout(wait) {
+            if let ferroan_scene::RegionNote::Says(driven) = note {
+                says.extend(driven);
+            }
+            wait = Duration::from_millis(250);
+        }
+        says.iter()
+            .filter(|say| say.channel == 0)
+            .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The region's own save of the one box the deed ran on, which is the read
+    /// that carries the group `SetOwner` writes to every part
+    /// (`SceneObjectGroup.cs` 3928): `admin_save_xml` serialises the store's
+    /// runtime layer — `StoredScene::snapshot_group` reads it ahead of the
+    /// admitted copy (`crates/ferroan-scene/src/stored_scene.rs`
+    /// 11988-12009) — while `stored_groups` answers the admitted copy and so
+    /// keeps the id the box arrived with. The frame exposes no narrower public
+    /// read of one part's group, and `Pending::blocking_wait` panics on a tokio
+    /// worker, so this awaits.
+    async fn arrival_deed_document(frame: &TerrainFrame) -> String {
+        frame
+            .admin_save_xml(ferroan_scene::SceneXmlFormat::Xml2)
+            .expect("the frame holds the box the deed ran on")
+            .wait()
+            .await
+            .expect("the frame answered the save")
+    }
+
+    /// Whether the save wrote `group` as the box's `<GroupID>`, in `Out::uuid`'s
+    /// own shape (`crates/ferroan-scene/src/xml.rs` 2061-2065). The region holds
+    /// one box with one part and the agent is its owner, its last owner and its
+    /// rezzer, so the group is the only uuid the deed moves and an element that
+    /// names anything else is the box's group and nothing's.
+    async fn arrival_deed_names(frame: &TerrainFrame, group: Uuid) -> bool {
+        arrival_deed_document(frame)
+            .await
+            .contains(&format!("<GroupID><UUID>{group}</UUID></GroupID>"))
+    }
+
+    /// Q451's review FIX A, end to end: the group an arriving viewer's presence
+    /// carries is the one the region's arrival refresh read from the connector,
+    /// and a flags-0 deed made before the first 387 carries it onto the part
+    /// `SceneObjectGroup.SetOwner` writes (`SceneObjectGroup.cs` 3928). The pin
+    /// names the group inside the presence's constructor
+    /// (`Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` 1253) and
+    /// `GiveToTempWearer` reads it off the wearer's client view
+    /// (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 3981), so a viewer who deeds
+    /// an object in the seconds after arriving deeds it to the group it is in.
+    /// Ferroan's presence starts at the zero id
+    /// (`crates/ferroan-scene/src/frame/inbound.rs` 1670) and took its group only
+    /// from a 387 (`crates/ferroan-client/src/circuit.rs` 3357), so without the
+    /// refresh the box below is deed to no group.
+    ///
+    /// Every link runs for real: the membership read the region's arrival seat
+    /// makes before it posts, the connector the fixture store backs, the arrival
+    /// post that carries the group it read, the frame, a script on the frame's own
+    /// script thread and the saved document the group is read back from. No 387 is
+    /// sent and none can be — this test has no circuit — so the group on the part
+    /// can only have come from the arrival. The control below is the same chain
+    /// with the module off.
+    #[tokio::test]
+    async fn the_arrival_names_the_group_a_deed_before_the_first_387_uses() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-arrival-group");
+        let groups = seeded_groups(&scratch).await;
+        // The fixture store leaves agent one active in East (`GroupsService.cs`
+        // 726-745's own row), which is the membership the pin's constructor reads
+        // and the one the refresh has to name.
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let member = groups.active_membership(agent).await.unwrap();
+        assert!(
+            member
+                .as_ref()
+                .is_some_and(|membership| membership.group_id == east),
+            "the fixture store leaves agent one active in East, which is the group the arrival has to name: {member:?}"
+        );
+
+        let (frame, item) = arrival_deed_frame(agent);
+        // Q451's review FIX A: the seat reads the membership *before* it posts, so
+        // the group rides into the arrival and the presence is never seated with
+        // the zero id. This is the read the circuit's arrival arm makes.
+        let active_group = arrival_active_group(groups.clone(), agent).await;
+        assert_eq!(
+            active_group,
+            Some(east),
+            "the arrival read named nothing or the wrong group, so the part below cannot carry East: {active_group:?}"
+        );
+        let reply = scene_call::scene_call_arrival(
+            &frame,
+            agent,
+            login_pose(),
+            ARRIVAL_DEED_AT,
+            None,
+            active_group,
+        )
+        .reply()
+        .await;
+        assert!(
+            matches!(reply, Ok(SceneReply::Pose(_))),
+            "the arrival's own answer did not reach the circuit unchanged behind the read"
+        );
+
+        let say = arrival_deed_say(&frame, item, &arrival_deed_script(agent)).await;
+        assert_eq!(
+            say, "flags0=0",
+            "the flags-0 deed did not answer the pin's 0, so the group below is not the deed's"
+        );
+        assert!(
+            arrival_deed_names(&frame, east).await,
+            "the box was not deed to East ({}): the deed ran and answered 0, so the group the arrival named did not reach the part `SetOwner` writes (3928)",
+            east
+        );
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The gate's other half and the control the test above needs: a region with
+    /// no groups module — the shipped configuration — has no `m_GroupsModule` for
+    /// the pin's constructor to read (`LLClientView.cs` 13199), so the client view
+    /// keeps the zero id and the deed deeds to no group. The read here names
+    /// nothing, the arrival posts with no group and still hands the circuit its own
+    /// answer.
+    #[tokio::test]
+    async fn a_deed_before_the_first_387_in_a_region_with_no_groups_module_deeds_to_no_group() {
+        let agent = Uuid::from_u128(1);
+        // East is the group the fixture store would have named had a connector
+        // been behind the hook, which is the id the save below must not carry.
+        let east = Uuid::from_u128(10);
+        let (frame, item) = arrival_deed_frame(agent);
+        let active_group = arrival_active_group(GroupsClient::default(), agent).await;
+        assert_eq!(
+            active_group, None,
+            "a client with no connector is not registered, so the read names nothing and the arrival posts with no group"
+        );
+        let reply = scene_call::scene_call_arrival(
+            &frame,
+            agent,
+            login_pose(),
+            ARRIVAL_DEED_AT,
+            None,
+            active_group,
+        )
+        .reply()
+        .await;
+        assert!(
+            matches!(reply, Ok(SceneReply::Pose(_))),
+            "the arrival's own answer did not reach the circuit unchanged behind the read"
+        );
+
+        let say = arrival_deed_say(&frame, item, &arrival_deed_script(agent)).await;
+        assert_eq!(
+            say, "flags0=0",
+            "the flags-0 deed did not answer the pin's 0, so the group below is not the deed's"
+        );
+        assert!(
+            !arrival_deed_names(&frame, east).await,
+            "a region with no groups module named no group for the arrival, so the deed carried the zero id 3981 reads (13203)"
+        );
+    }
+
+    /// Q451's review FIX A, the ordering itself, and the only witness of it.
+    ///
+    /// The review found the membership read *behind* the arrival: the frame had
+    /// already run the arrival operation and announced the recipient, so a script
+    /// running in that window passed `llTransferOwnership`'s presence gate
+    /// (`LSLSystemAPI.cs` 10625-10626) and deed the box with the nil group the
+    /// presence still carried — the review's own reproduction moved the script
+    /// invocation between the arrival post and the wait for the refresh and got a
+    /// 0 back with the saved object failing the recipient's East group. The seat
+    /// now reads the membership first and names the group inside the arrival, so
+    /// the pin's property holds: `GetScenePresence` never answers a presence whose
+    /// constructor has not finished (`Scene.cs` 3430-3436, the constructor's last
+    /// statement being `RefreshGroupMembership`, `ScenePresence.cs` 1253).
+    ///
+    /// **What the witness reads, and why not the presence.** The frame already
+    /// holds a presence for this agent before the arrival runs — the login pose
+    /// seats one (`Request::Pose`, `crates/ferroan-scene/src/frame.rs`
+    /// 12867-12897), measured here rather than assumed, and an earlier draft of
+    /// this test asserted the presence away and was red on the fixed tree. What
+    /// the fix promises is not the absence of a presence but the absence of the
+    /// arrival *operation*, and the seat's own trace of it is the viewer address
+    /// Q374a posts behind it: `None` while the read is parked, because
+    /// `scene_call_arrival` has not run, and the peer's address once the gate is
+    /// released, because it has. The frame's channel is a FIFO processed in post
+    /// order, so both answers are deterministic and neither is a timed negative —
+    /// put the post back ahead of the read and the first assertion reddens at
+    /// once, which neither deed test can do, because both call the seat's halves
+    /// by hand in the order the fix states.
+    ///
+    /// This never reads the group. The group's landing on a part is
+    /// `the_arrival_names_the_group_a_deed_before_the_first_387_uses`'s, and the
+    /// two together are the fix: this one witnesses the order and that one the
+    /// value, and a mutation that keeps one and drops the other reddens exactly
+    /// one of them. It drives the region's own arrival seat through a real UDP
+    /// circuit, the way
+    /// `the_arrival_seat_carries_the_viewer_circuit_address_onto_the_presence`
+    /// does, so it witnesses the closure and not a re-implementation of it.
+    ///
+    /// Two bounds and one trap, all measured. The hold is on the arrival's read
+    /// and not on the method: the region posts the zero requester's `ALL=true`
+    /// form before it serves a circuit, so a stub that parks every
+    /// `GETMEMBERSHIP` holds the handshake instead and the witness never reaches
+    /// the arrival — which is how this test first ran, three seconds into a
+    /// `RegionHandshake` wait. [`is_arrival_membership_read`] names the difference
+    /// and the recording's own request witnesses it.
+    #[tokio::test]
+    async fn the_arrival_seat_does_not_run_until_the_membership_answers() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let posts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        // No permits: the stub parks the arrival's membership read here until the
+        // test grants one, which is the hold `with_inventory_service_gated` gives
+        // the arrival walk. The region's own startup read answers at once, so the
+        // circuit is served and the handshake goes out.
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut harness = Harness::with_groups_gated(
+            Some(Arc::clone(&frame)),
+            Arc::clone(&posts),
+            Some(Arc::clone(&gate)),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        let from = socket.local_addr().unwrap();
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, owner, 2).await;
+
+        // The seat reaches the connector and parks there. The bound is
+        // `resolution_finished`'s — 500 polls at 20 ms — because the form is a
+        // loopback post that answers in microseconds when it answers at all, and
+        // a test host under load is not a loopback. The matcher is the stub's own
+        // predicate and not the method alone: the region posted the zero
+        // requester's `ALL=true` form before the handshake went out, so a poll
+        // matching on `METHOD=GETMEMBERSHIP` would leave this loop at once on a
+        // post the fix never made and then assert nothing about this one.
+        let mut posted = false;
+        for _ in 0..500 {
+            posted = posts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|post| is_arrival_membership_read(post));
+            if posted {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            posted,
+            "the arrival seat never posted the membership read the pin's constructor makes inside it (ScenePresence.cs 1253)"
+        );
+
+        // The arrival operation has not run, so the seat has posted nothing
+        // behind it. This is the review's window, read off the frame's own board
+        // and not off a clock: one read, answered by the frame in post order.
+        assert_eq!(
+            frame
+                .viewer_address(owner.agent_id)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            None,
+            "the arrival seat ran while the membership answer was still in flight, so a script in that window deed the box with the nil group the review found"
+        );
+
+        gate.add_permits(1);
+        wait_arrival(&socket).await;
+        assert_eq!(
+            scene_until(
+                &frame,
+                |frame| frame.viewer_address(owner.agent_id).unwrap(),
+                |value| value.is_some(),
+            )
+            .await,
+            Some(from),
+            "the release let the seat run and the presence holds the peer its circuit was reached from"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// Q758's (237): one name per id the request carries, in the packet's own
     /// order, a group with no row answering `Unknown` and so does a zero id
     /// (`GroupsModule.HandleUUIDGroupNameRequest` 323-340,
@@ -33655,7 +34142,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// address lands on the presence the frame seated. Reading it back off the
     /// frame is the only witness this crate has, the field being the scene's and
     /// nothing outside it reading it until Q374's predicate lands; without this
-    /// test, deleting the post in `scene_call_with_address` or the `Arrive` arm
+    /// test, deleting the post in `scene_call_arrival` or the `Arrive` arm
     /// in the closure would leave every suite green.
     ///
     /// The bound before the arrival is the ordering the closure depends on: the
@@ -34636,6 +35123,16 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             .reply()
             .await
             .unwrap();
+    }
+
+    fn login_pose() -> ferroan_client::LoginPose {
+        ferroan_client::LoginPose {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        }
     }
 
     /// Q624 self-review (check 4): the store's `bakedterrain` row reaches

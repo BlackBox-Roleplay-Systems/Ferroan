@@ -16303,6 +16303,88 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    /// Q451's review FIX B: the 387 the circuit queues carries the group the
+    /// scene named for the agent, and the circuit posts **that same group to
+    /// the frame beside it** — for the agent the packet names, once per 387.
+    /// The pin writes `ActiveGroupId` on the client view inside
+    /// `SendAgentDataUpdate` (`LLClientView.cs` 3165-3168), the one door every
+    /// agent-data update goes through, and this is the one place in the crate
+    /// that builds an `AgentDataUpdate`, so the post lands where the pin's
+    /// write does. The frame holds it because `GiveToTempWearer` reads the
+    /// recipient's active group off its controlling client
+    /// (`LSLSystemAPI.cs` 3981) and `SceneObjectGroup.SetOwner` writes it to
+    /// every part (3928): without the post a flags-0 deed to a viewer would
+    /// carry the zero group.
+    #[tokio::test]
+    async fn the_387_posts_the_group_it_names_to_the_frame() {
+        use ferroan_protocol::msgs::{AgentDataUpdate, AgentDataUpdateRequest};
+        let group = Uuid::from_u128(0x451b);
+        let posted: Arc<Mutex<Vec<(Uuid, Uuid)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&posted);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            if let SceneCall::ActiveGroup(named) = call {
+                recorder.lock().unwrap().push((_agent, named));
+            }
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::AgentDataUpdateRequest => {
+                    Ok(SceneReply::AgentDataUpdate(super::SceneAgentData {
+                        first_name: "Chat".to_string(),
+                        last_name: "Bot".to_string(),
+                        group_title: "Member".to_string(),
+                        group_name: "East".to_string(),
+                        active_group_id: group,
+                        group_powers: 33554440,
+                    }))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = AgentDataUpdateRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 2, &request, true).await;
+        let mut replies = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            if let Some(packet) = recv(&sock, &mut buf, Duration::from_millis(100)).await
+                && packet.id == AgentDataUpdate::ID
+            {
+                replies.push(packet.decode::<AgentDataUpdate>().unwrap());
+            }
+        }
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(
+            replies[0].agent_data.active_group_id, group,
+            "the 387 did not carry the group the scene named"
+        );
+        // The post rides the same serve loop as the packet, so it is read after
+        // the datagram the test waited for and not before it.
+        let posted = posted.lock().unwrap().clone();
+        assert_eq!(
+            posted,
+            vec![(agent.agent_id, group)],
+            "the circuit posted {} for the group it named in the 387, where the pin writes `ActiveGroupId` on the client view for the agent the update is for (3164-3168) and one 387 went out",
+            posted.len(),
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
     /// The shipped configuration leaves the groups module unregistered: the
     /// scene answers [`SceneReply::Missing`] and the circuit sends nothing
     /// for 386.

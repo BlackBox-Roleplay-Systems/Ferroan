@@ -980,6 +980,15 @@ mod scene_god_mode;
 // variant, the public method and the dispatch arm are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_group_title;
+// Q451's review FIX B: the frame half of `LLClientView.SendAgentDataUpdate`
+// (3162–3168) — the active group the region's circuit names in every 387 it
+// sends this agent, stored on the presence so the flags-0 transfer leg can
+// read the recipient's own group the way `GiveToTempWearer` does
+// (`LSLSystemAPI.cs` 3981). New methods of this row land there and not in this
+// file, which is busy; the declaration, the `Request` variant, the public
+// method and the dispatch arm are the whole of its edit here, as
+// `scene_group_title`'s row is.
+mod scene_active_group;
 // Q885's viewer profile row (P5.47d): the frame half of
 // `UserProfileModule.RequestAvatarProperties`'s NPC arm (`UserProfileModule.cs`
 // 1647-1655) — the three `INPC` fields a viewer's (169) gets answered with for a
@@ -1079,6 +1088,16 @@ mod script_ends;
 // `gesture_job` runs.
 mod scene_gestures;
 
+// Q451 (P4.G6.5)'s own module, not a Q795 move: both forms of the derez pair
+// and the transfer pair — `llDerezObject`'s two and `llTransferOwnership`'s
+// two, ids 45100-45101 and 45103 — live in their own `impl Scene`, with the
+// three-argument transfer's lane body and factory, and this file carries the
+// declaration, the `Request::TransferOwnership` variant and its answer arm,
+// the three dispatch arms and the `mod tests` line. The lane factory's slot
+// on the script thread is Q474's damage factory's mirror; the deletes and the
+// copy legs ride the doors this file already owns.
+mod scene_derez_transfer_ownership;
+
 #[cfg(test)]
 use inbound::AttachmentList;
 use inbound::Avatar;
@@ -1099,6 +1118,7 @@ use run::sync_prim_bodies;
 #[cfg(test)]
 use run::tick;
 use scene_damage_health::DamageWait;
+use scene_derez_transfer_ownership::TransferVerdict;
 use scene_dynamic_texture_blend::AssetDecision;
 use scene_permissions::PermsQuestion;
 use scene_state::AppearanceTiming;
@@ -1109,6 +1129,7 @@ use scene_state::FrameBridge;
 use scene_state::FrameScriptClock;
 use scene_state::NO_RUNTIME_MARK;
 use scene_state::NotecardSlot;
+use scene_state::PendingTransfer;
 use scene_state::RezTicket;
 use scene_state::Scene;
 use scene_state::TakeSlot;
@@ -3166,6 +3187,20 @@ fn backup_channel() -> (
     tokio::sync::mpsc::channel(4)
 }
 
+/// Why [`Scene::enqueue_derez_copies`] did not queue the job (Q451): the pin's
+/// two refusals of the TAKE and COPY legs are distinct shouts, and the two have
+/// to stay distinct. `NoModule` is the region with no copy worker at all — the
+/// take channel closed because the inventory or asset service URI is missing,
+/// so no job can ever be copied — which is 10636's null `IInventoryAccessModule`
+/// and its 10638 shout. `Refused` is every other refusal: the
+/// `region.take-jobs` bound, or a root that vanished between the check and the
+/// snapshot, which leaves the pin's `CopyToInventory` with an empty answer
+/// (10645) and its 10647 shout.
+pub(crate) enum DerezRefusal {
+    NoModule,
+    Refused,
+}
+
 fn take_channel() -> (
     tokio::sync::mpsc::Sender<crate::take::TakeJob>,
     tokio::sync::mpsc::Receiver<crate::take::TakeJob>,
@@ -3340,6 +3375,18 @@ pub(crate) enum Request {
     AccountNames {
         accounts: Option<Arc<dyn AccountNames>>,
         reply: oneshot::Sender<()>,
+    },
+    /// The group the region's circuit named in the 387 it just sent this agent
+    /// (Q451's review FIX B), posted where the pin's
+    /// `LLClientView.SendAgentDataUpdate` writes `ActiveGroupId` on the client
+    /// view (3165–3168). The frame stores it on the presence, so the flags-0
+    /// transfer leg hands `GiveToTempWearer` the recipient's own active group
+    /// (`LSLSystemAPI.cs` 3981) instead of the nil it would otherwise deed to.
+    /// No answer: the circuit does not wait on the delivery, as
+    /// [`Self::GroupTitle`]'s does not.
+    ActiveGroup {
+        agent: Uuid,
+        group: Uuid,
     },
     /// `BotManager.AddTagToBot` (`BotManager.cs` 1708–1713, Q638): the gate,
     /// then the record's tag set takes the tag — at most once, as the pin's
@@ -3522,10 +3569,22 @@ pub(crate) enum Request {
     },
     /// An arrival: the record with an actor at rest, or this pose when
     /// there is no record yet, turned to the look the arrival packet sends.
+    ///
+    /// `active_group` is the recipient's active group, named inside this one
+    /// operation and not by a post behind it (Q451's review FIX A): the pin
+    /// builds the presence with its client view's group already read
+    /// (`ScenePresence.cs` 1253, the constructor's last statement, over
+    /// `LLClientView.RefreshGroupMembership` 13198-13239) and only then puts it
+    /// in the scene graph (`SceneGraph.cs` 743, `m_scenePresenceMap[id] =
+    /// presence`), so no script can reach a presence whose group is unread. A
+    /// `None` names nothing and leaves the presence's group as it is, which is
+    /// the module-off and the no-active-membership case; `Request::ActiveGroup`
+    /// carries the 387's write.
     Arrive {
         agent: Uuid,
         pose: Presence,
         look_at: [f32; 3],
+        active_group: Option<Uuid>,
         reply: oneshot::Sender<Presence>,
     },
     /// A viewer's feed. The answer is the avatar's local id.
@@ -6105,6 +6164,18 @@ pub(crate) enum Request {
         item: Uuid,
         reply: oneshot::Sender<Option<SavedScript>>,
     },
+    /// The region's copy worker's verdict on one admitted derez job (Q451),
+    /// for the parked `llTransferOwnership` that asked for it: `call` is the
+    /// identifier [`Scene::enqueue_derez_copies`] put on the job and `copied`
+    /// whether every bundle copied. The frame answers it by running the pin's
+    /// 10643-10651 leg on that one call — a failed copy keeps the group and
+    /// posts 10647's shout, a successful TAKE deletes the group and ends the
+    /// caller's scripts before the answer goes out. A verdict no call waits
+    /// for is dropped.
+    TakeVerdict {
+        call: u64,
+        copied: bool,
+    },
     /// Tests only: hold the region's target walk off, or raise it once by hand
     /// (Q466). `hold` writes the flag [`Scene::check_targets`] reads at the top
     /// of every tick; `run` raises the walk once before the reply, so the posts
@@ -6175,6 +6246,21 @@ pub(crate) enum Request {
     TransferFetched {
         job: TransferJob,
         fetch: TransferFetch,
+    },
+    /// `llTransferOwnership`'s three-argument body (Q451): the lane worker's
+    /// parked call, with the host the script runs on, the agent's text
+    /// unparsed and the flags and the options' derived integer as the wire
+    /// carries them. `item` is the script's own inventory item, which the
+    /// handler posts the pin's take-refusal shout to — the lane's outcome
+    /// carries no shout slot, so the refusal's chat line is the frame's to
+    /// post. The reply is the pin's answer code.
+    TransferOwnership {
+        host: Uuid,
+        agent: Vec<u8>,
+        flags: i32,
+        options_nonempty: bool,
+        item: Uuid,
+        reply: Sender<i32>,
     },
     /// The region's URL source (Q844a): the region's URL module behind one
     /// bridge per session, held as scene state so every start after it boxes
@@ -7577,6 +7663,15 @@ impl TerrainFrame {
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
         self.request(Request::InventoryCreateUpdate { deleter, item })
+    }
+
+    /// The copy worker's verdict on one admitted derez job (Q451), which the
+    /// frame turns into the pin's 10643-10651 leg for the parked
+    /// `llTransferOwnership` that asked for it. A stopped frame refuses it,
+    /// and the parked call's own reply falls back with it, as every request's
+    /// does. A verdict no call waits for is dropped.
+    pub fn take_verdict(&self, call: u64, copied: bool) -> Result<(), TerrainError> {
+        self.request(Request::TakeVerdict { call, copied })
     }
 
     /// The region's copy worker's notice that a take-copy job which named this
@@ -10195,6 +10290,18 @@ impl TerrainFrame {
         self.request(Request::GroupTitle { agent, title })
     }
 
+    /// The group the region's circuit named in the 387 it sent this agent
+    /// (Q451's review FIX B), posted where the pin's
+    /// `LLClientView.SendAgentDataUpdate` writes `ActiveGroupId` on the client
+    /// view (3162–3168): the frame stores it on the presence, the body in
+    /// `frame/scene_active_group.rs`, so the flags-0 transfer leg hands
+    /// `GiveToTempWearer` the recipient's own group (3981) rather than the nil
+    /// it would otherwise deed to. The circuit does not wait on the delivery,
+    /// as it does not on the title's. A stopped frame refuses the post.
+    pub fn active_group(&self, agent: Uuid, group: Uuid) -> Result<(), TerrainError> {
+        self.request(Request::ActiveGroup { agent, group })
+    }
+
     /// One viewer's group-service answer from a push that asked for nothing
     /// (Q876). One caller: the (386) `AgentDataUpdateRequest` handler behind
     /// [`Self::group_title`]'s own module (`ferroan-region`'s `agent_data_update`,
@@ -12354,11 +12461,35 @@ impl TerrainFrame {
         pose: Presence,
         look_at: [f32; 3],
     ) -> Result<Pending<Presence>, TerrainError> {
+        self.arrive_with_active_group(agent, pose, look_at, None)
+    }
+
+    /// [`Self::arrive`] with the recipient's active group named inside the same
+    /// frame operation (Q451's review FIX A). The region resolves the group off
+    /// this thread — the frame does no I/O, [D6](../../../docs/DECISIONS.md) —
+    /// and rides it in here, because the pin's presence carries its client
+    /// view's group from the constructor's last statement
+    /// (`ScenePresence.cs` 1253 at Pin10 `7dbaf74dd6`) and is published only
+    /// after it (`SceneGraph.cs` 732). A post behind the arrival would leave the
+    /// window the review found: the presence seated, announced and eligible for
+    /// `llTransferOwnership`'s presence gate while its group was still the nil
+    /// [`Presence`] starts at, so a deed made in that window wrote nil onto
+    /// every part where 3981 carries the wearer's group into `SetOwner`
+    /// (`SceneObjectGroup.cs` 3928). `None` names nothing. A stopped frame
+    /// refuses the post, as [`Self::arrive`]'s does.
+    pub fn arrive_with_active_group(
+        &self,
+        agent: Uuid,
+        pose: Presence,
+        look_at: [f32; 3],
+        active_group: Option<Uuid>,
+    ) -> Result<Pending<Presence>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Arrive {
             agent,
             pose,
             look_at,
+            active_group,
             reply,
         })?;
         Ok(answer)
@@ -14314,6 +14445,9 @@ fn answer(
             scene.account_names = accounts;
             let _ = reply.send(());
         }
+        Request::ActiveGroup { agent, group } => {
+            scene.active_group(agent, group);
+        }
         Request::AddBotTag {
             bot,
             tag,
@@ -14511,6 +14645,7 @@ fn answer(
             agent,
             pose,
             look_at,
+            active_group,
             reply,
         } => {
             // `Scene.cs` 3476: `m_LastLogin`, written at the tail of
@@ -14613,6 +14748,25 @@ fn answer(
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
+            // Q451's review FIX A: the pin names the group inside the presence's
+            // constructor (`ScenePresence.cs` 1253) and publishes the presence
+            // only after it (`SceneGraph.cs` 732), so the group is written here,
+            // in the one operation that seats the presence and announces it
+            // below, and never by a post behind it. The insert above and this
+            // store are one step to every reader and not two: the frame loop is
+            // one thread, this handler runs to completion, and every reader of
+            // the field runs on it too — `llTransferOwnership`'s body, whose
+            // `presences.get` gate at 10625-10626 hands its flags-0 leg
+            // `GiveToTempWearer` this group (`LSLSystemAPI.cs` 3981), and the
+            // frame's own presence read — so nothing observes the presence
+            // between the two and reads the nil a presence starts at. A viewer
+            // cannot either: the arrival packet goes out behind this operation's
+            // answer. `None` names nothing and leaves what a (368) or an earlier
+            // arrival named, as the recorded divergence in `docs/found/Q451.md`
+            // gives.
+            if let Some(group) = active_group {
+                avatar.active_group = group;
+            }
             // Q571e: the stored `_ap_` rows the region posted for this viewer
             // land in the presence the pin builds its appearance into, and the
             // entry leaves either way so the map holds nothing for an agent no
@@ -17753,6 +17907,9 @@ fn answer(
                 .and_then(|store| store.take(item));
             let _ = reply.send(saved);
         }
+        Request::TakeVerdict { call, copied } => {
+            scene.take_verdict(call, copied);
+        }
         #[cfg(test)]
         Request::TargetWalk { hold, run, reply } => {
             // Q466's replay seam. The flag gates the tick's own call, read
@@ -17922,6 +18079,56 @@ fn answer(
             // Q939: the region's transfer worker's answer for one read. The
             // body is `frame/scene_asset_transfer.rs`, beside the gate it reads.
             scene.transfer_fetched(job, fetch);
+        }
+
+        // Q451's three-argument transfer call (P4.G6.5): the lane worker's
+        // parked call asks the frame thread for the pin's chain, and the
+        // frame answers the code the handler ran — or, for a TAKE or COPY leg
+        // whose copy is on the region's worker, holds the reply until
+        // [`Request::TakeVerdict`] brings that worker's verdict back. The
+        // handler is the row's own module
+        // `scene_derez_transfer_ownership`, and the row's one request — the
+        // scene-call bridge carries the three inline forms.
+        Request::TransferOwnership {
+            host,
+            agent,
+            flags,
+            options_nonempty,
+            item,
+            reply,
+        } => {
+            let answer = scene.ll_transfer_ownership(host, agent, flags, options_nonempty, item);
+            match answer {
+                // The pin answered every leg inside the call, so the frame
+                // published it here.
+                TransferVerdict::Value(answer) => {
+                    let _ = reply.send(answer);
+                }
+                // Q451's TAKE and COPY legs are on the copy worker: the reply
+                // waits for its verdict, and the lane's own fallback covers a
+                // frame that stops before it arrives. The entry is held under
+                // the call's own identifier and not under its root, so a
+                // second call on the same root keeps its own reply.
+                TransferVerdict::Pending {
+                    call,
+                    root,
+                    item,
+                    take,
+                } => {
+                    scene.pending_transfers.insert(
+                        call,
+                        PendingTransfer {
+                            root,
+                            item,
+                            take,
+                            // The copy has not run: only the verdict can
+                            // answer this call.
+                            deleted: false,
+                            reply,
+                        },
+                    );
+                }
+            }
         }
 
         Request::UrlSource { source, reply } => {
@@ -26722,9 +26929,16 @@ impl Scene {
                     return;
                 }
                 // `SetOwner(buyer, ActiveGroupId)` (133): the pin's client
-                // here holds no active group and Ferroan's frame tracks
-                // none, so the group id is zero (docs/found). The commit
-                // carries the propagate and bypass the region resolved.
+                // here holds no active group, so the zero group id rides every
+                // original buy's transfer and the oracle records it
+                // (docs/found/Q711.md). Ferroan's frame has tracked the
+                // buyer's group since Q451's review FIX B -- the circuit posts
+                // it with the 387 and `Scene::active_group` stores it on the
+                // presence -- but this row still passes nil: the oracle's
+                // client holds no group either, so carrying a real one would
+                // part company with the recording. That is Q711's call and not
+                // this row's. The commit carries the propagate and bypass the
+                // region resolved.
                 let propagated = self.objects.propagate_permissions();
                 let bypass = self.objects.bypass_permissions();
                 if self
@@ -28523,6 +28737,18 @@ impl Scene {
             // autoreturn sweep use.
             SCENE_RETURN_OBJECTS_BY_OWNER => self.scene_return_objects_by_owner(call),
             SCENE_RETURN_OBJECTS_BY_ID => self.scene_return_objects_by_id(call),
+            // Q451's derez and transfer-ownership calls (P4.G6.5): the two
+            // `llDerezObject` forms and the one-argument
+            // `llTransferOwnership`. The pin's bodies are `LSLSystemAPI.cs`
+            // 6576-6587, 21622-21647 and 21668-21706 at Pin10 7dbaf74dd6;
+            // the handlers, the three-argument form's lane body and factory
+            // are the row's own module `scene_derez_transfer_ownership`, and
+            // no body of one lives here. The three-argument form is no scene
+            // call: the trampoline parks it on the service lane and
+            // `Request::TransferOwnership` above reaches the same module.
+            SCENE_DEREF_OBJECT => self.scene_derez_object(call),
+            SCENE_DEREF_OBJECT_FLAGS => self.scene_derez_object_flags(call),
+            SCENE_TRANSFER_OWNERSHIP_DEST => self.scene_transfer_ownership_dest(call),
             // Q536's eight link inventory calls (P4.G19.2): the seven getters
             // and the removal, each over the one part its link number selects
             // and that part's stored task inventory. The bodies are
@@ -43553,7 +43779,11 @@ impl Scene {
         }
         let mut rode = false;
         if !admitted.is_empty() {
-            rode = self.enqueue_derez_copies(agent, action, destination, admitted, named_item);
+            // The viewer's own door: nothing is parked on the verdict, so the
+            // groups leave with the send and a refusal answers nobody.
+            rode = self
+                .enqueue_derez_copies(agent, action, destination, admitted, None, named_item)
+                .is_ok();
         }
         // The `deleteGroups` loop runs after the enqueues, as C# orders them
         // (3015–3030), and a refused job above does not stop it.
@@ -43571,22 +43801,39 @@ impl Scene {
     /// adjust's queued full update, as `SendKillObject` drops the queued
     /// updates. A TakeCopy leaves the prim and its revised full update for the
     /// viewer. A refused send leaves the prims in the world; the slot frees on
-    /// the return. The bool answers whether the job rode: false when the
-    /// reservation refused, nothing was kept, or the send failed.
+    /// the return.
+    ///
+    /// `call` is Q451's: a `llTransferOwnership` TAKE or COPY leg answers a
+    /// script that is waiting, and the pin's body waits for the copy itself —
+    /// `CopyToInventory` (10642) is synchronous, a failed copy keeps the object
+    /// (10645-10648) and only a successful one reaches the delete (10650). A
+    /// parked job therefore carries the frame's identifier of that one call
+    /// ([`crate::take::TakeJob::call`]) and leaves every group in the region
+    /// until the worker's verdict arrives; [`Scene::take_verdict`] runs the
+    /// delete then. The viewer's own door passes `None` and deletes with the
+    /// send, as C# does.
+    ///
+    /// `named_item` is Q512's and every door here passes `None`: only the
+    /// attachment copy names the item the group will carry, and it reaches the
+    /// job through [`Self::derez_objects`].
+    ///
+    /// The `Result` answers whether the job rode, and a refusal says which of
+    /// the pin's two shouts it is ([`DerezRefusal`]).
     fn enqueue_derez_copies(
         &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
+        call: Option<u64>,
         named_item: Option<Uuid>,
-    ) -> bool {
+    ) -> Result<(), DerezRefusal> {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
         // full updates above are already queued, as C#'s per-candidate work
         // runs before its enqueue.
         let Some(slot) = TakeSlot::take(&self.take_waiting) else {
-            return false;
+            return Err(DerezRefusal::Refused);
         };
         // The snapshot carries the narrowed mask the worker serializes. A root
         // that vanished between the check and the snapshot is skipped whole:
@@ -43601,7 +43848,7 @@ impl Scene {
         }
         if kept.is_empty() {
             // Nothing was sent: dropping the slot frees it.
-            return false;
+            return Err(DerezRefusal::Refused);
         }
         let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
         let job = crate::take::TakeJob {
@@ -43612,6 +43859,7 @@ impl Scene {
                 .iter()
                 .map(|(_, prepare)| prepare.group.clone())
                 .collect(),
+            call,
             named_item,
         };
         match self.take_tx.try_send(job) {
@@ -43637,7 +43885,7 @@ impl Scene {
                     "take",
                 );
                 drop(job);
-                return false;
+                return Err(DerezRefusal::Refused);
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
                 // No copy worker holds the receiver: a missing inventory or
@@ -43650,10 +43898,10 @@ impl Scene {
                     "ferroan-scene: the take queue is closed; the admitted derez job was dropped without a copy worker"
                 );
                 drop(job);
-                return false;
+                return Err(DerezRefusal::NoModule);
             }
         }
-        if action != crate::take::DerezAction::TakeCopy {
+        if call.is_none() && action != crate::take::DerezAction::TakeCopy {
             for root in roots {
                 // A Take without a copy, or a Delete with trash, deletes the
                 // group here, as `DeleteSceneObject` does, and the wind
@@ -43703,7 +43951,7 @@ impl Scene {
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// `LandManagementModule.ReturnObjectsInParcel` (1994–2055, Q657): the
@@ -43900,13 +44148,20 @@ impl Scene {
         // (CreateItemForObject 807–811). A Return names no copy item either —
         // only an attachment's inventory add does (1198–1205) — so the task
         // draws the id as it draws every other.
-        if self.enqueue_derez_copies(
-            agent,
-            crate::take::DerezAction::Return,
-            Uuid::nil(),
-            admitted,
-            None,
-        ) {
+        // A Return is the viewer's own door: it deletes with the send and asks
+        // for no verdict, so both refusals — the bound and the closed queue —
+        // are the one `QueueRefused`, each having reported itself.
+        if self
+            .enqueue_derez_copies(
+                agent,
+                crate::take::DerezAction::Return,
+                Uuid::nil(),
+                admitted,
+                None,
+                None,
+            )
+            .is_ok()
+        {
             ReturnOutcome::Rode
         } else {
             ReturnOutcome::QueueRefused
@@ -44617,6 +44872,7 @@ mod tests {
     mod crossing_attachments;
     mod damage_health_replay;
     mod deed_object;
+    mod derez_transfer_ownership_replay;
     mod detach;
     mod detected_identity_replay;
     mod detected_pose_replay;
@@ -44988,6 +45244,8 @@ mod tests {
             extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
+            pending_transfers: HashMap::new(),
+            next_transfer_call: 0,
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -52473,6 +52731,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -52652,6 +52911,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -52829,6 +53089,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -52941,6 +53202,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53081,6 +53343,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53210,6 +53473,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53315,6 +53579,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53436,6 +53701,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53521,6 +53787,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53606,6 +53873,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53699,6 +53967,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53866,6 +54135,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -53927,6 +54197,7 @@ mod tests {
                 agent,
                 pose: pose_at([140.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54001,6 +54272,7 @@ mod tests {
                 agent,
                 pose: pose_at([140.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54072,6 +54344,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54183,6 +54456,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54291,6 +54565,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54415,6 +54690,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54513,6 +54789,7 @@ mod tests {
                 agent: first,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54583,6 +54860,7 @@ mod tests {
                 agent: second,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54669,6 +54947,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54745,6 +55024,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54834,6 +55114,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54912,6 +55193,7 @@ mod tests {
                 agent: sitter,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -54995,6 +55277,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -55068,6 +55351,7 @@ mod tests {
                 agent: sitter,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -55175,6 +55459,7 @@ mod tests {
                 agent,
                 pose: pose_at([130.0, 128.0, 27.94]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -55379,6 +55664,7 @@ mod tests {
                 agent,
                 pose: pose_at([142.0, 128.0, 40.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -55602,6 +55888,7 @@ mod tests {
                     agent,
                     pose: pose_at(row.root_pos),
                     look_at: EAST,
+                    active_group: None,
                     reply,
                 },
                 &mut scene,
@@ -55769,6 +56056,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -55872,6 +56160,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -56028,6 +56317,7 @@ mod tests {
                 agent: neighbor,
                 pose: pose_at([130.0, 130.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -56424,6 +56714,7 @@ mod tests {
                 agent,
                 pose: pose_at(position),
                 look_at: [0.0; 3],
+                active_group: None,
                 reply: arrive_tx,
             },
             scene,
@@ -66513,6 +66804,7 @@ mod tests {
                 agent: viewer,
                 pose: pose_at([100.0, 100.0, 20.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -66647,6 +66939,7 @@ mod tests {
                 agent: viewer,
                 pose: pose_at([100.0, 100.0, 20.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -66764,6 +67057,7 @@ mod tests {
                 agent: viewer,
                 pose: pose_at([100.0, 100.0, 20.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -68097,6 +68391,7 @@ mod tests {
                 agent,
                 pose: pose_at([129.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -70453,6 +70748,8 @@ mod tests {
             extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
+            pending_transfers: HashMap::new(),
+            next_transfer_call: 0,
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
@@ -81214,6 +81511,7 @@ mod tests {
             agent,
             pose: pose_at(position),
             look_at: EAST,
+            active_group: None,
             reply,
         };
         assert!(answer(request, scene, None, &[], 0, no_physics(), None));
@@ -100656,6 +100954,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -108696,6 +108995,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,

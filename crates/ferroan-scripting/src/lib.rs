@@ -335,7 +335,7 @@ pub use thread::{
     RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
     RunState, SAVE_BOUND, SLEEP_HEAP, SavedLifecycle, SavedScript, Schedule, ScheduleError,
     ScriptLifecycle, ScriptThread, ScriptUnload, SessionState, Sleeping, StatsError, THREAD_NAME,
-    TICK_FREQUENCY, TOUCH_INTERVAL_MS, ThreadError, Wake,
+    TICK_FREQUENCY, TOUCH_INTERVAL_MS, ThreadError, TransferLaneFactory, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{

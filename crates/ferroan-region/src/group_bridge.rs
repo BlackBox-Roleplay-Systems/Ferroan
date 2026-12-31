@@ -8,7 +8,11 @@
 //! not from the frame, as `GroupsModule` answers them
 //! (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 323, 788-799, 804-826,
 //! 828-845, 891-924, 949-958, 960-966 and 968-1022 at Pin10
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the ninth read Q451's review
+//! added: the active group an arriving viewer's presence is named with, which the
+//! pin's `ScenePresence` constructor takes from the same connector
+//! (`ScenePresence.cs` 1253 over `LLClientView.RefreshGroupMembership`
+//! 13198-13239) and this crate can only read here.
 //!
 //! Q758 (row P5.24a) moved these out of the region binary's `main.rs` and edited
 //! no body, so a feature that adds one of them lands here and not in `main.rs`,
@@ -25,7 +29,10 @@
 //! Every item is `pub(super)`, which is the visibility a private item of the
 //! crate root had before the move: the whole binary, and no one outside it. The
 //! call sites are the eight `if let` arms in `dispatch_circuits`'s login-scene
-//! closure and the eight match arms in `scene_call_with_address`.
+//! closure and the eight match arms in `scene_call_with_address`, and a ninth is
+//! that closure's `SceneCall::Arrive` seat, which reads
+//! [`arrival_active_group`] off its own thread and rides the group into the
+//! arrival post instead of answering one.
 
 use super::*;
 use ferroan_client::{
@@ -186,6 +193,79 @@ async fn agent_group_rows(
             group_title: row.group_title,
         })
         .collect())
+}
+
+/// The group the pin's presence constructor names, read here and carried into
+/// the arrival post — Q451's review FIX A.
+///
+/// `ScenePresence`'s constructor ends with `RefreshGroupMembership()`
+/// (`Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` 1253, the last
+/// statement in it), so a presence exists with the client view's active group
+/// already named: `RefreshGroupMembership`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 13198-13239)
+/// reads the module's `GetActiveMembershipData`
+/// (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 943-947) and, when the agent
+/// holds an active group that is among its memberships, takes that group's id
+/// (13225); with no active membership it zeroes the id, the name and the powers
+/// (13234-13236). The scene graph publishes the presence only after that
+/// constructor has run (`Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs`
+/// 719-745, `m_scenePresenceMap[id] = presence` at 743), so no script can reach
+/// a presence whose group is unread. Q451's review: a flags-zero transfer reads
+/// that field (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 3981) and writes it
+/// to every part (`Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs`
+/// 3928), and Ferroan's presence starts at the zero id
+/// (`crates/ferroan-scene/src/frame/inbound.rs` 1670) and took its group only
+/// from a 387 (`crates/ferroan-client/src/circuit.rs` 3355-3358), so a viewer
+/// who deeds an object before the first 387 named one deeds it to no group at
+/// all.
+///
+/// **The order is the fix.** This row first landed the read as a post *behind*
+/// the arrival's answer, and the review found the window that leaves: the frame
+/// had already seated the presence, announced it and answered, so a script on
+/// the script thread could pass `llTransferOwnership`'s presence gate
+/// (`LSLSystemAPI.cs` 10625-10626) and deed the object with the nil the presence
+/// starts at, and the late write then landed on an object already deeded. The
+/// read therefore happens *before* the post, on this thread and not the frame's
+/// — the frame does no I/O (D6) and the connector lives in this crate — and the
+/// group rides into `Request::Arrive` through
+/// [`TerrainFrame::arrive_with_active_group`], the one frame operation that seats
+/// the presence, announces it and answers. The circuit still awaits the seat's
+/// answer before it sends the arrival packet (`send_arrival` awaits
+/// `login_position`), so the viewer cannot act on it either. What the order costs
+/// is the cancelled answer: a circuit that goes away while the read is in flight
+/// drops the answer's future before the post, so no presence is seated at all —
+/// the pin's shape, where the constructor has not finished and `AddNewAgent` has
+/// nothing to publish, and not the post-first shape's, under which the presence
+/// stayed seated for a viewer that had left.
+///
+/// With the module off nothing is named, as the pin's `m_GroupsModule != null`
+/// (13203) leaves the field at the zero id. A failed lookup logs and names
+/// nothing, and the arrival still posts: the pin lets the exception reach
+/// `Scene.AddNewAgent` (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3382) and
+/// the viewer never arrives, and this path keeps the softer answer because a
+/// groups service that is down would otherwise take every arrival in the region
+/// with it; `docs/found/Q451.md` records the divergence.
+///
+/// An agent with no active membership is left alone rather than zeroed. The
+/// pin's constructor runs where `AddNewAgent` creates a presence —
+/// `GetScenePresence` first and `CreateAndAddChildScenePresence` only when it
+/// answers null (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3430-3436) —
+/// so its zeroing branch clears a field that is already zero, while Ferroan's
+/// arrival seat reuses the presence it already holds (`Request::Arrive`'s
+/// `or_insert_with`, `crates/ferroan-scene/src/frame.rs`), where a zero would
+/// clear a group a (368) named after the last arrival.
+pub(super) async fn arrival_active_group(groups: GroupsClient, agent: Uuid) -> Option<Uuid> {
+    if !groups.registered() {
+        return None;
+    }
+    match groups.active_membership(agent).await {
+        Ok(Some(membership)) => Some(membership.group_id),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::error!("ferroan-region: arrival group membership lookup failed: {error}");
+            None
+        }
+    }
 }
 
 /// `GroupsModule.HandleUUIDGroupNameRequest` (323-340), once per block the (237)
