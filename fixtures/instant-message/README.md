@@ -6,7 +6,7 @@ is the SHA-256 of one canonical line per case. Wire fields use `Guid`,
 `Convert.ToBase64String` and `float.ToString`. Inbound positions use the pin's
 `(uint)Convert.ToInt32` then `float`.
 
-The four kinds are not one stance. `wire` and `route` are recorded from a model
+The five kinds are not one stance. `wire` and `route` are recorded from a model
 of the pin, because the outbound send reaches `PresenceService`, `GridService`
 and `Util.FireAndForget`'s real background threads and a fixture cannot supply
 any of them; routing follows `MessageTransferModule` at Tranquillity
@@ -14,8 +14,8 @@ any of them; routing follows `MessageTransferModule` at Tranquillity
 XML-RPC transport supplied by the case, and privilege uses `IPAddress.IsLoopback`
 and `MapToIPv4`, the same normalization as `ControlPlaneAccess.NormalizeAddress`.
 
-`inbound` and `deliver` are recorded from the pin's own assemblies, which is
-what Q868's finding 7 asked for. The recorder builds `OpenSim.Region.CoreModules`
+`inbound`, `deliver` and `offer` are recorded from the pin's own assemblies, which
+is what Q868's finding 7 asked for and what Q907's offers added a kind to. The recorder builds `OpenSim.Region.CoreModules`
 at that revision and drives `MessageTransferModule.processXMLRPCGridInstantMessage`
 213-434 over bare `Scene`s holding seated presences, subscribes
 `InstantMessageModule`, `InventoryTransferModule` and `LureModule` to each scene's
@@ -25,19 +25,34 @@ event manager the way each one's own `RegionLoaded` does, and puts a recording
 test double between the pin's own subscription and the pin's own delivery, which
 is the chain `filter` witnesses.
 
-Q907 added the last two subscriptions and seven cases. The four answers
-`del-answer-accepted` and its siblings are what `InventoryTransferModule` 507-512
-posts unchanged, and `del-invite-teleport`, `del-invite-god` and `del-invite-lure`
-are what `LureModule` 203-213 forwards for dialogs 22, 25 and 26. Two behaviours
-of the pin are no cases here, and both are for the same reason: the replay has to
-recompute every line from the port, so a case the port has no code for would put
-a disagreement in the digest that reads like an agreement. `InventoryTransferModule`
-429-471 returns without delivering an offer when the inventory read answers null
-while 472-506 delivers one whatever it answered, and the port has no arm for
-either; a `[Messaging]` module gate moves `filter` alone, and the rule that reads
-it lives in the region's config and is driven by its own tests. The two offers, and
-the row each unbuilt subscriber belongs to, are named in
-[docs/found/Q907.md](../../docs/found/Q907.md).
+Q907 added the last two subscriptions, seven `deliver` cases and the eleven
+`offer` ones. The four answers `del-answer-accepted` and its siblings are what
+`InventoryTransferModule` 507-512 posts unchanged, and `del-invite-teleport`,
+`del-invite-god` and `del-invite-lure` are what `LureModule` 203-213 forwards for
+dialogs 22, 25 and 26.
+
+An offer is not a `deliver` case. Its line carries a read, what the read answered,
+the count of bulk updates and the order the client saw them in, because
+`InventoryTransferModule` 429-471 and 472-506 read the recipient's own copy first
+and what that read answers decides both whether the bulk update goes and whether
+the message goes at all: 447-448 and 459-460 return before 469 for `InventoryOffered`
+while 485-486 and 493-495 skip the update and fall through to 504 for
+`TaskInventoryOffered`. A case may therefore carry an `inventory` block, a sibling
+of `fields` and not a member of it, because `MessageTransferModule` 241-251 copies
+every member of the hashtable into the message and a nested object there is not a
+field the pin could have read. Its `node` names the row the fixture's inventory
+service answers and its absence answers nothing, which is the null the pin's four
+branches turn on. The node's own id deliberately differs from the id the bucket or
+the session names on the dialog-4 cases, so that the rewrite at 465-467 is visible
+in the bytes; only its length reaches the line, where `off-folder`'s seventeen and
+`off-task-folder`'s one are the two rewrites 465-467 and 499-502 make.
+
+One behaviour of the pin is still no case here, and for the reason the replay's
+rest is: every line has to be recomputable from the port, so a case the port has no
+code for puts a disagreement in the digest that reads like an agreement. A
+`[Messaging]` module gate moves `filter` alone, and the rule that reads it lives in
+the region's config and is driven by its own tests. The row each still-unbuilt
+subscriber belongs to is named in [docs/found/Q907.md](../../docs/found/Q907.md).
 
 An `IPresenceService` proxy stands behind every case, answering `GetAgents` with
 no presence and failing on any other method. The one case that reaches the grid
@@ -45,13 +60,20 @@ branch then runs deterministically to `HandleUndeliverableMessage` 186-205
 instead of throwing a null reference into the catch at 475-478, and that branch's
 own outcome is recorded nowhere.
 
-Four controls run before any case and stop the run on failure. One says the
+Five controls run before any case and stop the run on failure. One says the
 pinned dispatch, the pinned subscription and the recording client all ran; one
 says the subscription's switch at 146-156 refused a dialog the raise loop
-402-411 still raised on; and two say Q907's modules are subscribed and reach that
+402-411 still raised on; two say Q907's modules are subscribed and reach that
 client, dialog 5 through `InventoryTransferModule` 507-512 and dialog 22 through
 `LureModule` 203-213, so that a digest whose new cases all read `filter=none`
-cannot be mistaken for a harness that never wired either. They are not decoration. The handler's catch-all at
+cannot be mistaken for a harness that never wired either; and the fifth asks for
+`read=folder copy=yes updates=1 order=update,message` on a dialog-9 case, which is
+the only thing that says the `IInventoryService` proxy is registered and the
+recording client has a `SendBulkUpdateInventory` arm. That last failure is silent
+where the other four are not: `Scene.InventoryService` 636-650 throws when nothing
+is registered and the client proxy would throw at 451, 461, 486 or 495, and both
+throws leave through `EventManager` 2136-2140's per-delegate catch, so a harness
+missing either would record a refusal the pin never made. They are not decoration. The handler's catch-all at
 425-429 answers `{"success":"FALSE"}` for a wiring failure exactly as it answers
 a refusal, and `EventManager` 2136-2140 swallows a delegate that throws, so a
 harness that proved nothing would still write a digest that reads like a record.
@@ -112,4 +134,5 @@ pin's enum, which is declared in the OpenMetaverse assembly and not anywhere in
 the pin's `Source/`, so a dialog number typed by hand into a case or into an
 assertion would be a guess the digest could not check. `InventoryOffered` is 4
 and `TaskInventoryOffered` is 9, and `digest.json`'s `dialogs` string carries all
-eleven although no case here reaches the two offers.
+eleven; the eleven `offer` cases reach the two and no case reaches the other
+nine.
