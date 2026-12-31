@@ -2882,6 +2882,16 @@ pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
 /// sink refuses rather than make the frame wait, and a message that finds the
 /// queue full is dropped with this readout.
 pub const SCRIPT_INSTANT_MESSAGE_QUEUE: &str = "script.instant-message-queue";
+/// The messages the door's offline worker may hold (Q869). A second bounded
+/// queue beside `script.instant-message-queue`, fed by the delivery thread when
+/// a recipient holds no presence here, so that a store call still waiting on the
+/// grid service does not stall delivery to a recipient seated in the region: the
+/// pin answers a local message at `MessageTransferModule.cs` 168 before it
+/// enqueues the grid send at 463, and one worker doing both in order could not.
+/// Ferroan's own bound and at the first queue's depth, since the pin's
+/// `IMXMLRPCSendWorkers` is unbounded; a message that finds this many already
+/// waiting is dropped with this readout.
+pub const SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE: &str = "script.instant-message-offline-queue";
 /// The characters `llTextBox`'s message may carry (Q367): the pin's own cut
 /// at `LSLSystemAPI.cs` 1785, which counts UTF-16 code units (.NET
 /// `string.Length`) and not bytes. Ferroan reports the truncate; the pin
