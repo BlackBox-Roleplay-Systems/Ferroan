@@ -3387,7 +3387,7 @@ mod tests {
         /// whose write failed keeps the page it already had for the rest of 171's
         /// 300 seconds. The entry seeded here is the witness that 1618-1625 did not
         /// run, and the single recorded call is the witness that 1626's refresh did
-        /// not either. The text is this row's own and not 1770's: the two handlers
+        /// not either. The text is this row's own and not 1771's: the two handlers
         /// alert different strings and a copy of one over the other leaves every
         /// other leg green.
         #[tokio::test]

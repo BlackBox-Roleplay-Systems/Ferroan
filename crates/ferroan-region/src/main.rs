@@ -5625,7 +5625,7 @@ mod tests {
     /// entry no longer holding a seeded text; this witnesses it through a packet.
     ///
     /// The last leg is the refusal, and it is the one place the two handlers' alerts
-    /// differ on the wire: 1613's text is "Error updating interests" and not 1770's
+    /// differ on the wire: 1613's text is "Error updating interests" and not 1771's
     /// "Error updating properties", and both are non-modal, so the (135) carries the
     /// slash 643's `!modal` branch prepends. It also witnesses that a failed write
     /// raises **no** refresh — one call at the service and not two — which is the
@@ -5808,7 +5808,7 @@ mod tests {
             field_str(&alerts[0].alert_data.message),
             "/Error updating interests",
             "1613's own text under 3237-3238's slash on a non-modal message, and \
-             not 1770's \"Error updating properties\""
+             not 1771's \"Error updating properties\""
         );
         assert_eq!(
             seen_methods_after(&bodies, 3),
