@@ -43,7 +43,7 @@ use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::inventory::InventoryClient;
 use ferroan_region::map_upload::MapImageService;
-use ferroan_region::remote_admin::{AdminServices, RemoteAdmin, Reply};
+use ferroan_region::remote_admin::{AccountNameCache, AdminServices, RemoteAdmin, Reply};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -816,17 +816,30 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
                 // present and its `set_password` — the pin connector's own bare
                 // false — always warns the step it reaches. The inventory client
                 // stands or falls with the case's own `inventory_module`.
-                auth: Some(AuthClient::new(&base)),
+                auth: Some(Arc::new(AuthClient::new(&base))),
                 grid: GridClient::from_base(&base),
                 inventory: inventory_module.then(|| {
                     InventoryClient::new(&base, reqwest::Client::new())
                         .expect("a configured inventory client")
                 }),
                 region_id: scene_region,
+                // The handle `admin_update_user` compares a requested position
+                // against when it decides the destination is this region's own
+                // (Q694d FIX 1). `XmlRpcCreateUserMethod` does read the request's
+                // position and ask the grid for the home (1189–1190, 1201–1202),
+                // and so does this port, but no line of `create_user.rs` reads a
+                // handle, so the zero beside the scene's id moves no reply.
+                region_handle: 0,
                 // The map image module P5.77b (Q698) attaches for
                 // `admin_refresh_map`. `XmlRpcCreateUserMethod` reads no module,
                 // so this body carries the off one and no recorded reply moves.
                 map_image: MapImageService::off(),
+                // The name-keyed account cache the configured connector carries
+                // across requests (Q694d). This body's own by-name read goes
+                // straight to the post and never reaches it, so the cache is
+                // carried here unread; the fixture it belongs to holds no
+                // `(cached)` line, which is the witness the read stays off it.
+                accounts_cache: Arc::new(AccountNameCache::new()),
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. A guard dropped at the end of the case lets the next one

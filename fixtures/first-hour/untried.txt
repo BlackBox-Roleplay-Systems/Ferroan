@@ -1,0 +1,50 @@
+# Q922 the steps the walk does not do yet, and the item that teaches it.
+# Tab separated: step, teaches, why.
+#
+# This is the second of the row's two lists, and the difference between the two
+# is the whole point of having both. A step named in `gaps.txt` is one the bot
+# *did* knock on and a server did not answer: the server's door is missing, and
+# the item named here closes it. A step named in this file is one the walk does
+# not do yet -- no packet goes out, on either server -- so nothing is being
+# claimed about either region, and the item named here teaches the step to the
+# bot. A step in neither list is walked and judged.
+#
+# Both lists can only shrink. A step named here that the walk begins to do fails
+# the run until this line goes, exactly as a step named in `gaps.txt` that begins
+# to pass does.
+#
+# The three items are the split the manager ruled on 30 December 2026: Q935 takes
+# parts 2 and 3 of this row with the sit step, Q936 takes parts 4, 5 and 7, and
+# Q937 takes part 6 with the change of clothes and Q931's shirt edit.
+fly	Q935	the viewer's fly control bit is not bounded from the pin yet
+sit	Q935	sitting needs a seeded sit target, which the seeded-sit row owns
+change-clothes	Q937	the appearance blob belongs to the set-appearance row, and Q937 carries Q917's comparison with it
+wear-attachment	Q935	the attachment answer is not bounded from the pin yet
+take-off-attachment	Q935	the attachment answer is not bounded from the pin yet
+create-folder	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+create-notecard	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+create-script	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+rename-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+copy-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+move-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+delete-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+teleport-map	Q936	a teleport leaves the region the rest of the walk needs
+teleport-landmark	Q936	a teleport leaves the region the rest of the walk needs
+teleport-home	Q936	a teleport leaves the region the rest of the walk needs
+teleport-offer	Q936	a teleport leaves the region the rest of the walk needs
+make-friendship	Q936	the door's answer is not bounded from the pin yet
+end-friendship	Q936	the door's answer is not bounded from the pin yet
+find-person	Q936	the door's answer is not bounded from the pin yet
+create-group	Q936	the door's answer is not bounded from the pin yet
+join-group	Q936	the door's answer is not bounded from the pin yet
+leave-group	Q936	the door's answer is not bounded from the pin yet
+take-object	Q935	taking an object answers by an inventory fetch
+rez-object	Q935	the door's answer is not bounded from the pin yet
+script-into-object	Q935	the door's answer is not bounded from the pin yet
+script-out-of-object	Q935	the door's answer is not bounded from the pin yet
+open-object-contents	Q935	the door's answer is not bounded from the pin yet
+select-land	Q935	the door's answer is not bounded from the pin yet
+upload-texture	Q937	an upload is a CAPS exchange, not a circuit packet
+upload-mesh	Q937	an upload is a CAPS exchange, not a circuit packet
+log-out-in	Q936	logging out ends the walk; the run's teardown does it
+edit-shirt-save	Q937	Q931 owns editing a shirt and saving it, and Q937 carries it

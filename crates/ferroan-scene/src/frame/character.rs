@@ -38,14 +38,22 @@
 //!   the frame's character work, on the frame thread;
 //! * [`apply`] writes the worker's drain back onto the presences, on the frame
 //!   thread, from the one heartbeat reply;
-//! * [`super::step_avatars`] skips every presence that holds a seat, so the
-//!   stand-in writes only what the character leg does not.
+//! * [`super::step_avatars`] skips every presence a characters region owns, so
+//!   the stand-in writes only what the character leg does not.
 //!
 //! One owner per avatar, decided once at open and never per frame, is what
-//! makes the two writers unable to both write one presence: a presence either
-//! holds a seat and the stand-in skips it, or it holds none and the character
-//! leg never learns of it. There is no per-frame election and no flag either
-//! writer consults.
+//! makes the two writers unable to both write one presence: in a characters
+//! region the stand-in skips every presence that steps, and in a stand-in region
+//! [`heartbeat_work`] answers default work without reconciling, so
+//! `Scene::characters` stays empty and the character leg never learns of a
+//! presence there. A seat is therefore a record of what the worker was told and
+//! not of who owns the avatar — [`work_for`] creates one for each stepping
+//! presence on the next heartbeat, and a refused post drops the unplaced ones
+//! again ([`forget_unplaced`]) — so ownership cannot hang off it alone. Q910's
+//! third FIX is the window that cost: an arrival whose first heartbeat was
+//! refused held no seat, took the stand-in step, and was born a metre above the
+//! centre the region had announced. There is no per-frame election and no flag
+//! either writer consults; the pose owner is the whole of it.
 //!
 //! ## Why the work rides the heartbeat
 //!
@@ -62,6 +70,14 @@
 //! [`ferroan_physics::Physics::frame_tick_held_characters`] makes the one wait
 //! the frame makes today: the answer is sent before the pose reply, so the
 //! second read is already satisfied.
+//!
+//! The one exception is an arrival, and Q910's review added it.
+//! [`create_at_arrival`] posts the create and its intent straight away, because
+//! the pin does: `AddToPhysicalScene` runs inside `MakeRootAgent` on the login
+//! thread (`ScenePresence.cs` 1628 and 1633) and inserts the query marker the
+//! next arrival's landing ray has to meet (`JoltPhysicsBackend.cs` 3052-3064).
+//! Two posts on one login and not per avatar per frame, so what the paragraph
+//! above constrains -- the frame thread's own wait -- is unchanged by it.
 //!
 //! That order is the pin's own. `CreateAvatar` and `RemoveAvatar` run outside
 //! `Simulate` on the login and leave threads (`JoltScene.cs` 1157-1231),
@@ -122,11 +138,11 @@
 use super::*;
 
 use ferroan_physics::{
-    AvatarTuning, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
+    Arrival, AvatarTuning, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
     CharacterTransform, CharacterWork, DEFAULT_AVATAR_SIZE, Intent, MarkerRequest,
-    SceneCharacterState, desired_velocity, jump_latch_after_drain, keep_in_region,
-    marker_descriptor, movement_sends_latch, stand_half_for, startup_physics_warning,
-    terrain_height_at, try_compute_unbury,
+    PHYS_NUMBER_COLLISIONS, SceneCharacterState, arrival_landing, desired_velocity,
+    jump_latch_after_drain, keep_in_region, marker_descriptor, movement_sends_latch,
+    stand_half_for, startup_physics_warning, terrain_height_at, try_compute_unbury,
 };
 
 /// The centimetres `ArrivalCentreZ` lifts an arriving character above its
@@ -485,6 +501,276 @@ pub(crate) fn arrival_centre_lifted(
     }
 }
 
+/// The pin's `MakeRootAgent` landing block over one arrival pose, and then
+/// [`arrival_centre_lifted`] over what it left. This is Q910's FIX 1 and the
+/// landing policy's one production caller.
+///
+/// `ScenePresence.MakeRootAgent` does not seat a newcomer on the ground alone.
+/// Past the illegal-position clamp and the ground lift it casts down from
+/// `physTestHeight` with `RayFilterFlags.BackFaceCull |
+/// RayFilterFlags.PrimsNonPhantomAgents` (`ScenePresence.cs` 1552-1560 at
+/// Pin10 `7dbaf74dd6`) — a filter that carries the agent layer — walks the hits
+/// for a skip gap and raises the newcomer to `hit.Z + localAVHalfHeight`
+/// (1608-1610) before it writes the result over `m_pos` (1615). A second viewer
+/// logging in over a settled one is therefore placed **on top of it**, and the
+/// two capsules never share a centre.
+///
+/// Ferroan ran no ray. The arrival lifted against the terrain alone and the
+/// create the next heartbeat built posted at the same XY, so two characters
+/// started interpenetrating and the first step depenetrated them, the older one
+/// taking the shove: 0.489 m at zero gap on the rig in
+/// `frame/tests/character.rs`, against the three C# samples at
+/// [docs/found/Q153d.md](../../../../docs/found/Q153d.md) 82, which read the older
+/// avatar 1.4 mm off its own login XY and unmoved by the arrival.
+/// [`ferroan_physics::arrival_landing`] is that block, already ported and
+/// compared hit for hit with the Pin9 recording
+/// (`fixtures/jolt-record/landing-ray.txt`); what was missing was the call.
+///
+/// ## What the pin reads where Ferroan reads something else
+///
+/// * `carried` is `IsCarriedHere()`. Nothing in a frame arrives carried, so it
+///   reads false; the port keeps the field for the day a carry lands.
+/// * `position_changed` is what `CheckAndAdjustLandingPoint_OS` and `_SL`
+///   reported (`ScenePresence.cs` 6998, 7049). Neither is ported — Ferroan has
+///   no landing-point adjuster — so it reads false, which is the pin's own
+///   answer over ground it did not adjust.
+/// * `supports_filtered` is `m_scene.SupportsRayCastFiltered()`: true for the
+///   Jolt module, false for BasicPhysics (`PhysicsScene.cs` 347-350). The gate
+///   below is [`PoseOwner`] and not a heightmap, for the reason
+///   [`arrival_centre_lifted`] gives — a frame the stand-in owns has no
+///   filtered ray to cast, exactly as a BasicPhysics region has none, and
+///   answers the pose it was given.
+/// * `ground_height` is `m_scene.GetGroundHeight(x, y)`, which is
+///   `Heightmap.GetHeight` (`Scene.cs` 6128-6131). Ferroan reads that field
+///   through [`terrain_height_at`], the blend `CreateAvatar` uses, for the
+///   reason Q833 recorded: one number for the packet, the `GridUser` row and
+///   the collision surface.
+/// * `avatar_height` is `Appearance.AvatarHeight`, and in the pin the same
+///   appearance's box is what `AddToPhysicalScene` hands `AddAvatar`
+///   (`ScenePresence.cs` 5550-5552), so the half-height the block lifts by and
+///   the half-height of the body it lands on are one number. Ferroan's
+///   character has no appearance-sized capsule — the create descriptor carries
+///   [`DEFAULT_AVATAR_SIZE`] and nothing else sizes one — so the height is that
+///   capsule's own, twice [`stand_half_for`]. Reading the wearer's stored
+///   height here would raise a newcomer by 0.95 m onto a body 1.05 m half tall
+///   and leave it 10 cm inside the one below, which is the defect this row
+///   closes at a smaller scale. The stored height keeps feeding the actor's
+///   mass through `arrive_at_rest` and no shape.
+/// * `teleport_flags` is `m_teleportFlags`, the accepted login's word, and it
+///   is what the block's flag gate reads. A plain login carries
+///   `ViaLogin | ViaRegionID` (`LLLoginService.cs` 737, 747, 768, 777-778),
+///   which satisfies it; an agent with no viewer reads 0 and casts nothing.
+///
+/// ## Why the block's own ground lift is not the answer
+///
+/// The block lifts onto `terrain + 0.01 + half` and [`arrival_centre`]'s seat
+/// is `terrain + stand_half + feet_offset + 0.01` — the same fact in the other
+/// association, which in `f32` is not always the same value. Taking the block's
+/// would put a third number on the wire for every arrival the ray does not
+/// move, which is the divergence Q829's chat leg refused. So the block runs for
+/// its ray and its raise and [`arrival_centre_lifted`] still supplies the seat:
+/// an arrival nothing landed on is answered bit for bit as it is answered
+/// today, and one the ray raised goes through the same seat the packet, the row
+/// and the spawn carry. A raise the ray did not earn never reaches the seat
+/// arithmetic, so a hit below the ground the block already lifted onto changes
+/// nothing here either — and in the pin it changes nothing there, `ArrivalCentreZ`
+/// answering the higher of the two.
+pub(crate) fn arrival_seated(
+    pose_owner: PoseOwner,
+    map: Option<&Heightmap>,
+    physics: Option<&Physics>,
+    teleport_flags: u32,
+    position: [f32; 3],
+) -> [f32; 3] {
+    if !pose_owner.uses_characters() {
+        return position;
+    }
+    let Some(terrain) = map else {
+        return position;
+    };
+    let ground = terrain_height_at(
+        terrain.width(),
+        terrain.height(),
+        terrain.cells(),
+        position[0],
+        position[1],
+    );
+    if !ground.is_finite() {
+        // A field with no finite sample has no ground to land on, and
+        // `arrival_centre` answers the asked Z when `terrainZ` is NaN
+        // (`JoltScene.cs` 1180-1188, 1216-1217).
+        return arrival_centre_lifted(pose_owner, Some(terrain), position);
+    }
+    let arrival = Arrival {
+        position,
+        ground_height: ground,
+        avatar_height: Some(2.0 * stand_half_for(DEFAULT_AVATAR_SIZE)),
+        carried: false,
+        position_changed: false,
+        supports_filtered: true,
+        teleport_flags,
+    };
+    // A cast the worker's queue is full of, one its simulator's ray budget
+    // refused or cut short, or one from a worker with no region scene all
+    // answer no hits, as `Scene.RayCastFiltered`'s null and the
+    // five-argument entry's empty list do (`Scene.cs` 2488-2493,
+    // `JoltPhysicsBackend.RayCasts.cs` 320-330). The queue's own refusal has
+    // already reported through `physics.request-queue` inside `try_post`.
+    let landing = arrival_landing(&arrival, |start, length| match physics {
+        Some(physics) => physics
+            .arrival_ray(start, length, PHYS_NUMBER_COLLISIONS)
+            .unwrap_or_default(),
+        None => Vec::new(),
+    });
+    let seated = if landing.landed {
+        landing.position
+    } else {
+        position
+    };
+    arrival_centre_lifted(pose_owner, Some(terrain), seated)
+}
+
+/// Create the arriving presence's character inside the arrival itself, which is
+/// where the pin creates it. **Q910's review FIX 1.**
+///
+/// `MakeRootAgent` writes the lifted position over `m_pos`
+/// (`ScenePresence.cs` 1615 at Pin10) and calls `AddToPhysicalScene` in that
+/// same method -- 1628 on the `TeleportFlags.Default` branch and 1633 on the
+/// other -- and `AddToPhysicalScene` hands `PhysicsScene.AddAvatar` the position
+/// it just wrote and the appearance's box (5548-5552). `CreateAvatar`
+/// (`JoltScene.cs` 1164-1204) takes that position through `ArrivalCentreZ` (1189,
+/// defined 1214-1221) and the backend builds the `CharacterVirtual` from it
+/// (`JoltPhysicsBackend.cs` 3026), inserting the avatar's **query marker** with
+/// it: a kinematic body on the inert `AvatarQuery` layer whose own
+/// comment states the purpose, "so RayCast/Overlap/ShapeCast can find the
+/// avatar" (`JoltPhysicsBackend.cs` 3052-3064, `CreateAndAddBody` at 3063). All
+/// of it runs on the login thread, before the first reply and before any step,
+/// so the next arrival's cast meets it.
+///
+/// Ferroan deferred the create to the next heartbeat's post, and the frame
+/// answers successive requests before that heartbeat runs: `frame/run.rs`
+/// drains inbound at 603 and again at 667 and neither drain heartbeats, the
+/// heartbeat sitting only in the `wait.is_zero()` branch at 627. The review
+/// names the two branches by the lines that open them, 609 and 661, which is
+/// where they are at the revision it read and this file has not moved. So a
+/// second login arriving on the
+/// first's reply cast its landing ray at a worker that did not yet know the
+/// first avatar was there, both answers read one centre, the two capsules
+/// started interpenetrating, and the first step resolved that by shoving them
+/// apart. The review measured the newcomer at `[127.62278, 127.67335,
+/// 26.050009]`, about 0.50 m sideways, four frames on; the rig in
+/// `frame/tests/character.rs` reproduces both replies as `[128, 128, 26.06]`.
+///
+/// The descriptor is the one [`work_for`] builds for this presence, from the
+/// same tuning off the same worker and the same centre arithmetic over the pose
+/// the record now holds, and the intent rides with it for the reason that one
+/// carries it: `CreateCharacterInternal` calls `PushMovement` straight after
+/// `CreateCharacter`, "so frame 1 already has flying/desired set and reports a
+/// valid state" (`JoltCharacter.cs` 155-174), and a handle-keyed movement list
+/// cannot carry that because the handle does not exist until the worker answers.
+///
+/// Two blocking posts, both on the queue the arrival's own landing ray is
+/// already on and both answered by one worker, so the create is in the scene
+/// before the next ray is cast. The module doc's "why the work rides the
+/// heartbeat" counts posts per avatar per frame; an arrival is one login and not
+/// a frame, and the pin's own `CreateAvatar` is one of those posts taken on the
+/// login thread.
+///
+/// Every refusal leaves no seat and [`work_for`] asks again, and a paused region
+/// creates nothing at all, the create being the heartbeat's moved earlier. The
+/// bounds behind a refusal are the worker's own and already
+/// reported inside it: a character past 256 live ones is refused before any
+/// allocation as `physics.scene-characters`, and a full request queue as
+/// `physics.request-queue`. Nothing here adds a bound.
+pub(crate) fn create_at_arrival(
+    physics: Option<&Physics>,
+    scene: &mut Scene,
+    map: Option<&Heightmap>,
+    agent: Uuid,
+) {
+    let Some(physics) = physics else {
+        return;
+    };
+    // Two gates: `uses_characters`, the one [`heartbeat_work`] answers default
+    // work on and `arrival_seated` reads above the call, and `physics_enabled`,
+    // the one `frame/run.rs` 626 puts that heartbeat under. The create moved out.
+    if !scene.pose_owner.uses_characters() || !scene.physics_enabled {
+        return;
+    }
+    let tuning = physics.avatar_tuning();
+    // Everything the create reads comes off the presence, and the borrow ends
+    // here: the seat below goes into the same scene.
+    let (position, rotation, desired, jump, flying) = {
+        let Some(avatar) = scene.presences.get(&agent) else {
+            return;
+        };
+        // The one predicate [`work_for`] gates its create on and the stand-in's
+        // tick guards on: a presence that does not step gets no character,
+        // seated or not, and an arrival that seated the avatar before serving it
+        // therefore creates nothing and lets the sit's own path own the pose.
+        if !avatar.body.steps() {
+            return;
+        }
+        let (desired, jump, flying) = push_of(&tuning, avatar, false);
+        (
+            avatar.pose.position,
+            avatar.pose.rotation,
+            desired,
+            jump,
+            flying,
+        )
+    };
+    // A presence the reconcile already seated keeps its seat: this is the create
+    // the heartbeat would have posted, moved earlier and not duplicated.
+    if scene.characters.contains_key(&agent) {
+        return;
+    }
+    let local_id = scene.local_ids.allocate();
+    // The one arithmetic, and the same call [`work_for`]'s create loop, the
+    // region's own ask and the arrival packet go through (Q829, Q833).
+    // `arrival_centre` never lowers and `arrival_seated` has already run it over
+    // this pose, so this is the identity over a record nothing has moved and the
+    // centre over one the landing ray raised.
+    let centre = arrival_centre_for(map, position);
+    let desc = marker_descriptor(MarkerRequest {
+        position: centre,
+        orientation: rotation,
+        size: DEFAULT_AVATAR_SIZE,
+        jump_speed: tuning.jump_speed,
+        subscribed_ms: SUBSCRIBED_MS,
+        user_data: local_id,
+    });
+    match physics.add_scene_character(desc) {
+        Ok(handle) => {
+            // The intent, straight after the create, as `CreateCharacterInternal`
+            // sends it. A push the worker refuses leaves the character in place
+            // with no intent, and the next heartbeat pushes again on the placed
+            // seat, which is the self-healing rule [`work_for`]'s movement loop
+            // already states.
+            let _ = physics.set_scene_character_movement(handle, desired, jump, flying);
+            // Placed and holding the position the worker's character holds, which
+            // is what the descriptor carried -- the same starting record
+            // [`CharacterSeat::asked`] gives an unplaced one, and the reason the
+            // next frame's transform loop carries nothing for it.
+            scene.characters.insert(
+                agent,
+                CharacterSeat {
+                    handle,
+                    local_id,
+                    latched: false,
+                    held: centre,
+                },
+            );
+        }
+        Err(error) => {
+            log::warn!(
+                "ferroan-scene: the worker refused to create the arriving character \
+                 for {agent} ({error:?}); the next heartbeat asks again"
+            );
+        }
+    }
+}
+
 /// Whether one heartbeat's character work is empty, which it is on every frame
 /// of a region the stand-in owns.
 ///
@@ -656,15 +942,28 @@ pub(crate) fn work_for(
         // centre the frame never told the region about, over a terrain read the
         // packet did not take.
         let centre = arrival_centre_for(map, position);
+        let desc = marker_descriptor(MarkerRequest {
+            position: centre,
+            orientation: rotation,
+            size: DEFAULT_AVATAR_SIZE,
+            jump_speed: tuning.jump_speed,
+            subscribed_ms: SUBSCRIBED_MS,
+            user_data: local_id,
+        });
+        // Q909's spawn half: the arrival centre and the step height the
+        // descriptor actually carries, which is the witness Q153d's finding 5
+        // could not read off either side's log. Off unless the region's ini asks.
+        if scene.physics_step_log {
+            log_spawn(
+                scene.physics_steps,
+                local_id,
+                centre,
+                desc.step_height,
+                desired,
+            );
+        }
         work.create.push(CharacterCreate {
-            desc: marker_descriptor(MarkerRequest {
-                position: centre,
-                orientation: rotation,
-                size: DEFAULT_AVATAR_SIZE,
-                jump_speed: tuning.jump_speed,
-                subscribed_ms: SUBSCRIBED_MS,
-                user_data: local_id,
-            }),
+            desc,
             desired,
             jump,
             flying,
@@ -756,6 +1055,18 @@ pub(crate) fn work_for(
             flying,
         });
     }
+    // Q909's second FIX: the record's per-step capture rides this post, so the
+    // worker captures the steps of a heartbeat that carries characters and not
+    // the steps of one that does not. The key is the region's own
+    // `[Startup] PhysicsStepLog` and the same one [`apply`] writes the lines
+    // under, so a region that writes no line captures nothing.
+    //
+    // [`work_is_idle`] does not read this field, and must not: it decides which
+    // door a frame posts through, and a frame with no characters to carry has no
+    // job, no drain and no line whatever the record asks for. The push above is
+    // what keeps the course's frames off that door, because every placed stepping
+    // seat is pushed on every post.
+    work.record = scene.physics_step_log;
     work
 }
 
@@ -780,6 +1091,169 @@ fn push_of(tuning: &AvatarTuning, avatar: &Avatar, latched: bool) -> ([f32; 3], 
         movement_sends_latch(latched),
         flying,
     )
+}
+
+/// The key Q909's fourth item puts the per-step physics record behind
+/// (`[Startup] PhysicsStepLog`), and the one reading of it.
+///
+/// The live harness writes it into both regions' ini for the physics course and
+/// into no other run's, so the record exists on exactly the runs that compare
+/// the two servers, and the C# side of the same record is the capture patch's
+/// own `[PHYSICS STEP]` line, which reads the same key from the same section.
+/// Only the exact value `true` turns it on. Anything else leaves it off and says
+/// so once, which is D110's rule for a key this codebase reads and not a
+/// refusal: a region still runs, and a typo'd switch is a typo the operator can
+/// see rather than one that leaves a measurement empty for want of a line.
+pub(crate) const STEP_LOG_KEY: &str = "PhysicsStepLog";
+
+/// Whether this region writes the record, from the region's own ini alone.
+///
+/// The `region_ini` gate is [`PoseOwner::resolve`]'s and for the same reason:
+/// every rig in the workspace opens a frame through a door that passes `false`,
+/// so a config a test built cannot put a region's readout on, and the record is
+/// written on a real region's log and on no test's.
+#[must_use]
+pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
+    if !region_ini {
+        return false;
+    }
+    match config.get("Startup", STEP_LOG_KEY).map(str::trim) {
+        None | Some("") => false,
+        Some("true") => true,
+        Some(other) => {
+            tracing::warn!(
+                "ferroan-scene: [Startup] {STEP_LOG_KEY} is '{other}', which is not 'true'; \
+                 the per-step physics record stays off"
+            );
+            false
+        }
+    }
+}
+
+/// One physics step of one avatar, as [`apply`] writes it.
+///
+/// A diagnostic and not a behaviour: every number here is one the frame was
+/// going to use anyway, read in the order it uses them, and nothing reads any of
+/// them back. The line goes out on the region's own log through the same
+/// `tracing` registry [`PoseOwner::log_resolved`] writes to, so it lands where
+/// the harness reads a Ferroan region's evidence and nowhere else.
+///
+/// `step` is this region's count of backend physics steps and not a clock:
+/// [`apply`] advances it by the steps a heartbeat ran, so on a region that
+/// substeps the number rises at the step rate and not at the frame rate. The C#
+/// side counts the same quantity in `JoltScene.m_stepLogSteps`, one per
+/// `backend.Step` on both paths that step, and numbers every line it writes from
+/// it - the drain's and the mid-step ones alike - while `JoltScene._stepCount`,
+/// which counts heartbeats, is left to the diagnostics that read it as such.
+/// Neither count starts at the other's start, so a reader pairs the two logs by
+/// the order of the lines within a run and not by equality of the numbers.
+/// `pos` is the pose the wire carries — clamped by `KeepInRegion` exactly as
+/// [`apply`] clamps it — and not the worker's raw drained position, because the
+/// raw one is never what a viewer sees and the comparator reads the clamped one.
+/// A line for a step that is not the last of its heartbeat is the one exception
+/// and carries the raw pose, because `KeepInRegion` runs inside the drain on both
+/// servers and a mid-step read never reaches it; `ferroan_physics::StepRecord`
+/// records the split and why it is symmetric.
+/// `want` is the held command, the counterpart of `rec.DesiredVelocity`
+/// (`JoltPhysicsBackend.cs` 5565 at Pin10, stored by `SetCharacterMovement`
+/// 3935 from `JoltCharacter.DesiredVelocity()`), which is the same quantity the
+/// C# side logs as its own `want`. It is **not** the solved velocity: that is
+/// `SceneCharacterState::asked_velocity` (`rec.StepVelocity`), which gravity,
+/// the ground's velocity, the jump, the pushes and the carry have already been
+/// applied to, and which the two differ on exactly then — a fall leaves the
+/// command's vertical term at zero while the solved one carries the gravity the
+/// step gained, and a push moves the solved one and not the command. A record
+/// that logged the solved one here reported `-0.1090` of vertical `want` on a
+/// forward-only walk (Ferroan leg 2 of the first measurement, `region.log` 181),
+/// which is what made the two servers' `want` columns unreadable against each
+/// other. `moved` is `rec.MovedVelocity`, how far the step really moved it.
+///
+/// `ground` is the record's own `JPH_GroundState` and the one field the C# line
+/// does not carry: the managed `CharacterState` (`IPhysicsBackend.cs` 375-391)
+/// has no ground-state enum, so the two sides' shared support class is `sup`,
+/// `slide` and `terr`, and `ground` is Ferroan's extra reading of the same fact.
+/// It goes last for that reason. The two servers' lines then carry the same
+/// fields from `step=` through `normal=` in the same order and at the same
+/// numeric widths, and the one field only one side has is the tail, so a reader
+/// holding the two logs side by side can diff them column by column and read the
+/// difference off the field that changed rather than off a column that shifted.
+/// The span is not byte-identical and is not claimed to be: the three support
+/// flags render as C#'s `True`/`False` and Rust's `true`/`false`, so a byte diff
+/// lights on three columns and a column diff does not. Neither side is restyled
+/// to the other's, because each is its own language's spelling of a bool and a
+/// diagnostic that changes how a region writes is not one that only writes.
+fn log_step(step: u64, local_id: u32, position: [f32; 3], state: &SceneCharacterState) {
+    tracing::info!(
+        target: "ferroan::physics-step",
+        "[PHYSICS STEP] ferroan step={step} id={local_id} \
+         pos={:.4} {:.4} {:.4} moved={:.4} {:.4} {:.4} want={:.4} {:.4} {:.4} \
+         sup={} slide={} terr={} normal={:.6} {:.6} {:.6} ground={}",
+        position[0],
+        position[1],
+        position[2],
+        state.linear_velocity[0],
+        state.linear_velocity[1],
+        state.linear_velocity[2],
+        state.desired_velocity[0],
+        state.desired_velocity[1],
+        state.desired_velocity[2],
+        state.supported,
+        state.sliding,
+        state.ground_is_terrain,
+        state.ground_normal[0],
+        state.ground_normal[1],
+        state.ground_normal[2],
+        ground_state_name(state.ground_state),
+    );
+}
+
+/// `JPH_GroundState`'s four values by name, so a reader does not have to hold
+/// the enum's ordering (`crates/ferroan-physics/src/native/avatar.rs` 1146-1148
+/// carries it: 0 OnGround, 1 OnSteepGround, 2 NotSupported, 3 InAir). A value
+/// outside those four is named by its number rather than guessed at, because the
+/// record is evidence and a wrong name in it is worse than an odd one; the
+/// worker writes this field from Jolt's own enum, so a fifth value would mean
+/// the enum grew and this table is behind. The four known names are borrowed and
+/// only the unknown one allocates, which keeps the record's own cost at nothing
+/// on every run that is not reading it.
+#[must_use]
+fn ground_state_name(state: u8) -> std::borrow::Cow<'static, str> {
+    match state {
+        0 => std::borrow::Cow::Borrowed("on-ground"),
+        1 => std::borrow::Cow::Borrowed("steep"),
+        2 => std::borrow::Cow::Borrowed("unsupported"),
+        3 => std::borrow::Cow::Borrowed("in-air"),
+        // Never panics: a diagnostic that stops the frame is not a diagnostic.
+        _ => std::borrow::Cow::Owned(format!("unlisted-{state}")),
+    }
+}
+
+/// One avatar's spawn, as [`work_for`] writes it when it asks for the create.
+///
+/// Q153d's witness gap, in as many words: "Neither side logs the step height its
+/// character was given" (`docs/found/Q153d.md` 74), and finding 5's two accounts
+/// of the step — a controller that refused a rise and an input that ran out —
+/// could not be told apart because neither side recorded the height it declared.
+/// `centre` is the arrival centre the descriptor carries, the one
+/// [`arrival_centre_for`] computed over the terrain read this frame, and
+/// `step_height` is the descriptor's own field rather than a constant read back
+/// out of this crate, so the line says what the character was given and not what
+/// the source says the default is. `want` is the create's own push, which the
+/// pin makes in `CreateCharacterInternal` straight after `CreateCharacter`
+/// (`JoltCharacter.cs` 155-174) and which is why frame 1 already has an intent.
+fn log_spawn(step: u64, local_id: u32, centre: [f32; 3], step_height: f32, wanted: [f32; 3]) {
+    tracing::info!(
+        target: "ferroan::physics-step",
+        "[PHYSICS STEP] ferroan spawn step={step} id={local_id} \
+         centre={:.4} {:.4} {:.4} step_height={step_height:.4} \
+         want={:.4} {:.4} {:.4}",
+        centre[0],
+        centre[1],
+        centre[2],
+        wanted[0],
+        wanted[1],
+        wanted[2],
+    );
 }
 
 /// The answer to one heartbeat's character work, written back onto the
@@ -820,6 +1294,7 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         && answer.refused.is_empty()
         && answer.states.is_empty()
         && answer.planes.is_empty()
+        && answer.step_records.is_empty()
     {
         return;
     }
@@ -877,6 +1352,44 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         }
     }
     let (extent_x, extent_y) = scene.character_extent;
+    // Q909's per-step record, read before the two disjoint borrows below take
+    // `scene`. The count advances by the backend steps this heartbeat ran and not
+    // by the one drain, because the record writes a line per step and a line per
+    // step carries a number per step; a frame whose answer is only a collision
+    // plane still spends nothing, because such a frame carries no states and so
+    // no steps were asked of the worker. It does not pair the two servers' logs:
+    // [`log_step`] gives the reason the two counts do not start at the same
+    // number, and a reader pairs them by the order of the lines within a run and
+    // not by equality of the numbers.
+    let step_log = scene.physics_step_log;
+    if !answer.states.is_empty() {
+        scene.physics_steps = scene
+            .physics_steps
+            .wrapping_add(answer.steps_run.max(0) as u64);
+    }
+    let step = scene.physics_steps;
+    // The steps before this heartbeat's last one, written before the drain's own
+    // lines so the log reads in the order the steps ran. `step` is the number the
+    // drain's lines carry and it is the last step of this heartbeat, so the
+    // captured ones are the `steps_run - 1` before it.
+    //
+    // Written as the worker captured them and with no seat lookup: a line here is
+    // evidence of what the physics did to a character, and filtering it through
+    // the presence map below would hide exactly the anomaly the record is read
+    // for — including a pose that is not finite, which the drain refuses to write
+    // onto a presence and which a record has to show.
+    if step_log {
+        let spent = answer.steps_run.max(0) as u64;
+        let first = step.saturating_add(1).saturating_sub(spent);
+        for record in &answer.step_records {
+            log_step(
+                first.saturating_add(record.step.max(0) as u64),
+                record.state.user_data,
+                record.state.position,
+                &record.state,
+            );
+        }
+    }
     // Two disjoint fields of one scene, borrowed at once so the loop below can
     // read a seat and write its presence. `character_extent` is copied out
     // before either.
@@ -921,6 +1434,30 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         // and a pose the clamp moved is a position set the next post carries.
         seat.held = state.position;
         avatar.body.finish_step(&mut avatar.pose, now_ms);
+        // Q909's per-step record, last: every number on the line is the one this
+        // loop has just written, so the record cannot show a pose the frame did
+        // not take. `avatar.pose.position` and not `state.position`, because the
+        // clamped pose is what the wire carries and what the course comparator
+        // reads, and `finish_step` has had its say by now.
+        //
+        // Gated on a positive count, because the pin reports nothing at all on a
+        // heartbeat that ran no step: `SimulateSubsteps` returns at
+        // `JoltScene.cs` 3262 at Pin10 (`if (n == 0) return 1f;`) before
+        // `ReportStep` and its drain. This worker answers such a heartbeat by
+        // draining the characters anyway - the count is the answer's and the
+        // drain rides it (`crates/ferroan-physics/src/thread.rs` 3799-3818) -
+        // and the counter above adds `steps_run.max(0)`, which is zero here, so
+        // an ungated line repeats the number the last stepping heartbeat spent:
+        // the re-review's probe after step 1 read a second
+        // `[PHYSICS STEP] ferroan step=1` for the zero-step answer. The loop's
+        // writes above are the frame's own treatment of a drained state and
+        // stay; the re-review gates the line and not them. The captured-lines
+        // block needs no gate of its own: a heartbeat that ran no step captured
+        // nothing, so `step_records` arrives empty, and the worker's regression
+        // beside the four-step case holds that shape.
+        if step_log && answer.steps_run > 0 {
+            log_step(step, state.user_data, avatar.pose.position, state);
+        }
     }
     // The collision planes, after the states, which is the order the pin runs the
     // two in: `ReportStep` drains the characters (`JoltScene.cs` 3203-3215) and

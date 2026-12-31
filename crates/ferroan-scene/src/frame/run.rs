@@ -640,7 +640,7 @@ pub(super) fn run(
     };
     let mut next = Instant::now() + frame_wait();
     loop {
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut(), &physics);
         hand_to_physics(&physics, &mut scene);
         // Q841: the scripts of whatever left the scene on this pass end here,
         // on the frame that carried it, before the tick and behind no wait.
@@ -704,7 +704,7 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         // A call sees every post its caller made before it.
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut(), &physics);
         hand_to_physics(&physics, &mut scene);
         // Q841, as above: a delete, a take, a return, a crossing or an
         // attachment detach answered on this request ends its scripts on this
@@ -907,10 +907,17 @@ pub(super) fn pump_http_response(scene: &mut Scene) {
 /// the frame, and send the minimap dots on every 50th. Returns the count.
 pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) -> u64 {
     scene.schedule_rez_follow_ups(false);
-    // Q153c: the stand-in steps every presence that holds no character seat. A
-    // seat is the pose owner's other half, so the two writers cannot meet on one
-    // presence however the owner was resolved.
-    step_avatars(&mut scene.presences, map.as_deref(), &scene.characters);
+    // Q153c: the stand-in steps every presence the character leg does not own.
+    // The pose owner is the first half of that and a seat the second, so the two
+    // writers cannot meet on one presence however the owner was resolved — and a
+    // characters region owns its avatars from the arrival, before any seat
+    // exists (Q910 FIX 3).
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        map.as_deref(),
+        &scene.characters,
+    );
     consider_children(scene, scene_now_ms());
     // The delayed stop's `AddNewMovement` can change the movement state.
     scene.send_animation_packs();
