@@ -6919,6 +6919,22 @@ mod tests {
         }
     }
 
+    /// Serialises the three tests that share the process-global
+    /// `region.save-task-requests` counter, which `limit_hits` documents as a
+    /// floor and never as an exact count. One of them needs the exact count and
+    /// has no other witness for it: `unserved_task_request` answers the same 200
+    /// and the same `object not found` as the frame's own refusal does, so a
+    /// status, a body and an empty uploader list cannot tell the two apart, and
+    /// the counter alone witnesses that the read reached the frame.
+    /// `the_script_task_name_is_refused_and_counted` and its legacy twin raise
+    /// that counter by design, Cargo runs one binary's tests on parallel threads,
+    /// and an increment landing between the two reads fails the exact assertion.
+    /// `AGENT_UPLOAD_PROOF` and this crate's `estate_fanout.rs` `DIAG_SERIAL` are
+    /// the same guard for the same reason. This one is `tokio`'s mutex and not
+    /// `std`'s because the critical section holds the cap's await point, which is
+    /// the reason `DIAG_SERIAL` gives for its own shape.
+    static SAVE_TASK_REQUEST_PROOF: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// A `task_id` belongs to the object arm (`UpdateItemAsset.cs` 66-104 and
     /// `Scene.Inventory.cs` 750-770), and Q896 serves its notecard half. The
     /// rig's frame holds no such prim, so the gate answers the refusal the pin
@@ -6931,6 +6947,7 @@ mod tests {
     #[tokio::test]
     async fn a_task_bearing_save_reaches_the_frames_gate() {
         let rig = save_rig(vec![SaveItem::Notecard]).await;
+        let _proof = SAVE_TASK_REQUEST_PROOF.lock().await;
         let before = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
         let answer = rig
             .caps
@@ -7012,11 +7029,14 @@ mod tests {
     /// read, because the refusal happens before the frame is asked.
     ///
     /// `region.save-task-requests` is the readout for a request Ferroan did not
-    /// carry to the frame at all, which is what these two are; the counter is
-    /// process-wide and other tests in the crate reach the same id, so the
-    /// assertion is a floor and not an exact count.
+    /// carry to the frame at all, which is what these two are. The counter is
+    /// process-wide, so this takes `SAVE_TASK_REQUEST_PROOF` before reading it
+    /// and the assertion stays a floor: the one test that needs an exact count is
+    /// `a_task_bearing_save_reaches_the_frames_gate`, and this lock is what makes
+    /// its exactness sound rather than a race against these two.
     async fn a_script_task_name_is_refused_and_counted(name: &str) {
         let rig = save_rig(vec![SaveItem::Notecard]).await;
+        let _proof = SAVE_TASK_REQUEST_PROOF.lock().await;
         let before = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
         let answer = rig
             .caps
@@ -8161,7 +8181,9 @@ mod tests {
     /// The count a limit id has reached in the readout `/metrics` renders, over
     /// every action it reports. The counter is process-wide and other tests in
     /// the crate hit the same ids, so a test deltas it and reads the difference
-    /// as a floor, never as an exact count.
+    /// as a floor, never as an exact count. The one test that reads an exact
+    /// count takes `SAVE_TASK_REQUEST_PROOF` first, which serialises every test
+    /// that raises the id it reads.
     fn limit_hits(id: &str) -> u64 {
         let needle = format!("limit=\"{id}\",");
         ferroan_diag::metrics()
