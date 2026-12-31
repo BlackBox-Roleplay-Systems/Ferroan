@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// Q921 (row P5.119): the one packet `LLClientView.SendUserInfoReply` writes for a
+// Q921 (row P5.120): the one packet `LLClientView.SendUserInfoReply` writes for a
 // viewer's (399) `UserInfoRequest`, measured at the pin.
 //
 // The sender under test is the pinned one. `SendUserInfoReply`
