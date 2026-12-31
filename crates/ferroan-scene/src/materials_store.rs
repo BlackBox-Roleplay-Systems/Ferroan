@@ -730,7 +730,7 @@ impl MaterialsStore {
     /// Drop the GET cache. The pin never needs it, because it fills the
     /// collection before the first request reaches it and so holds no cached
     /// document that a change can stale (756-779). Ferroan does call it: the
-    /// materials continuation at `crates/ferroan-region/src/materials.rs` 477
+    /// materials continuation at `crates/ferroan-region/src/materials.rs` 633-634
     /// drops the cache whenever a resolved id changed the store, which is
     /// Ferroan's own bookkeeping and not a port of anything, and
     /// `docs/found/Q923.md` records it.
