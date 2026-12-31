@@ -2903,8 +2903,10 @@ mod tests {
     /// `BusyAutoResponse` from `"System"`. The gate allowed only the recipient, so
     /// the loop in `wait_for_answer` never drove the sender's circuit, a refusal was
     /// never read, and with the recipient silent the row recorded MISSING -- which
-    /// `fixtures/first-hour/gaps.txt:45` excuses. A refusal that can only be seen by
-    /// nobody cannot be a door the server never opened.
+    /// the gaps line for that step excused then and does not excuse now, the step
+    /// passing since the merge of `origin/main` at `379e9663a3` and its line gone
+    /// with it. A refusal that can only be seen by nobody cannot be a door the
+    /// server never opened.
     #[test]
     fn the_sending_circuit_is_polled_for_a_refusal_of_the_delivery() {
         assert!(
