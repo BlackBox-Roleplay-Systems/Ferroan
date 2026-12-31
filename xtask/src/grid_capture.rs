@@ -554,7 +554,7 @@ fn position_before(arrivals: &[Arrival], agent: uuid::Uuid, at: usize) -> Option
         .iter()
         .filter(|arrival| arrival.agent == agent && arrival.at <= at)
         .map(|arrival| arrival.position)
-        .last()
+        .next_back()
 }
 
 /// Both C# fixtures redact the name and owner. Check those on the live
