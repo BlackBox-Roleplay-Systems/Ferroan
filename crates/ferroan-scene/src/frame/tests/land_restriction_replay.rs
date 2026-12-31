@@ -1618,6 +1618,7 @@ fn a_region_crossing_marks_the_door_and_its_settlement_clears_it() {
         Inbound::InTransit {
             agent: the_agent(),
             transit: true,
+            local_transit: false,
         },
         &mut scene,
     );
@@ -1646,6 +1647,7 @@ fn a_region_crossing_marks_the_door_and_its_settlement_clears_it() {
         Inbound::InTransit {
             agent: the_agent(),
             transit: false,
+            local_transit: false,
         },
         &mut scene,
     );
