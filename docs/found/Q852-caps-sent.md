@@ -192,8 +192,8 @@ Three tables: the caps the pin's client-stack modules register (77 names, one ro
 | TeleportProgress | `SendTeleportProgress` (LLClientView.cs:2309) | — | nothing — dropped | no row |
 | TeleportStart | `SendTeleportStart` (LLClientView.cs:2299) | `source_hop.rs:1846`, `teleport.rs` | does | — |
 | TerminateFriendship | `SendTerminateFriend` (LLClientView.cs:4167) | — | nothing — dropped | no row |
-| TransferInfo | `SendAsset` (LLClientView.cs:3726), `SendAssetNotFound` (LLClientView.cs:3810) | — | nothing — dropped | no row |
-| TransferRequest | `SendTransferAbort` (LLClientView.cs:3318) | — | nothing — dropped | no row |
+| TransferInfo | `SendAsset` (LLClientView.cs:3726), `SendAssetNotFound` (LLClientView.cs:3810) | — | nothing — dropped; `SendAsset` writes this and then its two chunk loops' `TransferPacket` (3769, 3802), which the extraction gave no row of its own | Q939 |
+| TransferAbort | `SendTransferAbort` (LLClientView.cs:3318) | — | nothing — dropped | Q939 |
 | UUIDGroupNameReply | `SendGroupNameReply` (LLClientView.cs:3595) | — | nothing — dropped | no row |
 | UUIDNameReply | `SendNameReply` (LLClientView.cs:8442) | `names.rs` | does | — |
 | UpdateCreateInventoryItem | `SendInventoryItemCreateUpdate` (LLClientView.cs:2861) | `entity_feed.rs` `AvatarPacket::CreateUpdate` | does | — |

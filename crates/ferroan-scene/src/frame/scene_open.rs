@@ -385,6 +385,14 @@ impl TerrainFrame {
         let set_home_waiting = Arc::new(AtomicUsize::new(0));
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
+        // Q939's asset-transfer read queue, its own for the reason
+        // `docs/limits/region.transfer-jobs.md` records: a second producer on
+        // the notecard queue would stale that row's arithmetic, which D-Q790
+        // puts out of this row's reach. The item read and the asset read share
+        // one queue because both are one viewer's open transfer and the pin
+        // bounds neither.
+        let (transfer_tx, transfer_rx) = tokio::sync::mpsc::channel(TRANSFER_JOBS);
+        let transfer_waiting = Arc::new(AtomicUsize::new(0));
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         // Q368's owner-identity queue, its own and not the account queue's for
         // the reason `docs/limits/region.owner-name-jobs.md` records: a second
@@ -623,6 +631,10 @@ impl TerrainFrame {
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
             inventory_op_waiting: Arc::clone(&inventory_op_waiting),
+            transfer_tx: transfer_tx.clone(),
+            _transfer_hold: None,
+            transfer_waiting: Arc::clone(&transfer_waiting),
+            transfers: HashMap::new(),
             notecard_cfg,
             chat_throttle,
             notecard_cache: NotecardCache::new(),
@@ -734,6 +746,7 @@ impl TerrainFrame {
             buy_rx: Mutex::new(Some(buy_rx)),
             set_home_rx: Mutex::new(Some(set_home_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
+            transfer_rx: Mutex::new(Some(transfer_rx)),
             account_rx: Mutex::new(Some(account_rx)),
             owner_name_rx: Mutex::new(Some(owner_name_rx)),
             group_powers_rx: Mutex::new(Some(group_powers_rx)),
@@ -766,6 +779,7 @@ impl TerrainFrame {
             buy_waiting,
             set_home_waiting,
             notecard_waiting,
+            transfer_waiting,
             name_places,
             name_waiters,
             name_entered,
@@ -875,6 +889,20 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
+    }
+
+    /// The region's transfer worker takes this once and fetches each admitted
+    /// job (Q939). Every job the inbox takes back its `region.transfer-jobs`
+    /// slot, so the frame's reservation keeps counting the jobs accepted and
+    /// untaken. The viewer's own `transfer.inflight` figure is **not** here:
+    /// it is the scene's, and it is released when the answer lands rather than
+    /// when the job is taken, because the read is still open in between.
+    pub fn transfer_inbox(&self) -> Option<TransferInbox> {
+        self.transfer_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| TransferInbox::new(rx, Arc::clone(&self.transfer_waiting)))
     }
 
     /// The region's account worker takes this once and runs each admitted

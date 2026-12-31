@@ -17,7 +17,15 @@
     "Source/OpenSim.Framework/Util.cs",
     "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
     "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs",
-    "Tests/OpenSim.Tests.Common/Helpers/TaskInventoryHelpers.cs"
+    "Tests/OpenSim.Tests.Common/Helpers/TaskInventoryHelpers.cs",
+    "Source/OpenSim.Framework/InventoryItemBase.cs",
+    "Source/OpenSim.Framework/InventoryNodeBase.cs",
+    "Source/OpenSim.Region.CoreModules.Framework.InventoryAccess/InventoryAccessModule.cs",
+    "Source/OpenSim.Region.CoreModules.ServiceConnectorsOut/Asset/LocalAssetServiceConnector.cs",
+    "Source/OpenSim.Region.CoreModules.ServiceConnectorsOut/Inventory/LocalInventoryServiceConnector.cs",
+    "Source/OpenSim.Services.AssetService/AssetService.cs",
+    "Source/OpenSim.Services.Interfaces/IInventoryService.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/AssetHelpers.cs"
   ],
   "agent": "00000000-0000-4000-8000-000000000735",
   "session": "00000000-0000-4000-8000-000000000736",
@@ -3645,5 +3653,1158 @@
       ]
     }
   ],
+  "transfer_cases": [
+    {
+      "name": "transfer_asset_plain",
+      "why": "Source Asset (2), the one source with no permission gate at all: \u0060HandleTransferRequest\u0060 tests SimInventoryItem at 10198 and SimEstate at 10212 and Asset falls through to \u0060MakeAssetRequest\u0060 at 10220 with \u0060requestID\u0060 read from \u0060Params[0..16]\u0060 (13297). The asset is a 1500-byte texture, so \u0060CalculateNumPackets\u0060 (13386-13399) answers 3 and \u0060SendAsset\u0060\u0027s splitting arm (3771-3807) writes three chunks of 600, 600 and 300 with statuses 0, 0 and 1 \u2014 the last-packet bit is the only thing that says the transfer is over. \u0060TransferInfo\u0060 goes first with \u0060Size\u0060 1500 and, on this arm, a fresh twenty-byte parameter block: the requested asset id at 0-16 and \u0060Utils.IntToBytes(asset.Type)\u0060 at 16-20 (3746-3749). The body is the pattern, so the recorded \u0060data\u0060 ranges concatenate to it.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000d2",
+          "type": 0,
+          "bytes": 1500
+        },
+        "gate": {
+          "bypass_permissions": true,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 2,
+          "task_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "request_id": "00000000-0000-4000-8000-0000000000d2",
+          "params": "000000000000400080000000000000d200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000d2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003020005803f600007400001800006d20046400001800006d2",
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff009a",
+              "message": 154,
+              "kind": "transfer_info",
+              "plain_len": 64,
+              "datagram_len": 39,
+              "datagram": "c00000000000ffff00019a0006400001800006d102000bdc050002140007400001800006d20004",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "target_type": 0,
+              "status": 0,
+              "size": 1500,
+              "params_len": 20,
+              "params": "000000000000400080000000000000d200000000",
+              "body_len": 64
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 637,
+              "datagram_len": 624,
+              "datagram": "c00000000000110006400001800006d102000b580200010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 0,
+              "status": 0,
+              "data_len": 600,
+              "data": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "body_len": 637
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 637,
+              "datagram_len": 626,
+              "datagram": "c00000000000110006400001800006d1020003010007580262636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 1,
+              "status": 0,
+              "data_len": 600,
+              "data": "62636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3",
+              "body_len": 637
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 337,
+              "datagram_len": 328,
+              "datagram": "c00000000000110006400001800006d10200030200030100032c01c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 2,
+              "status": 1,
+              "data_len": 300,
+              "data": "c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4",
+              "body_len": 337
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_asset_script",
+      "why": "The same source over an LSLText asset, and the one refusal \u0060AssetReceived\u0060 makes on its own: 13364-13366 returns when the request\u0027s source is Asset and the asset\u0027s type is LSLText, before \u0060SendAsset\u0060 is reached, so nothing goes on the wire and no \u0060TransferInfo\u0060 says so either. The asset is stored and readable \u2014 \u0060MakeAssetRequest\u0060 fetched it \u2014 which is what makes this a refusal of the *source* and not of the asset: the same id asked for through source 3 is delivered (transfer_prim_script).",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000d3",
+          "type": 10,
+          "bytes": 400
+        },
+        "gate": {
+          "bypass_permissions": true,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 2,
+          "task_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "request_id": "00000000-0000-4000-8000-0000000000d3",
+          "params": "000000000000400080000000000000d300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000d3",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003020005803f600007400001800006d30046400001800006d3",
+          "sent": []
+        }
+      ]
+    },
+    {
+      "name": "transfer_asset_not_found",
+      "why": "Source Asset over an id nothing stored. \u0060LocalAssetServiceConnector.Get\u0060 (231-265) has no cache in this scene \u2014 \u0060SceneHelpers()\u0060 passes null (80), so \u0060m_Cache\u0060 is null and the cache arm at 235-246 is never taken \u2014 and calls \u0060AssetService.Get(id, sender, handler)\u0060, which invokes the handler inline with the null \u0060Get(id)\u0060 answers (147-154). \u0060AssetReceived\u0060 then takes the \u0060asset is null\u0060 arm at 13324-13351: \u0060IsForeignUser\u0060 (InventoryAccessModule.cs 1392-1396) sets the URL to the empty string and answers false, so the retry at 13328-13335 never runs, and \u0060SendAssetNotFound\u0060 (3810-3821) writes a \u0060TransferInfo\u0060 with \u0060Status\u0060 -2, \u0060Size\u0060 0 and the request\u0027s own ninety-six-byte parameter block verbatim \u2014 not the twenty bytes the two success arms write. Note the arm\u0027s first line, 13327: \u0060Scene.RequestModuleInterface\u003CIInventoryAccessModule\u003E()\u0060 is dereferenced with no null check, and the test scene carries no such module until this case registers one. Run without it the null-reference exception is raised inside the \u0060Util.FireAndForget\u0060 callback and swallowed by that wrapper\u0027s \u0060catch (Exception e)\u0060 (Util.cs 3412-3415), which logs it and returns \u2014 so the viewer is left with no packet at all rather than the -2. Every shipped region config registers the module, so this is a test-scene artefact and not a wire behaviour; it is recorded here because the difference between the two runs is the whole of the case\u0027s setup.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "missing_asset": "00000000-0000-4000-8000-0000000000d4",
+        "gate": {
+          "bypass_permissions": true,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": true,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 2,
+          "task_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "request_id": "00000000-0000-4000-8000-0000000000d4",
+          "params": "000000000000400080000000000000d400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000d4",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003020005803f600007400001800006d40046400001800006d4",
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff009a",
+              "message": 154,
+              "kind": "transfer_info",
+              "plain_len": 140,
+              "datagram_len": 48,
+              "datagram": "c00000000000ffff00019a0006400001800006d1020007feffffff0004600007400001800006d40046400001800006d4",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "target_type": 0,
+              "status": -2,
+              "size": 0,
+              "params_len": 96,
+              "params": "000000000000400080000000000000d400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000d4",
+              "body_len": 140
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_prim_notecard",
+      "why": "Source SimInventoryItem (3) with a task id, so the item lies in an object (10237). The prim exists, the item exists, its type is Notecard, and \u0060CanEditNotecard(itemID, taskID, agentId)\u0060 at 10265 answers true because the case subscribed the fa\u00E7ade\u0027s handler \u2014 the test scene carries no permissions module and every reader answers true when nothing is subscribed (Scene.Permissions.cs 689-701), so this is the gate the pin\u0027s own module would run. \u0060MakeAssetRequest\u0060 then reads \u0060requestID\u0060 from \u0060Params[80..96]\u0060 (13298), not from the item, and \u0060SendAsset\u0060\u0027s source-3 arm (3751-3754) hands the viewer\u0027s whole ninety-six-byte block back as the \u0060TransferInfo\u0060\u0027s parameters. 700 bytes is two chunks: 600 and 100.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "prim": {
+          "uuid": "00000000-0000-4000-8000-0000000000c5",
+          "local_id": 720001,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "owner_mask": 647168
+        },
+        "item": {
+          "item_id": "00000000-0000-4000-8000-0000000000c1",
+          "asset_id": "00000000-0000-4000-8000-0000000000c2",
+          "name": "notes",
+          "type": 7,
+          "inv_type": 7,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000c2",
+          "type": 7,
+          "bytes": 700
+        },
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000c5",
+          "item_id": "00000000-0000-4000-8000-0000000000c1",
+          "request_id": "00000000-0000-4000-8000-0000000000c2",
+          "params": "000000000000400080000000000000c20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000c1000000000000400080000000000000c2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006c20026400001800006c50006400001800006c10006400001800006c2",
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff009a",
+              "message": 154,
+              "kind": "transfer_info",
+              "plain_len": 140,
+              "datagram_len": 64,
+              "datagram": "c00000000000ffff00019a0006400001800006d102000bbc020002600007400001800006c20026400001800006c50006400001800006c10006400001800006c2",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "target_type": 0,
+              "status": 0,
+              "size": 700,
+              "params_len": 96,
+              "params": "000000000000400080000000000000c20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000c1000000000000400080000000000000c2",
+              "body_len": 140
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 637,
+              "datagram_len": 624,
+              "datagram": "c00000000000110006400001800006d102000b580200010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 0,
+              "status": 0,
+              "data_len": 600,
+              "data": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "body_len": 637
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 137,
+              "datagram_len": 128,
+              "datagram": "c00000000000110006400001800006d102000301000301000364000162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 1,
+              "status": 1,
+              "data_len": 100,
+              "data": "62636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5",
+              "body_len": 137
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_prim_notecard_denied",
+      "why": "The same request with \u0060CanEditNotecard\u0060 answered false, which is \u0060PermissionsModule.CanEditNotecard\u0060 (1443-1518) for an agent who may not edit the object. 10265-10266 returns with no log line and no packet: the refusal is silent, and the only thing in the recording that says which of the two silences this is \u2014 the gate\u0027s or a missing item\u0027s \u2014 is the \u0060can_edit_notecard\u0060 reading beside it.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "prim": {
+          "uuid": "00000000-0000-4000-8000-0000000000c5",
+          "local_id": 720001,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "owner_mask": 647168
+        },
+        "item": {
+          "item_id": "00000000-0000-4000-8000-0000000000c1",
+          "asset_id": "00000000-0000-4000-8000-0000000000c2",
+          "name": "notes",
+          "type": 7,
+          "inv_type": 7,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000c2",
+          "type": 7,
+          "bytes": 700
+        },
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": false,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000c5",
+          "item_id": "00000000-0000-4000-8000-0000000000c1",
+          "request_id": "00000000-0000-4000-8000-0000000000c2",
+          "params": "000000000000400080000000000000c20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000c1000000000000400080000000000000c2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006c20026400001800006c50006400001800006c10006400001800006c2",
+          "sent": []
+        }
+      ]
+    },
+    {
+      "name": "transfer_prim_script",
+      "why": "Source 3 over an LSLText item with \u0060CanEditScript\u0060 (10260-10261) answered true. This is the same asset \u0060transfer_asset_script\u0060 refused on source 2, and the two together are what witnesses that \u0060AssetReceived\u0060\u0027s refusal at 13364-13366 is on the request\u0027s source and not on the asset\u0027s. 380 bytes is one chunk under \u0060MaxTransferBytesPerPacket\u0060, so \u0060SendAsset\u0060 takes the \u0060NumPackets == 1\u0060 arm at 3760-3767 and writes a single \u0060TransferPacket\u0060 with \u0060Status\u0060 1.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "prim": {
+          "uuid": "00000000-0000-4000-8000-0000000000c5",
+          "local_id": 720001,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "owner_mask": 647168
+        },
+        "item": {
+          "item_id": "00000000-0000-4000-8000-0000000000c3",
+          "asset_id": "00000000-0000-4000-8000-0000000000c4",
+          "name": "main",
+          "type": 10,
+          "inv_type": 10,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000c4",
+          "type": 10,
+          "bytes": 380
+        },
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000c5",
+          "item_id": "00000000-0000-4000-8000-0000000000c3",
+          "request_id": "00000000-0000-4000-8000-0000000000c4",
+          "params": "000000000000400080000000000000c40000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000c3000000000000400080000000000000c4",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006c40026400001800006c50006400001800006c30006400001800006c4",
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff009a",
+              "message": 154,
+              "kind": "transfer_info",
+              "plain_len": 140,
+              "datagram_len": 64,
+              "datagram": "c00000000000ffff00019a0006400001800006d102000b7c010002600007400001800006c40026400001800006c50006400001800006c30006400001800006c4",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "target_type": 0,
+              "status": 0,
+              "size": 380,
+              "params_len": 96,
+              "params": "000000000000400080000000000000c40000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000c3000000000000400080000000000000c4",
+              "body_len": 140
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 417,
+              "datagram_len": 406,
+              "datagram": "c00000000000110006400001800006d10200070100037c0100010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 0,
+              "status": 1,
+              "data_len": 380,
+              "data": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+              "body_len": 417
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_prim_script_denied",
+      "why": "The same request with \u0060CanEditScript\u0060 answered false: 10260-10261 returns, silently, as the notecard arm does.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "prim": {
+          "uuid": "00000000-0000-4000-8000-0000000000c5",
+          "local_id": 720001,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "owner_mask": 647168
+        },
+        "item": {
+          "item_id": "00000000-0000-4000-8000-0000000000c3",
+          "asset_id": "00000000-0000-4000-8000-0000000000c4",
+          "name": "main",
+          "type": 10,
+          "inv_type": 10,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000c4",
+          "type": 10,
+          "bytes": 380
+        },
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": false,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000c5",
+          "item_id": "00000000-0000-4000-8000-0000000000c3",
+          "request_id": "00000000-0000-4000-8000-0000000000c4",
+          "params": "000000000000400080000000000000c40000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000c3000000000000400080000000000000c4",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006c40026400001800006c50006400001800006c30006400001800006c4",
+          "sent": []
+        }
+      ]
+    },
+    {
+      "name": "transfer_prim_missing",
+      "why": "Two silences with log lines, in one world. The first step names a prim the region does not hold, so \u0060GetSceneObjectPart\u0060 answers null and 10241-10247 logs \u0022prim does not exist\u0022 and returns. The second names the prim that is there but an item it does not hold, so \u0060GetInventoryItem\u0060 answers null and 10249-10256 logs \u0022item does not exist\u0022. Neither reaches \u0060MakeAssetRequest\u0060, and neither sends a packet \u2014 the viewer waits. Both readings are the same shape on the wire and the two log lines are the only thing that tells them apart, which is why the case records both steps against one world.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "prim": {
+          "uuid": "00000000-0000-4000-8000-0000000000c5",
+          "local_id": 720001,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "owner_mask": 647168
+        },
+        "item": {
+          "item_id": "00000000-0000-4000-8000-0000000000c1",
+          "asset_id": "00000000-0000-4000-8000-0000000000c2",
+          "name": "notes",
+          "type": 7,
+          "inv_type": 7,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "missing_prim": "00000000-0000-4000-8000-0000000000dc",
+        "missing_item": "00000000-0000-4000-8000-0000000000dd",
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000dc",
+          "item_id": "00000000-0000-4000-8000-0000000000dd",
+          "request_id": "00000000-0000-4000-8000-0000000000c2",
+          "params": "000000000000400080000000000000c20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000dc000000000000400080000000000000dd000000000000400080000000000000c2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006c20026400001800006dc0006400001800006dd0006400001800006c2",
+          "sent": []
+        },
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000c5",
+          "item_id": "00000000-0000-4000-8000-0000000000dd",
+          "request_id": "00000000-0000-4000-8000-0000000000c2",
+          "params": "000000000000400080000000000000c20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000dd000000000000400080000000000000c2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006c20026400001800006c50006400001800006dd0006400001800006c2",
+          "sent": []
+        }
+      ]
+    },
+    {
+      "name": "transfer_prim_type_mismatch",
+      "why": "A texture item, so the request takes the \u0060else\u0060 arm at 10268-10313 \u2014 the one the TODO comment above it says should move into an IPermissionsModule. Four checks pass before the fifth fires: the prim is the agent\u0027s (10272), its \u0060OwnerMask\u0060 carries Modify (10280 \u2014 \u0060_ownerMask\u0060 defaults to \u0060PermissionMask.All | PermissionMask.Export\u0060, SceneObjectPart.cs 556), the item\u0027s \u0060OwnerID\u0060 is the agent\u0027s (10288, set by the case because \u0060AddInventoryItem\u0060 does not set it) and \u0060CurrentPermissions\u0060 carries Modify, Copy and Transfer together (10296-10299, the helpers\u0027 default). Then \u0060tii.AssetID != requestID\u0060 at 10306-10311 logs the mismatch and returns: the viewer asked for one asset and named another, and the item\u0027s own asset is not what it gets.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "prim": {
+          "uuid": "00000000-0000-4000-8000-0000000000c5",
+          "local_id": 720001,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "owner_mask": 647168
+        },
+        "item": {
+          "item_id": "00000000-0000-4000-8000-0000000000da",
+          "asset_id": "00000000-0000-4000-8000-0000000000db",
+          "name": "layer",
+          "type": 0,
+          "inv_type": 0,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000db",
+          "type": 0,
+          "bytes": 200
+        },
+        "requested_asset": "00000000-0000-4000-8000-0000000000d2",
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000c5",
+          "item_id": "00000000-0000-4000-8000-0000000000da",
+          "request_id": "00000000-0000-4000-8000-0000000000d2",
+          "params": "000000000000400080000000000000d20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000da000000000000400080000000000000d2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006d20026400001800006c50006400001800006da0006400001800006d2",
+          "sent": []
+        }
+      ]
+    },
+    {
+      "name": "transfer_agent_item",
+      "why": "Source 3 with a **nil** task id, so the item lies in the viewer\u0027s own inventory and the branch at 10315-10327 runs. That branch needs an \u0060IInventoryAccessModule\u0060; the bare test scene has none and answers the \u0060else { return; }\u0060 at 10323-10326, so the case registers the pin\u0027s own \u0060InventoryAccessModule\u0060 and \u0060CanGetAgentInventoryItem\u0060 (1343-1389) is the pin\u0027s. It reads the item through \u0060GetItem(remoteClient.AgentId, itemID)\u0060 at 1345 \u2014 the scene\u0027s own inventory service, \u0060SceneHelpers.cs\u0060 185-187 \u2014 finds no library service to fall back to, takes the Notecard arm at 1370-1377 where \u0060CanViewNotecard\u0060 answers true, and matches \u0060assetRequestItem.AssetID != requestID\u0060 at 1379-1386. 900 bytes is two chunks: 600 and 300.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "agent_item": {
+          "item_id": "00000000-0000-4000-8000-0000000000d5",
+          "asset_id": "00000000-0000-4000-8000-0000000000d6",
+          "name": "own notes",
+          "asset_type": 7,
+          "inv_type": 7,
+          "owner": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000d6",
+          "type": 7,
+          "bytes": 900
+        },
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": true,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-4000-8000-0000000000d5",
+          "request_id": "00000000-0000-4000-8000-0000000000d6",
+          "params": "000000000000400080000000000000d6000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000d5000000000000400080000000000000d6",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006d60036400001800006d50006400001800006d6",
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff009a",
+              "message": 154,
+              "kind": "transfer_info",
+              "plain_len": 140,
+              "datagram_len": 55,
+              "datagram": "c00000000000ffff00019a0006400001800006d102000b84030002600007400001800006d60036400001800006d50006400001800006d6",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "target_type": 0,
+              "status": 0,
+              "size": 900,
+              "params_len": 96,
+              "params": "000000000000400080000000000000d6000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000d5000000000000400080000000000000d6",
+              "body_len": 140
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 637,
+              "datagram_len": 624,
+              "datagram": "c00000000000110006400001800006d102000b580200010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 0,
+              "status": 0,
+              "data_len": 600,
+              "data": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "body_len": 637
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 337,
+              "datagram_len": 328,
+              "datagram": "c00000000000110006400001800006d10200030100030100032c0162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 1,
+              "status": 1,
+              "data_len": 300,
+              "data": "62636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192",
+              "body_len": 337
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_agent_item_unknown",
+      "why": "Source 3 with a nil task id and an item the viewer\u0027s inventory does not hold. \u0060CanGetAgentInventoryItem\u0060 reads it at 1345, finds nothing, tries \u0060ILibraryService.LibraryRootFolder.FindItem\u0060 at 1349-1352 \u2014 the test scene registers no library service, so that is null \u2014 and answers false at 1355 with no log line. 10320-10321 returns, silently. This is the second of the two silences \u0060transfer_prim_missing\u0060 records, and the one a viewer\u0027s own inventory produces.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "missing_item": "00000000-0000-4000-8000-0000000000dd",
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": true,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-4000-8000-0000000000dd",
+          "request_id": "00000000-0000-4000-8000-0000000000d2",
+          "params": "000000000000400080000000000000d2000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000dd000000000000400080000000000000d2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006d20036400001800006dd0006400001800006d2",
+          "sent": []
+        }
+      ]
+    },
+    {
+      "name": "transfer_agent_item_script_denied",
+      "why": "A script in the viewer\u0027s own inventory with \u0060CanViewScript\u0060 answered false. This is the one refusal in the whole path that is **not** silent: \u0060CanGetAgentInventoryItem\u0060 calls \u0060remoteClient.SendAgentAlertMessage(\u0022Insufficient permissions to view script\u0022, false)\u0060 at 1366 before it returns false, and \u0060SendAgentAlertMessage\u0060 (3232-3244) prepends the slash and puts an \u0060AgentAlertMessage\u0060 on the task category. The recorded \u0060sent\u0060 array therefore carries that packet and no transfer, and the alert\u0027s text is what a Ferroan port has to reproduce byte for byte. The Notecard arm at 1374 sends the same sentence with \u0022notecard\u0022 for it.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "agent_item": {
+          "item_id": "00000000-0000-4000-8000-0000000000d7",
+          "asset_id": "00000000-0000-4000-8000-0000000000d8",
+          "name": "own script",
+          "asset_type": 10,
+          "inv_type": 10,
+          "owner": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000d8",
+          "type": 10,
+          "bytes": 300
+        },
+        "gate": {
+          "bypass_permissions": false,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": false,
+          "can_view_notecard": true,
+          "inventory_access_registered": true,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-4000-8000-0000000000d7",
+          "request_id": "00000000-0000-4000-8000-0000000000d8",
+          "params": "000000000000400080000000000000d8000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000d7000000000000400080000000000000d8",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006d80036400001800006d70006400001800006d8",
+          "sent": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "wire_flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0087",
+              "message": 135,
+              "kind": "other",
+              "plain_len": 69,
+              "datagram_len": 69,
+              "datagram": "400000000000ffff00870000000000004000800000000000073500292f496e73756666696369656e74207065726d697373696f6e7320746f20766965772073637269707400",
+              "body": "0000000000004000800000000000073500292f496e73756666696369656e74207065726d697373696f6e7320746f20766965772073637269707400"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_estate_covenant",
+      "why": "Source SimEstate (4). The viewer cannot name the asset: 10212-10217 reads \u0060RegionInfo.RegionSettings.Covenant\u0060 into \u0060taskID\u0060 and falls through to \u0060MakeAssetRequest\u0060, whose switch takes the SimEstate arm (13299) and uses that id. No permission gate runs \u2014 the branch is \u0060else if\u0060 and the covenant is the region\u0027s own. What is worth recording is what comes back: \u0060AssetReceived\u0060 sets \u0060source\u0060 to Asset and leaves \u0060requestID\u0060 at \u0060UUID.Zero\u0060 unless the request\u0027s source is 2 or 3 (13321, 13353-13362), so a covenant answer takes \u0060SendAsset\u0060\u0027s **source-2** arm at 3744-3750 and its parameters are a fresh twenty bytes \u2014 sixteen zeros where the requested asset id would go, then the asset\u0027s type code. The viewer is told nothing about which asset it got beyond the type.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000d9",
+          "type": 0,
+          "bytes": 130
+        },
+        "covenant": "00000000-0000-4000-8000-0000000000d9",
+        "gate": {
+          "bypass_permissions": true,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 4,
+          "task_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "request_id": "00000000-0000-0000-0000-000000000000",
+          "params": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003040005803f600061",
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff009a",
+              "message": 154,
+              "kind": "transfer_info",
+              "plain_len": 64,
+              "datagram_len": 29,
+              "datagram": "c00000000000ffff00019a0006400001800006d102000b820003140015",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "target_type": 0,
+              "status": 0,
+              "size": 130,
+              "params_len": 20,
+              "params": "0000000000000000000000000000000000000000",
+              "body_len": 64
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 167,
+              "datagram_len": 154,
+              "datagram": "c00000000000110006400001800006d10200070100038200020102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 0,
+              "status": 1,
+              "data_len": 130,
+              "data": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081",
+              "body_len": 167
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_bypass_inventory_item",
+      "why": "The same request \u0060transfer_prim_missing\u0060\u0027s second step asks \u2014 a task id whose item does not exist \u2014 with **no permissions subscription at all**, which is what the test scene carries and what \u0060PermissionsModule\u0060\u0027s \u0060m_bypassPermissions\u0060 is false under only when the module is absent. \u0060Scene.Permissions.BypassPermissions()\u0060 (222-234) then answers true, the gate at 10198-10211 is skipped, \u0060HandleSimInventoryTransferRequestWithPermsCheck\u0060 never runs, and \u0060MakeAssetRequest\u0060 at 10220 reads \u0060Params[80..96]\u0060 \u2014 the id the **viewer** named \u2014 and delivers it. Nothing checked that the item exists, that it is the one named, or that the viewer may read it. \u0060serverside_object_permissions = true\u0060 (PermissionsModule.cs 158) is what stands between a region and this, and it is configuration rather than code.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "prim": {
+          "uuid": "00000000-0000-4000-8000-0000000000c5",
+          "local_id": 720001,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "owner_mask": 647168
+        },
+        "item": {
+          "item_id": "00000000-0000-4000-8000-0000000000c1",
+          "asset_id": "00000000-0000-4000-8000-0000000000c2",
+          "name": "notes",
+          "type": 7,
+          "inv_type": 7,
+          "owner_id": "00000000-0000-4000-8000-000000000735",
+          "current_permissions": 2147483647,
+          "group_id": "00000000-0000-0000-0000-000000000000"
+        },
+        "asset": {
+          "asset_id": "00000000-0000-4000-8000-0000000000d2",
+          "type": 0,
+          "bytes": 1500
+        },
+        "gate": {
+          "bypass_permissions": true,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_request",
+          "source_type": 3,
+          "task_id": "00000000-0000-4000-8000-0000000000c5",
+          "item_id": "00000000-0000-4000-8000-0000000000dd",
+          "request_id": "00000000-0000-4000-8000-0000000000d2",
+          "params": "000000000000400080000000000000d20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000dd000000000000400080000000000000d2",
+          "zerocoded": true,
+          "request": "c00000000000ffff0001990006400001800006d1020003030005803f600007400001800006d20026400001800006c50006400001800006dd0006400001800006d2",
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff009a",
+              "message": 154,
+              "kind": "transfer_info",
+              "plain_len": 140,
+              "datagram_len": 64,
+              "datagram": "c00000000000ffff00019a0006400001800006d102000bdc050002600007400001800006d20026400001800006c50006400001800006dd0006400001800006d2",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "target_type": 0,
+              "status": 0,
+              "size": 1500,
+              "params_len": 96,
+              "params": "000000000000400080000000000000d20000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000000c5000000000000400080000000000000dd000000000000400080000000000000d2",
+              "body_len": 140
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 637,
+              "datagram_len": 624,
+              "datagram": "c00000000000110006400001800006d102000b580200010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 0,
+              "status": 0,
+              "data_len": 600,
+              "data": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+              "body_len": 637
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 637,
+              "datagram_len": 626,
+              "datagram": "c00000000000110006400001800006d1020003010007580262636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 1,
+              "status": 0,
+              "data_len": 600,
+              "data": "62636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3",
+              "body_len": 637
+            },
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "wire_flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "id": "11",
+              "message": 17,
+              "kind": "transfer_packet",
+              "plain_len": 337,
+              "datagram_len": 328,
+              "datagram": "c00000000000110006400001800006d10200030200030100032c01c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa00010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4",
+              "transfer_id": "000000000000400080000000000000d1",
+              "channel_type": 2,
+              "packet": 2,
+              "status": 1,
+              "data_len": 300,
+              "data": "c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4",
+              "body_len": 337
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transfer_abort",
+      "why": "\u0060HandleTransferAbort\u0060 (11586-11588) is registered \u0060false\u0060 at 8530 so the pin dispatches it synchronously, and its body is empty. A viewer that abandons a transfer \u2014 closes the notecard panel mid-walk, the way \u0060abort_mid_walk\u0060 does for a download \u2014 gets no answer and no abort: \u0060SendTransferAbort\u0060 (3318-3325) exists and writes a \u0060TransferAbort\u0060 on the **task** category, but nothing in the transfer path calls it. The recorded \u0060sent\u0060 array is empty.",
+      "setup": {
+        "agent": "00000000-0000-4000-8000-000000000735",
+        "session": "00000000-0000-4000-8000-000000000736",
+        "region": "00000000-0000-4000-8000-000000000737",
+        "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+        "channel_type": 2,
+        "params_len": 96,
+        "gate": {
+          "bypass_permissions": true,
+          "can_edit_script": true,
+          "can_edit_notecard": true,
+          "can_view_script": true,
+          "can_view_notecard": true,
+          "inventory_access_registered": false,
+          "inventory_service_registered": true
+        }
+      },
+      "steps": [
+        {
+          "op": "transfer_abort",
+          "transfer_id": "00000000-0000-4000-8000-0000000000d1",
+          "channel_type": 2,
+          "zerocoded": true,
+          "request": "c00000000000ffff00019b0006400001800006d1020003",
+          "sent": []
+        }
+      ]
+    }
+  ],
+  "transfer_types": {
+    "source_asset": 2,
+    "source_sim_inventory_item": 3,
+    "source_sim_estate": 4,
+    "asset_texture": 0,
+    "asset_notecard": 7,
+    "asset_lsl_text": 10,
+    "inventory_type_texture": 0,
+    "inventory_type_notecard": 7,
+    "inventory_type_lsl": 10
+  },
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
 }

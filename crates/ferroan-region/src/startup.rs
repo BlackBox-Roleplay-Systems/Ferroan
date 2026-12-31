@@ -181,6 +181,7 @@ pub(super) async fn serve(
         mut response_drive,
         mut inventory_ops_drive,
         mut notecard_drive,
+        mut transfer_drive,
         mut account_drive,
         mut owner_name_drive,
         mut landmark_drive,
@@ -345,6 +346,7 @@ pub(super) async fn serve(
         &mut response_drive,
         &mut inventory_ops_drive,
         &mut notecard_drive,
+        &mut transfer_drive,
         &mut account_drive,
         &mut owner_name_drive,
         &mut landmark_drive,
@@ -402,6 +404,7 @@ pub(super) async fn serve(
         &mut estate_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
+        &mut transfer_drive,
         &mut account_drive,
         &mut inventory_ops_drive,
         &mut owner_name_drive,
@@ -1474,6 +1477,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1557,6 +1561,7 @@ async fn stage_workers(
     let mut response_drive = None;
     let mut inventory_ops_drive = None;
     let mut notecard_drive = None;
+    let mut transfer_drive = None;
     let mut account_drive = None;
     let mut owner_name_drive = None;
     let mut landmark_drive = None;
@@ -2196,6 +2201,58 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the notecard queue was already taken");
             }
         }
+        // The asset-transfer worker (Q939). The frame's transfer reads queue
+        // here: the item read `HandleSimInventoryTransferRequestWithPermsCheck`
+        // runs off its own thread (`LLClientView.cs` 10203-10207, the
+        // `GetItem` at 1345) and `MakeAssetRequest`'s `m_assetService.Get`
+        // (13306-13307), and the worker runs both because the frame thread does
+        // no I/O (D6, D39). Both URIs are needed and neither is optional: the
+        // item read wants the inventory service and the asset read wants the
+        // asset service, and a worker holding only one would answer the other's
+        // jobs with a null the viewer reads as "no such asset". A missing URI
+        // leaves the queue without a worker, the inbox drops with this block,
+        // the frame's queue closes, and every read is dropped with the frame's
+        // own log line — the row's one refusal, and not `region.transfer-jobs`,
+        // which bounds the queue only while a worker holds it open.
+        match frame.transfer_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http
+                    .as_ref()
+                    .and_then(|http| AssetClient::new(&config.asset_server_uri, http.clone()));
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match (assets, inventory) {
+                    (Some(assets), Some(inventory)) => {
+                        transfer_drive = Some(ferroan_region::asset_transfer_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                            inventory,
+                            // The library the rez worker reads (Q73) and the
+                            // inventory-edit gates read (Q912), handed here for
+                            // `CanGetAgentInventoryItem`'s fallback at
+                            // `InventoryAccessModule.cs` 1349-1352: a shipped
+                            // grid's Welcome notecard and its library scripts are
+                            // library rows, not rows of any viewer's inventory.
+                            fetch.library().clone(),
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: asset transfers will not run; the asset or \
+                         inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the transfer queue was already taken");
+            }
+        }
         // Q484b: the region's user-account reach, and the one worker that runs
         // the lookups the frame thread may not (D39). `llRequestUsername` and
         // `llName2Key` fall back to `World.UserAccountService.GetUserAccount`
@@ -2504,6 +2561,7 @@ async fn stage_workers(
         response_drive,
         inventory_ops_drive,
         notecard_drive,
+        transfer_drive,
         account_drive,
         owner_name_drive,
         landmark_drive,
@@ -3224,6 +3282,7 @@ async fn stage_register(
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    transfer_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3406,6 +3465,13 @@ async fn stage_register(
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The transfer worker goes with it (Q939): a read in flight is abandoned
+        // the way the notecard worker's is, and the answers it owed are left
+        // without their packets as the pin leaves them.
+        if let Some(task) = transfer_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3744,6 +3810,7 @@ async fn stage_shutdown(
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    transfer_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3894,6 +3961,12 @@ async fn stage_shutdown(
     // abandoned the way the buy worker's is, and the reads it owed are left
     // without their events as the pin leaves them.
     if let Some(task) = notecard_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The transfer worker goes with it (Q939): a read in flight is abandoned
+    // the same way, and the answers it owed are left without their packets.
+    if let Some(task) = transfer_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

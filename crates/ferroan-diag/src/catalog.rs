@@ -104,6 +104,57 @@ pub const TASK_INVENTORY_FILE_BYTES: &str = "task-inventory.file-bytes";
 /// (`xfer.files-bytes`), so the cache never holds more bytes than the engine it
 /// feeds. Charged on the refusal, under the route `task-inventory`.
 pub const TASK_INVENTORY_FILES_BYTES: &str = "task-inventory.files-bytes";
+/// Reads one viewer may hold open at once (`transfer.inflight`, Q939). The pin
+/// bounds nothing: `MakeAssetRequest` (`LLClientView.cs` 13292-13309 at Pin10)
+/// calls `m_assetService.Get` for every `TransferRequest` it admits and
+/// `LocalAssetServiceConnector.Get` (231-265) hands each miss straight to the
+/// connector's delegate, with no concurrency count, no queue depth and no
+/// per-client figure anywhere in the asset layer, while `HandleTransferRequest`
+/// (10192-10221) sends every `SimInventoryItem` request through
+/// `Util.FireAndForget` onto the process-wide pool. Ferroan's frame thread does no
+/// I/O (D39), so an admitted read leaves the frame as a job and the region's
+/// transfer worker answers it, and this is the per-circuit half of the row's two
+/// bounds: one viewer is one circuit's login scene, the count is kept per agent,
+/// and a viewer that opens eight notecards at once holds its own whole allowance
+/// and none of another's. The slot is taken before the job is queued and freed
+/// when the answer lands, so a viewer at the bound hears nothing at all — which
+/// is the pin's own answer to a read it has not served yet. Charged on the
+/// refusal, under the route `transfer`.
+pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
+/// Bytes of transfer answer one viewer's feed still carries
+/// (`transfer.bytes`, Q939). The pin has no figure: `SendAsset`
+/// (`LLClientView.cs` 3726-3808 at Pin10) chunks the whole of `AssetInf.Data` at
+/// 600 bytes a packet with no total in sight, and the only ceiling on what it
+/// will carry is the asset service's own document, which `AssetClient` caps at
+/// 16 MiB (`crates/ferroan-region/src/remote_asset.rs` 45) — so one viewer could
+/// ask for sixteen megabytes eight times over and the region would send all of
+/// it, paced by `ThrottleRates.Asset` (10500 B/s) and never dropped by it.
+/// Ferroan measures an answer's size before it is chunked, where the figure is
+/// first known, against what that viewer's feed still holds, and a viewer past
+/// it is told nothing: the pin has no partial answer to fall back on either,
+/// since `TransferInfo` and its `TransferPacket`s are cut together. The figure
+/// is bytes **outstanding** and not bytes spent — `AvatarPackets` charges a
+/// chunk as it queues it and gives it back as the circuit takes it
+/// (`crates/ferroan-scene/src/avatars.rs` 1065-1190) — so it dies with the seat
+/// rather than with the tally, and a relogin starts from zero with nothing to
+/// clear. A session total would be a different and wrong bound: the circuit
+/// drains the feed, so the total never comes down and the 129th read of an
+/// ordinary session is refused forever. Charged on the refusal, under the route
+/// `transfer`.
+pub const TRANSFER_BYTES: &str = "transfer.bytes";
+/// The asset-transfer jobs one region's queue holds and its transfer worker has
+/// not taken yet (`region.transfer-jobs`, Q939). The pin queues nothing: every
+/// admitted read runs on the process-wide thread pool
+/// (`Util.FireAndForget` 10203-10207) or on the asset connector's own delegate
+/// thread, and neither has a depth. Ferroan's frame posts the read and keeps
+/// serving, so the queue is bounded here and a full one refuses the read the
+/// silence the pin's refusals keep — no `TransferInfo`, no `TransferPacket`, no
+/// `TransferAbort` — and reports here. The worker's inbox frees a slot as it
+/// takes the job. A closed queue, no worker holding the receiver, is not this
+/// bound: the frame logs its own line and the read is refused the same way. The
+/// worker is the region's one transfer task
+/// (`crates/ferroan-region/src/asset_transfer_drive.rs`).
+pub const REGION_TRANSFER_JOBS: &str = "region.transfer-jobs";
 pub const MAPIMAGE_POST_BODY: &str = "mapimage.post-body";
 pub const MAPIMAGE_DATA_BYTES: &str = "mapimage.data-bytes";
 pub const MAPIMAGE_IMAGE_SIZE: &str = "mapimage.image-size";

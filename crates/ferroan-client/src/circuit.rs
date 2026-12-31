@@ -89,7 +89,7 @@ use crate::server_teleport::{
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
-    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
+    ASSET, CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
 };
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
@@ -138,12 +138,12 @@ use ferroan_protocol::msgs::{
     RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
     ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
     SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
-    UUIDNameRequest, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
-    ViewerEffect, agent_group_data_update, avatar_interests_reply, avatar_properties_reply,
-    force_object_select, group_members_reply, group_notices_list_reply, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    TeleportLocationRequest, TeleportLureRequest, TransferAbort, TransferRequest,
+    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UpdateInventoryFolder,
+    UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, ViewerEffect, agent_group_data_update,
+    avatar_interests_reply, avatar_properties_reply, force_object_select, group_members_reply,
+    group_notices_list_reply, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -1816,6 +1816,33 @@ pub enum SceneCall {
         folder_id: Uuid,
         generation: Uuid,
     },
+    /// `TransferRequest` (153, Q939, P5.117): a viewer opened a notecard or a
+    /// script and asked for the asset behind it.
+    /// `HandleTransferRequest` (`LLClientView.cs` 10192-10221) branches on
+    /// `TransferInfo.SourceType`, and the packet's four fields are all that
+    /// reaches the region. One post, and the answer is not a reply to this post:
+    /// the region runs the gate and sends the viewer a `TransferInfo` and one or
+    /// more `TransferPacket`s, which come back on the feed as
+    /// `AvatarPacket::TransferInfo` and `AvatarPacket::TransferPacket` — or
+    /// nothing at all, since every refusal in
+    /// `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) is a bare
+    /// `return`. The packet carries no `AgentData`, so `valid_packet_ids` above
+    /// had nothing to check.
+    TransferRequest {
+        transfer_id: Uuid,
+        channel_type: i32,
+        source_type: i32,
+        params: Vec<u8>,
+    },
+    /// `TransferAbort` (155, Q939): the packet `SendTransferAbort`
+    /// (3318-3325) would build, which nothing in the tree builds.
+    /// `HandleTransferAbort` (11586-11588) is registered at 8530 and empty, so
+    /// this post carries the packet's two fields to a frame arm that answers
+    /// nothing. One post, no answer.
+    TransferAbort {
+        transfer_id: Uuid,
+        channel_type: i32,
+    },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit
@@ -3226,6 +3253,91 @@ enum OutboxBound {
     Depth,
 }
 
+/// Which of a circuit's three buckets one avatar message joins, which is the
+/// throttle category the pin writes it on and not the queue it arrived in.
+///
+/// One feed carries every packet for one viewer and the pin sorts them onto
+/// categories as it writes each: the dwell reply on `Land`
+/// (`LLClientView.cs` 4437-4450), a `SendAsset` header and its chunks and a
+/// `SendAssetNotFound` on `Asset` (3758, 3769, 3802 and 3820), everything else
+/// on `Task`. Each category is its own token bucket and its own outbox
+/// (`LLUDPClient.cs` 156, 224-231), so a viewer advertising the three at
+/// different rates is served at three different rates, and a packet charged to
+/// the wrong one leaves at a rate nothing it configured produced. The order the
+/// circuit drains them in is the pin's: `DequeueOutgoing` walks the outboxes in
+/// ascending category number (528-540, "queues with a lower
+/// `ThrottleOutPacketType` number will see their packet get sent first"), so
+/// `Asset` — 6 against the task outbox's 4 — is last.
+///
+/// The pin's `Asset` bucket carries more than the transfer family.
+/// `CreateUpdate`, `BulkUpdate`, `Descendents`, `RemoveInventoryItem`,
+/// `InitiateDownload`, `RequestXfer`, `XferConfirm` and `XferAbort` are written
+/// on it too, and each of those stays on the task outbox here as its own
+/// recorded deviation (docs/found/Q213.md, docs/found/Q683.md,
+/// docs/found/Q737.md, docs/found/Q738.md). Two further writes land there on
+/// packets this circuit does not encode at all — `FetchInventoryReply` (2685)
+/// and `AssetUploadComplete` (6044). `Xfer` is the ninth and the only
+/// conditional one: the pin picks its category on `isTaskInventory` (3037), and
+/// the one caller Ferroan ports passes `true` from `XferDownLoad` (424), so it
+/// belongs on the task outbox here whatever this enum says.
+/// [`AvatarBucket::Asset`] is the transfer family's, and moving the others is a
+/// change to those rows and not to this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AvatarBucket {
+    /// `pending_land`, on the LAND category.
+    Land,
+    /// `pending_asset`, on the ASSET category.
+    Asset,
+    /// `pending_task`, on the TASK category.
+    Task,
+}
+
+impl AvatarBucket {
+    /// The three buckets in the order the pin inspects its outboxes, which is
+    /// the order the circuit walks them: the serving loop asks the feed for each
+    /// in turn and the retry loop gives each held head back in turn, so a task
+    /// packet is served before a land reply and a land reply before an asset
+    /// chunk, exactly as `DequeueOutgoing` picks them (`LLUDPClient.cs`
+    /// 528-540).
+    pub(crate) const ALL: [Self; 3] = [Self::Task, Self::Land, Self::Asset];
+
+    /// The feed's own queue this bucket's packets come from. The two enums are
+    /// the pin's three categories wearing one name each on either side of the
+    /// boundary: the feed classifies the region's packet and this classifies the
+    /// circuit's, and [`Self::of`] and `ferroan_scene::PacketCategory::of` are
+    /// the same three arms over the same three pin lines.
+    pub(crate) fn category(self) -> ferroan_scene::PacketCategory {
+        match self {
+            Self::Task => ferroan_scene::PacketCategory::Task,
+            Self::Land => ferroan_scene::PacketCategory::Land,
+            Self::Asset => ferroan_scene::PacketCategory::Asset,
+        }
+    }
+}
+/// The bucket one feed packet joins, which is the throttle category the pin
+/// writes it on and not the queue it arrived in.
+///
+/// Three of the feed's variants are answered by the region rather than
+/// broadcast, and the pin gives each its own category: the dwell reply on
+/// `Land` (`LLClientView.cs` 4437-4450) and the two the transfer family
+/// sends — `SendAsset`'s header and each of its chunks, and
+/// `SendAssetNotFound` — on `Asset` (3758, 3769, 3802 and 3820). Everything
+/// else joins the task outbox, including the packets whose own pin category
+/// is `Asset` and whose deviation to that is recorded separately
+/// ([`AvatarBucket`]).
+///
+/// A free function and not a method on [`State`] because the rigs in
+/// `circuit_tests.rs` classify the packets they push with it: a rig that queues
+/// by category has to name the category, and one that could not ask would
+/// order its own queue by a rule the circuit does not follow.
+pub(crate) fn avatar_bucket(packet: &AvatarPacket) -> AvatarBucket {
+    match packet {
+        AvatarPacket::ParcelDwellReply(_) => AvatarBucket::Land,
+        AvatarPacket::TransferInfo(_) | AvatarPacket::TransferPacket(_) => AvatarBucket::Asset,
+        _ => AvatarBucket::Task,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Coding {
     Plain,
@@ -3430,6 +3542,17 @@ enum MemberCut {
     Lost(usize),
 }
 
+/// One whole avatar message of one throttle category that the reliable window
+/// had no room for, and the outbox it joins when it has (`udp.avatar-hold`).
+///
+/// One per category in [`State::held_avatar`], never a queue: the bound is the
+/// message, and a category whose slot is occupied takes nothing more until the
+/// slots come back and the held reply has gone.
+struct HeldAvatar {
+    bucket: AvatarBucket,
+    payloads: Payloads,
+}
+
 struct State {
     sequence: SequenceCounter,
     peer: Option<SocketAddr>,
@@ -3483,20 +3606,40 @@ struct State {
     /// on this queue, behind terse updates already built, so a moving avatar
     /// cannot snap back to the pre-teleport position.
     pending_task: VecDeque<Payload>,
-    /// One whole avatar message waiting for the reliable slots it needs, with
-    /// the flag that says whether it belongs on `pending_land` or
-    /// `pending_task` (`udp.avatar-hold`).
+    /// A transfer answer waiting for the asset bucket and a free reliable slot:
+    /// `SendAsset`'s header, its chunks and `SendAssetNotFound`. The pin writes
+    /// all three on `ThrottleOutPacketType.Asset` (`LLClientView.cs` 3758, 3769,
+    /// 3802 and 3820), a category of its own beside the task outbox's, so a
+    /// viewer that advertises the two at different rates is served the answer at
+    /// the asset rate and not at the task one (Q939).
+    ///
+    /// Bounded by the reliable window exactly as [`Self::pending_task`] is:
+    /// [`Self::asset_room`] is the subtraction [`Self::take_avatar_packets`]
+    /// admits a message against, so nothing joins it past `MAX_UNACKED` and no
+    /// bound of its own is needed. The feed's `region.avatar-packets` bounds
+    /// what has not arrived here yet.
+    pending_asset: VecDeque<Payload>,
+    /// One whole avatar message **per throttle category** waiting for the
+    /// reliable slots its bucket needs, with the bucket it belongs on
+    /// (`udp.avatar-hold`), indexed by `ferroan_scene::PacketCategory::slot`.
     ///
     /// A split reply leaves only when every one of its datagrams fits, so the
-    /// first reply that does not fit stops the pass and waits here while the
-    /// messages behind it stay in the region's feed. Holding one message and
+    /// first reply that does not fit waits here while the messages behind it in
+    /// **its own category** stay in the region's feed. Holding one message and
     /// not a queue is what keeps this bounded, and it is why the held reply
-    /// leaves before anything the region sends next: a head that is passed by
-    /// its own successor would deliver the estate's ids after the update that
-    /// already replaced them. The feed cannot put the packet back —
-    /// `EntityUpdates::take_avatar_packets` takes `&self` and hands the packet
-    /// over for good — so the hold is circuit-side (docs/found/Q884.md).
-    held_avatar: Option<(bool, Payloads)>,
+    /// leaves before anything the region sends next on that category: a head
+    /// that is passed by its own successor would deliver the estate's ids after
+    /// the update that already replaced them. The feed cannot put the packet
+    /// back — `EntityUpdates::take_avatar_packets_on` takes `&self` and hands
+    /// the packet over for good — so the hold is circuit-side
+    /// (docs/found/Q884.md).
+    ///
+    /// One slot per category and not one for the circuit. A single slot made an
+    /// asset bucket's held chunk stop admission from the whole feed, so a
+    /// health update queued behind a transfer answer larger than the window
+    /// never left although the task outbox had credit and nothing was
+    /// unacknowledged (Q939).
+    held_avatar: [Option<HeldAvatar>; ferroan_scene::PacketCategory::ALL.len()],
     /// The map replies of one request that the land bucket could not carry,
     /// waiting for the slots the acknowledgements free (`udp.map-hold`).
     ///
@@ -3842,7 +3985,8 @@ impl State {
             staged_overlay,
             staged_land,
             pending_task: VecDeque::new(),
-            held_avatar: None,
+            pending_asset: VecDeque::new(),
+            held_avatar: [None, None, None],
             held_map: None,
             held_members: VecDeque::new(),
             pending_teleports: 0,
@@ -3946,6 +4090,9 @@ impl State {
                 if !self.pending_task.is_empty() {
                     wait = wait.min(self.throttle.wait(TASK, throttle_now));
                 }
+                if !self.pending_asset.is_empty() {
+                    wait = wait.min(self.throttle.wait(ASSET, throttle_now));
+                }
                 if self.pending_task.len() < QUEUE_EMPTY_BELOW
                     && self
                         .feed
@@ -4045,6 +4192,14 @@ impl State {
         if self.take_entity_updates()? {
             self.drain_task(sock, peer).await?;
         }
+        // Last of the four, because the pin inspects its outboxes in ascending
+        // category number and `Asset` is 6 against the task outbox's 4
+        // (`LLUDPClient.DequeueOutgoing` 528-540: "queues with a lower
+        // `ThrottleOutPacketType` number will see their packet get sent first").
+        // A transfer answer therefore leaves behind everything the task bucket
+        // already held when this pass started, which is the order a viewer
+        // opening a notecard sees the region's other traffic in.
+        self.drain_asset(sock, peer).await?;
         Ok(())
     }
 
@@ -4057,143 +4212,209 @@ impl State {
     /// The room is counted in datagrams and a message leaves as many as the
     /// split makes of it, so the feed is taken one packet at a time and each
     /// message is admitted whole or held whole. A message that does not fit
-    /// stops the pass and waits in [`Self::held_avatar`] for the slots it
-    /// needs, and leaves before anything the region sends next: a whole
-    /// refusal of a valid reply loses it, because the feed's slot is spent
-    /// either way and a later acknowledgement frees room for a message that
-    /// is already gone (Q884). A message no window will ever carry never
-    /// reaches this loop — the splitter refuses it first (`udp.split-datagrams`)
-    /// — so what stops the pass here is room a draining window can still give.
+    /// waits in [`Self::held_avatar`], in the slot of **its own category**, for
+    /// the slots it needs, and leaves before anything the region sends next on
+    /// that category: a whole refusal of a valid reply loses it, because the
+    /// feed's slot is spent either way and a later acknowledgement frees room
+    /// for a message that is already gone (Q884). A message no window will ever
+    /// carry never reaches this loop — the splitter refuses it first
+    /// (`udp.split-datagrams`) — so what waits here is room a draining window
+    /// can still give.
+    ///
+    /// The feed is asked **one category at a time** and in
+    /// [`ferroan_scene::PacketCategory::ALL`]'s order, which is the order
+    /// `LLUDPClient.DequeueOutgoing` (528-540) inspects the pin's own three
+    /// outboxes in. That is what keeps a full bucket from reaching past another
+    /// bucket's packets: with one feed queue for all three the head was the
+    /// only packet the circuit could take, so a transfer answer larger than the
+    /// window filled the asset bucket, held its next chunk and stopped the
+    /// whole pass, and a health update behind the chunks never left although
+    /// the task outbox had credit and nothing was unacknowledged (Q939).
     ///
     /// The room is the room of the bucket the message joins
-    /// ([`Self::bucket_room`]), counted again for every message, and the two
+    /// ([`Self::bucket_room`]), counted again for every message, and the three
     /// buckets are not pooled: the dwell reply the pin writes on the Land
-    /// category is admitted against `pending_land` and the rest against the
-    /// task outbox, each over the same unacknowledged set. One shared budget
-    /// let the dwell replies spend the whole window while the bucket they
-    /// joined grew past it (Q884).
+    /// category is admitted against `pending_land`, a transfer answer's against
+    /// `pending_asset` and the rest against the task outbox, each over the same
+    /// unacknowledged set. One shared budget let the dwell replies spend the
+    /// whole window while the bucket they joined grew past it (Q884).
     ///
     /// The guard and that room are two layers and not one check. The guard
     /// keeps a circuit whose task outbox is full from taking anything at all,
     /// so those packets stay in the feed under `region.avatar-packets`; the
     /// per-message room is what stops `pending_land` growing past the window
-    /// while the guard is still open.
+    /// while the guard is still open. The guard stays on the task outbox alone
+    /// though the feed is now asked per category: a guard of its own per
+    /// category would let a circuit whose task outbox is full go on taking land
+    /// and asset packets, which is a change to what this loop has always
+    /// refused and not the coupling Q939's finding is about.
     fn take_avatar_packets(&mut self) -> Result<(), CircuitError> {
         let Some(updates) = self.feed.as_ref().map(|feed| Arc::clone(&feed.updates)) else {
             return Ok(());
         };
-        // The held head goes first, ahead of everything the region sends next.
-        // When the slots it needs are still short it goes back and this pass
-        // takes nothing else, so the feed's order holds and the reply is not
-        // passed by its own successor. The hold was reported when it was taken
-        // and is not reported again: it is one episode, not a new one per frame.
-        if let Some((to_land, payloads)) = self.held_avatar.take() {
-            if payloads.0.len() <= self.bucket_room(to_land) {
-                self.avatar_message(payloads, to_land);
+        // Each category's held head goes first, ahead of everything the region
+        // sends next on that category. When the slots it needs are still short
+        // it goes back and that category takes nothing else, so the feed's
+        // order holds and the reply is not passed by its own successor. The
+        // hold was reported when it was taken and is not reported again: it is
+        // one episode, not a new one per frame.
+        for &bucket in &AvatarBucket::ALL {
+            let slot = bucket.category().slot();
+            let Some(held) = self.held_avatar[slot].take() else {
+                continue;
+            };
+            if held.payloads.0.len() <= self.bucket_room(held.bucket) {
+                self.avatar_message(held.payloads, held.bucket);
             } else {
-                self.held_avatar = Some((to_land, payloads));
+                self.held_avatar[slot] = Some(held);
             }
         }
 
         // Nothing is taken from the feed while the task outbox has no room.
-        // The guard is the one this loop carried before the fix and it stays:
-        // the outbox is the bucket every avatar packet but the dwell reply
-        // joins, so a circuit whose window is full on that side leaves its
-        // packets in the feed, where `region.avatar-packets` bounds and reports
-        // them, instead of moving the head out of it to report a delay it could
-        // avoid by not taking it.
+        // The guard is the one this loop carried before the fix, and it stays
+        // on the task outbox alone though a third bucket has joined since
+        // (Q939): taking a packet out of the feed in order to hold it is
+        // exactly what `udp.avatar-hold` reports. Q884's reasoning is that a
+        // delay the pass could avoid by not taking the packet should not be
+        // reported at all, so the coarse gate stays coarse and the packets stay
+        // in the feed, where `region.avatar-packets` bounds and reports them.
         // The room the message actually joins is charged inside the loop, and
-        // that check is the bound the finding adds: a pass spends at most one
-        // of the feed's slots per hold episode, and the rest wait there rather
-        // than joining a queue nothing drains (Q884).
-        while self.task_room() > 0 && self.held_avatar.is_none() {
-            let Some(packet) = updates.take_avatar_packets(1).into_iter().next() else {
-                break;
-            };
-            // The pin writes the dwell reply on the land category
-            // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
-            // `LLClientView.cs` 4437-4450), so it joins the land bucket the
-            // arrival's land packets use; the other avatar packets ride the
-            // task outbox. `drain_land` gates the bucket on its own throttle
-            // and reliable window, as the pin's Land category does. The flag
-            // is taken before the encoding so a message held here leaves on
-            // the same category the next one would.
-            let to_land = matches!(packet, AvatarPacket::ParcelDwellReply(_));
-            let payloads = match self.avatar_payloads(&packet) {
-                Ok(payloads) => payloads,
-                // A message this circuit cannot carry — a list past the
-                // count byte, a fixed part at the split size, a section or a
-                // message past the split budget, or one datagram past
-                // `MAX_DATAGRAM` — is dropped with the readout
-                // `encode_payload` already reported, and the batch goes on.
-                // The feed's slot is spent either way, so a refusal must not
-                // end the serving loop or discard the updates waiting behind
-                // it (Q884).
-                Err(CircuitError::TooLarge | CircuitError::Split(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            // The window is checked once for the message and not between its
-            // datagrams, the policy [`Self::send_message`] already follows and
-            // [`docs/found/Q884.md`](../../../docs/found/Q884.md) records. The
-            // message cannot carry more datagrams than the whole window: the
-            // splitter stops at `split::MAX_DATAGRAMS`, which is
-            // `reliability::MAX_UNACKED` and the most any admission can take,
-            // and answers `SplitError::TooManyDatagrams` before it allocates
-            // the excess (`udp.split-datagrams`, Q884). What is left is room
-            // that only a draining window can give, so a message that does not
-            // fit waits and the messages behind it keep the order the region
-            // sent them instead of being passed by it.
-            // The bucket's room is read again here and not carried down from
-            // the last message: everything admitted since then has left the
-            // feed and joined the bucket, and each of its datagrams is a
-            // window commitment exactly like the ones this message would spend
-            // (Q884).
-            if payloads.0.len() > self.bucket_room(to_land) {
-                self.held_avatar = Some((to_land, payloads));
-                if to_land {
-                    // The dwell reply is the message that grows `pending_land`,
-                    // so this is the readout `udp.land-admission` holds: the
-                    // land bucket and the unacknowledged set together have
-                    // taken the whole window, which is what stopped the growth
-                    // (Q884).
+        // that check is the bound the finding adds and the one that is right
+        // per bucket: a pass spends at most one of each category's feed slots
+        // per hold episode, and the rest wait there rather than joining a
+        // queue nothing drains (Q884).
+        while self.task_room() > 0 {
+            let mut took = false;
+            for &queued in &AvatarBucket::ALL {
+                // The feed's queue for this bucket, and the slot this bucket's
+                // held head waits in. The two enums are the pin's three
+                // categories on either side of the boundary: the feed
+                // classifies the region's packet and this classifies the
+                // circuit's, over the same three pin lines
+                // (`LLClientView.cs` 4437-4450, 3758, 3769, 3802, 3820).
+                let category = queued.category();
+                // A category whose head is held takes nothing more: the held
+                // message leaves before its successor, and passing it by would
+                // deliver the estate's ids after the update that already
+                // replaced them (Q884). The other two categories go on
+                // regardless, which is the difference Q939's finding is about.
+                if self.held_avatar[category.slot()].is_some() {
+                    continue;
+                }
+                let Some(packet) = updates
+                    .take_avatar_packets_on(category, 1)
+                    .into_iter()
+                    .next()
+                else {
+                    continue;
+                };
+                took = true;
+                // The pin writes each packet on the category of its own: the dwell
+                // reply on the land category (`OutPacket(pd,
+                // ThrottleOutPacketType.Land)`, `LLClientView.cs` 4437-4450), a
+                // transfer answer's header and its chunks on `Asset` (3758, 3769,
+                // 3802 and 3820), everything else on the task outbox. `drain_land`,
+                // `drain_asset` and `drain_task` each gate their own bucket on its
+                // own throttle and reliable window, as the pin's three outboxes do.
+                // The bucket is taken before the encoding so a message held here
+                // leaves on the same category the next one would.
+                // The packet's own bucket, read back off the packet rather than
+                // carried down from the queue it waited in: this is the figure
+                // the outbox, the throttle charge and the resend count all take,
+                // and it is the circuit's answer and not the region's.
+                let bucket = avatar_bucket(&packet);
+                let payloads = match self.avatar_payloads(&packet) {
+                    Ok(payloads) => payloads,
+                    // A message this circuit cannot carry — a list past the
+                    // count byte, a fixed part at the split size, a section or a
+                    // message past the split budget, or one datagram past
+                    // `MAX_DATAGRAM` — is dropped with the readout
+                    // `encode_payload` already reported, and the batch goes on.
+                    // The feed's slot is spent either way, so a refusal must not
+                    // end the serving loop or discard the updates waiting behind
+                    // it (Q884).
+                    Err(CircuitError::TooLarge | CircuitError::Split(_)) => continue,
+                    Err(error) => return Err(error),
+                };
+                // The window is checked once for the message and not between its
+                // datagrams, the policy [`Self::send_message`] already follows and
+                // [`docs/found/Q884.md`](../../../docs/found/Q884.md) records. The
+                // message cannot carry more datagrams than the whole window: the
+                // splitter stops at `split::MAX_DATAGRAMS`, which is
+                // `reliability::MAX_UNACKED` and the most any admission can take,
+                // and answers `SplitError::TooManyDatagrams` before it allocates
+                // the excess (`udp.split-datagrams`, Q884). What is left is room
+                // that only a draining window can give, so a message that does not
+                // fit waits and the messages behind it keep the order the region
+                // sent them instead of being passed by it.
+                // The bucket's room is read again here and not carried down from
+                // the last message: everything admitted since then has left the
+                // feed and joined the bucket, and each of its datagrams is a
+                // window commitment exactly like the ones this message would spend
+                // (Q884).
+                if payloads.0.len() > self.bucket_room(bucket) {
+                    self.held_avatar[category.slot()] = Some(HeldAvatar { bucket, payloads });
+                    if category == ferroan_scene::PacketCategory::Land {
+                        // The dwell reply is the message that grows `pending_land`,
+                        // so this is the readout `udp.land-admission` holds: the
+                        // land bucket and the unacknowledged set together have
+                        // taken the whole window, which is what stopped the growth
+                        // (Q884).
+                        ferroan_diag::hit(&ferroan_diag::Hit {
+                            id: UDP_LAND_ADMISSION,
+                            kind: Kind::Soft,
+                            configured: MAX_UNACKED as u64,
+                            observed: (self.pending_land.len() + self.unacked.len()) as u64,
+                            action: ferroan_diag::Action::Delay,
+                            route: "udp",
+                            agent_id: None,
+                        });
+                    }
                     ferroan_diag::hit(&ferroan_diag::Hit {
-                        id: UDP_LAND_ADMISSION,
+                        id: UDP_AVATAR_HOLD,
                         kind: Kind::Soft,
-                        configured: MAX_UNACKED as u64,
-                        observed: (self.pending_land.len() + self.unacked.len()) as u64,
+                        configured: AvatarBucket::ALL.len() as u64,
+                        observed: self
+                            .held_avatar
+                            .iter()
+                            .filter(|held| held.is_some())
+                            .count() as u64,
                         action: ferroan_diag::Action::Delay,
                         route: "udp",
                         agent_id: None,
                     });
+                    // The pass goes on to the other two categories. The chunk waits in its
+                    // own category's slot and the task packet behind it in the feed is the
+                    // task queue's head, which is the difference Q939's finding is about; one
+                    // message per category and never a queue is what keeps this bounded, and a
+                    // category whose slot is occupied is skipped above rather than taken from.
+                    continue;
                 }
-                ferroan_diag::hit(&ferroan_diag::Hit {
-                    id: UDP_AVATAR_HOLD,
-                    kind: Kind::Soft,
-                    configured: 1,
-                    observed: 1,
-                    action: ferroan_diag::Action::Delay,
-                    route: "udp",
-                    agent_id: None,
-                });
+                // A message the pin splits queues as one entry per datagram, so
+                // the window, the throttle and the resend count each of them on
+                // its own, as `SendPacketData` counts each datagram it sends
+                // (`LLUDPServer.cs` 763-830), and every one of them joins the
+                // bucket before the next message is taken from the feed.
+                self.avatar_message(payloads, bucket);
+            }
+            if !took {
+                // Every category was empty or already held one message, so this
+                // pass has spent what the feed and the window will give it and the
+                // rest wait where they are: in the feed under `region.avatar-packets`
+                // or in a held slot under `udp.avatar-hold`.
                 break;
             }
-            // A message the pin splits queues as one entry per datagram, so
-            // the window, the throttle and the resend count each of them on
-            // its own, as `SendPacketData` counts each datagram it sends
-            // (`LLUDPServer.cs` 763-830), and every one of them joins the
-            // bucket before the next message is taken from the feed.
-            self.avatar_message(payloads, to_land);
         }
 
         Ok(())
     }
 
     /// Queue one admitted avatar message on the bucket the pin writes it to.
-    fn avatar_message(&mut self, payloads: Payloads, to_land: bool) {
-        if to_land {
-            self.pending_land.extend(payloads);
-        } else {
-            self.pending_task.extend(payloads);
+    fn avatar_message(&mut self, payloads: Payloads, bucket: AvatarBucket) {
+        match bucket {
+            AvatarBucket::Land => self.pending_land.extend(payloads),
+            AvatarBucket::Asset => self.pending_asset.extend(payloads),
+            AvatarBucket::Task => self.pending_task.extend(payloads),
         }
     }
 
@@ -4497,6 +4718,45 @@ impl State {
                     .is_ok_and(|(id, _)| id == TeleportLocal::ID)
             {
                 self.pending_teleports -= 1;
+            }
+            let reliable = payload.reliable;
+            self.send_payload(sock, peer, payload, reliable).await?;
+        }
+        Ok(())
+    }
+
+    /// A transfer answer leaves on the asset bucket, behind the same ack gate
+    /// the task outbox sends on.
+    ///
+    /// `SendAsset` writes its header, each of its chunks and
+    /// `SendAssetNotFound` on `ThrottleOutPacketType.Asset`
+    /// (`LLClientView.cs` 3758, 3769, 3802 and 3820), and the pin keeps one
+    /// outbox and one token bucket per category (`LLUDPClient.cs` 156,
+    /// 224-231), so the bucket is the only figure that says what rate a viewer
+    /// opening a notecard is served at. A viewer that advertises `Task` and
+    /// `Asset` differently — the bot's own blob sets them 219 kB/s and 79 kB/s
+    /// once `SetThrottles` has scaled by 0.125 and rescaled the 768 kB/s total
+    /// back under `client_throttle_max_bps` (`throttle.rs` 383-402) — is served
+    /// at the second, and charging the answer to the first would serve it at a
+    /// rate neither figure produced (Q939).
+    ///
+    /// The gate is [`Self::drain_task`]'s and not a stricter one: a viewer that
+    /// has stopped acknowledging leaves the answer queued rather than answering
+    /// `TooManyUnacked` from `send_payload`, and what waits here is bounded by
+    /// [`Self::asset_room`] and, behind it, by `region.avatar-packets` on the
+    /// feed.
+    async fn drain_asset(
+        &mut self,
+        sock: &impl DatagramIo,
+        peer: SocketAddr,
+    ) -> Result<(), CircuitError> {
+        while !self.pending_asset.is_empty() && self.unacked.len() <= ACK_STALL {
+            let Some(payload) = self.pending_asset.pop_front() else {
+                break;
+            };
+            if !self.spend(ASSET, &payload) {
+                self.pending_asset.push_front(payload);
+                break;
             }
             let reliable = payload.reliable;
             self.send_payload(sock, peer, payload, reliable).await?;
@@ -4973,18 +5233,18 @@ impl State {
             // round trip in `fixtures/oracle/packet/InitiateDownload.bin`
             // records. The frame stamped `AgentData.AgentID` with the
             // requesting viewer's agent and there is no session field, so
-            // the circuit stamps nothing. The pin's `Asset` category is one
-            // this circuit does not model, so the task outbox carries it as
-            // it carries `CreateUpdate` (Q213, Q683).
+            // the circuit stamps nothing. The pin's `Asset` category is the one
+            // this circuit models for the transfer family alone (Q939), so the
+            // task outbox carries it as it carries `CreateUpdate` (Q213, Q683).
             AvatarPacket::InitiateDownload(packet) => encode_payload(packet.as_ref())?,
             // `SendXferRequest` (Q738): the upload's opening ask. The pin
             // forces `Header.Zerocoded = true` (6055) and `OutPacket`s on
             // the `Asset` category (6056); the template marks 156
             // `Zerocoded`, so `encode_payload`'s zero coding and its
             // reliable default are both what the wire carries and nothing is
-            // overridden here. The pin's `Asset` category is one this circuit
-            // does not model, so the task outbox carries it as it carries
-            // `InitiateDownload` above.
+            // overridden here. The pin's `Asset` category is the one this
+            // circuit models for the transfer family alone (Q939), so the task
+            // outbox carries it as it carries `InitiateDownload` above.
             AvatarPacket::RequestXfer(packet) => encode_payload(packet)?,
             // `SendConfirmXfer` (Q738): the ack one uploaded packet earned.
             // The pin forces `Header.Zerocoded = true` (6064) where the
@@ -5213,6 +5473,40 @@ impl State {
             // stamp.
             AvatarPacket::ReplyTaskInventory(packet) => {
                 encode_payload(packet.as_ref())?.set_coding(Coding::Plain)
+            }
+            // `SendAsset` and `SendAssetNotFound` (Q939, `LLClientView.cs`
+            // 3740-3758, 3810-3821): the answer a `TransferRequest` (153) earns
+            // when a viewer opens a notecard or a script. The template marks 154
+            // `Zerocoded` and the pin sets `Header.Zerocoded = true` at 3757 and
+            // 3819, which is `encode_payload`'s own default for a `Zerocoded`
+            // message, so this arm forces nothing. The pin writes it on the
+            // `Asset` category (3758, 3820), which [`avatar_bucket`]
+            // routes to `pending_asset` and [`Self::drain_asset`] spends the
+            // ASSET bucket on: the category is the one figure of the family the
+            // wire does not carry, and it is the one that says what rate a
+            // viewer advertising `Task` and `Asset` differently is served its
+            // answer at (Q939). The packet carries no `AgentData`, so there is
+            // no session to stamp.
+            AvatarPacket::TransferInfo(packet) => encode_payload(packet.as_ref())?,
+            // One chunk of an asset (3779-3806), and one feed entry per chunk —
+            // the pin's own shape, one `OutPacket` per chunk at 3769 and 3802,
+            // and the shape `AvatarPacket::Xfer` already uses. Those two write
+            // on the `Asset` category too, so a chunk joins the header's bucket
+            // and leaves on it, one datagram at a time as below.
+            //
+            // The template marks 17 `Unencoded` while the pin sets
+            // `Header.Zerocoded = true` at 3768 and 3801, so the coding is
+            // overridden to zero here. One entry is one datagram at 600 bytes of
+            // data, well inside `MAX_DATAGRAM`, so nothing splits and the override
+            // writes a single flags byte.
+            //
+            // Keeping one chunk per entry is what makes the reliable window the
+            // bound rather than a stall: the hold above is all-or-nothing per
+            // message and `bucket_room` cannot exceed `MAX_UNACKED`, 256, so a
+            // single entry carrying a run of 257 chunks or more would never be
+            // admitted and would take every packet behind it with it.
+            AvatarPacket::TransferPacket(packet) => {
+                encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
             }
         })
     }
@@ -5534,15 +5828,27 @@ impl State {
         MAX_UNACKED.saturating_sub(self.pending_land.len() + self.unacked.len())
     }
 
+    /// The datagrams the asset bucket and the reliable window can still hold.
+    ///
+    /// The subtraction [`Self::task_room`] makes for the task outbox and
+    /// [`Self::land_room`] for the land bucket, on the queue a transfer answer
+    /// joins. [`Self::drain_asset`] empties it on the ack gate and the ASSET
+    /// budget, so what it holds is a window commitment exactly as theirs is, and
+    /// a producer that did not count it would grow the bucket past the window.
+    fn asset_room(&self) -> usize {
+        MAX_UNACKED.saturating_sub(self.pending_asset.len() + self.unacked.len())
+    }
+
     /// The room the bucket a message joins still has, which is the one its
     /// whole message is admitted against: the land bucket for the dwell reply
-    /// the pin writes on the Land category, the task outbox for everything else
-    /// (Q884).
-    fn bucket_room(&self, to_land: bool) -> usize {
-        if to_land {
-            self.land_room()
-        } else {
-            self.task_room()
+    /// the pin writes on the Land category, the asset bucket for a transfer
+    /// answer the pin writes on the Asset category, the task outbox for
+    /// everything else (Q884, Q939).
+    fn bucket_room(&self, bucket: AvatarBucket) -> usize {
+        match bucket {
+            AvatarBucket::Land => self.land_room(),
+            AvatarBucket::Asset => self.asset_room(),
+            AvatarBucket::Task => self.task_room(),
         }
     }
 
@@ -8703,6 +9009,48 @@ impl State {
                         // (`LLClientView.cs` 786) and the frame must be able to
                         // tell this circuit's drag from a replacement's.
                         generation: expect.generation,
+                    },
+                );
+            }
+        } else if packet.id == TransferRequest::ID {
+            // `HandleTransferRequest` (`LLClientView.cs` 10192-10221 at Pin10),
+            // registered at 8520. It reads `TransferInfo.SourceType` and
+            // branches on the three sources it names, and `MakeAssetRequest`
+            // (13295-13301) picks the asset id out of `Params` by that source —
+            // so the four fields the packet carries are all that reaches the
+            // region and the three ids come out of `params` on the frame thread,
+            // at the offsets 10225-10227 names. The packet carries no
+            // `AgentData`, so `valid_packet_ids` above has nothing to check and
+            // `expect.agent_id` is the only identity; every refusal in
+            // `HandleSimInventoryTransferRequestWithPermsCheck` (10223-10332) is
+            // a bare `return` and the packet is never answered.
+            if let Ok(request) = packet.decode::<TransferRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::TransferRequest {
+                        transfer_id: request.transfer_info.transfer_id,
+                        channel_type: request.transfer_info.channel_type,
+                        source_type: request.transfer_info.source_type,
+                        params: request.transfer_info.params,
+                    },
+                );
+            }
+        } else if packet.id == TransferAbort::ID {
+            // `HandleTransferAbort` (`LLClientView.cs` 11586-11588 at Pin10),
+            // registered at 8530, and **empty**. `SendTransferAbort`
+            // (3318-3325) — the one method that builds a `TransferAbortPacket` —
+            // has no caller anywhere in the tree, a missing asset going through
+            // `SendAssetNotFound` (3810-3821) instead. The post exists so the
+            // packet is recognised rather than falling out of this chain, and
+            // the frame's apply arm sends nothing, logs nothing and changes
+            // nothing, which is what the pin does. As with 153 above the packet
+            // carries no `AgentData`.
+            if let Ok(abort) = packet.decode::<TransferAbort>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::TransferAbort {
+                        transfer_id: abort.transfer_info.transfer_id,
+                        channel_type: abort.transfer_info.channel_type,
                     },
                 );
             }
@@ -13817,6 +14165,13 @@ mod tests {
                 // reply is the `UpdateCreateInventoryItem` the inventory
                 // service's add owes the mover, and it comes back on the feed.
                 | SceneCall::MoveTaskInventory { .. }
+                // Q939's asset transfer is a post with no answer too: the reply
+                // is a `TransferInfo` and one or more `TransferPacket`s the
+                // region sends to the viewer that asked, or silence, and the
+                // (155) abort's handler is empty at the pin so its post answers
+                // nothing either way.
+                | SceneCall::TransferRequest { .. }
+                | SceneCall::TransferAbort { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }

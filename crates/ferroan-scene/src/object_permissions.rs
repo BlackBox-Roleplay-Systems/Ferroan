@@ -58,6 +58,12 @@
 //
 // CanResetScript, CanEditScript, CanViewScript and
 // GetObjectItemPermissions at the same revision (Q846).
+//
+// CanEditNotecard (1443-1518) and the user-inventory arms of CanViewScript
+// (2092-2126) and CanViewNotecard (2183-2201) at the same revision (Q939), as
+// InventoryAccessModule.CanGetAgentInventoryItem (1343-1389) and
+// LLClientView.HandleSimInventoryTransferRequestWithPermsCheck
+// (10223-10332) reach them.
 
 //! Scene permission decisions for building and inventory operations.
 
@@ -101,6 +107,44 @@ pub struct ActionTarget {
     pub masks: LinksetPermissions,
     pub attachment: bool,
     pub deleted: bool,
+}
+
+/// The four columns of one inventory item the item gates read, carried by value.
+///
+/// [`crate::StoredScene::with_task_inventory_source`] hands its inventory slice
+/// by reference and requires the body to be pure, and every gate here reads the
+/// same four words off one item: `OwnerID`, `CurrentPermissions`, `GroupID` and
+/// `GroupPermissions` (`TaskInventoryItem` / `InventoryItemBase` at libopenmetaverse
+/// a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b). Copying those four is what
+/// [`Self::can_edit_script_perms`] and [`Self::can_edit_notecard`] take, so a
+/// refused open copies no inventory row — the cost Q856's review of 27 December
+/// 2026 found in the contents door, which copied a whole part to answer one
+/// viewer's request.
+///
+/// [`Self::item_mask`] and [`Self::can_edit_notecard`] read all four; the two
+/// user-inventory view gates read one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemPerms {
+    /// `ti.OwnerID`, against whose absence the group branch at
+    /// `PermissionsModule.cs` 1491 turns.
+    pub owner_id: Uuid,
+    /// `ti.CurrentPermissions`, the mask the owner and the friend arm read.
+    pub current_permissions: u32,
+    /// `ti.GroupID`, zero for an item nobody owns a group with.
+    pub group_id: Uuid,
+    /// `ti.GroupPermissions`, the mask the group branch at 1506 reads.
+    pub group_permissions: u32,
+}
+
+impl From<&InventoryItem> for ItemPerms {
+    fn from(item: &InventoryItem) -> Self {
+        Self {
+            owner_id: item.owner_id,
+            current_permissions: item.current_permissions,
+            group_id: item.group_id,
+            group_permissions: item.group_permissions,
+        }
+    }
 }
 
 /// Link, delink and the ById variants take their privileges from account and group
@@ -315,6 +359,20 @@ impl ActionPermissions<'_> {
     /// `Scene.SetScriptRunning` (3561–3574) passes the packet's object id
     /// straight through.
     pub fn can_edit_script(&self, target: &ActionTarget, item: Option<&InventoryItem>) -> bool {
+        let item = item.map(ItemPerms::from);
+        self.can_edit_script_perms(target, item.as_ref())
+    }
+
+    /// [`Self::can_edit_script`] over an item's four columns by value (Q939).
+    ///
+    /// The transfer door resolves a task item through
+    /// [`crate::StoredScene::with_task_inventory_source`], which hands the slice
+    /// by reference and requires its body to be pure, and the gate behind it
+    /// reads four words off one item — the owner, the current mask, the group and
+    /// the group's mask. Handing it the [`ItemPerms`] those four words make
+    /// keeps the door from copying an inventory row to ask a question about it,
+    /// the cost Q856's review of 27 December 2026 found in the contents door.
+    pub fn can_edit_script_perms(&self, target: &ActionTarget, item: Option<&ItemPerms>) -> bool {
         match self.mode {
             PermissionMode::NoModule => return true,
             PermissionMode::Bypass => return self.bypass_value,
@@ -337,6 +395,113 @@ impl ActionPermissions<'_> {
         mask & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
     }
 
+    /// `CanEditNotecard` (`PermissionsModule.cs` 1443–1518 at Pin10) over
+    /// `GetObjectPermissions(user, sog, true)` (933–985) and the item's own two
+    /// masks, reached from `HandleSimInventoryTransferRequestWithPermsCheck`
+    /// (`LLClientView.cs` 10263–10266 at Pin10) when the task item is a
+    /// notecard.
+    ///
+    /// Three differences from [`Self::can_edit_script`] are the pin's and not
+    /// omissions. There is **no** `allowed_script_editors` arm: the key is read
+    /// at 1426–1427 of `CanEditScript` alone. There is **no** administrator arm
+    /// of its own either, so an administrator answers through
+    /// `GetObjectPermissions`'s `IsAdministrator` branch (944–950) — which is
+    /// why `privileged` carries [`Self::administrator`] here and `false` in the
+    /// script gate, whose own arm at 2089–2090 has already answered by then.
+    /// And the item's masks are read **directly** — `ti.CurrentPermissions` and
+    /// `ti.GroupPermissions` — not through `GetObjectItemPermissions`
+    /// (1042–1068), which the script path reaches and this one does not.
+    ///
+    /// `denyOnLocked` is true, as `CanViewScript` passes it (2137) and
+    /// `CanEditNotecard` passes it (1483).
+    ///
+    /// The user-inventory branch (1448–1471) is not here: this row's caller
+    /// always names a prim, the zero task id taking the other door
+    /// (`InventoryAccessModule.CanGetAgentInventoryItem` 1343–1389), whose own
+    /// view gates [`Self::can_view_script_in_inventory`] and
+    /// [`Self::can_view_notecard_in_inventory`] port.
+    pub fn can_edit_notecard(&self, target: &ActionTarget, item: Option<&ItemPerms>) -> bool {
+        match self.mode {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return self.bypass_value,
+            PermissionMode::Enforce => {}
+        }
+        // 1483–1485: `GetObjectPermissions(user, sog, true)` with the Modify
+        // bit, and a null part or parent group (1475–1480) has already answered
+        // false in the caller, which resolves both before it reaches here.
+        if self.object_mask(target, true, self.administrator, true) & PERM_MODIFY == 0 {
+            return false;
+        }
+        // 1487–1489: `part.Inventory.GetInventoryItem(notecard)` answering null.
+        let Some(item) = item else { return false };
+        if item.owner_id != self.agent {
+            // 1491–1510: the group's own path. `ti.GroupID.IsZero()` answers
+            // false, so does a user the group service does not know; a group
+            // that owns the item itself and holds ObjectManipulate answers on
+            // the item's own mask, and everyone else on the group's.
+            if item.group_id.is_nil() {
+                return false;
+            }
+            let Some(powers) = self.member_powers(item.group_id, true) else {
+                return false;
+            };
+            if item.group_id == item.owner_id
+                && powers & OBJECT_MANIPULATE != 0
+                && item.current_permissions & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
+            {
+                return true;
+            }
+            return item.group_permissions & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY;
+        }
+        // 1512–1515: "Require full perms".
+        item.current_permissions & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
+    }
+
+    /// `CanViewScript`'s user-inventory branch (2092–2126 at Pin10) as
+    /// `InventoryAccessModule.CanGetAgentInventoryItem` (1362–1369) reaches it
+    /// with `objectID` zero (Q939): the bypass value, then an administrator,
+    /// then the item's own Modify and Copy bits.
+    ///
+    /// The library fallback the branch tries between the administrator and the
+    /// mask (2096–2102) is **not** here, and it is not unported: this function is
+    /// handed the item's four permission columns and nothing says which store
+    /// they came from, and a library row never reaches it at all. The region's
+    /// library is in-process, so the read that answers "Implicitly readable" runs
+    /// on the region's transfer worker beside the inventory read it follows
+    /// (`crates/ferroan-region/src/asset_transfer_drive.rs`, `fetch_item`), and
+    /// the frame's gate admits the row on `TransferItem::library` before it builds
+    /// an `ItemPerms`. The prim-inventory branch
+    /// (2127–2161) is [`Self::can_edit_script_perms`], the same body behind
+    /// `CanEditScript`'s fall-through (1432).
+    pub fn can_view_script_in_inventory(&self, item: &ItemPerms) -> bool {
+        self.can_view_in_inventory(item, PERM_MODIFY | PERM_COPY)
+    }
+
+    /// `CanViewNotecard`'s user-inventory branch (2183–2201 at Pin10), reached
+    /// the same way (1370–1377) and for the same reason. The mask differs:
+    /// "Notecards are always readable unless no copy", so Copy alone decides
+    /// where a script needs Modify and Copy.
+    pub fn can_view_notecard_in_inventory(&self, item: &ItemPerms) -> bool {
+        self.can_view_in_inventory(item, PERM_COPY)
+    }
+
+    /// The two view gates' shared body: the module's two arms ahead of the mask,
+    /// then `CurrentPermissions` against `mask`. Both read the same item the
+    /// caller already resolved, so the second `GetItem` the pin makes here
+    /// (2095, 2186) is not repeated.
+    fn can_view_in_inventory(&self, item: &ItemPerms, mask: u32) -> bool {
+        match self.mode {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return self.bypass_value,
+            PermissionMode::Enforce => {}
+        }
+        // "A god is a god is a god" (2089–2090, 2180–2181).
+        if self.administrator {
+            return true;
+        }
+        item.current_permissions & mask == mask
+    }
+
     /// `GetObjectItemPermissions(userID, ti)` (`PermissionsModule.cs`
     /// 1042–1068 at Pin10): the item's own mask for its owner and for a
     /// friend, every bit for an administrator, and for a group member the
@@ -351,7 +516,7 @@ impl ActionPermissions<'_> {
     /// client-cache slot (562–574) is not what either caller reaches. Ferroan
     /// wires no friend grant, so the third arm is dead here as the
     /// `friend_grant: &no_friend_grant` every by-id gate passes makes it.
-    fn item_mask(&self, item: &InventoryItem) -> u32 {
+    fn item_mask(&self, item: &ItemPerms) -> u32 {
         if item.owner_id == self.agent {
             return item.current_permissions;
         }
