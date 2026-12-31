@@ -2994,7 +2994,10 @@ mod replay {
         // The mask the observation matched is the constant, read out of the
         // recording's own hex spelling of the pin's enum value.
         let mask = &fixture.crc.placement_element.mask;
-        assert!(mask.starts_with("0x"), "the recording spells the mask in hex: {mask}");
+        assert!(
+            mask.starts_with("0x"),
+            "the recording spells the mask in hex: {mask}"
+        );
         assert_eq!(
             u32::from_str_radix(&mask[2..], 16).expect("the recorded mask is hexadecimal"),
             crate::placement::PLACEMENT_CRC_MASK,
