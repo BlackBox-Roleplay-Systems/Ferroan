@@ -26865,7 +26865,7 @@ mod tests {
     /// Twenty deletes that each end with no answer, one at a time, and the bound
     /// that must not fill for good.
     ///
-    /// `region.inventory-op-jobs` is sixteen places (`frame.rs` 6719) and a place
+    /// `region.inventory-op-jobs` is sixteen places (`frame.rs` 6731) and a place
     /// comes back only when the job's `MoveSlot` is dropped. On these three
     /// roads the worker drops it by posting the threw completion, whose frame arm
     /// frees the place before it drains the queue. A completion that never came,
