@@ -238,6 +238,65 @@ pub struct MaterialsCaps {
     /// [`MAX_CONTINUATION_FILL`]. Its own lock and never held across an await,
     /// the way the store's is not.
     outstanding: Mutex<Vec<(Uuid, u8)>>,
+    /// One resolve pass at a time, held across the whole flight and not only
+    /// across the take (Q923's fourth finding). [`MaterialsCaps::resolve_pending`]
+    /// is the only holder, and it is an `async` lock because the pass awaits the
+    /// asset service inside it.
+    resolve: tokio::sync::Mutex<()>,
+}
+
+/// The work one resolve pass took out of the queue and has not written back
+/// (Q923's fourth finding).
+///
+/// A pass takes [`MaterialsCaps::outstanding`] destructively and the frame's
+/// queue destructively with it, because two passes over one id would resolve it
+/// twice and `decode_asset` raises a refcount for an id the store already holds
+/// rather than skipping it. Taking is also how a cancelled pass loses work: the
+/// `await` inside the fetch loop can be dropped at any point, and a future that
+/// is dropped never runs the code after the loop which writes the remainder back.
+/// The guard holds the whole take for the flight and puts it back when the pass
+/// ends without settling, so an interrupted read leaves every id it took with a
+/// path into the next one instead of losing them.
+///
+/// Putting a whole take back is lossless in the other direction as well. An id
+/// the store came to hold while the pass was in flight is dropped by the next
+/// pass's already-held filter, which reads the store and fetches nothing for it,
+/// so restoring costs one `BTreeMap` lookup per id and no asset get.
+struct Carry<'a> {
+    outstanding: &'a Mutex<Vec<(Uuid, u8)>>,
+    held: Vec<(Uuid, u8)>,
+    settled: bool,
+}
+
+impl Carry<'_> {
+    /// Record that the pass wrote its remainder back, so the guard has nothing to
+    /// put back. A separate step and not part of [`Drop`], because the caller
+    /// writes the reconciled list into [`Carry::outstanding`] first and a guard
+    /// that restored afterwards would undo it.
+    fn settle(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for Carry<'_> {
+    fn drop(&mut self) {
+        if self.settled || self.held.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .outstanding
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for entry in self.held.drain(..) {
+            if guard.len() >= MAX_TRACKED_MATERIAL_IDS {
+                break;
+            }
+            if guard.iter().any(|(held, _)| *held == entry.0) {
+                continue;
+            }
+            guard.push(entry);
+        }
+    }
 }
 
 impl MaterialsCaps {
@@ -294,6 +353,7 @@ impl MaterialsCaps {
             frame,
             assets,
             now,
+            resolve: tokio::sync::Mutex::new(()),
             outstanding: Mutex::new(
                 outstanding
                     .into_iter()
@@ -331,27 +391,54 @@ impl MaterialsCaps {
     /// [`MAX_CONTINUATION_FILL`] and each id by [`MAX_TRACKED_MATERIAL_ATTEMPTS`],
     /// and the ids a pass does not reach are carried to the next one rather than
     /// dropped.
+    ///
+    /// One pass runs at a time, and a pass cancelled inside the fetch loop puts
+    /// back every id it took. Those are the fourth finding's two halves: an
+    /// overlapping read waits for the pass already resolving rather than
+    /// answering from a store that pass has not written yet, and an interrupted
+    /// read leaves its ids with a path into the next one instead of losing them.
+    /// See [`Carry`].
     async fn resolve_pending(&self) {
         let Some(assets) = self.assets.as_ref() else {
             return;
         };
+        // One pass at a time, and the lock is held across the whole flight rather
+        // than only across the take (Q923's fourth finding). The review suspended
+        // a GET inside this pass and issued a POST naming the id it was fetching:
+        // the POST found the outstanding list empty, because the GET had taken
+        // the id and had not written the store yet, and answered zero. With the
+        // lock the second read waits, and then finds the material in the store and
+        // drops it through the already-held filter below, which is 386-389's own
+        // answer to an id already held. The wait is bounded by what the pass is
+        // bounded by — [`MAX_CONTINUATION_FILL`] between fetches and
+        // [`MAX_TRACKED_MATERIAL_ATTEMPTS`] per id — with one fetch's latency on
+        // top of the last id a pass starts.
+        let _pass = self.resolve.lock().await;
         let admitted = self
             .frame
             .as_ref()
             .map_or_else(Vec::new, |frame| frame.pending_material_ids());
-        // Taken rather than read: two reads arriving together would otherwise
-        // resolve the same id twice, and `decode_asset` on an id the store
-        // already holds raises its refcount rather than skipping it.
-        let mut work: Vec<(Uuid, u8)> = self
-            .outstanding
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .drain(..)
-            .collect();
-        if work.is_empty() && admitted.is_empty() {
-            return;
-        }
-        work.extend(admitted.into_iter().map(|id| (id, 0)));
+        // Taken rather than read: two passes over one id would resolve it twice,
+        // and `decode_asset` on an id the store already holds raises its refcount
+        // rather than skipping it. The take is guarded, so a pass cancelled at
+        // the fetch loop's await puts it back instead of losing it.
+        let taken: Vec<(Uuid, u8)> = {
+            let mut guard = self
+                .outstanding
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut drained: Vec<(Uuid, u8)> = guard.drain(..).collect();
+            if drained.is_empty() && admitted.is_empty() {
+                return;
+            }
+            drained.extend(admitted.into_iter().map(|id| (id, 0)));
+            drained
+        };
+        let mut carry = Carry {
+            outstanding: &self.outstanding,
+            held: taken,
+            settled: false,
+        };
 
         // The ids the store already holds are dropped without a fetch, as 386-389
         // drops them: the pin's already-held branch raises the count and returns
@@ -361,7 +448,7 @@ impl MaterialsCaps {
         let mut kept: Vec<(Uuid, u8)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut overflow = 0usize;
-        for (id, attempts) in work {
+        for (id, attempts) in carry.held.iter().copied() {
             if !seen.insert(id) {
                 continue;
             }
@@ -458,6 +545,10 @@ impl MaterialsCaps {
         }
         let length = carrying.len();
         drop(carrying);
+        // The remainder is written, so the guard has nothing to put back. From
+        // here to the end of the pass there is no await, which is what makes the
+        // settle and the write above one atomic step as far as cancellation goes.
+        carry.settle();
         if dropped > 0 {
             ferroan_diag::drop_bound(
                 ferroan_diag::MATERIALS_TRACKED_IDS,
@@ -1293,6 +1384,26 @@ mod tests {
     async fn live_asset_client(
         documents: Vec<(Uuid, Vec<u8>)>,
     ) -> crate::remote_asset::AssetClient {
+        let (client, _release, _arrived) = gated_asset_client(documents, false).await;
+        client
+    }
+
+    /// [`live_asset_client`] over a service that holds every answer until the test
+    /// lets it through, with `gate` off for the ordinary case.
+    ///
+    /// The gate is what turns the overlapping-read case from a race a test hopes
+    /// to win into a claim it makes: a request announces itself on the returned
+    /// receiver and then waits for the sender before it answers, so the test knows
+    /// the pass is parked inside the fetch rather than merely slow. Without it the
+    /// two channels are unused and dropped, and the service answers at once.
+    async fn gated_asset_client(
+        documents: Vec<(Uuid, Vec<u8>)>,
+        gate: bool,
+    ) -> (
+        crate::remote_asset::AssetClient,
+        tokio::sync::broadcast::Sender<()>,
+        tokio::sync::mpsc::Receiver<()>,
+    ) {
         use axum::response::IntoResponse as _;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1300,12 +1411,26 @@ mod tests {
             .expect("a loopback port");
         let base = format!("http://{}", listener.local_addr().expect("the bound port"));
         let served = Arc::new(documents);
+        let (arrived_tx, arrived_rx) = tokio::sync::mpsc::channel(1);
+        // A broadcast and not an `mpsc`: every request subscribes its own
+        // receiver, and an `mpsc::Receiver` is not `Clone` for the router to hand
+        // one to each. The sender the test holds is a clone, so the router keeps
+        // one of its own and the test can still send the release.
+        let (release_tx, _release_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let release_sender = release_tx.clone();
         let app = axum::Router::new().route(
             "/assets/{id}",
             axum::routing::get(
                 move |axum::extract::Path(id): axum::extract::Path<String>| {
                     let served = Arc::clone(&served);
+                    let arrived_tx = arrived_tx.clone();
+                    let release_tx = release_tx.clone();
+                    let mut release_rx = release_tx.subscribe();
                     async move {
+                        if gate {
+                            arrived_tx.send(()).await.expect("the test is watching");
+                            let _ = release_rx.recv().await;
+                        }
                         let Ok(asset) = Uuid::parse_str(&id) else {
                             return axum::http::StatusCode::NOT_FOUND.into_response();
                         };
@@ -1343,7 +1468,12 @@ mod tests {
             .timeout(std::time::Duration::from_secs(5))
             .build()
             .unwrap();
-        crate::remote_asset::AssetClient::new(&base, http).expect("the service uri builds a client")
+        (
+            crate::remote_asset::AssetClient::new(&base, http)
+                .expect("the service uri builds a client"),
+            release_sender,
+            arrived_rx,
+        )
     }
 
     /// A capability over `store` with an explicit clock, an asset service and the
@@ -2368,6 +2498,114 @@ mod tests {
         assert!(
             store.lock().unwrap().is_empty(),
             "no service and no material"
+        );
+    }
+
+    /// A waker nothing wakes, for a test that has to hold a future in its hand
+    /// rather than let the runtime decide when the future yields.
+    fn parked_waker() -> std::task::Waker {
+        struct Never;
+        impl std::task::Wake for Never {
+            fn wake(self: Arc<Self>) {}
+        }
+        Arc::new(Never).into()
+    }
+
+    /// A pass dropped inside the fetch puts its id back (Q923's fourth finding).
+    ///
+    /// The review's second case: the in-flight GET was dropped before the fetch
+    /// completed, the next POST returned zero, and the id had no path back into
+    /// the queue. The take at the head of the pass is destructive and the
+    /// write-back sits after the await that never ran, so without the guard the
+    /// id is gone for the life of the region. [`Carry`] is what closes it, and
+    /// the manual poll below is the cancellation.
+    #[tokio::test]
+    async fn a_pass_dropped_mid_flight_puts_its_id_back() {
+        let (id, bytes) = material_asset(10);
+        let assets = live_asset_client(vec![(id, bytes)]).await;
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let caps = wired_to(Arc::clone(&store), Some(assets), vec![id], still_clock());
+        let mut pass = Box::pin(caps.resolve_pending());
+        let waker = parked_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(
+            pass.as_mut().poll(&mut cx).is_pending(),
+            "the pass did not park inside the fetch, so there is nothing to drop"
+        );
+        drop(pass);
+        assert_eq!(
+            caps.outstanding.lock().unwrap().as_slice(),
+            [(id, 0u8)].as_slice(),
+            "the dropped pass took the id and left no path back to it"
+        );
+        assert!(
+            store.lock().unwrap().is_empty(),
+            "the dropped pass resolved nothing, so the store holds nothing"
+        );
+    }
+
+    /// An overlapping read waits for the pass already resolving the id (Q923's
+    /// fourth finding).
+    ///
+    /// The review's first case: a GET suspended inside its fetch and a POST naming
+    /// the same id, which answered zero because the first pass had taken the id
+    /// out of the outstanding list and had not written the store yet. The second
+    /// read now waits on [`MaterialsCaps::resolve`], so it answers from a store
+    /// the first pass has finished writing, and the material is answered once and
+    /// not twice.
+    #[tokio::test]
+    async fn an_overlapping_read_waits_for_the_pass_resolving_the_id() {
+        let (id, bytes) = material_asset(11);
+        let (assets, release, mut arrived) = gated_asset_client(vec![(id, bytes)], true).await;
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let caps = wired_to(Arc::clone(&store), Some(assets), vec![id], still_clock());
+
+        let first = {
+            let caps = Arc::clone(&caps);
+            tokio::spawn(async move { caps.resolve_pending().await })
+        };
+        arrived
+            .recv()
+            .await
+            .expect("the fetch reached the service and the test is holding it");
+        assert!(
+            caps.outstanding.lock().unwrap().is_empty(),
+            "the first pass took the id, so the second read has nothing to take"
+        );
+        assert!(
+            store.lock().unwrap().is_empty(),
+            "and has not written the material yet"
+        );
+
+        let mut second = {
+            let caps = Arc::clone(&caps);
+            tokio::spawn(async move {
+                caps.handle(exchange(RENDER_MATERIALS_CAP, "GET", Vec::new()))
+                    .await
+                    .body
+            })
+        };
+        let parked = tokio::time::timeout(std::time::Duration::from_millis(200), &mut second).await;
+        assert!(
+            parked.is_err(),
+            "the second read answered while the first pass was still inside its fetch"
+        );
+
+        release.send(()).expect("the test lets the fetch answer");
+        first.await.expect("the first pass resolved");
+        let body = second.await.expect("the second read answered");
+        let rows = rows_of(&body);
+        assert_eq!(
+            rows.len(),
+            1,
+            "the overlapping read answered {} rows and the debt named one",
+            rows.len()
+        );
+        assert_eq!(id_of(&rows[0]), id);
+        assert_eq!(
+            store.lock().unwrap().refcount(id),
+            1,
+            "the two passes resolved the same id twice"
         );
     }
 }
