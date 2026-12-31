@@ -951,7 +951,7 @@ pub struct MaterialsFill {
 pub async fn fill_stored_objects(
     store: &Mutex<MaterialsStore>,
     groups: &[ferroan_scene::ObjectGroup],
-    assets: &crate::remote_asset::AssetClient,
+    assets: Option<&crate::remote_asset::AssetClient>,
 ) -> MaterialsFill {
     fill_stored_objects_with_clock(store, groups, assets, region_clock()).await
 }
@@ -961,10 +961,19 @@ pub async fn fill_stored_objects(
 /// monotonic seconds since this process's first reading — and the bound is a
 /// difference between two of its readings, the shape the module's other clock is
 /// and the one `Util.GetTimeStamp` has (`Util.cs` 3678-3682).
+///
+/// `assets` is [`None`] for a region with no `asset_server_uri`, and the walk
+/// runs anyway: the pin's own order is [`GetLegacyStoredMaterialsInPart`]'s store
+/// at 322 before [`GetStoredMaterialInFace`]'s fetch at 392, so an embedded
+/// material is in the collection whether or not the asset service is there
+/// (`AvatarFactoryModule`'s sibling case, Q923's second finding). What the fetch
+/// loop needs the client for is skipped, and nothing is carried on
+/// [`MaterialsFill::outstanding`], because a region with no client has no path
+/// that could resolve a carried id either.
 pub async fn fill_stored_objects_with_clock(
     store: &Mutex<MaterialsStore>,
     groups: &[ferroan_scene::ObjectGroup],
-    assets: &crate::remote_asset::AssetClient,
+    assets: Option<&crate::remote_asset::AssetClient>,
     now: Now,
 ) -> MaterialsFill {
     let mut fill = MaterialsFill::default();
@@ -1041,6 +1050,17 @@ pub async fn fill_stored_objects_with_clock(
     }
 
     fill.named = ids.len();
+    // 392 needs an asset service and a region with no `asset_server_uri` has
+    // none, so the fetch loop is the whole of what is skipped and the walk above
+    // — the legacy adoption at 348 and the collection at 355-364 — is all of it.
+    // Nothing goes on `outstanding` either: the capability returns before it
+    // takes anything when it has no client (`MaterialsCaps::resolve_pending`'s
+    // own first line), so a carried id would be an id with no path back to a
+    // fetch, and the pin's null `AssetService` throwing at 392 after it stored
+    // the embedded value at 322 is the same store and no debt.
+    let Some(assets) = assets else {
+        return fill;
+    };
     for (index, id) in ids.iter().copied().enumerate() {
         // One pass, bounded twice over: the count and the clock. What the pass
         // leaves is carried on [`MaterialsFill::outstanding`] and not dropped,
@@ -1742,7 +1762,7 @@ mod tests {
             .collect();
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let before = ferroan_diag::metrics();
-        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
         let after = ferroan_diag::metrics();
         assert_eq!(
             fill.stopped,
@@ -1804,7 +1824,7 @@ mod tests {
             .collect();
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let before = ferroan_diag::metrics();
-        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
         let after = ferroan_diag::metrics();
         assert_eq!(
             fill.stopped,
@@ -1867,7 +1887,8 @@ mod tests {
         let now: Now =
             Arc::new(move || counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as f64);
         let before = ferroan_diag::metrics();
-        let fill = fill_stored_objects_with_clock(&store, &groups, &dead_asset_client(), now).await;
+        let fill =
+            fill_stored_objects_with_clock(&store, &groups, Some(&dead_asset_client()), now).await;
         let after = ferroan_diag::metrics();
         let read = reads.load(std::sync::atomic::Ordering::SeqCst);
         assert!(
@@ -1932,7 +1953,7 @@ mod tests {
             },
         ];
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
-        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
         assert_eq!(
             fill,
             MaterialsFill {
@@ -2015,7 +2036,7 @@ mod tests {
             parts: vec![part_with_legacy_attribute(legacy, texture, face)],
         }];
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
-        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        let fill = fill_stored_objects(&store, &groups, Some(&dead_asset_client())).await;
         assert_eq!(
             fill,
             MaterialsFill {
@@ -2044,6 +2065,64 @@ mod tests {
         assert!(
             held.get(texture).is_none(),
             "the asset leg stored a material no service held"
+        );
+    }
+
+    /// Q923's second finding: the same part, and no asset client at all.
+    ///
+    /// The review repeated the passing embedded-startup case with only
+    /// `asset_server_uri` cleared and both verbs answered HTTP 200 with zero
+    /// rows, because `stage_caps` would not enter the walk without a client. The
+    /// pin's order is the answer: `GetStoredMaterialsInPart` runs
+    /// `GetLegacyStoredMaterialsInPart` at 348 and that stores the embedded value
+    /// at 322, while the fetch is 392 — twenty lines and one `if` later. A region
+    /// with no URI therefore adopts exactly what the region with a dead port
+    /// adopts, and the difference between the two runs is only in `named`: the
+    /// walk still counts the id the texture names, and carries nothing, because
+    /// the capability returns before it takes anything when it has no client and
+    /// a carried id would have no path back to a fetch.
+    #[tokio::test]
+    async fn the_startup_fill_adopts_with_no_asset_service_at_all() {
+        let Some((legacy, face)) = recorded_legacy_element() else {
+            unreachable!("the recording holds no `one-plain-element` legacy row to read");
+        };
+        let texture = Uuid::from_bytes([0x9a; 16]);
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part_with_legacy_attribute(legacy, texture, face)],
+        }];
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let fill = fill_stored_objects(&store, &groups, None).await;
+        assert_eq!(
+            fill,
+            MaterialsFill {
+                named: 1,
+                answered: 0,
+                stored: 0,
+                cleared: 0,
+                adopted: 1,
+                outstanding: Vec::new(),
+                stopped: None,
+            },
+            "348 did not run, or ran and adopted nothing, with no asset service: \
+             {fill:?}"
+        );
+        let held = store.lock().unwrap();
+        assert!(
+            held.get(legacy).is_some(),
+            "the material the part's attribute names is not in the store, which is \
+             the review's reproduction: a cleared `asset_server_uri` emptying the \
+             reply of a material the part carries"
+        );
+        assert_eq!(
+            held.refcount(legacy),
+            0,
+            "323 starts a migrated material's count at zero on this path too"
+        );
+        assert!(
+            held.get(texture).is_none(),
+            "the walk fetched with no client to fetch through"
         );
     }
 

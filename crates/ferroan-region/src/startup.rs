@@ -1384,8 +1384,11 @@ async fn stage_caps(
     // The asset client is built here and not shared with `environment_caps`'s,
     // for the reason that cap's own comment gives: the two are bound in different
     // stages and one outliving the other is not worth a shared seat. An unset
-    // `asset_server_uri` answers `None`, which is the pin's null `AssetService`
-    // and leaves the store empty rather than throwing out of an event.
+    // `asset_server_uri` answers `None`, which is the pin's null `AssetService`,
+    // and the pass below runs for it too: 322 stores the embedded value before
+    // 392 asks an asset service for one, so a region with no URI still adopts
+    // what its parts' own `OpenSim`/`Materials` attributes carry and only the
+    // fetch is skipped (Q923's second finding).
     let materials_assets = if materials_on {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -1397,10 +1400,22 @@ async fn stage_caps(
         None
     };
     let mut deferred = Vec::new();
-    if let (Some(frame), Some(assets)) = (terrain.as_ref(), materials_assets.as_ref()) {
+    // The module's switch and the frame gate this walk, and the asset client
+    // does not. The switch is the pin's: `AddRegion` (93-94) returns before it
+    // subscribes to `OnObjectAddedToScene` (99), so a region with the module off
+    // fills nothing there either. The client is not, because 322 stores the
+    // embedded value twenty lines before 392 asks an asset service for one, so a
+    // region whose `asset_server_uri` is unset still adopts what its parts' own
+    // `OpenSim`/`Materials` attributes carry and only the fetch is skipped
+    // (Q923's second finding).
+    if materials_on && let Some(frame) = terrain.as_ref() {
         let groups = frame.stored_groups();
-        let fill =
-            ferroan_region::materials::fill_stored_objects(&materials_store, &groups, assets).await;
+        let fill = ferroan_region::materials::fill_stored_objects(
+            &materials_store,
+            &groups,
+            materials_assets.as_ref(),
+        )
+        .await;
         deferred = fill.outstanding;
         if fill.stopped.is_some() {
             tracing::warn!(
