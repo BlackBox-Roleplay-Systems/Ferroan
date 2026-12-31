@@ -685,7 +685,10 @@ pub(crate) fn string_element(name: &str, text: &str) -> String {
 /// they are — `]]>` becomes `]]&gt;`, the `]]` untouched. A raw carriage
 /// return and a raw control byte are not valid XML and are not repaired here,
 /// because the pin hands them to the viewer as they are.
-fn escaped(text: &str) -> String {
+///
+/// The pin applies it in both encoder overloads, so the placement writer's
+/// text fields escape through it too (`crate::placement::text_element`).
+pub(crate) fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

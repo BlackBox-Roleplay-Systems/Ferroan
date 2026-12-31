@@ -80,7 +80,7 @@ use uuid::Uuid;
 
 use crate::create_update::CreateUpdateItem;
 use crate::inventory_transfer::{
-    binary_element, boolean_element, integer_element, string_element, uuid_element,
+    binary_element, boolean_element, escaped, integer_element, uuid_element,
 };
 
 /// `PermissionMask.All` (`Util.cs` 86), whose own value is `0x8e000`:
@@ -120,6 +120,22 @@ pub fn placement_alert(folder: &str, parent: Option<&str>) -> String {
     match parent {
         Some(parent) => format!("The item was placed in folder {folder} under {parent}"),
         None => format!("The item was placed in folder {folder}"),
+    }
+}
+
+/// The pin's **string** encoder overload (`LLSDxmlEncode.cs` 671-684): an empty
+/// text writes `<key>NAME</key><string />` and any other text its escaped form
+/// between closed tags. 13683 and 13688-13689 hand `item.Name` and
+/// `item.Description` over as plain strings, so this is the overload they
+/// reach — not the osUTF8 one the give's element writes with
+/// (`EventQueueGetHandlers.cs` 466-516), which has no empty form and records
+/// `<string></string>` instead. The escaping is the same five entities in both
+/// overloads ([`escaped`](crate::inventory_transfer::escaped)).
+fn text_element(name: &str, text: &str) -> String {
+    if text.is_empty() {
+        format!("<key>{name}</key><string />")
+    } else {
+        format!("<key>{name}</key><string>{}</string>", escaped(text))
     }
 }
 
@@ -217,9 +233,12 @@ impl PlacementNotice {
     /// The two text fields are **not** cut here. 13688-13689 hand `item.Name`
     /// and `item.Description` to the encoder as they are; the `new osUTF8(text,
     /// 255)` holders that cut the give's element are 478-479's and have no
-    /// counterpart in this method. Both are escaped by the encoder, as
-    /// [`string_element`](crate::inventory_transfer::string_element) escapes
-    /// them.
+    /// counterpart in this method. Both are plain strings, so they go through
+    /// the string overload at `LLSDxmlEncode.cs` 671-684
+    /// ([`text_element`](crate::placement::text_element)) — escaped, and an
+    /// empty one written `<string />` as the recording of
+    /// `link-the-first-add-is-refused` holds — and not through the osUTF8
+    /// overload the give's element uses, which has no empty form.
     ///
     /// `transaction` is 13632's `UUID.Random()`, drawn per element and not
     /// carried by the item; the frame draws one when it seats the delivery, as
@@ -270,8 +289,8 @@ impl PlacementNotice {
         ));
         element.push_str(&integer_element("SaleType", i64::from(item.sale_type)));
         element.push_str(&integer_element("SalePrice", i64::from(item.sale_price)));
-        element.push_str(&string_element("Name", &item.name));
-        element.push_str(&string_element("Description", &item.description));
+        element.push_str(&text_element("Name", &item.name));
+        element.push_str(&text_element("Description", &item.description));
         element.push_str(&integer_element(
             "CreationDate",
             i64::from(item.creation_date),
@@ -539,6 +558,39 @@ mod tests {
         assert!(
             element.contains(&"d".repeat(300)),
             "13689 writes item.Description as it is"
+        );
+    }
+
+    /// The two text fields go through the pin's **string** encoder overload
+    /// (`LLSDxmlEncode.cs` 671-684), which writes `<string />` for an empty
+    /// text — not the osUTF8 overload's `<string></string>` that the give's
+    /// element carries. 13683 and 13688-13689 pass `item.Name` and
+    /// `item.Description` as plain strings, and the recording of
+    /// `link-the-first-add-is-refused` holds `<key>Description</key><string />`.
+    #[test]
+    fn the_bulk_element_writes_an_empty_text_as_the_string_overload_does() {
+        let element = notice().bulk_element(Uuid::nil(), Uuid::nil());
+        assert!(
+            element.contains("<key>Description</key><string />"),
+            "671-684's empty form for the description the notice leaves empty: {element}"
+        );
+        assert!(
+            element.contains("<key>Name</key><string>Jacket</string>"),
+            "and the non-empty name keeps the closed form: {element}"
+        );
+        assert!(
+            !element.contains("<string></string>"),
+            "the give encoder's empty form belongs to the other overload and is \
+             not written here: {element}"
+        );
+        let mut escaped_desc = notice();
+        escaped_desc.item.description = "<d & 'e'>".to_owned();
+        let element = escaped_desc.bulk_element(Uuid::nil(), Uuid::nil());
+        assert!(
+            element
+                .contains("<key>Description</key><string>&lt;d &amp; &apos;e&apos;&gt;</string>"),
+            "the non-empty text is escaped by the same rule 671-684's non-empty \
+             branch applies: {element}"
         );
     }
 }
