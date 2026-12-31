@@ -2555,10 +2555,14 @@ const POSE_OWNER_STAND_IN: &str = "[POSE OWNER] stand-in";
 
 /// Which owner a Ferroan region has to have named (Q830, Q924).
 ///
-/// The harness writes `[Startup] physics = Jolt` for a Jolt run and no such key
-/// for a `basicphysics` run (`Physics::ferroan_startup_lines`), and
-/// `physics_selection::select` reads that key, so the two runs resolve to two
-/// different owners and each answer is checkable against the log.
+/// The harness writes `[Startup] physics = Jolt` for a Jolt run and
+/// `physics = basicphysics` for a `basicphysics` one
+/// (`Physics::ferroan_startup_lines`), and `physics_selection::select` reads
+/// that key, so the two runs resolve to two different owners and each answer is
+/// checkable against the log. The Basic arm writes its own name because an
+/// absent key is not an empty one: a run with no key of its own inherits the pin
+/// master's `physics = ubODE` and, since Q924, resolves to the characters this
+/// mapping does not ask a Basic run for, which refused the start.
 ///
 /// The shipped run names characters too, and its key is not one the harness
 /// wrote. The harness spawns the region with `--inidirectory` and no
