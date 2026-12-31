@@ -281,6 +281,18 @@ fn limit_hits(id: &str, action: &str) -> u64 {
 /// test changed.
 static UNDER_WAY_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// The lock the two tests asserting an exact delta on `im.delivery-queue` take
+/// around the whole of theirs, for the reason `UNDER_WAY_METRICS` gives.
+///
+/// The second failure is worth naming because it is not the obvious one. A test
+/// that reads nothing shared can still break a test that reads the counter:
+/// `a_refused_post_puts_nothing_on_the_frame` posts three packets past the bound
+/// to prove they cost the frame nothing, and each of those three refusals is a
+/// hit on `im.delivery-queue`, the counter the other test measures its deltas of
+/// zero, one and two against. Held in parallel the delta reads four and five,
+/// and the readout test fails on the number rather than on the bound.
+static QUEUE_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// How many places one recipient's slot holds, read off the module's own table.
 ///
 /// The count is the bound's own state and not an inference from a refusal:
@@ -866,8 +878,12 @@ async fn the_sixty_fifth_viewer_is_refused_and_reports() {
 /// fifth recipient's first post is the one that reaches the full queue. Nothing
 /// here posts a ninth to any of the four, so the test moves
 /// `im.viewer-under-way` not at all and needs no share of `UNDER_WAY_METRICS`.
+/// It does take `QUEUE_METRICS`, because the other test that refuses past this
+/// bound reads nothing and still moves the counter the deltas below are taken
+/// from.
 #[tokio::test]
 async fn a_full_delivery_queue_is_refused_and_reports() {
+    let _metrics = QUEUE_METRICS.lock().await;
     let frame = frame();
     let (lane, _inbox) = Lane::queued(module(&frame));
     let before = limit_hits(ferroan_diag::IM_DELIVERY_QUEUE, "refuse");
@@ -934,9 +950,12 @@ async fn a_full_delivery_queue_is_refused_and_reports() {
 ///
 /// The refusal is witnessed through the queue's own depth and not through
 /// `im.delivery-queue`'s counter: that counter is process-global, this test and
-/// `a_full_delivery_queue_is_refused_and_reports` both move it, and two tests
-/// reading deltas on one counter in parallel read each other's refusals. The
-/// readout itself is that test's, and `Receiver::len` moves nothing shared.
+/// `a_full_delivery_queue_is_refused_and_reports` both move it, and the readout
+/// this test does not take is the one the other measures its deltas against.
+/// `Receiver::len` and the module's count are each this test's own, so the
+/// witness costs the other test nothing — though the three refusals below do
+/// move the shared counter, which is why the two share `QUEUE_METRICS` instead
+/// of running in parallel.
 ///
 /// The fifth recipient is never attached and no delivery in this test is read off
 /// a feed; the gate is not exercised here either, since a packet the queue refuses
@@ -947,6 +966,7 @@ async fn a_full_delivery_queue_is_refused_and_reports() {
 /// `the_sixty_fifth_viewer_is_refused_and_reports` hold by reading the table.
 #[tokio::test]
 async fn a_refused_post_puts_nothing_on_the_frame() {
+    let _metrics = QUEUE_METRICS.lock().await;
     let frame = frame();
     let module = module(&frame);
     let (lane, mut inbox) = Lane::queued(module.clone());
