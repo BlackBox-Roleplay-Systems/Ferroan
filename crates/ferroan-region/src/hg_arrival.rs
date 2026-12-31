@@ -303,7 +303,8 @@ impl OfflineImClient {
     /// `OfflineIMServiceRemoteConnector.StoreMessage` (121–147), reached from
     /// `OfflineIMRegionModule.UndeliveredMessage` 225 (Q869): the thirteen
     /// fields of [`StoredMessage::to_fields`] with `METHOD=STORE` appended by
-    /// `MakeRequest` (164), posted to the URL the `GET` posts to, and the
+    /// `MakeRequest` (164), posted to the same `{OfflineMessageURL}/offlineim`
+    /// endpoint the `GET` uses (169), and the
     /// reply's `RESULT` read the same way — `NULL` and `false`
     /// (case-insensitive) are the two refusals, and a `RESULT` that is neither
     /// a string nor absent falls through to [`StoreReply::Saved`] exactly as

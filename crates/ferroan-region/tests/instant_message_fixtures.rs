@@ -708,7 +708,7 @@ fn offline_line(case: &Value) -> String {
     let answer = OfflineMessages::from_config(&config, runtime.handle().clone()).unwrap();
     let notice = match &answer {
         // 55-56 and 95-96: the module is off, so nothing subscribed and the pin's
-        // `HandleUndeliverableMessage` 203 answers `result(false)` without a post.
+        // `HandleUndeliverableMessage` 204 answers `result(false)` without a post.
         None => "none".to_owned(),
         Some(offline) => match offline.store(&message) {
             Store::Skipped | Store::Failed => "none".to_owned(),

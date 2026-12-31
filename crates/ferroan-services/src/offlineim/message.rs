@@ -190,7 +190,7 @@ impl StoredMessage {
     }
 
     /// `OfflineIMDataUtils.GridInstantMessage(GridInstantMessage)`
-    /// (`IOfflineIMService.cs` 100-119 at Pin10
+    /// (`IOfflineIMService.cs` 98-117 at Pin10
     /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), the thirteen strings the
     /// pin writes twice: into the `METHOD=GET` reply a `GetMessages` answers
     /// (`ServerUtils.BuildQueryString` never sees this one, it is the handler's

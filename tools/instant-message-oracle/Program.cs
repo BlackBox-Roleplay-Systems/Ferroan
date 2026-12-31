@@ -1029,7 +1029,7 @@ sealed class FixtureTransfer : MessageTransferModule
     /// needs neither reflection nor a second copy of its body, over the
     /// subscription `OfflineIMRegionModule.RegionLoaded` 109 made. What comes back
     /// is what the callback at 196-199 was given — `true` for dialog 0 and `false`
-    /// for every other stored dialog — and `"none"` is 203's own answer for an
+    /// for every other stored dialog — and `"none"` is 204's own answer for an
     /// event with no handler, which is the state a region whose
     /// `[Messaging]` section did not select the module is in.
     public string Undeliverable(GridInstantMessage im)

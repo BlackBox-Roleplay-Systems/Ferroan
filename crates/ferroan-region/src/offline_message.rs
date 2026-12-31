@@ -69,27 +69,32 @@
 //! # The gate
 //!
 //! `OfflineIMRegionModule.Initialise` 50-81 reads `[Messaging]` and turns the
-//! module off in four ways: the section absent (53-54), `OfflineMessageModule`
+//! module off three ways: the section absent (53-54), `OfflineMessageModule`
 //! not equal to its own `Name` — `"Offline Message Module V2"`, 132-135, whose
 //! `GetString` default is the empty string, so a region that says nothing selects
-//! nothing — an `OfflineMessageURL` that is empty, and a `RegionLoaded` 93-111
-//! that finds no `IMessageTransferModule`. The last is
-//! `[Messaging] MessageTransferModule` naming another module, which leaves the
-//! transfer module's `Initialise` 70-88 returning before it registers the
-//! interface; [`crate::config`]'s `Messaging::enabled` folds that key the same way
-//! and Q868's inbound handler reads it.
+//! nothing — and a local store that could not be loaded, 67-72, which logs and
+//! returns. A fourth is `RegionLoaded` 93-111 finding no `IMessageTransferModule`:
+//! that is `[Messaging] MessageTransferModule` naming another module, which leaves
+//! the transfer module's `Initialise` 70-88 returning at 79 without setting
+//! `m_Enabled`, and its `AddRegion` 90-101 then returning at 93 before 98
+//! registers the interface, so this module keeps `m_Enabled` and holds no scene,
+//! the same nothing by a different route. [`crate::config`]'s `Messaging::enabled`
+//! folds that key the same way and Q868's inbound handler reads it.
 //!
-//! An empty URL is a **divergence**, not the pin's local-service branch. 58-76
-//! opens `new OfflineIMService(config)` in the region process there, which reads
-//! the grid database; Ferroan's region does not, and P6.29 and P6.50 own that
-//! half (`docs/plans/PHASE6-VOICE-SEARCH-IM.md` section 3). So the module stays
-//! off and the startup warns, as [`crate::hg_arrival`] warns for the same key it
-//! reads — the two are the pin's one module and the pin's one URL, and a region
-//! that sets the module without the URL is told once by each.
+//! An empty `OfflineMessageURL` is **not** one of those four. 58-76 is the pin's
+//! local-service branch: 65 opens `new OfflineIMService(config)` in the region
+//! process, and that store reads the grid database, which a Ferroan region does
+//! not — P6.29 and P6.50 own that half
+//! (`docs/plans/PHASE6-VOICE-SEARCH-IM.md` section 3). An empty URL is therefore a
+//! fifth way here and a divergence from the pin: the module stays off and the
+//! startup warns, as [`crate::hg_arrival`] warns for the same key it reads — the
+//! two are the pin's one module and the pin's one URL, and a region that sets the
+//! module without the URL is told once by each.
 //!
 //! `ForwardOfflineGroupMessages` 79 is read from the same section and defaults to
-//! true. It gates 217-222: with it false a `GroupNotice` 32 or a `GroupInvitation`
-//! 3 is not stored, and the two other group dialogs the filter admits are not.
+//! true, the field's own initial at 46. It gates 217-222: with it false a
+//! `GroupNotice` 32 or a `GroupInvitation` 3 is not stored, and the other three
+//! the filter admits are.
 //!
 //! # What is stored
 //!
@@ -107,7 +112,7 @@
 //! # The notice
 //!
 //! 227-240 sends the sender a message of its own, and only for
-//! `MessageFromAgent` 0. [`FindClient`](#) 158-167 walks the module's scenes for
+//! `MessageFromAgent` 0. `FindClient` 158-167 walks the module's scenes for
 //! a non-child presence holding `im.fromAgentID` — the **sender**, not the
 //! recipient — and returns without sending when there is none.
 //!
@@ -120,7 +125,8 @@
 //! and an empty bucket, and its first argument is null, so 95-99's block does not
 //! run and `ParentEstateID` and `RegionID` keep their field defaults — 0 and the
 //! nil UUID — while `addTimestamp` stamps the clock at 101-102.
-//! [`docs/tranquillity-bugs/offline-im-notice-swaps-the-ids.md`] is the entry.
+//! [`docs/tranquillity-bugs/tb475-the-offline-notice-swaps-the-two-agent-ids.md`]
+//! is the entry.
 //!
 //! # Threading and bounds
 //!
@@ -155,13 +161,18 @@
 //! `script.instant-message-bytes`; the name stored is the one the object record
 //! or the bot record holds, uncut, as the pin stores it.
 //!
-//! Ferroan bounds the call's time and the pin's connector does not:
-//! `MakeRequest` passes no `timeoutsecs`, so `WebUtil.cs` 1244 builds its client
-//! with `-1`, while [`crate::grid::service_form`] checks against 30 seconds. A
-//! store that hangs holds this region's instant-message thread for that long and
-//! the messages behind it in the door's queue; the pin holds one of its
-//! `IMXMLRPCSendWorkers` threads instead. That deadline is the region's existing
-//! service allowance and adds no bound of its own to report.
+//! The call's deadline is the pin's own and not a bound Ferroan adds.
+//! `MakeRequest` passes no `timeoutsecs`, so `WebUtil.cs` 1244 hands
+//! `GetNewGlobalHttpClient` a `-1`, and 297's `timeout > 0 ? timeout : 30000`
+//! turns that into 30 seconds — the same 30 [`crate::grid::service_form`] checks
+//! against, so the region's existing service allowance is the pin's and reports
+//! nothing new. What differs is which thread pays for a hang. The pin raises the
+//! undelivered message from `DoSendIMviaXMLRPC` (`MessageTransferModule.cs` 466),
+//! which runs on one of the three `IMXMLRPCSendWorkers` threads 87 starts, so a
+//! store that never answers holds one of those and the grid sends behind it in
+//! that engine's queue; here the same hang holds this region's instant-message
+//! thread for the same 30 seconds, with the messages behind it in the door's
+//! queue.
 //!
 //! Not here, and open as the rest of the row: the **login retrieval**
 //! (`RetrieveInstantMessages` 174-204, which reads the stored set and hands it to
