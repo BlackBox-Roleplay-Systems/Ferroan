@@ -7347,6 +7347,35 @@ mod tests {
         rows
     }
 
+    /// [`stored_invites`] read again until the store holds no invite, or until
+    /// `window` has passed, and then the last read as it stood.
+    ///
+    /// 411's withdrawal is the last thing the accept branch does and the reply
+    /// the region answers with is built after it, while 403's added-member
+    /// message leaves before both. A test that reads the store the moment that
+    /// message arrives is reading a state the region has not reached yet, and
+    /// the gap is long enough to be seen once the machine is carrying other
+    /// work. The window bounds the wait and the caller's own assertion still
+    /// fails when the withdrawal never comes, so this waits for an end state
+    /// and does not stand in for one.
+    async fn stored_invites_cleared(
+        database: &std::path::Path,
+        window: Duration,
+    ) -> Vec<(String, String, String, String)> {
+        let deadline = tokio::time::Instant::now() + window;
+        loop {
+            let rows = stored_invites(database).await;
+            if rows.is_empty() {
+                return rows;
+            }
+            let rest = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rest.is_zero() {
+                return rows;
+            }
+            tokio::time::sleep(rest.min(Duration::from_millis(25))).await;
+        }
+    }
+
     /// Whether the store holds a membership row for `principal` in `group`, read
     /// over a second connection for the reason [`stored_invites`] gives.
     async fn stored_member(database: &std::path::Path, group: &str, principal: &str) -> bool {
@@ -7737,9 +7766,13 @@ mod tests {
             stored_member(&groups_db, Q760_EAST, &invitee.agent_id.to_string()).await,
             "384's AddAgentToGroup stored no membership row"
         );
-        // 411, inside the accept branch and after both of its legs.
+        // 411, inside the accept branch and after both of its legs. The added
+        // message above has already left by the time the withdrawal is reached,
+        // so the read waits for the store and not for the packet.
         assert!(
-            stored_invites(&groups_db).await.is_empty(),
+            stored_invites_cleared(&groups_db, Duration::from_secs(10))
+                .await
+                .is_empty(),
             "411 left the invite stored after the accept"
         );
 
@@ -7777,7 +7810,9 @@ mod tests {
              text: {heard:?}"
         );
         assert!(
-            stored_invites(&groups_db).await.is_empty(),
+            stored_invites_cleared(&groups_db, Duration::from_secs(10))
+                .await
+                .is_empty(),
             "415's withdrawal left the invite stored after the decline"
         );
 
