@@ -3100,6 +3100,178 @@ mod tests {
             "168's cell is the post-edit page too, so the refusal is of the write              and not of one field in it"
         );
     }
+    /// The carry-over half of the admission stamp, on the cache's own (43) write.
+    ///
+    /// [`ProfileCache::insert`] carries the key's stamp over a rebuild because a
+    /// picks or classifieds write fetches nothing: the entry it replaces must still
+    /// refuse the answer an older admission would bring, or the window
+    /// [`ProfileCache::settle_props`] closes reopens through a route that never
+    /// settles. [`ProfileCache::merge_classified`] is 671-679's `AddOrUpdate` and
+    /// the one of the two rebuilds Q921's own (43) route runs, so this is that
+    /// route's witness and not a synthetic one.
+    ///
+    /// Replace `carried` in `insert` with `0` and the refusal below is the assertion
+    /// that reddens: the stale answer's generation is `1` against a stamp of `0`, so
+    /// `entry.settled >= generation` is false, the settle is accepted and the
+    /// pre-edit page is written over the post-edit one. Measured, not reasoned: the
+    /// run failed at that assertion with `left: Some([])`, `right: None`, and the
+    /// neighbouring `a_late_answer_admitted_before_the_one_that_settled_is_refused`,
+    /// which rebuilds nothing, stayed green on the same mutation.
+    #[test]
+    fn a_classifieds_rebuild_carries_the_stamp_and_the_stale_answer_is_still_refused() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(31);
+        let early = cache
+            .add_waiting(Uuid::from_u128(1), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked before the (43) is admitted"));
+        let late = cache
+            .add_waiting(Uuid::from_u128(2), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked after it is admitted"));
+        assert!(
+            late > early,
+            "the generations advance with the admissions, so the read after the \
+             (43) carries the higher one"
+        );
+
+        let answer = |about: &str| SettledProfile {
+            props: Some(ferroan_services::profiles::UserProfileProperties {
+                about_text: about.to_owned(),
+                ..Default::default()
+            }),
+            born: None,
+            membership_type: None,
+            flags: 0,
+            avatar_groups: None,
+        };
+        // 160-172: the post-edit answer lands first and stamps the entry.
+        assert_eq!(
+            cache
+                .settle_props(avatar, answer("after"), late, now)
+                .map(|rows| rows.len()),
+            Some(2),
+            "the newer answer writes over the entry and 165's take hands both \
+             viewers back to fan out over"
+        );
+
+        // 671-679: a (43) answered from the service writes its record over the
+        // same entry through `insert`, and fetches nothing to stamp it with.
+        let classified = Uuid::from_u128(32);
+        cache.merge_classified(
+            avatar,
+            UserClassifiedAdd {
+                classified_id: classified,
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+
+        // The pre-edit answer lands last, across the rebuild, and is still refused.
+        assert_eq!(
+            cache.settle_props(avatar, answer("before"), early, now),
+            None,
+            "the older answer is refused across the rebuild, so the window does not \
+             reopen through a route that settles nothing"
+        );
+        let entry = cache
+            .get(avatar, now)
+            .expect("the entry the rebuild left in place");
+        assert_eq!(
+            entry.props.map(|props| props.about_text),
+            Some("after".to_owned()),
+            "165's cell is still the post-edit page and not the one the late read fetched"
+        );
+        assert!(
+            entry
+                .classifieds
+                .expect("the record the (43) cached")
+                .contains_key(&classified),
+            "and the rebuild's own work survived the refusal, so what is refused is \
+             the settle and not the entry"
+        );
+    }
+
+    /// The (174) route's own stamping, on the cache and not over a socket.
+    ///
+    /// `avatar_properties_update` (`avatar_properties.rs` 380-473) writes, flushes
+    /// with [`ProfileCache::clear_props`] at 461-463 and then re-enters
+    /// `RequestAvatarProperties` on the same client at 469, which is `resident`
+    /// again and so a fresh [`ProfileCache::add_waiting`] and a fresh
+    /// [`ProfileCache::settle_props`]. That is why the generation machinery carries
+    /// no (174)-shaped call site of its own and why the test doc in `src/main.rs`
+    /// can say the (174) refresh "writes through the same `ProfileCache::settle_props`
+    /// this drives": it does, by re-entry and not by a second caller.
+    ///
+    /// The read the viewer started before its own edit is refused against what the
+    /// re-entry stamps, exactly as it is in
+    /// `a_late_answer_admitted_before_the_one_that_settled_is_refused`.
+    ///
+    /// What the flush does **not** do is part of the witness, and its limit is too.
+    /// [`ProfileCache::clear_props`] leaves `settled` alone — 917-928 names two
+    /// assignments and the pin's entry is a class — but that is not what refuses the
+    /// parked read below, and no test of this cache can make it load-bearing: a stamp
+    /// refuses an admission only when the stamp is at or past it, each admission
+    /// advances the generation, and the re-entry's is the newest there is. The
+    /// mutation `entry.settled = 0` after `waiting.clear()` inside the flush was run
+    /// and this test stayed green, so what the re-entry stamps is the whole of the
+    /// refusal and the flush's own stamp is a fidelity to 1621-1622 and not a bound.
+    #[test]
+    fn a_174_flush_and_reentry_stamp_the_generation_that_refuses_the_older_read() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let viewer = Uuid::from_u128(41);
+        // The read the viewer started before its own edit, admitted first.
+        let early = cache
+            .add_waiting(viewer, viewer, now)
+            .unwrap_or_else(|| panic!("the read started before the edit is admitted"));
+
+        // 1775-1783's flush: the properties and the waiting list go, the stamp does not.
+        assert!(
+            cache.clear_props(viewer, now),
+            "the flush finds the key, which 1620's failed `TryGetValue` would skip"
+        );
+
+        // 1785's re-entry: the viewer is out of the list the flush cleared, so it is
+        // admitted again and handed a generation of its own.
+        let refresh = cache
+            .add_waiting(viewer, viewer, now)
+            .unwrap_or_else(|| panic!("the (174)'s own refresh is admitted"));
+        assert!(
+            refresh > early,
+            "the re-entry is a later admission and carries the higher generation"
+        );
+
+        let answer = |about: &str| SettledProfile {
+            props: Some(ferroan_services::profiles::UserProfileProperties {
+                about_text: about.to_owned(),
+                ..Default::default()
+            }),
+            born: None,
+            membership_type: None,
+            flags: 0,
+            avatar_groups: None,
+        };
+        assert_eq!(
+            cache
+                .settle_props(viewer, answer("edited"), refresh, now)
+                .map(|rows| rows.len()),
+            Some(1),
+            "the refresh writes the edited page and 165's take hands the re-entered \
+             viewer back"
+        );
+        assert_eq!(
+            cache.settle_props(viewer, answer("pre-edit"), early, now),
+            None,
+            "and the read started before the edit is refused, so the page the edit \
+             refreshed is the page the next viewer is answered with"
+        );
+        let entry = cache.get(viewer, now).expect("the entry the refresh wrote");
+        assert_eq!(
+            entry.props.map(|props| props.about_text),
+            Some("edited".to_owned()),
+            "165's cell is the edited page and not the one the parked read fetched"
+        );
+    }
 
     /// `region.profile-reply-bytes`: the read stops at the bound and the call
     /// answers [`ProfileError::Body`], which all four handlers turn into their empty
