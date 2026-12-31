@@ -3189,6 +3189,110 @@ mod tests {
         region.send_to(&bytes, peer).await.unwrap();
     }
 
+    /// The sequence number [`reply_region`] gives the first of its two replies.
+    ///
+    /// Not one, because the queued prim a test sends before the step has already
+    /// taken one on that circuit. `Circuit::on_receive` (`tools/bot/src/circuit.rs`
+    /// 274-281) refuses a reliable packet whose sequence is in the circuit's
+    /// `RecentSequences`, and `Session::receive_datagram`
+    /// (`tools/bot/src/session.rs` 520-562) counts the datagram in `received()` at
+    /// 531 -- **before** that refusal at 552 -- and then drops it without
+    /// dispatching it. A reply carrying a taken sequence is therefore invisible to
+    /// the inbox while an arrival count still reports it as arrived, which is the
+    /// shape that makes a test pass without testing: the first reply never reaches
+    /// [`built_local`], the second does and is the one it returns on, the inbox is
+    /// left empty, and the account behind it has nothing to account for however it
+    /// is written.
+    ///
+    /// The circuit remembers the last 2048 sequences it saw and a fresh one
+    /// remembers none (`DEDUPE_WINDOW`, `crates/ferroan-protocol/src/reliability.rs`
+    /// 49-105), so two is the first number free after a single queued packet at
+    /// one.
+    const REPLY_SEQUENCE: u32 = 2;
+
+    /// A region side that answers one request, so that a test driven through
+    /// [`knock`] reaches the step's own wait instead of running out
+    /// [`built_local`]'s `STEP_WAIT` of fifteen seconds with nothing to answer it.
+    ///
+    /// It answers the first datagram it reads and then ends. The task ends on its
+    /// own once it has answered, a twenty second deadline bounds it if the request
+    /// never arrives, and [`Drop`] aborts it as well -- the shape
+    /// `ProbeRegion` in `temp_objects.rs` uses, so that nothing outlives the test.
+    struct ReplyingRegion(tokio::task::JoinHandle<()>);
+
+    impl Drop for ReplyingRegion {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// Start a [`ReplyingRegion`] on `region`, answering with `child` linked to
+    /// `root`.
+    ///
+    /// Two updates go out, one after the other in one pass of the task: the prim at
+    /// the place, which is the answer [`built_local`] returns on, and behind it the
+    /// same prim reported with `ParentID` the root, which is what [`linked_read`]
+    /// asks for. The second is left in the inbox by that return, and that is the
+    /// whole of what the link step's second account has to reach.
+    ///
+    /// Which of the two [`built_local`] reads first is the inbox's order and not a
+    /// matter of scheduling. `Session::drive` (`tools/bot/src/session.rs` 239-250)
+    /// keeps calling `pump_once` until its budget is spent and returns only then,
+    /// so both replies are queued before the `poll_inbox` loop that follows it runs
+    /// at all, and two datagrams from one socket to one address are delivered in
+    /// the order they were sent. Sending the second from another task would leave
+    /// the order to the executor.
+    ///
+    /// The datagram it answers is the first one on the socket, so a caller that
+    /// used [`loopback`] has to read the circuit code `Session::connect` already
+    /// sent before starting it.
+    ///
+    /// Its two replies carry [`REPLY_SEQUENCE`] and the one after it. They are not
+    /// one and two, for the reason that constant gives.
+    fn reply_region(
+        region: tokio::net::UdpSocket,
+        peer: std::net::SocketAddr,
+        root: u32,
+        child: u32,
+    ) -> ReplyingRegion {
+        ReplyingRegion(tokio::spawn(async move {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            // The datagram is read to learn that a request arrived and not to be
+            // decoded: a fixed buffer bounds the read, and a longer datagram is
+            // truncated rather than carried.
+            let mut buffer = [0u8; 4096];
+            let mut answered = false;
+            while !answered && Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(50), region.recv_from(&mut buffer))
+                    .await
+                {
+                    Ok(Ok((_length, _from))) => answered = true,
+                    Ok(Err(_)) => return,
+                    Err(_) => continue,
+                }
+            }
+            if !answered {
+                return;
+            }
+            for (sequence, parent) in [(REPLY_SEQUENCE, 0u32), (REPLY_SEQUENCE + 1, root)] {
+                let mut update = ObjectUpdate::default();
+                update.object_data.push(block(
+                    world::PCODE_PRIM,
+                    child,
+                    Uuid::from_u128(u128::from(child)),
+                    parent,
+                    HERE + Vec3::Y * 4.0,
+                ));
+                let mut bytes = Vec::new();
+                ferroan_protocol::build_packet(&update, sequence, true, false, &[], &mut bytes)
+                    .unwrap();
+                if region.send_to(&bytes, peer).await.is_err() {
+                    return;
+                }
+            }
+        }))
+    }
+
     /// Drive `session` until `count` datagrams have arrived, reading none of them.
     ///
     /// A loopback datagram is on the wire and not necessarily in the kernel's
@@ -3550,11 +3654,12 @@ mod tests {
     /// The link step depends on the same fact from the other side: [`built_local`]
     /// drives only the owner circuit, so a prim the observer's circuit was already
     /// serving is recorded here and refused there rather than read as the child the
-    /// second box rezzes. What this test does **not** do is drive that arm through
-    /// [`knock`]: with the region answering nothing else, [`built_local`] would run
-    /// out its own `STEP_WAIT` of fifteen seconds to prove a point this one proves
-    /// at once, and a region-side responder would be machinery no other test here
-    /// has.
+    /// second box rezzes. What this test holds is the helper's chat branch and not
+    /// that arm's own calls to it:
+    /// `a_link_reply_the_rez_wait_left_behind_does_not_answer_the_link` drives the
+    /// link step through [`knock`] against a region side that answers the second
+    /// box, which is what reddens when either of that arm's two accounts is taken
+    /// out.
     #[tokio::test]
     async fn a_queued_prim_on_the_other_circuit_is_accounted_for_too() {
         let (mut owner, _silent) = loopback().await;
@@ -3583,6 +3688,153 @@ mod tests {
         assert!(
             built.known.contains(&Uuid::from_u128(7)),
             "a prim queued on the chat circuit was not accounted for, so an object step would read it as one the region reported after the request"
+        );
+    }
+
+    /// The link step's two accounts, each driven through [`knock`] so that taking
+    /// either one out of that arm reddens this test.
+    ///
+    /// The first is what [`built_local`] is judged by. It accepts any prim at the
+    /// place that the `known` set does not hold, so a standing prim queued on the
+    /// circuit before the step was knocked on is read as the child the second box
+    /// rezzes, and the step links an object the region was already serving. The
+    /// queued prim here sits exactly at the place the link step rezzes into, which
+    /// is the one place [`built_in`] cannot tell it from the box.
+    ///
+    /// The second is what [`slice`] is judged by. [`built_local`] returns on the
+    /// first packet that named the child and leaves the rest of the inbox unread,
+    /// so the update behind that one -- the same child reported with `ParentID` the
+    /// root -- is still queued when `ObjectLink` goes out, and the wait then reads
+    /// it as the link's own answer. A region that sent nothing after the reply pair
+    /// would record PASS on a link it never confirmed.
+    ///
+    /// Both halves need a region side that answers the second box, because
+    /// [`built_local`] drives the owner circuit until `STEP_WAIT` and nothing else
+    /// here answers a circuit. [`ReplyingRegion`] is that side. What neither half
+    /// reaches is the account's **chat** circuit on the second call: nothing drives
+    /// that circuit between the two accounts, so a datagram in flight for it is
+    /// still in the kernel's queue rather than in the inbox and the second account
+    /// has nothing there to take. The chat drain of the *first* account is reachable
+    /// -- the queued link reply below is on that circuit -- and [`knock`] takes it
+    /// off before [`built_local`] runs, which is what makes the child this test
+    /// insists on the one the region answered with and not one it was serving.
+    ///
+    /// Both halves are measured rather than argued, each under `timeout` and each
+    /// with the file restored from a byte copy whose md5 matches at both ends.
+    /// Commenting out the arm's first `account_circuits` reddens this test alone
+    /// with *"the link step linked a prim the region was already serving instead of
+    /// the one the second box rezzed"*, `left: (4, 9)` against `right: (4, 20)`;
+    /// commenting out the second reddens it alone with *"the silent link recorded
+    /// PASS: the region answered ObjectUpdate"*. The second was run three times and
+    /// reddened three times: which of the reply pair [`built_local`] returns on is
+    /// the inbox's order and not a matter of scheduling, and an order is no witness
+    /// until it has been seen to hold.
+    #[tokio::test]
+    async fn a_link_reply_the_rez_wait_left_behind_does_not_answer_the_link() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let placed = HERE + Vec3::Y * 4.0;
+        let (root, child, standing) = (4u32, 20u32, 9u32);
+        let mut built = Built {
+            first: Some(root),
+            ..Default::default()
+        };
+
+        // What the region was already serving when the step was knocked on: a prim
+        // at the place the second box rezzes, on the circuit `built_local` drives,
+        // and on the observer's circuit the update that says that prim already has
+        // the root as its parent. Each comes from the socket its own session is
+        // connected to, because `receive_datagram` drops a datagram from any other
+        // address before it counts it (`tools/bot/src/session.rs` 528-530).
+        send_prim(&region, peer, standing, placed, 1).await;
+        send_link(&observer, chat.local_addr().unwrap(), root, standing, 1).await;
+        arrived(&mut owner, 1).await;
+        arrived(&mut chat, 1).await;
+
+        // The region side below answers the first datagram it reads, so everything
+        // already queued on this socket is read off before it starts -- the circuit
+        // code `Session::connect` sent is not the step's request. The drain ends on
+        // a quiet socket rather than on a count, so that which datagram it answers
+        // does not depend on a resend interval held in another module.
+        let mut queued = [0u8; 4096];
+        let mut drained = 0usize;
+        loop {
+            let read =
+                tokio::time::timeout(Duration::from_millis(200), region.recv_from(&mut queued))
+                    .await;
+            if !matches!(read, Ok(Ok((_length, _from)))) {
+                break;
+            }
+            drained += 1;
+        }
+        assert!(
+            drained >= 1,
+            "the region's socket held nothing, so the circuit code `Session::connect` sent never arrived"
+        );
+        let _region_side = reply_region(region, peer, root, child);
+
+        let step = crate::first_hour::Step::find("link-objects").expect("the walk knocks on it");
+        let knocked = knock(&harness(), &mut owner, &mut chat, step, &mut built).await;
+        let (linked_root, linked_child) = match knocked {
+            Knock::Sent(Seek::Linked { root, child }) => (root, child),
+            Knock::Heard(heard) => panic!("the link step reported no link: {}", resolve(&heard).1),
+            _ => panic!("the link step did not send its ObjectLink"),
+        };
+        assert_eq!(
+            (linked_root, linked_child),
+            (root, child),
+            "the link step linked a prim the region was already serving instead of the one the second box rezzed"
+        );
+
+        // The region answers nothing after the reply pair, so the link stays
+        // unanswered. Both circuits are polled, as [`wait_for_answer`] polls them
+        // for a step whose [`circuit_of`] is [`Where::Either`], and the loop is
+        // bounded so that a test with nothing to wait for fails on its own
+        // assertion rather than on `STEP_WAIT`.
+        let circuit = circuit_of("link-objects");
+        let seek = Seek::Linked {
+            root,
+            child: linked_child,
+        };
+        let mut heard = Heard::default();
+        for _ in 0..20 {
+            if circuit.permits(Where::Owner)
+                && slice(
+                    &mut owner,
+                    "link-objects",
+                    &seek,
+                    &mut built,
+                    Where::Owner,
+                    &mut heard,
+                )
+                .await
+            {
+                break;
+            }
+            if circuit.permits(Where::Chat)
+                && slice(
+                    &mut chat,
+                    "link-objects",
+                    &seek,
+                    &mut built,
+                    Where::Chat,
+                    &mut heard,
+                )
+                .await
+            {
+                break;
+            }
+        }
+        assert!(
+            heard.error.is_none(),
+            "the link's wait failed on its own circuit rather than staying silent: {}",
+            heard.error.unwrap_or_default()
+        );
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            heard.answer.is_none() && verdict == Verdict::Missing,
+            "the silent link recorded {verdict}: {note}"
         );
     }
 
