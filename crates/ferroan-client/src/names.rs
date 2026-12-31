@@ -47,15 +47,17 @@
 //! service knows gets no reply and is cached as unknown. A resident whose
 //! names came with its arrival and whose account is missing is answered with
 //! those names and stays untried. Entries last 30 minutes after a lookup and
-//! an hour after an arrival. A Hypergrid creator is kept with no expiry until
-//! that lookup replaces it. The lookups never run on the circuit or the
-//! frame thread.
+//! an hour after an arrival, and the purge that drops them runs on a timer
+//! task of its own, on the pin's 120-second schedule, which no name request or
+//! picker listing moves. A Hypergrid creator is kept with no expiry until that
+//! lookup replaces it. The lookups never run on the circuit or the frame
+//! thread.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ferroan_diag::{
@@ -88,8 +90,9 @@ const ARRIVAL_FOR: Duration = Duration::from_millis(3_600_000);
 /// `Purge` timer runs on (`:101-144`, rescheduled at `:138`) and not a time to
 /// live, so an entry whose stamp has passed stays in `m_values` — and so stays
 /// visible to `GetUserData`'s scan over `m_userCacheByID.Values` (`:311`) —
-/// until that timer next fires. Reported under `region.name-cache-purge` with
-/// the entries one sweep dropped.
+/// until that timer next fires. [`serve_purge`] is this side's timer, and the
+/// interval is also its re-poll while the timer is disarmed. Reported under
+/// `region.name-cache-purge` with the entries one sweep dropped.
 pub const NAME_CACHE_PURGE: Duration = Duration::from_millis(120_000);
 /// `Util.StringToBytes256` keeps 255 bytes with the terminator.
 const NAME_FIELD: usize = 255;
@@ -160,7 +163,7 @@ struct Shared {
     cache: Mutex<Retained>,
 }
 
-/// `m_values` and `m_expireControl` together with the anchor of the last purge.
+/// `m_values` and `m_expireControl` together with the anchor of the next fire.
 /// The two dictionaries the pin keeps in step (`ExpiringCacheOS.cs` 40-41,
 /// written together at `:151-160` and `:178-190`) are one map here, because
 /// every read of one is a read of the other.
@@ -171,16 +174,13 @@ struct Retained {
     /// from `:162` and `:196`) and disarms it whenever the cache empties
     /// (`Remove` at `:210-211`, `Clear` at `:222`, `Purge` at `:106-110` and
     /// `:135-136`); it reschedules `m_expire` milliseconds after every fire
-    /// (`:138`, `:141`). This side has no timer for the cache, so the sweep runs
-    /// on the first access at or after the due time and the next due time is
-    /// that access plus the interval. An entry whose stamp has passed is
-    /// therefore answered until the first access at or after the due time that
-    /// follows it: never earlier than the pin's fire, and on the pin's schedule
-    /// only while something touches the cache at least once an interval, an idle
-    /// cache holding the entry in the map for as long as it is idle. That is a
-    /// difference in memory and not in visibility, because
-    /// [`RegionNames::cached_users`] sweeps before it lists and so tests no
-    /// expiry of its own.
+    /// (`:138`, `:141`). [`serve_purge`] is this side's timer and
+    /// [`Retained::purge`] its only caller, so the schedule is set by the adds
+    /// and the fires alone: an entry whose stamp has passed is answered until
+    /// the pin's next fire would land, whether or not picker traffic touches
+    /// the cache in between. A request between two fires lists the retained
+    /// entries (`ExpiringCacheOS.cs` 356-372 copies `m_values.Values` with no
+    /// expiry test) and moves neither the map nor the schedule.
     purge_due: Option<Instant>,
 }
 
@@ -188,6 +188,8 @@ impl Retained {
     /// `ExpiringCacheOS.Purge` (`:101-144`), which removes a key only when its
     /// stamp is positive and already past — `expire > 0 && expire < now` at
     /// `:117-118` — so a `NOEXPIRE` entry, `None` here, is never dropped.
+    /// [`serve_purge`] is its only caller, and it calls it at the due time with
+    /// the execution-time clock the pin reads at `:112`.
     ///
     /// Returns the number of entries the sweep dropped, which is what
     /// `region.name-cache-purge` reports. The sweep is bounded twice over: at
@@ -195,7 +197,10 @@ impl Retained {
     /// in one pass.
     fn purge(&mut self, now: Instant) -> usize {
         // A disarmed timer is `m_purgeTimer == null`, and a due one is the fire
-        // this access stands in for.
+        // [`serve_purge`] sleeps to. A wake that lands after the cache emptied
+        // and a fresh `Add` re-armed finds the new, later due here and stays a
+        // no-op until it arrives: a re-arm is always one interval past a time
+        // at or after the old fire, so no fire is missed by waiting it out.
         if !self.purge_due.is_some_and(|due| now >= due) {
             return 0;
         }
@@ -238,7 +243,7 @@ impl Retained {
 
 /// One interval past `now`, and `now` itself past the clock's own end: a
 /// deadline that cannot be written is one that is already due, and the sweep
-/// then runs on every access rather than not at all.
+/// then runs at every wake of [`serve_purge`] rather than not at all.
 fn next_due(now: Instant) -> Instant {
     now.checked_add(NAME_CACHE_PURGE).unwrap_or(now)
 }
@@ -267,7 +272,13 @@ impl Shared {
             .cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let dropped = cache.purge(now);
+        // No sweep here: the interval-gated purge is [`serve_purge`]'s alone
+        // and runs at the fire, so a request between two fires answers what
+        // the cache retains. The single-entry test below is this path's own
+        // and pre-dates the watcher; it is stricter than the pin's
+        // two-argument `TryGetValue` (`ExpiringCacheOS.cs` 286-294, the pure
+        // read `UserManagementModule.cs` 212 uses), which answers a stamp that
+        // has passed, and `a_looked_up_entry_lasts_30_minutes` pins it.
         let answer = match cache.entries.get(&id) {
             Some(entry) if entry.expires.is_none_or(|at| at > now) => Some(entry.clone()),
             Some(_) => {
@@ -278,7 +289,6 @@ impl Shared {
             None => None,
         };
         drop(cache);
-        report_purge(dropped);
         answer
     }
 
@@ -288,12 +298,10 @@ impl Shared {
     /// the lock [`Shared::get`] takes, so a lookup that lands mid-scan is either
     /// in it or not and never half-read.
     fn cached_users(&self) -> Vec<(Uuid, String, String)> {
-        let now = Instant::now();
-        let mut cache = self
+        let cache = self
             .cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let dropped = cache.purge(now);
         let users = cache
             .entries
             .iter()
@@ -305,11 +313,11 @@ impl Shared {
             // 356-372 copies `m_values.Values` straight into its answer) and the
             // pin's scan therefore answers an entry whose stamp has passed until
             // the next `Purge` fires (`:117-118`, applied at `:127-131`). Expiry
-            // is enforced by the sweep above and nowhere else.
+            // is enforced by [`serve_purge`] at the fire and nowhere else: the
+            // scan removes nothing and moves no schedule.
             .map(|(id, entry)| (*id, entry.name.first.clone(), entry.name.last.clone()))
             .collect();
         drop(cache);
-        report_purge(dropped);
         users
     }
 
@@ -320,7 +328,8 @@ impl Shared {
             .cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let dropped = cache.purge(now);
+        // No interval-gated sweep here either: [`serve_purge`] owns that, and
+        // the fire it runs at is the pin's schedule and no write moves it.
         if !cache.entries.contains_key(&id) && cache.entries.len() >= MAX_NAME_CACHE {
             // The cap's own sweep, which is not interval-gated: a full cache
             // gives up its expired entries at once whatever the last purge did,
@@ -349,7 +358,6 @@ impl Shared {
         cache.entries.insert(id, entry);
         cache.arm(now);
         drop(cache);
-        report_purge(dropped);
     }
 
     /// `GetUser`: the names to answer, or `None` for an unknown id.
@@ -423,6 +431,11 @@ impl RegionNames {
         });
         let (jobs, rx) = mpsc::channel(MAX_NAME_LOOKUPS);
         tokio::spawn(serve_lookups(Arc::clone(&shared), rx));
+        // One purge watcher per region, holding the cache only weakly: it is
+        // the pin's `Purge` timer as a task, and the only interval-gated
+        // sweeper this side has, so the schedule survives picker traffic and
+        // an idle cache alike.
+        tokio::spawn(serve_purge(Arc::downgrade(&shared)));
         Self { shared, jobs }
     }
 
@@ -482,15 +495,14 @@ impl RegionNames {
     /// `:138`), which removes a key once `expire < now` and runs every
     /// `m_expire` milliseconds. The picker's cache is constructed with `120000`
     /// (`UserManagementModule.cs` 65), so an entry whose stamp passed is still
-    /// answered for up to 120 seconds after it, and this side keeps that
-    /// interval: [`Shared::purge`] runs the sweep at most once per
-    /// [`NAME_CACHE_PURGE`] and the scan reads whatever the sweep left. Where
-    /// the pin's window depends on where in the 120-second cycle the query
-    /// lands, this one runs from the first access at or after the due time, so
-    /// it is never narrower than the pin's; it keeps the pin's schedule only
-    /// while something touches the cache at least once an interval, and an idle
-    /// cache holds a passed stamp in the map until the next touch, which the
-    /// pin's timer does not. A sweep that drops entries reports under
+    /// answered for up to 120 seconds after it. This side keeps that schedule
+    /// with a timer task of its own: [`RegionNames::start`] spawns
+    /// [`serve_purge`], which sleeps to the due time [`Retained::purge_due`]
+    /// holds and runs [`Retained::purge`] there with the execution-time clock,
+    /// as the pin's timer fires. A picker request between two fires lists the
+    /// retained entries and moves neither the map nor the schedule, and an idle
+    /// interval keeps an expired resident exactly as long as the pin's timer
+    /// keeps him. A sweep that drops entries reports under
     /// `region.name-cache-purge`.
     ///
     /// One smaller difference stays. The pin's `valuesArrayCache` is rebuilt on
@@ -570,6 +582,67 @@ async fn serve_lookups(shared: Arc<Shared>, mut rx: mpsc::Receiver<Job>) {
             job.circuit.waiting.fetch_sub(1, Ordering::AcqRel);
             drop(permit);
         });
+    }
+}
+
+/// The pin's `Purge` timer as a task of its own, and this side's only
+/// interval-gated sweeper. `ExpiringCacheOS` arms one one-shot timer on the
+/// first `Add` (`CheckTimer`'s `??=` at `ExpiringCacheOS.cs` `:67`, called from
+/// `:162` and `:196`) and reschedules it `m_expire` milliseconds after every
+/// fire (`:138`, `:141`), so the schedule an entry survives on is set by the
+/// adds and the fires alone. This task keeps that schedule here: it sleeps to
+/// the due time [`Retained::purge_due`] holds and runs [`Retained::purge`]
+/// with the execution-time clock the pin reads at `:112`, so a picker request
+/// or a name lookup between two fires lists and answers the retained entries
+/// and moves nothing.
+///
+/// While the timer is disarmed — an empty cache (`:106-110`, `:135-136`,
+/// `:210-211`, `:222`) — nothing can expire into view, so the task re-polls an
+/// interval at a time and a fire is never missed: every (re-)arming sets its
+/// due one interval past a time at or after the poll that found the cache
+/// empty began, so the re-poll always ends at or before the new due. A wake
+/// against a schedule that moved under it is a no-op
+/// [`Retained::purge`]'s own due guard makes until the new due arrives, and a
+/// re-arm is always later than the due the task last slept to, because
+/// emptying and re-arming both happen after it. The task holds the cache only
+/// weakly, so it ends within one interval of the region's last
+/// [`RegionNames`] dropping: the lookup queue closes with it and the cache's
+/// last strong reference goes with that.
+async fn serve_purge(owner: Weak<Shared>) {
+    loop {
+        let Some(shared) = owner.upgrade() else {
+            return;
+        };
+        // The schedule is read under the lock and the guard dropped before any
+        // await, so no purge holds the cache across a sleep.
+        let due = {
+            let cache = shared
+                .cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            cache.purge_due
+        };
+        match due {
+            Some(due) => {
+                tokio::time::sleep_until(due).await;
+                // The sleep may have outlived the region, and the schedule may
+                // have moved under it: re-upgrade, and let `purge`'s due guard
+                // turn a wake against a moved schedule into a no-op.
+                let Some(shared) = owner.upgrade() else {
+                    return;
+                };
+                let dropped = {
+                    let mut cache = shared
+                        .cache
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    cache.purge(Instant::now())
+                };
+                report_purge(dropped);
+            }
+            // Disarmed: re-poll, an interval at a time.
+            None => tokio::time::sleep(NAME_CACHE_PURGE).await,
+        }
     }
 }
 

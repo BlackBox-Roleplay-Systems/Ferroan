@@ -66,10 +66,11 @@
 //! while the first pass of this item skipped an expired entry, so a resident
 //! whose name entry lapsed a moment ago was shown by a C# region and was not by
 //! this one. The review of 30 December asked for that interval back and it is
-//! kept — [`ferroan_client::RegionNames::cached_users`] tests no expiry and the
-//! cache sweeps on access under `region.name-cache-purge` — as
-//! [docs/found/Q920.md](../../../docs/found/Q920.md) records under "The expiry
-//! test, repaired". What is still not reproduced is the row bound below, which the
+//! kept — [`ferroan_client::RegionNames::cached_users`] tests no expiry, and
+//! the purge that removes the stale entries runs on a watcher task on the
+//! pin's 120-second schedule under `region.name-cache-purge`, which no picker
+//! request sweeps or moves — as [docs/found/Q920.md](../../../docs/found/Q920.md)
+//! records under "The expiry test, repaired" and §9. What is still not reproduced is the row bound below, which the
 //! pin has no equivalent of: `GetUserData`'s two page arguments are never read by
 //! its own body, so the pin answers every match it found and this one answers at
 //! most [`MAX_PICKER_ROWS`].

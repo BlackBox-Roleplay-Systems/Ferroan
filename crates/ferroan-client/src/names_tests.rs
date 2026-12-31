@@ -467,9 +467,82 @@ async fn a_cached_name_outlives_its_stamp_until_the_next_purge() {
 
     // That fire removes it, and with the cache empty the timer is disarmed.
     tokio::time::advance(Duration::from_millis(1)).await;
+    // The fire is [`serve_purge`]'s task to run, and a paused-clock test owes
+    // it the scheduling turn: an `advance` that crosses the due time moves the
+    // clock and returns, and the task it wakes is polled on the turn this
+    // yield gives it. The purge then reads the execution-time clock, this
+    // 3,720,000 ms, as the pin's callback does at `ExpiringCacheOS.cs` 112.
+    tokio::task::yield_now().await;
     assert!(region.cached_users().is_empty());
     assert!(
         region.shared.cache.lock().unwrap().purge_due.is_none(),
         "the timer is still armed on an empty cache"
     );
+}
+
+/// Q920's review-fix round, FIX 6: a picker listing removes no resident ahead
+/// of the pin's purge schedule. The review's case, measured against the
+/// unchanged Pin10 cache with a controlled clock: residents added at 0 and
+/// 60,000 ms, the cache left idle, and the list requested at 3,670,000 ms.
+/// The second resident's stamp passes at 3,660,000, between the fires at
+/// 3,600,000 and 3,720,000, and the unchanged Pin10 cache returned it at
+/// 3,670,000 and removed it at 3,720,000. Every number below is read off the
+/// pin, none is Ferroan's idea of how long a name lasts:
+///
+/// - `AddUser` keeps a local arrival for `LOCALEXPIRE`, 3,600,000 ms
+///   (`UserManagementModule.cs` 49, 1099), so the stamps are 3,600,000 and
+///   3,660,000.
+/// - The timer is armed by the first `Add` (`ExpiringCacheOS.cs` 64-68, its
+///   `??=` at 67) and rescheduled one interval after every fire (138, 141),
+///   the interval the constructor argument `UserManagementModule.cs` 65 gives
+///   the name cache: 120,000 ms. The fires are 120,000, 240,000, … 3,600,000,
+///   3,720,000.
+/// - The fire at 3,600,000 keeps the first resident, `expire > 0 && expire <
+///   now` (117-118) being false at equality.
+/// - `Values` (356-372, the copy at 365-366) tests no expiry, so the list at
+///   3,670,000 answers both; the fire at 3,720,000 removes both stamps and,
+///   the cache being empty, disarms the timer (106-110, 135-136).
+#[tokio::test(start_paused = true)]
+async fn the_idle_interval_keeps_a_resident_expired_between_two_purges() {
+    let first = Uuid::from_u128(48);
+    let second = Uuid::from_u128(49);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    region.add_arrival(first, "Ada", "Resident");
+    tokio::time::advance(Duration::from_millis(60_000)).await;
+    region.add_arrival(second, "Bea", "Resident");
+
+    // Idle from 60,000 ms: the fires in between remove nothing, and the fire
+    // at 3,600,000 keeps Ada, her stamp equal to the clock.
+    tokio::time::advance(Duration::from_millis(3_540_000)).await;
+    tokio::task::yield_now().await;
+
+    // 3,670,000 ms, between the fires at 3,600,000 and 3,720,000: Bea's stamp
+    // passed 10,000 ms ago and the pin's list still answers her. The listing
+    // removes nothing and moves no schedule.
+    tokio::time::advance(Duration::from_millis(70_000)).await;
+    let due = region.shared.cache.lock().unwrap().purge_due;
+    let listed = region.cached_users();
+    assert_eq!(
+        listed.len(),
+        2,
+        "the listing removed a resident: {listed:?}"
+    );
+    assert!(listed.contains(&(first, "Ada".to_string(), "Resident".to_string())));
+    assert!(listed.contains(&(second, "Bea".to_string(), "Resident".to_string())));
+    assert_eq!(
+        region.shared.cache.lock().unwrap().purge_due,
+        due,
+        "the listing moved the purge schedule"
+    );
+    assert_eq!(
+        due,
+        Some(tokio::time::Instant::now() + Duration::from_millis(50_000)),
+        "the next fire is not one interval past the listing"
+    );
+
+    // The fire at 3,720,000 ms removes both and disarms the timer.
+    tokio::time::advance(Duration::from_millis(50_000)).await;
+    tokio::task::yield_now().await;
+    assert!(region.cached_users().is_empty());
+    assert!(region.shared.cache.lock().unwrap().purge_due.is_none());
 }
