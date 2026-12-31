@@ -1,14 +1,27 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// Two stances, and the split is the point of the file.
+// Three stances, and the split is the point of the file.
 //
 // `wire` and `route` are recorded from a model of the pin. The outbound send at
 // `MessageTransferModule.SendInstantMessage` 140-184 reaches its grid branch
 // through `PresenceService` and `GridService`, both null on a scene that was
 // never loaded, and `Util.FireAndForget`'s worker would dial a region the
 // fixture cannot name; so `Route` walks the same decisions in this file and the
-// fixture README says so.
+// fixture README says so. `Wire` is a model of the *fields* only: it reads the
+// case and spells them out, and nothing of the pin runs.
+//
+// `send` is recorded from the pin's own assemblies, and it is the answer to the
+// gap `Wire` leaves: Q944 replaced the modelled outbound transport with a real
+// one, so the bytes the pin puts on the wire for a `grid_instant_message` call
+// are recorded here rather than inferred. `ConvertGridInstantMessageToXMLRPC`
+// 678-707 and `doIMSending` 610-647 both run unoverridden, the hashtable goes
+// out through the pin's own `XmlRpcRequest` and the pin's own
+// `WebUtil.GetNewGlobalHttpClient`, and a listener on the loopback interface
+// hears what a far region would have heard. Only the two statements that reach
+// for a service the fixture cannot supply are repeated here: 558's call and
+// 562's `region_handle`, because `SendGridInstantMessageViaXMLRPCAsync` 489 is
+// private and needs `PresenceService` and `GridService` to reach them.
 //
 // `inbound` and `deliver` are recorded from the pin's own assemblies.
 // `processXMLRPCGridInstantMessage` 213-434 runs over bare scenes holding seated
@@ -27,10 +40,13 @@ using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
+using System.Xml;
 using Nini.Config;
 using Nwc.XmlRpc;
 using OpenMetaverse;
@@ -103,24 +119,31 @@ if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElemen
     return 1;
 }
 
-// Two controls run before any case is recorded, and either one failing stops the
+// Three controls run before any case is recorded, and any one failing stops the
 // run. The handler's catch-all at 425-429 answers `InstantMessageResponse(false)`
 // for a wiring failure exactly as it answers a refusal, and `EventManager` 2136
 // -2140 swallows a delegate that throws and carries on, so a harness whose
 // subscription never ran, or whose recording client was never reached, would
-// still write a digest that reads like a record of the pin.
+// still write a digest that reads like a record of the pin. `doIMSending` 610
+// has the same shape on the outbound side: its catch at 637-640 turns a client
+// that never got as far as the wire into a plain `false`, so a `send` case whose
+// transport was broken would answer `success=FALSE` and still write a line.
 //
 // The first control says the pinned dispatch ran, the pinned subscription ran
 // with it, and the recording client heard the packet: dialog 0 over one seated
 // root raises once and delivers once. The second says the subscription's switch
 // at 146-156 refused a dialog the raise loop still raised on, which is the case
 // that tells event dispatch apart from the text-only filter: dialog 3 raises
-// once and delivers nothing. Neither case is in `cases.json`; they are written
-// here so that a change to the fixture cannot change what the harness has to
-// prove about itself.
+// once and delivers nothing. The third says the pin's own serializer reached a
+// listener, that the listener's reply came back readable, and that the body it
+// wrote carries the seventeen members and the one `i4` among them. None of the
+// three cases is in `cases.json`; they are written here so that a change to the
+// fixture cannot change what the harness has to prove about itself.
 string control = Control("delivers", "AA==", 1, 1);
 if (control == null)
     control = Control("refuses", "Aw==", 1, 0);
+if (control == null)
+    control = SendControl();
 if (control != null)
 {
     Console.Error.WriteLine(control);
@@ -128,32 +151,33 @@ if (control != null)
 }
 
 var canonical = new StringBuilder();
-var lines = new List<(string Id, string Line)>();
+var lines = new List<(string Id, string Line, string Body)>();
 foreach (var item in document.RootElement.EnumerateArray())
 {
     string id = item.GetProperty("id").GetString();
     string kind = item.GetProperty("kind").GetString();
-    string line = kind switch
+    Recorded recorded = kind switch
     {
-        "wire" => Wire(item),
-        "route" => Route(item),
-        "inbound" => Inbound(item),
-        "deliver" => Deliver(item),
+        "wire" => Recorded.Of(Wire(item)),
+        "route" => Recorded.Of(Route(item)),
+        "send" => Send(item),
+        "inbound" => Recorded.Of(Inbound(item)),
+        "deliver" => Recorded.Of(Deliver(item)),
         _ => null,
     };
-    if (line == null)
+    if (recorded?.Line == null)
     {
         Console.Error.WriteLine("kind " + kind);
         return 1;
     }
-    lines.Add((id, line));
-    canonical.Append(line);
+    lines.Add((id, recorded.Line, recorded.Body));
+    canonical.Append(recorded.Line);
     canonical.Append('\n');
 }
 
 string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
 // The diff aid the Rust test reads under the same name. Two hashes that differ
-// say nothing about which of 42 lines moved; the recorded text beside them does.
+// say nothing about which lines moved; the recorded text beside them does.
 if (Environment.GetEnvironmentVariable("FERROAN_IM_CANONICAL") is { } canonicalPath)
     File.WriteAllText(canonicalPath, canonical.ToString());
 var digestJson = new Dictionary<string, object>
@@ -172,19 +196,21 @@ var digestJson = new Dictionary<string, object>
     ["dialogs"] = dialogs,
     ["digest"] = digest,
 };
-// The sample carries every `inbound` and `deliver` case, whose lines are the
-// observations, and eight of the sixteen `route` ones with both `wire` ones. The
-// split is asserted and not left to the digest:
+// The sample carries every `inbound`, `deliver` and `send` case, whose lines are
+// the observations, and eight of the sixteen `route` ones with both `wire` ones.
+// The split is asserted and not left to the digest:
 // `crates/ferroan-region/tests/instant_message_fixtures.rs` requires every kind
-// the recorder knows to appear and no `inbound` or `deliver` case to be missing,
-// so a kind cannot be added to the cases without its bytes being recorded beside
-// the digest. Which eight `route` cases the sample leaves out is not claimed
-// here, because the fixture does not say so either; the sixteen lines are all
-// under the digest and `FERROAN_IM_CANONICAL` writes them out.
+// the recorder knows to appear and no `inbound`, `deliver` or `send` case to be
+// missing, so a kind cannot be added to the cases without its bytes being
+// recorded beside the digest. Which eight `route` cases the sample leaves out is
+// not claimed here, because the fixture does not say so either; the sixteen lines
+// are all under the digest and `FERROAN_IM_CANONICAL` writes them out.
 var literalIds = new HashSet<string>
 {
     "object-wire", "bits-wire", "zero-agent", "muted", "root-before-child",
     "grid-ok", "grid-retry", "cache-stays", "no-scene", "handler-object",
+    "send-agent", "send-key", "send-group", "send-dialog0", "send-god",
+    "send-escape",
     "in-local", "in-numbers", "in-missing", "in-key", "in-god", "in-loopback",
     "in-mapped", "in-script", "in-250", "in-unhandled", "in-deleted", "in-bad",
     "in-empty-scenes",
@@ -195,8 +221,19 @@ var literalIds = new HashSet<string>
 var literalCases = new List<object>();
 foreach (var row in lines)
 {
-    if (literalIds.Contains(row.Id))
-        literalCases.Add(new Dictionary<string, string> { ["id"] = row.Id, ["line"] = row.Line });
+    if (!literalIds.Contains(row.Id))
+        continue;
+    var literal = new Dictionary<string, string> { ["id"] = row.Id, ["line"] = row.Line };
+    // The `send` rows carry the request body the pin actually wrote, which is
+    // the piece of evidence a canonical member table stands in for: the table
+    // says what the members were, the body says what the serializer made of
+    // them. It is the one recorded string whose member order is not reproducible
+    // across runs, because `XmlRpcRequest` enumerates a `Hashtable` and .NET
+    // randomizes string hashes per process; the digest is over the table and not
+    // over the body for that reason, and the fixture README says so.
+    if (row.Body != null)
+        literal["body"] = row.Body;
+    literalCases.Add(literal);
 }
 var literalJson = new Dictionary<string, object> { ["cases"] = literalCases };
 var options = new JsonSerializerOptions { WriteIndented = true };
@@ -340,6 +377,241 @@ static string Deliver(JsonElement item)
         + " offline=" + (parsed ? Number(built.offline) : "-")
         + " stamp=" + (parsed ? Stamp(run, built) : "-")
         + " to=" + (parsed ? built.toAgentID.ToString() : "-");
+}
+
+/// One `send` case, recorded from the pin's own assemblies.
+///
+/// `ConvertGridInstantMessageToXMLRPC` 678-707 builds the hashtable and
+/// `doIMSending` 610-647 serializes it, sends it and reads the reply, and
+/// neither is overridden: the whole point is that the pin's own body ran. What
+/// the fixture supplies is the far end. `SendWire` listens on the loopback
+/// interface and answers with a `success` of `TRUE` written by the same library
+/// that reads it, and `GridRegion.ServerURI` — whose setter appends the `/` the
+/// pin's own regions carry (`IGridService.cs` 162-178) — names it, so 618's
+/// `GetNewGlobalHttpClient(10000)` and 619's `GridReq.Send` are the pin's and
+/// not a substitute.
+///
+/// The line carries the method name, the raw body's length and every member as
+/// `name/type/text` sorted by name. Sorted, and not in the order the pin wrote
+/// them: `XmlRpcRequest` enumerates a `Hashtable`, .NET randomizes string hashes
+/// per process, and two runs of this same fixture can therefore write the same
+/// seventeen members in two different orders. The raw body is recorded beside
+/// the line in `literals.json` instead, where its order is evidence and not a
+/// key.
+static Recorded Send(JsonElement item)
+{
+    string id = item.GetProperty("id").GetString();
+    // The message key reaches `m_MessageKey` through the pin's own `Initialise`
+    // 70-88 and not by assignment, because 82's read of `[Messaging] MessageKey`
+    // is the branch 704-705's `message_key` member rests on.
+    var transfer = new FixtureTransfer();
+    transfer.Initialise(ConfigOf(item));
+    Hashtable table = transfer.Convert(Outbound(item));
+    // 562's statement, repeated because 558-563 sit behind `PresenceService` and
+    // `GridService` and the private 489 that reaches them. The assignment boxes
+    // an `int`, and that is what decides this member's wire type: the pin's
+    // serializer writes an `int` as `<i4>` and a `string` as `<string>`, so this
+    // one member of the seventeen is not text and a receiver that reads it as
+    // text reads nothing.
+    table["region_handle"] = 0;
+    using var wire = new SendWire();
+    var reginfo = new OpenSim.Services.Interfaces.GridRegion { ServerURI = wire.Url };
+    bool success = transfer.SendTo(reginfo, table);
+    // The reply has arrived by the time 619 returns, so the wait is for the
+    // listener thread's writes to the main thread and not for the request.
+    wire.Seen.Wait(TimeSpan.FromSeconds(30));
+    if (wire.Hits != 1 || !success)
+    {
+        Console.Error.WriteLine("send " + id + ": doIMSending put " + Count(wire.Hits)
+            + " request(s) on the wire and answered success=" + (success ? "TRUE" : "FALSE"));
+        return null;
+    }
+    SentBody sent = ReadSent(wire.Body);
+    sent.Members.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
+    var pairs = new List<string>();
+    foreach ((string name, string type, string text) in sent.Members)
+        pairs.Add(Esc(name) + "/" + Esc(type) + "/" + Esc(text));
+    return new Recorded
+    {
+        Line = "SEND " + id
+            + " method=" + sent.Method
+            + " bytes=" + Count(wire.Body.Length)
+            + " table=" + string.Join(";", pairs),
+        Body = Encoding.UTF8.GetString(wire.Body),
+    };
+}
+
+/// The third control: the pin's own serializer, the pin's own client, a listener
+/// that answers what a far region answers. Written here and not read from the
+/// fixture, for the reason `Canary` is.
+///
+/// It says four things a `send` case cannot say on its own. That exactly one
+/// request reached the wire, which is what 637-640's catch would otherwise turn
+/// into a plain `false` and a line that reads like a refusal. That the reply came
+/// back readable as a hashtable with a `success` of `TRUE`, which is 620-635's
+/// whole test. That the method name is the one the Rust side names. And that the
+/// body carries seventeen members with `region_handle` the one `<i4>` among
+/// them, which is the member set 678-707 and 562 together produce and the only
+/// place that count is written down.
+static string SendControl()
+{
+    using JsonDocument canary = JsonDocument.Parse("{}");
+    var transfer = new FixtureTransfer();
+    transfer.Initialise(ConfigOf(canary.RootElement));
+    var im = new GridInstantMessage
+    {
+        fromAgentID = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+        toAgentID = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+        fromAgentName = "A",
+        imSessionID = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc"),
+        timestamp = 12,
+        ParentEstateID = 4,
+        dialog = 19,
+        fromGroup = false,
+        message = "hi",
+        offline = 1,
+        Position = new Vector3(1f, -1f, 1.5f),
+        RegionID = Guid.Parse("dddddddd-dddd-dddd-dddd-dddddddddddd"),
+        binaryBucket = new byte[] { 7 },
+    };
+    Hashtable table = transfer.Convert(im);
+    table["region_handle"] = 0;
+    using var wire = new SendWire();
+    var reginfo = new OpenSim.Services.Interfaces.GridRegion { ServerURI = wire.Url };
+    bool success = transfer.SendTo(reginfo, table);
+    wire.Seen.Wait(TimeSpan.FromSeconds(30));
+    if (wire.Hits != 1)
+        return "control 'sends' put " + Count(wire.Hits) + " requests on the wire, want 1";
+    if (!success)
+        return "control 'sends' answered success=FALSE";
+    SentBody sent = ReadSent(wire.Body);
+    if (sent.Method != "grid_instant_message")
+        return "control 'sends' called " + sent.Method;
+    if (sent.Members.Count != 17)
+        return "control 'sends' wrote " + Count(sent.Members.Count) + " members, want 17";
+    foreach ((string name, string type, string text) in sent.Members)
+    {
+        if (name != "region_handle")
+        {
+            if (type != "string")
+                return "control 'sends' wrote " + name + " as " + type + ", want string";
+            continue;
+        }
+        if (type != "i4" || text != "0")
+            return "control 'sends' wrote region_handle as " + type + "/" + text + ", want i4/0";
+    }
+    return null;
+}
+
+/// The message the case describes, spelled onto the pin's own type. The field
+/// names are `Wire`'s, so the two kinds read alike and a reader putting the two
+/// lines side by side is putting the same message side by side.
+static GridInstantMessage Outbound(JsonElement item)
+{
+    var im = new GridInstantMessage
+    {
+        fromAgentID = Guid.Parse(item.GetProperty("from").GetString()),
+        toAgentID = Guid.Parse(item.GetProperty("to").GetString()),
+        fromAgentName = item.GetProperty("name").GetString(),
+        imSessionID = Guid.Parse(item.GetProperty("session").GetString()),
+        timestamp = item.GetProperty("timestamp").GetUInt32(),
+        ParentEstateID = item.GetProperty("estate").GetUInt32(),
+        dialog = item.GetProperty("dialog").GetByte(),
+        offline = item.GetProperty("offline").GetByte(),
+        fromGroup = item.GetProperty("from_group").GetBoolean(),
+        RegionID = Guid.Parse(item.GetProperty("region").GetString()),
+        message = item.GetProperty("message").GetString(),
+        binaryBucket = Bytes(item.GetProperty("bucket")),
+    };
+    if (item.TryGetProperty("position_bits", out var bits) && bits.ValueKind == JsonValueKind.Array)
+    {
+        im.Position = new Vector3(
+            BitConverter.UInt32BitsToSingle(bits[0].GetUInt32()),
+            BitConverter.UInt32BitsToSingle(bits[1].GetUInt32()),
+            BitConverter.UInt32BitsToSingle(bits[2].GetUInt32()));
+    }
+    else
+    {
+        var position = item.GetProperty("position");
+        im.Position = new Vector3(
+            (float)position[0].GetDouble(),
+            (float)position[1].GetDouble(),
+            (float)position[2].GetDouble());
+    }
+    return im;
+}
+
+/// The bytes read back into `(member, type, text)` triples, which is what the
+/// digest's table is built from and what the Rust replay parses its own
+/// encoder's output into.
+///
+/// The type is the element's own name as it came off the wire and not a CLR type
+/// name, because the element name is the thing being compared: `XmlValue::Int`
+/// answers `System.Int32`, and a table of CLR names would agree with a serializer
+/// that wrote `<int>` where the pin wrote `<i4>` and so would never tell anyone.
+static SentBody ReadSent(byte[] body)
+{
+    var document = new XmlDocument { XmlResolver = null };
+    document.LoadXml(Encoding.UTF8.GetString(body));
+    XmlElement call = document.DocumentElement;
+    var sent = new SentBody { Method = call["methodName"].InnerText };
+    XmlElement members = call["params"]["param"]["value"]["struct"];
+    foreach (XmlElement member in members.SelectNodes("member"))
+    {
+        XmlElement value = member["value"];
+        XmlElement typed = null;
+        foreach (XmlNode node in value.ChildNodes)
+        {
+            if (node is XmlElement element)
+            {
+                typed = element;
+                break;
+            }
+        }
+        if (typed == null)
+            throw new InvalidOperationException(
+                "member " + member["name"].InnerText + " carries no typed value");
+        sent.Members.Add((member["name"].InnerText, typed.Name, typed.InnerText));
+    }
+    return sent;
+}
+
+/// The canonical table's one escape. A member's text is whatever the message
+/// carried, so it can hold the separator, the field separator, a backslash or a
+/// line break, and the table has to be readable by a person and reproducible by
+/// a program. `crates/ferroan-region/tests/instant_message_fixtures.rs` spells
+/// the same six the same way; the two have to agree or the digest cannot match.
+static string Esc(string text)
+{
+    var escaped = new StringBuilder(text.Length);
+    foreach (char c in text)
+    {
+        switch (c)
+        {
+            case '\\':
+                escaped.Append("\\\\");
+                break;
+            case ';':
+                escaped.Append("\\s");
+                break;
+            case '/':
+                escaped.Append("\\p");
+                break;
+            case '\n':
+                escaped.Append("\\n");
+                break;
+            case '\r':
+                escaped.Append("\\r");
+                break;
+            case '\t':
+                escaped.Append("\\t");
+                break;
+            default:
+                escaped.Append(c);
+                break;
+        }
+    }
+    return escaped.ToString();
 }
 
 static string Control(string name, string dialog, int raises, int sent)
@@ -713,6 +985,125 @@ static string GitHead(string directory)
     }
 }
 
+/// One recorded line, and for the `send` kind the raw request body beside it.
+/// The body is not part of the digest line: its member order is the pin's
+/// `Hashtable` order, which .NET randomizes per process, and a digest over it
+/// would be a different hash on every run.
+sealed class Recorded
+{
+    public string Line;
+    public string Body;
+
+    public static Recorded Of(string line) => new() { Line = line };
+}
+
+/// What the pin wrote, read back: the method name and every member of the one
+/// struct the call carries.
+sealed class SentBody
+{
+    public string Method;
+    public readonly List<(string Name, string Type, string Text)> Members = new();
+}
+
+/// The far end the pin dials: one `HttpListener` on the loopback interface, whose
+/// port is chosen by binding zero and letting the operating system name it.
+///
+/// The reply is written by the same library that reads it — `XmlRpcResponse`
+/// serialised through `Nwc.XmlRpc` — and not by hand, so a reply the pin's own
+/// deserializer would refuse cannot be mistaken for one it accepted. `Seen` is
+/// set after the body is stored and before the reply is written, which is the
+/// handoff that makes the two fields safe to read on the main thread.
+sealed class SendWire : IDisposable
+{
+    private readonly HttpListener listener = new();
+    private readonly ManualResetEventSlim seen = new();
+
+    public string Url { get; }
+    public byte[] Body;
+    public int Hits;
+    public ManualResetEventSlim Seen => seen;
+
+    public SendWire()
+    {
+        Url = "http://127.0.0.1:" + FreePort().ToString(CultureInfo.InvariantCulture) + "/";
+        listener.Prefixes.Add(Url);
+        listener.Start();
+        var thread = new Thread(Loop) { IsBackground = true };
+        thread.Start();
+    }
+
+    void Loop()
+    {
+        while (listener.IsListening)
+        {
+            HttpListenerContext context;
+            try
+            {
+                context = listener.GetContext();
+            }
+            catch (Exception)
+            {
+                // `Dispose` closes the listener under a blocked `GetContext`, and
+                // that is the end of the run's last request rather than an error.
+                return;
+            }
+            using (var memory = new MemoryStream())
+            {
+                context.Request.InputStream.CopyTo(memory);
+                Body = memory.ToArray();
+            }
+            Hits++;
+            seen.Set();
+            byte[] reply = Encoding.UTF8.GetBytes(Reply());
+            context.Response.ContentType = "text/xml";
+            context.Response.ContentLength64 = reply.Length;
+            context.Response.OutputStream.Write(reply, 0, reply.Length);
+            context.Response.Close();
+        }
+    }
+
+    static string Reply()
+    {
+        var table = new Hashtable();
+        table["success"] = "TRUE";
+        return new XmlRpcResponse { Value = table }.ToString();
+    }
+
+    /// A free loopback port, found by binding zero and giving the socket back.
+    /// The window between the probe and the listener's own bind is why the probe
+    /// tries the bind itself and why the caller's listener is started once, not
+    /// why a bind can never fail: six attempts is a great many for a machine with
+    /// one process on it, and a seventh failure is worth stopping the run over.
+    static int FreePort()
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            try
+            {
+                var trial = new HttpListener();
+                trial.Prefixes.Add("http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/");
+                trial.Start();
+                trial.Close();
+                return port;
+            }
+            catch (Exception) when (attempt < 5)
+            {
+                // Another process took it in the window; ask again.
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        listener.Close();
+        seen.Dispose();
+    }
+}
+
 /// The lightweight scene constructor provides a real graph and event manager
 /// (`Scene.cs` 1243-1279); the config override answers the `Scene.Config` read at
 /// `ScenePresence.cs` 1245.
@@ -726,10 +1117,28 @@ sealed class FixtureScene(OpenSim.Framework.RegionInfo info, IConfigSource confi
 /// else here overrides it: `SendInstantMessage` is virtual too, and wrapping it
 /// would put a test double between the pin's own subscription and the pin's own
 /// delivery, which is the chain `filter` is meant to witness.
+///
+/// `ConvertGridInstantMessageToXMLRPC` 678 and `doIMSending` 610 are exposed the
+/// same way and overridden by nothing, which is what makes `send` a recording of
+/// the pin rather than a restatement of it: the hashtable is the pin's, the
+/// serialization is the pin's library's, and the reply test at 620-635 is the
+/// pin's. The one thing a subclass cannot reach is 558-563, because
+/// `SendGridInstantMessageViaXMLRPCAsync` 489 is private and needs a presence
+/// service and a grid service to get there, so `Send` repeats those two
+/// statements and says so.
 sealed class FixtureTransfer : MessageTransferModule
 {
     public XmlRpcResponse Accept(XmlRpcRequest request, IPEndPoint remote)
         => processXMLRPCGridInstantMessage(request, remote);
+
+    public Hashtable Convert(GridInstantMessage msg)
+        => ConvertGridInstantMessageToXMLRPC(msg);
+
+    // Named in full because `OpenMetaverse` carries a `GridRegion` of its own and
+    // both namespaces are imported here; the parameter type has to be the one
+    // 610's declaration names or this is an overload and not an exposure.
+    public bool SendTo(OpenSim.Services.Interfaces.GridRegion reginfo, Hashtable xmlrpcdata)
+        => doIMSending(reginfo, xmlrpcdata);
 }
 
 /// Everything one run observed. `Bound` and `Unbound` are the message the raise
