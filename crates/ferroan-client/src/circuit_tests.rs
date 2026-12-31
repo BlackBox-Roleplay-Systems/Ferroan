@@ -24731,26 +24731,32 @@ async fn the_region_handle_reply_waits_for_the_land_bucket_and_leaves_when_it_re
 ///
 /// Three things are asserted apart and not summed. The cap against the number
 /// `docs/limits/udp.land-reply-hold.md` records, and the depth past it against
-/// the "cap plus one" that same row names — a cap changed without its recorded
+/// the figure that same row's two halves add up to — a cap of 16 and a refusal
+/// reported "with the cap plus one", so 17 — a cap changed without its recorded
 /// bound reddens one and not the other, and neither reddens if only the loop's
-/// behaviour is watched, because the loop stays green at any value. The hold's
-/// own length at the cap and not past it, with the refused replies leaving both
-/// the hold and the wire. And the drop the refusal reports, counted rather than
-/// read out: the ring line carrying `configured` and `observed` is throttled per
-/// limit id and shared with the `delay` action this same id reports, so which of
-/// the two reaches the ring is the scheduler's and not the test's, and
-/// [`LAND_HOLD_REFUSED_DEPTH`] is what stands for the figure it would carry.
+/// behaviour is watched, because the loop stays green at any value. The depth is
+/// compared against that figure and not against `MAX_HELD_LAND_REPLIES as u64 +
+/// 1`, which is the const's own definition and so passes at any value whatever,
+/// including the one where the readout would carry the cap and lose the reply
+/// that crossed it. The hold's own length at the cap and not past it, with the
+/// refused replies leaving both the hold and the wire. And the drop the refusal
+/// reports, counted rather than read out: the ring line carrying `configured`
+/// and `observed` is throttled per limit id and shared with the `delay` action
+/// this same id reports, so which of the two reaches the ring is the scheduler's
+/// and not the test's, and [`LAND_HOLD_REFUSED_DEPTH`] is what stands for the
+/// figure it would carry.
 #[tokio::test(start_paused = true)]
 async fn the_sixteenth_region_handle_reply_fills_the_hold_and_the_seventeenth_is_refused() {
     // The two figures the row records, asserted beside the constants that feed
     // them: the loop below witnesses the door at whatever the cap holds and
     // stays green at any value, so these are what make a cap changed without
-    // its recorded bound redden a test and not only a document.
+    // its recorded bound redden a test and not only a document. Neither figure
+    // is taken from the constant it checks.
     assert_eq!(MAX_HELD_LAND_REPLIES, 16, "docs/limits/ records sixteen");
     assert_eq!(
-        LAND_HOLD_REFUSED_DEPTH,
-        MAX_HELD_LAND_REPLIES as u64 + 1,
-        "and the row names the refused depth as the cap plus one"
+        LAND_HOLD_REFUSED_DEPTH, 17,
+        "and docs/limits/udp.land-reply-hold.md records the refusal as reported \
+         with the cap plus one, which beside the sixteen above is 17"
     );
 
     let mut state = State::new(captured_config(), ArrivalConfig::default());
