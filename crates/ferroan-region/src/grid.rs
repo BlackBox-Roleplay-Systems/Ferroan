@@ -94,7 +94,8 @@ use ferroan_client::{
     REGION_SIZE, TeleportNameOutcome, TeleportNameSource,
 };
 use ferroan_diag::{
-    Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT, hit,
+    Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_AVATAR_PICKER_ROWS,
+    REGION_PRESENCE_LOGOUT, drop_bound, hit,
 };
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::simulator_data::NeighbourRegion;
@@ -946,14 +947,34 @@ async fn get_account(
 /// as a refusal: the pin logs it, falls through with an empty reply, parses
 /// nothing and answers an empty list, so the cache pass still runs.
 ///
-/// The rows are bounded by the caller and not here. `MAX_SERVICE_REPLY`, one
-/// MiB, bounds what can be read, and `region.avatar-picker-rows` (500) bounds
-/// what the (26) answers with; both are looser or tighter than this function
-/// knows and the cut is reported once, where the list is assembled.
+/// The rows are bounded **here**, at intake, and the caller's bound is
+/// `max_rows` — the (26) door's own page size, which is the only one that knows
+/// what it will answer with. `MAX_SERVICE_REPLY`, one MiB, bounds what can be
+/// read and nothing more: `docs/limits/region.avatar-picker-rows.md` says of this
+/// reply that a mebibyte of minimal account fields holds far more than 500 rows,
+/// and collecting all of them would build that many `(Uuid, String, String)`
+/// triples and a set of their ids per in-flight search — four per circuit under
+/// `client.avatar-pickers` — to throw away all but the first few hundred. The
+/// connector answers every row it is given and this port does not, so the cut is
+/// reported under
+/// `region.avatar-picker-rows` with `Action::Drop` and the rows the reply held as
+/// its observed value; the assembled list's own cut in `avatar_picker.rs` keeps
+/// `Action::Truncate`, and the two are told apart by the action and not by the
+/// route, which is the same `"AvatarPickerRequest"` at both.
+///
+/// Bounding at intake moves no row the (26) answers with. The account pass runs
+/// first and the assembled list is cut from its front, so whenever the reply
+/// holds at least `max_rows` rows the answer is already the account pass's first
+/// `max_rows`; the rows past the bound reach no viewer either way. What changes
+/// is only what the region holds while it works, and the `found` set the cache
+/// pass deduplicates against is bounded with the rest — which can let a cache row
+/// whose id the reply carried past the bound be appended and then cut away, an
+/// append the answer never shows.
 pub async fn account_search(
     uri: &str,
     scope: Uuid,
     query: &str,
+    max_rows: usize,
 ) -> Result<Vec<(Uuid, String, String)>, GridError> {
     // No account service, the same shape [`get_account`] and
     // [`get_account_named`] take: an empty endpoint is no service and answers
@@ -969,16 +990,38 @@ pub async fn account_search(
     if matches!(reply.get("result"), Some(Field::Str(text)) if text == "null") {
         return Ok(Vec::new());
     }
+    // Every dictionary in the reply is counted and only the first `max_rows` of
+    // them are collected. The count is free — the walk visits every value
+    // whatever the bound is — and it is what makes the readout say what the
+    // reply held rather than the bound plus one, the shape
+    // `regions_by_name`'s bound in this file and `region_info_write::cut_terrain_writes`
+    // both avoid in opposite directions: one stops at bound-plus-one because it
+    // refuses on the crossing row, and this one keeps going because the rows it
+    // does not take are the ones a reader would want the number of.
     let mut rows = Vec::new();
+    let mut wanted = 0u64;
     for value in reply.values() {
         let Field::Map(map) = value else {
             continue;
         };
+        wanted += 1;
+        if rows.len() >= max_rows {
+            continue;
+        }
         rows.push((
             principal_id(map),
             account_text(map, "FirstName"),
             account_text(map, "LastName"),
         ));
+    }
+    if wanted > max_rows as u64 {
+        drop_bound(
+            REGION_AVATAR_PICKER_ROWS,
+            Kind::Hard,
+            max_rows as u64,
+            wanted,
+            "AvatarPickerRequest",
+        );
     }
     Ok(rows)
 }
@@ -2552,6 +2595,96 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The same counter under `Action::Drop`, which is what
+    /// [`account_search`]'s intake bound reports.
+    fn limit_drops(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// [`account_search`]'s intake bound: the rows it answers are the caller's
+    /// bound and no more, whatever the reply held.
+    ///
+    /// This is the test that witnesses the bound and not only its readout. The
+    /// (26)'s answer cannot: the account pass runs first and the assembled list is
+    /// cut from its front, so a reply of 600 rows answers the same 500 rows with
+    /// the bound and without it, and `avatar_picker.rs`'s
+    /// `the_account_leg_bounds_at_intake_without_moving_a_row` says so of the door.
+    /// What the bound buys is the allocation — 600 `(Uuid, String, String)` triples
+    /// and a set of their ids instead of 500 — and the only way to see that from
+    /// outside is the length this function answers with. Delete the `continue` in
+    /// `account_search` and this test reddens on the length while the door's stays
+    /// green.
+    ///
+    /// The bound is the caller's, so the test passes its own figure rather than
+    /// reading a constant, and 600 against 500 keeps the two apart: a reply of
+    /// exactly the bound is `avatar_picker.rs`'s second test's case.
+    #[tokio::test]
+    async fn account_search_answers_at_most_the_callers_bound_and_reports_it() {
+        use ferroan_http::build_xml_response;
+
+        let before = limit_drops(REGION_AVATAR_PICKER_ROWS);
+        let mut reply = FieldMap::new();
+        for index in 0..600u32 {
+            let mut account = FieldMap::new();
+            account.insert(
+                "PrincipalID".into(),
+                Field::Str(format!("11111111-1111-4111-8111-{index:012}")),
+            );
+            account.insert("FirstName".into(), Field::Str("Resident".into()));
+            account.insert("LastName".into(), Field::Str("Example".into()));
+            reply.insert(format!("account{index}"), Field::Map(account));
+        }
+        // Near a hundred kilobytes, so `MAX_SERVICE_REPLY` is nowhere near firing
+        // and what bounds the answer is the caller's figure and not the bytes.
+        let body = build_xml_response(&reply).expect("the stub answers LLSD the region reads");
+        let served = body.clone();
+        let app = axum::Router::new().fallback(move |_body: String| {
+            let next = served.clone();
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+
+        let rows = account_search(&base, Uuid::nil(), "", 500)
+            .await
+            .expect("a reply the connector reads");
+
+        assert_eq!(
+            rows.len(),
+            500,
+            "the reply held 600 rows and the caller's bound is 500, so the leg answers 500 \
+             and not every row a megabyte could carry"
+        );
+        assert_eq!(
+            rows.first().map(|row| row.0.to_string()),
+            Some("11111111-1111-4111-8111-000000000000".to_owned()),
+            "the cut takes from the front, in the reply's own order"
+        );
+        assert_eq!(
+            rows.last().map(|row| row.0.to_string()),
+            Some("11111111-1111-4111-8111-000000000499".to_owned()),
+            "the last row answered is the bound's own and not the reply's last"
+        );
+        assert_eq!(
+            limit_drops(REGION_AVATAR_PICKER_ROWS) - before,
+            1,
+            "the cut reported nothing under {} action=drop",
+            REGION_AVATAR_PICKER_ROWS
+        );
+        serving.abort();
     }
 
     #[tokio::test]

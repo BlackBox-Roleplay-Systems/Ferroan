@@ -166,10 +166,22 @@ pub(super) const MAX_PICKER_ROWS: usize = 500;
 /// through a `UserAgentServiceConnector` over `WebUtil.GlobalExpiringBadURLs`, is
 /// not here: this region has neither, and it is Q953's.
 ///
-/// The bound is applied once, over the assembled list and not inside any pass, so
-/// the readout's observed value is the rows the passes wanted before the cut and
-/// not the bound plus one — the shape
-/// [`ferroan_region::region_info_write::cut_terrain_writes`] sets. `agent_id`
+/// The bound fires at **two** places and the two readouts are told apart by
+/// their action and not by their route, which is `"AvatarPickerRequest"` at both.
+/// The account leg stops collecting at [`MAX_PICKER_ROWS`] inside
+/// [`ferroan_region::grid::account_search`] and reports `Action::Drop` with the
+/// rows the reply held: `MAX_SERVICE_REPLY` bounds the reply's bytes and a
+/// mebibyte of minimal account fields holds far more rows than this door answers
+/// with, so without that cut the triples and the id set are built in full before
+/// any cut reaches them, four searches at a time per circuit under
+/// [`ferroan_diag::CLIENT_AVATAR_PICKERS`]. The list assembled from the passes is cut here and
+/// reports `Action::Truncate`, its observed value the rows the passes collected —
+/// now capped above by the account leg's bound plus whatever the name cache
+/// answers. Neither figure is the bound plus one, the shape
+/// [`ferroan_region::region_info_write::cut_terrain_writes`] sets. Bounding at
+/// intake moves no row the (26) answers with, because the account pass runs
+/// first and the cut takes from the front; `the_account_leg_bounds_at_intake_without_moving_a_row`
+/// holds that against a reply of more rows than the bound. `agent_id`
 /// stays `None` for the same reason `regions_by_name`'s does
 /// (`crates/ferroan-region/src/grid.rs` 1494-1503): the readout's route names the
 /// door, and a people search is one query answered for one circuit rather than an
@@ -195,7 +207,7 @@ pub(super) fn avatar_picker(
         // null answer (288), which `account_search` reads as an empty list; a
         // transport failure is the connector's own catch (160-163) and leaves the
         // second pass to run, so this warns and continues.
-        match account_search(&account_uri, scope, &query).await {
+        match account_search(&account_uri, scope, &query, MAX_PICKER_ROWS).await {
             Ok(rows) => {
                 for (id, first, last) in rows {
                     users.push(ScenePickerUser { id, first, last });
@@ -540,7 +552,19 @@ mod tests {
     /// another cannot rely on its own line being the one still there; the counter
     /// behind `# limits` is not rate-limited and is what these assert.
     fn hits(limit: &str) -> u64 {
-        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"truncate\"}} ");
+        action_hits(limit, "truncate")
+    }
+
+    /// The same counter under `Action::Drop`, which is what the account leg's
+    /// intake cut reports and what the assembled list's never does. The two are
+    /// one id, so the action is the only thing that tells the two readouts apart
+    /// and a test that has to witness the intake cut has to read this one.
+    fn drops(limit: &str) -> u64 {
+        action_hits(limit, "drop")
+    }
+
+    fn action_hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(&prefix))
@@ -775,6 +799,112 @@ mod tests {
             "the report did not carry the truncate counter: {report}"
         );
         service.serving.abort();
+    }
+
+    /// [`MAX_PICKER_ROWS`] at **intake**: the account leg stops collecting where
+    /// the reply's byte bound cannot stop it, says so under the door's own id, and
+    /// moves no row the (26) answers with.
+    ///
+    /// `MAX_SERVICE_REPLY` bounds the reply's bytes and nothing else. A mebibyte
+    /// of minimal account fields holds far more rows than this door answers with —
+    /// `docs/limits/region.avatar-picker-rows.md` says so of this very reply, and
+    /// the measurement taken for the profile service's reply under the same bound
+    /// is about twenty thousand rows
+    /// (`docs/limits/region.profile-reply-bytes.md`) — so with no cut at intake one
+    /// search builds every row the reply holds as a `(Uuid, String, String)` triple
+    /// and puts its id in a set, four searches at a time per circuit under
+    /// [`ferroan_diag::CLIENT_AVATAR_PICKERS`], to answer with five hundred.
+    ///
+    /// **The answer is the same with and without the cut, and that is the point and
+    /// not a weakness of the test.** The account pass runs first and the assembled
+    /// list is cut from its front, so a reply of more rows than the bound already
+    /// answers its first five hundred and the cut takes away only what no viewer
+    /// would have seen. What the cut takes away is the allocation, and no assertion
+    /// on `users` can see it: delete the bound in `account_search` and every row
+    /// assertion below stays green, because the list is cut to the same 500 either
+    /// way. What this test therefore witnesses is the **door** — that a reply past
+    /// the bound still answers the page in the reply's own order and still reports
+    /// under the door's id — and the bound itself is witnessed by
+    /// `grid.rs`'s `account_search_answers_at_most_the_callers_bound_and_reports_it`,
+    /// which reads the length `account_search` answers with and reddens when the
+    /// bound goes. Neither test alone says both things.
+    ///
+    /// The 600 rows are legal under the byte bound. Each is an `accountN` map of a
+    /// 36-character id and two short names, so the reply is near a hundred
+    /// kilobytes and `MAX_SERVICE_REPLY` never fires; a test answered by a refusal
+    /// would witness the byte bound and not this one.
+    ///
+    /// The search runs twice, past the bound and exactly at it. The second half is
+    /// the other side of `>`: a reply of exactly [`MAX_PICKER_ROWS`] rows **is** the
+    /// page, so it is collected whole and reported nowhere, and a report written
+    /// `>=` fires a saturation that never happened. It is the same test and not a
+    /// second one because the counter is process-wide — see the comment at the
+    /// second snapshot.
+    #[tokio::test]
+    async fn the_account_leg_bounds_at_intake_without_moving_a_row() {
+        let rows: Vec<(Uuid, &str, &str)> = (0..600u128)
+            .map(|index| (id(index), "Resident", "Example"))
+            .collect();
+        let many = service(&rows).await;
+        let drop_before = drops(ferroan_diag::REGION_AVATAR_PICKER_ROWS);
+        let cache = names();
+
+        let users = search(&many.base, id(9), cache, "").await;
+
+        assert_eq!(
+            users.len(),
+            MAX_PICKER_ROWS,
+            "a reply of 600 rows answers the pin's own stated page size, and the answer is \
+             the bound's and not the reply's: {} rows",
+            users.len()
+        );
+        for (slot, user) in users.iter().enumerate() {
+            let slot = u128::try_from(slot).expect("an index inside five hundred");
+            assert_eq!(
+                user.id,
+                id(slot),
+                "the cut takes from the front, so slot {slot} is the reply's own row {slot} \
+                 and not one the intake bound reordered"
+            );
+        }
+        assert_eq!(
+            drops(ferroan_diag::REGION_AVATAR_PICKER_ROWS) - drop_before,
+            1,
+            "the intake cut reported nothing under {} action=drop, so the bound either did \
+             not fire or fired without reporting",
+            ferroan_diag::REGION_AVATAR_PICKER_ROWS
+        );
+        many.serving.abort();
+
+        // The other side of the bound, in the same test and not a second one. The
+        // counter behind `# limits` is process-wide and keyed by id and action, so
+        // a second test reading this id would take the first test's hit for its
+        // own: split in two, the "reports nothing" case failed about one run in
+        // four on the 600-row test's cut landing between its snapshot and its
+        // read. One test owns the id for the whole of its two searches.
+        let exact: Vec<(Uuid, &str, &str)> = (0..500u128)
+            .map(|index| (id(index), "Resident", "Example"))
+            .collect();
+        let exact_service = service(&exact).await;
+        let drop_before = drops(ferroan_diag::REGION_AVATAR_PICKER_ROWS);
+        let cache = names();
+
+        let users = search(&exact_service.base, id(9), cache, "").await;
+
+        assert_eq!(
+            users.len(),
+            exact.len(),
+            "a reply of exactly the bound is the page and not one row over it, so a bound \
+             one row short is caught here"
+        );
+        assert_eq!(
+            drops(ferroan_diag::REGION_AVATAR_PICKER_ROWS) - drop_before,
+            0,
+            "a reply of exactly the bound reported an intake cut under {}, which is a \
+             saturation that never happened",
+            ferroan_diag::REGION_AVATAR_PICKER_ROWS
+        );
+        exact_service.serving.abort();
     }
 
     /// A transport failure is the connector's own catch

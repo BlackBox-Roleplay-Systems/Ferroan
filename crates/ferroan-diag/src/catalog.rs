@@ -1861,7 +1861,19 @@ pub const REGION_NAME_REPLIES: &str = "region.name-replies";
 /// fields, so this is the bound that fires first and the one that is
 /// load-bearing; on the reply side `client.avatar-picker-datagrams` and
 /// `udp.task-outbox` are both out of a legal 500 rows' reach. The configured
-/// count is the bound and the observed count is the rows the two passes wanted.
+/// count is the bound, and one id reports it from two places on this door and
+/// the two are told apart by the action. `grid.rs`'s `account_search` stops
+/// collecting at the caller's bound as the reply is read and reports `drop`,
+/// its observed count the maps the whole reply held: the byte bound does not
+/// stop that, because a 1 MiB reply of minimal account fields holds far more
+/// than 500 rows and the collection would allocate all of them per in-flight
+/// search, up to `client.avatar-picker`'s four per circuit, before the
+/// assembled list is cut. `avatar_picker.rs` then cuts the assembled list and
+/// reports `truncate`, its observed count the rows the two passes wanted.
+/// Bounding at intake moves no row the (26) answers with: the account pass
+/// runs first and the assembled list is cut from its front, so a reply past
+/// the bound already answers the account pass's first 500 and the intake cut
+/// takes away only the allocation behind rows the answer never showed.
 pub const REGION_AVATAR_PICKER_ROWS: &str = "region.avatar-picker-rows";
 /// Finished world-map reply batches one circuit may hold.
 pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
