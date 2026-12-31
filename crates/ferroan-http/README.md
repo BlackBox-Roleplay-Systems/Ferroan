@@ -9,6 +9,8 @@ Robust form bodies, `<ServerResponse>` documents and LLSD over HTTP.
 
 The comparisons are `fixtures/http`, written by `cargo xtask http` calling that C#. `ServerUtils.cs` is not copied. Percent-encoding is what `HttpUtility.UrlEncode` / `UrlDecode` do when those methods call them: UTF-8, space as `+`, lowercase hex, and the safe set `!()*-.0-9A-Z_a-z`. Nested maps in a query string are compact JSON, which is what LitJson writes.
 
+`url_encode` is public and re-exported because the pin writes some connector verbs by string interpolation, where one field of the query takes the encoding and the rest ride raw: `XInventoryServicesConnector.UpdateFolder` (363 at Pin10 `7dbaf74dd6`) encodes the folder name and leaves `ParentID`, `Type`, `Version`, `Owner` and `ID` bare, which `BuildQueryString` cannot express because it encodes every term.
+
 ## Overview
 
 Robust form bodies, `<ServerResponse>` XML and LLSD over HTTP, on axum and reqwest. A form call follows `MakeRequest` (non-2xx is an error) or `MakePostRequest` (the body is parsed either way). `accepted_nodelay` sets `TCP_NODELAY` on every accepted socket, matching `HttpListener.cs`. reqwest keeps its default `tcp_nodelay(true)`, matching `OutboundUrlFilter`.

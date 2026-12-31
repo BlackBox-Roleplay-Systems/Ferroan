@@ -45,6 +45,16 @@ pub struct ReturnPose {
     /// The worn attachments the departing region sent, `attach_objects` of the
     /// returning `UpdateAgent`. Empty when the hop carried none.
     pub attachments: Vec<CrossAttachment>,
+    /// The active group the departing region wrote onto the presence when a
+    /// **crossing** carried one, `ActiveGroupID` of the returning `UpdateAgent`
+    /// (`ScenePresence.cs` 5289–5298 under the `ActiveGroupTitle != null` gate
+    /// at 5462 and the `IsGroupMember` test at 5466). `None` when the hop
+    /// carried no group, which is every teleport: `DoTeleportInternal` copies
+    /// with `CopyTo(agent, false)` at 1168 and 1397, so only
+    /// `CrossAgentIntoNewRegionMain`'s `CopyTo(cAgent, true)` at 2032 fills it
+    /// (Q762). The frame writes it onto the presence when the child becomes
+    /// root, restoring the session's cached active group.
+    pub active_group: Option<Uuid>,
 }
 
 impl Default for ReturnPose {
@@ -62,6 +72,7 @@ impl Default for ReturnPose {
             always_run: false,
             animations: AgentAnimations::default(),
             attachments: Vec::new(),
+            active_group: None,
         }
     }
 }

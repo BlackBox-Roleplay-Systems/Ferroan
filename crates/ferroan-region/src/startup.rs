@@ -164,6 +164,7 @@ pub(super) async fn serve(
         media,
         experience_caps,
         environment_caps,
+        simulator_features_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -181,11 +182,13 @@ pub(super) async fn serve(
         mut cross_drive,
         mut rez_drive,
         mut script_rez_drive,
+        mut rez_new_script_drive,
         mut give_drive,
         mut remote_load_drive,
         mut response_drive,
         mut inventory_ops_drive,
         mut notecard_drive,
+        mut transfer_drive,
         mut account_drive,
         mut owner_name_drive,
         mut landmark_drive,
@@ -214,6 +217,11 @@ pub(super) async fn serve(
     // does not serve until after. The registry is the same one the chain above
     // was built from and the module the same `Arc` the frame holds.
     environment_caps.bind(caps.clone(), simulation.environment());
+    // Q918: the same two handles for the `SimulatorFeatures` cap, on the same
+    // precedent — the feature store the stage above built the simulation around
+    // and the registry the chain was built from. Until this runs the cap answers
+    // 501, and the listener does not serve until after.
+    simulator_features_caps.bind(simulation.features(), caps.clone());
     // Q569f: the two handles the setters read that the gets and the delete do
     // not. The estate gate is the region's own and the same one the estate row's
     // cap binds in `stage_estate`, because both setters ask
@@ -336,6 +344,7 @@ pub(super) async fn serve(
         &mut cross_drive,
         &mut rez_drive,
         &mut script_rez_drive,
+        &mut rez_new_script_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
         &mut estate_fanout_drive,
@@ -345,6 +354,7 @@ pub(super) async fn serve(
         &mut response_drive,
         &mut inventory_ops_drive,
         &mut notecard_drive,
+        &mut transfer_drive,
         &mut account_drive,
         &mut owner_name_drive,
         &mut landmark_drive,
@@ -396,12 +406,14 @@ pub(super) async fn serve(
         &mut cross_drive,
         &mut rez_drive,
         &mut script_rez_drive,
+        &mut rez_new_script_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
         &mut estate_fanout_drive,
         &mut estate_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
+        &mut transfer_drive,
         &mut account_drive,
         &mut inventory_ops_drive,
         &mut owner_name_drive,
@@ -1320,8 +1332,8 @@ pub(crate) async fn stage_listeners(
 }
 
 /// The cap registry: the fetch and bake caps, the parcel,
-/// region-info, estate-access, inventory, experience and environment caps, the
-/// media cap and the registry that composes them.
+/// region-info, estate-access, inventory, experience, group member data and
+/// environment caps, the media cap and the registry that composes them.
 #[allow(clippy::needless_borrow)]
 async fn stage_caps(
     config: &RegionConfig,
@@ -1338,6 +1350,7 @@ async fn stage_caps(
         Arc<ferroan_region::object_media::ObjectMedia>,
         Arc<ferroan_region::experience_caps::ExperienceCaps>,
         Arc<ferroan_region::environment_caps::EnvironmentCaps>,
+        Arc<ferroan_region::simulator_features::SimulatorFeaturesCaps>,
     ),
     RunError,
 > {
@@ -1430,8 +1443,9 @@ async fn stage_caps(
         config.object_store.clone(),
         config.name.clone(),
     ));
-    // The media capability reads the scene, so it is tried last: its two names
-    // are disjoint from the inventory, asset and upload names above.
+    // The media capability reads the scene, so it is tried before the two names
+    // below it: its two names are disjoint from the inventory, asset and upload
+    // names above and from `SimulatorFeatures`.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
     // The build window's three capabilities and the mesh upload flag (Q919).
     // The three cost caps ask the frame for the parts one request names, so
@@ -1444,6 +1458,25 @@ async fn stage_caps(
         terrain.clone(),
     ));
     let mesh_upload_flag = ferroan_region::mesh_upload_flag::mesh_upload_flag_service();
+    // BunchOfCaps.OnRegisterCaps (207-211) registers GroupMemberData on every
+    // agent's cap set behind `AllowCapGroupMemberData`, whose field initialiser
+    // is `true` (BunchOfCapsModule.cs 53) and whose section read (143-144) only
+    // overwrites it; `caps_policy` grants it above the section check for that
+    // reason, and `RegionServerDefaults.ini` 941 ships the key on. The handler
+    // reads the frame's presence for the guard at 2184-2189 and the group
+    // connector for the two reads at 2215 and 2219, so it holds the same frame
+    // and the same connector the rest of the region does.
+    let group_member_data_caps =
+        Arc::new(ferroan_region::group_member_data::GroupMemberDataCaps::new(
+            terrain.clone(),
+            config.groups.clone(),
+        ));
+    // SimulatorFeaturesModule.RegisterCaps (232-246) registers the name on the
+    // region's own event. Its handler reads the feature store and the agent's
+    // TPBR flag, and neither exists when the chain is built, so it is created
+    // empty here and bound once `stage_workers` has the simulation state.
+    let simulator_features_caps =
+        Arc::new(ferroan_region::simulator_features::SimulatorFeaturesCaps::new());
     // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
     // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
     // names, so the service holds no state and no scene; its name is disjoint
@@ -1474,11 +1507,22 @@ async fn stage_caps(
                             ),
                             inventory_caps,
                         ),
-                        experience_caps.service(),
+                        // The group panel's cap beside the experience caps: it reads
+                        // the groups connector too, its name is disjoint from every
+                        // name above and below it, and it sits before the media
+                        // capability for the reason the comment on the experience
+                        // caps above gives.
+                        ferroan_region::viewer_bakes::compose(
+                            experience_caps.service(),
+                            group_member_data_caps.service(),
+                        ),
                     ),
                     ferroan_region::viewer_bakes::compose(
-                        environment_caps.service(),
-                        media.service(),
+                        ferroan_region::viewer_bakes::compose(
+                            environment_caps.service(),
+                            media.service(),
+                        ),
+                        simulator_features_caps.service(),
                     ),
                 ),
             ),
@@ -1507,6 +1551,7 @@ async fn stage_caps(
         media,
         experience_caps,
         environment_caps,
+        simulator_features_caps,
     ))
 }
 
@@ -1538,6 +1583,8 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<ferroan_region::attachment_save::SaveWorker>,
+        Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
@@ -1632,11 +1679,13 @@ async fn stage_workers(
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut script_rez_drive = None;
+    let mut rez_new_script_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut response_drive = None;
     let mut inventory_ops_drive = None;
     let mut notecard_drive = None;
+    let mut transfer_drive = None;
     let mut account_drive = None;
     let mut owner_name_drive = None;
     let mut landmark_drive = None;
@@ -2068,6 +2117,59 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the script-rez queue was already taken");
             }
         }
+        // The new-script worker (Q897, P5.103a). The viewer put a script into an
+        // object's Contents; the frame gates and writes the row and answers a
+        // seed, and this worker fetches the script's text — the default script
+        // asset's, which the row stores by id — and starts it (D39). It takes
+        // the script-rez worker's two script facts for the script-rez worker's
+        // reasons: the engine layout and the chat route, shared under the
+        // region's mutex exactly as it is there, because the new script's says
+        // ride the same delivery thread as its owner's. Neither door carries the
+        // stored `DisableScripts` flag: the pin tests it per script instance
+        // (`SceneObjectPartInventory.cs` 494), so the walk both workers run
+        // reads the frame's live flag at the script's admission.
+        //
+        // A missing asset URI does not close the queue (Q897, P5.103a). The
+        // worker is the inbox's one receiver, so a region that skipped spawning
+        // it for want of an endpoint would discard every later New Script packet
+        // at the frame (`scene_rez_new_script.rs` 125-130) — and the owner would
+        // lose the requested inventory item, even with scripts disabled. An empty
+        // `asset_server_uri` is a supported configuration (`config.rs` 460-461),
+        // and the pin stores the row at `Scene.Inventory.cs` 2731 before it
+        // tests `DisableScripts` (`SceneObjectPartInventory.cs` 494) or handles
+        // an absent asset (534-543). So the client is optional and the worker
+        // always spawns; what is lost without it is the start, which the worker
+        // reports as the pin's own missing-asset refusal.
+        //
+        // A closed queue is not the bound: the frame logs its own warning and
+        // the packet goes unacted on, as the pin's does when its `OnRezScript`
+        // is null (`LLClientView.cs` 10654-10655). Only a full queue reports
+        // `region.rez-new-script-jobs` (docs/limits/).
+        match frame.rez_new_script_inbox() {
+            Some(inbox) => {
+                let assets = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok()
+                    .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                if assets.is_none() {
+                    tracing::warn!(
+                        "ferroan-region: new scripts will not start; the asset service URI is missing, but the inventory write still happens"
+                    );
+                }
+                rez_new_script_drive = Some(ferroan_region::rez_new_script_drive::spawn(
+                    Arc::clone(frame),
+                    inbox,
+                    assets,
+                    config.script_engines.clone(),
+                    start_chat.clone(),
+                ));
+            }
+            None => {
+                tracing::warn!("ferroan-region: the new-script queue was already taken");
+            }
+        }
         // The give worker (Q625). An admitted offer waits here for the
         // inventory service; the frame holds the sender and the worker is the
         // queue's one receiver. A closed queue — no give worker holds the
@@ -2182,15 +2284,17 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
-        // The inventory-operations worker (Q854, its removals Q855, its three
-        // edits Q912). An admitted move the viewer itself queued waits here for
-        // the inventory service's `MoveItems` and its read-backs, and an admitted
-        // edit waits for its reads and writes; the frame holds the admit and the
-        // worker is the queue's one receiver. A closed queue — no
-        // inventory-operations worker holds the receiver, a missing inventory URI,
-        // or an inbox already taken — is not the bound: the job drops with its own
-        // log line instead and nothing moves, is edited or is sent. Only a full
-        // queue reports `region.inventory-op-jobs` (docs/LIMITS.md).
+        // The inventory-operations worker (Q854, its removals Q855, its create
+        // and four folder operations Q911, its three edits Q912). An admitted
+        // operation the viewer itself queued waits here for the inventory
+        // service's answer — a move's `MoveItems` and its read-backs, a create's
+        // add, a folder operation's write, an edit's reads and writes — and the
+        // frame holds the admit and the worker is the queue's one receiver. A
+        // closed queue — no inventory-operations worker holds the receiver, a
+        // missing inventory URI, or an inbox already taken — is not the bound:
+        // the job drops with its own log line instead and nothing moves, is
+        // stored, is edited or is sent. Only a full queue reports
+        // `region.inventory-op-jobs` (docs/LIMITS.md).
         match frame.inventory_op_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -2201,6 +2305,13 @@ async fn stage_workers(
                 let inventory = http.as_ref().and_then(|http| {
                     InventoryClient::new(&config.inventory_server_uri, http.clone())
                 });
+                // Q911: the landmark branch of a create stores one asset
+                // (`InventoryAccessModule.cs` 214-215), and a region with no
+                // asset service URI holds `None` there, which is the pin's null
+                // `m_ServerURI` (`AssetServicesConnector.cs` 347-348): `Store`
+                // answers null without a request and the item keeps the random
+                // id `CreateAsset` made. Every other job kind ignores it.
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
                 match inventory {
                     Some(inventory) => {
                         // Q912's three edits read what the inventory service does
@@ -2220,6 +2331,7 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             inventory,
+                            assets,
                             gates,
                         ));
                     }
@@ -2264,6 +2376,58 @@ async fn stage_workers(
             }
             None => {
                 tracing::warn!("ferroan-region: the notecard queue was already taken");
+            }
+        }
+        // The asset-transfer worker (Q939). The frame's transfer reads queue
+        // here: the item read `HandleSimInventoryTransferRequestWithPermsCheck`
+        // runs off its own thread (`LLClientView.cs` 10203-10207, the
+        // `GetItem` at 1345) and `MakeAssetRequest`'s `m_assetService.Get`
+        // (13306-13307), and the worker runs both because the frame thread does
+        // no I/O (D6, D39). Both URIs are needed and neither is optional: the
+        // item read wants the inventory service and the asset read wants the
+        // asset service, and a worker holding only one would answer the other's
+        // jobs with a null the viewer reads as "no such asset". A missing URI
+        // leaves the queue without a worker, the inbox drops with this block,
+        // the frame's queue closes, and every read is dropped with the frame's
+        // own log line — the row's one refusal, and not `region.transfer-jobs`,
+        // which bounds the queue only while a worker holds it open.
+        match frame.transfer_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http
+                    .as_ref()
+                    .and_then(|http| AssetClient::new(&config.asset_server_uri, http.clone()));
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match (assets, inventory) {
+                    (Some(assets), Some(inventory)) => {
+                        transfer_drive = Some(ferroan_region::asset_transfer_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                            inventory,
+                            // The library the rez worker reads (Q73) and the
+                            // inventory-edit gates read (Q912), handed here for
+                            // `CanGetAgentInventoryItem`'s fallback at
+                            // `InventoryAccessModule.cs` 1349-1352: a shipped
+                            // grid's Welcome notecard and its library scripts are
+                            // library rows, not rows of any viewer's inventory.
+                            fetch.library().clone(),
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: asset transfers will not run; the asset or \
+                         inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the transfer queue was already taken");
             }
         }
         // Q484b: the region's user-account reach, and the one worker that runs
@@ -2569,11 +2733,13 @@ async fn stage_workers(
         cross_drive,
         rez_drive,
         script_rez_drive,
+        rez_new_script_drive,
         give_drive,
         remote_load_drive,
         response_drive,
         inventory_ops_drive,
         notecard_drive,
+        transfer_drive,
         account_drive,
         owner_name_drive,
         landmark_drive,
@@ -3285,6 +3451,7 @@ async fn stage_register(
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    rez_new_script_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3294,6 +3461,7 @@ async fn stage_register(
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    transfer_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3416,6 +3584,14 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
+        // The viewer's new script dies here with its worker (Q897): the asset
+        // read is abandoned and the frame's answer channel drops, so a job in
+        // flight leaves its row in the object's Contents and no session, which
+        // is what the pin's own handler thread leaves when the process goes.
+        if let Some(task) = rez_new_script_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // A region-info write in flight dies here with its worker: the cap's
         // answer channel drops and the request answers 500.
         if let Some(task) = region_write_drive.as_mut() {
@@ -3476,6 +3652,13 @@ async fn stage_register(
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The transfer worker goes with it (Q939): a read in flight is abandoned
+        // the way the notecard worker's is, and the answers it owed are left
+        // without their packets as the pin leaves them.
+        if let Some(task) = transfer_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3808,12 +3991,14 @@ async fn stage_shutdown(
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    rez_new_script_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    transfer_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3929,6 +4114,13 @@ async fn stage_shutdown(
         task.abort();
         let _ = task.await;
     }
+    // The viewer's new script goes with it too (Q897): the asset read is
+    // abandoned and the frame's answer channel drops, so a job in flight leaves
+    // its row in the object's Contents and no session started.
+    if let Some(task) = rez_new_script_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
     // The region-info write worker goes with it: a write in flight — model,
     // row or fan-out — is abandoned the way the appearance save worker's row
     // write is, and the queued jobs' answer channels drop.
@@ -3965,6 +4157,12 @@ async fn stage_shutdown(
     // abandoned the way the buy worker's is, and the reads it owed are left
     // without their events as the pin leaves them.
     if let Some(task) = notecard_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The transfer worker goes with it (Q939): a read in flight is abandoned
+    // the same way, and the answers it owed are left without their packets.
+    if let Some(task) = transfer_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -4125,11 +4323,14 @@ mod tests {
         EmailStartup, RegionConfig, end_of_stop, stage_caps, stage_environment, start_email,
         wait_for_an_end, warn_url_module_off,
     };
+    use ferroan_llsd::{Llsd, from_xml};
     use ferroan_region::email::SendRequest;
     use ferroan_region::region_restart::RegionEnd;
+    use ferroan_region::simulator_features::SIMULATOR_FEATURES_CAP;
+    use ferroan_scene::features::{SimulatorFeatures, SimulatorFeaturesConfig};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::sync::watch;
     use uuid::Uuid;
@@ -5068,6 +5269,143 @@ mod tests {
         config
     }
 
+    /// A region config whose `server_uri` is the loopback port `port`.
+    ///
+    /// The port has to be one this process is already listening on, because
+    /// `RegionConfig` builds `server_uri` from `ExternalHostName` and
+    /// `http_listener_port` (config.rs 1102) and the cap registry mints every
+    /// granted URL from that string: a config naming a port nothing serves would
+    /// assemble a chain whose answers could not be fetched.
+    fn loopback_region_config(port: u16) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port={port}\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:{port}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:{port}\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:{port}\n\
+             [Map]\nGenerateMaptiles=false\n"
+        ))
+        .expect("the fixture ini parses");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort={port}\n\
+             ExternalHostName=127.0.0.1\n"
+        ))
+        .expect("the fixture regions parse");
+        RegionConfig::from_configs(&server, &regions).expect("the region config builds")
+    }
+
+    /// Q918's review FIX 5: the cap chain the region's own startup assembles,
+    /// driven end to end rather than read as text.
+    ///
+    /// Two checks already name this stage and neither sees what it composes.
+    /// `main.rs`'s source assertion reads `stage_caps`'s text for the service
+    /// inside the `with_grants` call, and
+    /// `crates/ferroan-region/tests/simulator_features.rs` builds its own chain
+    /// over its own service and its own registry. The stage returns **two**
+    /// values that have to be the same one: the registry it hands back dispatches
+    /// through the service composed into it, and the handle it hands back is what
+    /// the driver binds. Returning a fresh, unbound service for the bind leaves
+    /// the composed one unbound forever, so every feature GET answers 501 while
+    /// both of those checks stay green — the reviewer measured exactly that.
+    ///
+    /// This drives the two values the stage returns and nothing else builds:
+    /// binds the handle it hands back to the registry it hands back, serves that
+    /// registry on a loopback port the config names, registers an agent against
+    /// it, seeds the name and GETs the URL the seed answers. It reddens on the
+    /// swap above, on a service dropped out of the composed chain, and on a
+    /// registry built over a different grant set.
+    #[tokio::test]
+    async fn the_assembled_cap_chain_answers_a_seeded_simulator_features_get() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let config = loopback_region_config(port);
+
+        let (
+            _fetch,
+            caps,
+            _region_info_jobs,
+            _region_info_inbox,
+            _region_info_gate,
+            _estate_access_context,
+            _estate_change_info_caps,
+            _media,
+            _experience_caps,
+            _environment_caps,
+            simulator_features_caps,
+        ) = stage_caps(&config, &None)
+            .await
+            .expect("the cap chain assembles");
+
+        let mut features = SimulatorFeatures::new();
+        features.add_default_features(&SimulatorFeaturesConfig::default());
+        simulator_features_caps.bind(Arc::new(Mutex::new(features)), caps.clone());
+
+        let agent =
+            Uuid::parse_str("00000000-0000-0000-0000-000000000918").expect("the recording's agent");
+        let seed_path = "/CAPS/q918staged0000000000000000/";
+        caps.register_agent(seed_path, agent)
+            .expect("the agent registers");
+
+        let serving = caps.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, serving.router())
+                .await
+                .expect("serve");
+        });
+
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+        let base = config.server_uri.trim_end_matches('/').to_owned();
+        let seed = http
+            .post(format!("{base}{seed_path}"))
+            .header("content-type", "application/llsd+xml")
+            .body("<llsd><array><string>SimulatorFeatures</string></array></llsd>")
+            .send()
+            .await
+            .expect("the seed");
+        assert_eq!(seed.status(), 200, "the assembled chain refused the seed");
+        let parsed =
+            from_xml(&seed.bytes().await.expect("the seed's body")).expect("the seed answers LLSD");
+        let Llsd::Map(entries) = parsed else {
+            panic!("the seed answers a map");
+        };
+        let url = entries
+            .get(SIMULATOR_FEATURES_CAP)
+            .unwrap_or_else(|| panic!("the seed answers no {SIMULATOR_FEATURES_CAP} URL"))
+            .to_osd_string()
+            .to_owned();
+        assert!(
+            url.starts_with(&format!("{base}/")),
+            "the granted URL {url} is not on the registry's own base {base}, so the \
+             registry that minted it is not the one being served"
+        );
+
+        let reply = http.get(&url).send().await.expect("the GET");
+        let status = reply.status();
+        let body = reply.bytes().await.expect("the GET's body");
+        assert_eq!(
+            status.as_u16(),
+            200,
+            "the assembled chain answered {status}: the handle this stage returns and \
+             the service its registry dispatches through are not the same one"
+        );
+        let parsed = from_xml(&body).expect("the reply is LLSD");
+        let Llsd::Map(map) = parsed else {
+            panic!("the reply is not a map");
+        };
+        assert!(
+            map.contains_key("MaxAgentGroups"),
+            "the reply holds no key the default set states, so it is not the store the \
+             region filled and not the handler that answered"
+        );
+
+        server.abort();
+    }
+
     /// Q370b: the `[SMTP]` read builds the region's email module and its one
     /// transport worker, and a read that left the module off builds neither.
     ///
@@ -5264,6 +5602,72 @@ mod tests {
              over, so the region ships a map service the configuration does not \
              name and `admin_refresh_map` answers the pin's null-module \
              `success` false in a region whose ini turns the module on"
+        );
+    }
+
+    /// Q762: `stage_caps` builds the group panel's cap and composes its service
+    /// into the chain the registry answers from.
+    ///
+    /// A source-structure witness for the reason Q646's is. No test drives
+    /// `stage_caps` — every reference to it in the repository is a string in a
+    /// source assertion, the one at Q646's and the one below — and the endpoint
+    /// tests build their own `CapsRegistry` over their own chain, so deleting
+    /// either the build or the compose layer leaves the suite green while a
+    /// shipped region answers 404 for the `GroupMemberData` path
+    /// `caps_policy::cap_grants` grants on every agent's seed. That path is what
+    /// the viewer's group panel reads a group's member list, titles and powers
+    /// through (`BunchOfCaps.cs` 207-211), and the refusal is silent: the seed
+    /// still names the cap, so the panel fails on a 404 and nothing in the log
+    /// says the region never built the handler. The compiler cannot stand in for
+    /// this either, because a wholesale deletion removes the binding with the
+    /// use.
+    ///
+    /// Both needles are read out of one whitespace-free run, so a reflow of the
+    /// chain cannot move them, and each carries the objects the handler reads:
+    /// the stage's own frame and the configuration's own connector. A comment
+    /// naming either cannot satisfy them.
+    #[test]
+    fn stage_caps_builds_and_composes_the_group_member_data_cap() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_caps(")
+            .expect("stage_caps");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        let built = stage
+            .find("ferroan_region::group_member_data::GroupMemberDataCaps::new(")
+            .expect(
+                "stage_caps must build the cap BunchOfCaps.OnRegisterCaps (207-211) \
+                 registers behind AllowCapGroupMemberData",
+            );
+        let registry = stage
+            .find("CapsRegistry::with_grants(")
+            .expect("stage_caps builds the region's cap registry");
+        assert!(
+            built < registry,
+            "the cap is built at {built} and the registry opens at {registry}, so the \
+             registry cannot be the one answering with it"
+        );
+
+        let chain: String = stage.chars().filter(|c| !c.is_whitespace()).collect();
+        // Both needles stop at the last argument and carry no closing paren or
+        // trailing comma: rustfmt's comma after the final argument is not stable
+        // across a reflow, and what the witness is for is the two objects and
+        // their order inside the call, not the punctuation after them.
+        assert!(
+            chain.contains(
+                "ferroan_region::group_member_data::GroupMemberDataCaps::new(\
+                 terrain.clone(),config.groups.clone()"
+            ),
+            "the cap must hold the stage's own frame — the one the parcel caps and the \
+             two saves read presence from — and the configuration's own connector, \
+             which is the one the (366) bridge and the experience caps read"
+        );
+        assert!(
+            chain.contains("compose(experience_caps.service(),group_member_data_caps.service()"),
+            "the cap's service must be composed into the chain the registry answers \
+             from and not only bound beside it, or the registry never reaches it"
         );
     }
 

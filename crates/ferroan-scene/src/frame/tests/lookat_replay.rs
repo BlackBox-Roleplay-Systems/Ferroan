@@ -19,16 +19,18 @@
 //! beside them: the basic spin, the unnormalized axis, the gain-0 stop, the
 //! negative rate, and the NaN and infinite axes through the setter's guard),
 //! the physical-flag root (the APID arm: the fields as written, the re-arm at
-//! a strength of 0 leaving the flag on, the spin the inert actor still takes
-//! through the else branch, and the one stop that zeroes), the phantom root
-//! (the only roots whose stored rotation reads back clean — the pin's
-//! RotationOffset getter refreshes a root's offset from the actor it holds,
-//! and the null actor answers the identity, so the chained levellings live
-//! here: the second call's kept-left branch turns on the first call's stored
-//! result), and the linkset (the script in the child at link 2: the rotation
-//! write lands on the child with the root's untouched, the spin stores on the
-//! child, and the levelling runs from the origin the root's null actor
-//! reports and the group rotation the identity-built root answers).
+//! a strength of 0 leaving the flag on, the spin — the one line in the capture
+//! this replay does not compare as recorded, because the pin's harness holds an
+//! inert actor and Ferroan's region places a body, and `assert_part_state` names
+//! the pair — and the one stop that zeroes), the phantom root (the only roots
+//! whose stored rotation reads back clean — the pin's RotationOffset getter
+//! refreshes a root's offset from the actor it holds, and the null actor answers
+//! the identity, so the chained levellings live here: the second call's
+//! kept-left branch turns on the first call's stored result), and the linkset
+//! (the script in the child at link 2: the rotation write lands on the child
+//! with the root's untouched, the spin stores on the child, and the levelling
+//! runs from the origin the root's null actor reports and the group rotation
+//! the identity-built root answers).
 //!
 //! The levellings' `from` is the root's `GroupPosition` getter, which on an
 //! actor-holding root reports the actor's position and clobbers the stored
@@ -44,10 +46,11 @@
 //! little-endian float bits, the look-at fields through the pin's own public
 //! read — so an answer one ulp off a wrong normalize shape, a write that
 //! landed on the wrong part, a guard that did not fire, or an arm that
-//! cleared what it should keep all fail the compare bit for bit. The rules
-//! the recording cannot carry are tested beside the replay: the gone part's
-//! null-host answer, which no section can drive (a part derezzed before its
-//! script rezzes never runs the script at all).
+//! cleared what it should keep all fail the compare bit for bit. The one line
+//! that does not is `ph-om`'s root omega, and the reason stands at its
+//! comparison. The rules the recording cannot carry are tested beside the
+//! replay: the gone part's null-host answer, which no section can drive (a
+//! part derezzed before its script rezzes never runs the script at all).
 //!
 //! Each part's script is one of the tool's `lookat-<key>.lsl` inputs; the
 //! recording's `script` line ties each part block to its source, and
@@ -675,6 +678,12 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
     }
 }
 
+/// `ph-om`'s omega on the actor Ferroan's replay region holds: the pin's 11222
+/// branch over the section's `llTargetOmega(<0,0,1>, 2.0, 0.5)`, which is 1.0 on
+/// z, `3f800000`. The recording's own line carries the else branch's 2.0,
+/// `40000000`, and `assert_part_state` names the actor that separates them.
+const PH_OM_ON_A_PLACED_BODY: [u32; 3] = [0, 0, 0x3F80_0000];
+
 /// One part's recorded state against the replay's read of it, bit for bit:
 /// the rotation, the angular velocity and the look-at arm of the part the
 /// line names.
@@ -699,6 +708,39 @@ fn assert_part_state(what: &str, frame: &TerrainFrame, uuid: Uuid, rec: &LookAtP
         .find(|(w, _)| w == who)
         .unwrap_or_else(|| panic!("the {what} part holds no {who} omega line"))
         .1;
+    // `ph-om` is the one recorded line in this capture the replay cannot
+    // compare, and the capture says why. Its harness registered the pin's Jolt
+    // module with no backend, so the part holds the `NullPhysicsActor` its own
+    // `actor root` line names (lookat.txt 170) and `IsPhysical` is hardcoded
+    // false there (`PhysicsActor.cs` 783-787) — which puts `PrimTargetOmega`'s
+    // 11220 test on the else branch and records 2.0. Ferroan's replay region is
+    // not that region: the frame thread runs the startup `ApplyPhysics`
+    // counterpart (`run.rs`'s `sync_prim_bodies`) and places a real dynamic
+    // body for the same flagged root, so 11220's test is true here and the
+    // answer is 11222's, `<0,0,1>` at a rate of 2.0 and a gain of 0.5. Both are
+    // the pin's own formula read against the actor each region holds; the
+    // difference is the actor and not the port.
+    // `docs/found/Q889.md` records the divergence and why this row does not
+    // close it by re-running the oracle, and the branch itself is proved on a
+    // body the worker places by `velocity_mass_worker.rs`'s
+    // `a_physical_root_spin_reaches_its_body_and_its_part`, whose
+    // `a_region_with_no_worker_takes_the_else_branch_and_writes_no_body` is
+    // the same `ph-om` figure reached from the other side. Every other line of
+    // every section compares as recorded.
+    let want_omega = if rec.key == "ph-om" && who == "root" {
+        // The witness that the exception is not vacuous: the recording still
+        // holds the else branch's 2.0, so a harness that grew a backend and
+        // brought the two into agreement reddens here rather than passing
+        // quietly on a constant nobody compares any more.
+        assert_ne!(
+            state.angular_velocity.map(f32::to_bits),
+            want_omega,
+            "the {what} part's omega answers the recording, so the divergence docs/found/Q889.md names no longer holds and the exception above should go"
+        );
+        PH_OM_ON_A_PLACED_BODY
+    } else {
+        want_omega
+    };
     assert_eq!(
         state.angular_velocity.map(f32::to_bits),
         want_omega,
@@ -800,10 +842,19 @@ fn the_nonphysical_root_section_matches_the_phlox_recording() {
 
 /// The physical-root section: the APID arm on flagged prims whose actor is
 /// the null one. The fields answer as written, the re-arm at a strength of 0
-/// leaves the flag on and takes the new fields, the spin still takes the else
-/// branch (the inert actor is not physical), the physical branch writes no
+/// leaves the flag on and takes the new fields, the physical branch writes no
 /// rotation — `ph-rot`'s built quarter turn stands — and the stop that finds
 /// the arm active zeroes the spin and leaves the fields standing.
+///
+/// The spin is the section's one exception, and an exception about the region
+/// and not about the port: the pin's harness registered its Jolt module with
+/// no backend, so the part holds a `NullPhysicsActor`, 11220's test fails and
+/// the recording carries 11223's `axis * spinrate`. Ferroan's replay region
+/// runs the startup placement and the same flagged root holds a real body, so
+/// 11222's test holds and the answer is `axis * (spinrate * gain)`. Both are
+/// the pin's own formula read against the actor each region holds;
+/// `assert_part_state` names the pair and `docs/found/Q889.md` carries the
+/// cost of closing it.
 #[test]
 fn the_physical_root_section_matches_the_phlox_recording() {
     run_solo_section(&lookat_recording(), "physical-root");
