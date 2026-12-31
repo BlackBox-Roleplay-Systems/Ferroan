@@ -762,8 +762,7 @@ async fn walk(
     chat: &mut Session,
     draws: &mut Draws,
 ) -> Result<(), String> {
-    let gaps = read_gaps();
-    let untried = read_untried();
+    let lists = read_lists();
     let mut built = Built::default();
     // The walk's own witness is matched on this id, and it is the id the region
     // writes into an avatar block's `FullID`: `ObserverSession` matches the other
@@ -771,10 +770,7 @@ async fn walk(
     built.walker.who = Some(harness.owner.principal_id);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
-        let row = step_once(
-            harness, owner, chat, step, &gaps, &untried, &mut built, draws,
-        )
-        .await;
+        let row = step_once(harness, owner, chat, step, &lists, &mut built, draws).await;
         observed.push(row);
     }
 
@@ -825,6 +821,27 @@ fn read_fixture_list<T>(
     read(&path).unwrap_or_default()
 }
 
+/// The two lists a row's note is read from, both read from the repository once a
+/// walk and neither read again per step.
+///
+/// They travel together because they are read together and used together:
+/// [`read_gaps`] excuses a MISSING and [`read_untried`] names what teaches an
+/// UNTRIED, and no verdict depends on either. Bundled here so that [`step_once`]
+/// carries the walk's state as one value rather than as a slice per list: the
+/// random source it was handed at draw time made it eight, and clippy's default
+/// allows seven.
+struct Lists {
+    gaps: Vec<first_hour::Gap>,
+    untried: Vec<first_hour::Untried>,
+}
+
+fn read_lists() -> Lists {
+    Lists {
+        gaps: read_gaps(),
+        untried: read_untried(),
+    }
+}
+
 /// One step: knock, wait, and say what came back. Every step gets a row, the
 /// steps the walk does not do included, so the two recordings carry the same
 /// thirty-nine steps and a hole in one of them is visible.
@@ -833,8 +850,7 @@ async fn step_once(
     owner: &mut Session,
     chat: &mut Session,
     step: &'static Step,
-    gaps: &[first_hour::Gap],
-    untried: &[first_hour::Untried],
+    lists: &Lists,
     built: &mut Built,
     draws: &mut Draws,
 ) -> Observed {
@@ -847,7 +863,7 @@ async fn step_once(
         Knock::Sent(seek) => wait_for_answer(owner, chat, step.id, seek, built).await,
         _ => Heard::default(),
     };
-    row_of(step, knock, waited, gaps, untried)
+    row_of(step, knock, waited, &lists.gaps, &lists.untried)
 }
 
 /// Turn what the knock returned, and what the wait behind it heard, into the row
