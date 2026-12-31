@@ -1375,7 +1375,7 @@ pub const REGION_GROUP_CHAT_DELIVERIES: &str = "region.group-chat-deliveries";
 /// above the list is the store's `groups.store-rows` — 100,000 rows in one read —
 /// and one viewer's instant message could put that many sends on the frame's
 /// request channel, which `TerrainFrame::request`
-/// (`crates/ferroan-scene/src/frame.rs` 12977-12979) leaves unbounded and refuses
+/// (`crates/ferroan-scene/src/frame.rs`) leaves unbounded and refuses
 /// only when the region is stopping. Ferroan cuts 515's answer at 1,024 before the
 /// walk and reports the count the cut left behind, and walks that cut list. The
 /// figure is `region.group-chat-fanout`'s, which Q754 chose for the same

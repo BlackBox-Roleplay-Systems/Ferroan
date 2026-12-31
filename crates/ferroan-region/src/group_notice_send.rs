@@ -252,6 +252,12 @@ pub(super) enum Outcome {
 }
 
 /// What the arm's bucket block (458-497) resolved to.
+///
+/// The item is not boxed. `attachment` answers this once per notice and the
+/// caller moves the item into the row the arm stores, so a heap allocation on
+/// every notice that carries one would cost more than the large variant's bytes
+/// on the caller's stack, which is one slot for one notice either way.
+#[allow(clippy::large_enum_variant)]
 enum Bucket {
     /// No attachment is claimed: 458's test failed, or 478's two identifiers are
     /// not both set. Neither is an error, and the notice is stored without one.
@@ -638,10 +644,18 @@ impl GroupNoticeSend {
                 );
                 continue;
             }
-            // 526: `local.SendInstantMessage(msg)`. A refusal is logged and the walk
-            // goes on to the next member, as Q754's fan-out does with whatever its
-            // delivery finds.
-            if self.delivery.send(agent, &message).is_ok() {
+            // 526: `local.SendInstantMessage(msg)`. The pin has no failure to log
+            // here and `SendInstantMessage` returns void, so an `Err` is Ferroan's
+            // and comes from one of two places — the frame's request channel being
+            // closed, which it does for one reason only, the region is stopping, or
+            // every place in the region's delivery budget being held (Q754). Either
+            // way the walk goes on to the next member and the refusal is logged, as
+            // Q754's fan-out and this row's grid arm both log theirs.
+            if let Err(error) = self.delivery.send(agent, &message) {
+                tracing::warn!(
+                    "ferroan-region: a group notice could not be delivered to {agent}: {error:?}"
+                );
+            } else {
                 delivered += 1;
             }
         }
@@ -673,7 +687,7 @@ impl GroupNoticeSend {
 ///
 /// `Utils.BytesToString` is UTF-8 dropping one trailing NUL and keeping an embedded
 /// one, as the five other ports of it in the tree read it
-/// (`crates/ferroan-scene/src/payloads.rs` 934-939 is the nearest and is the shape
+/// (`crates/ferroan-scene/src/payloads.rs` is the nearest and is the shape
 /// followed here). It is **not** `Util.FieldToString`, which the sender's name goes
 /// through at 9132 and which would eat the document's last byte: a bucket of
 /// printable ASCII takes that helper's printable branch, and the port drops one byte
@@ -696,7 +710,7 @@ fn decode_bucket(bucket: &[u8]) -> Option<(Uuid, Uuid)> {
     // 468-469: `binBucketMAP["item_id"]` and `["owner_id"]`, whose indexer throws
     // `KeyNotFoundException` on an absent key and is caught. `AsUUID` itself does not
     // throw — it coerces the value's text and answers the nil id for anything that is
-    // not one, as `crates/ferroan-llsd/src/lib.rs` 603-614 records and a missing key
+    // not one, as `crates/ferroan-llsd/src/lib.rs` records and a missing key
     // would have made the zero id anyway.
     let item_id = map.get("item_id")?.as_uuid();
     let owner_id = map.get("owner_id")?.as_uuid();

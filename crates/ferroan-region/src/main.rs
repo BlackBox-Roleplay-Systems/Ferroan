@@ -6272,14 +6272,14 @@ mod tests {
     ///
     /// This is the one test in the repository that crosses all five of those, and
     /// the brief is why it exists: a door counts only when it is reached in the
-    /// running region. The other 35 hold the halves and none holds the join.
-    /// `crates/ferroan-client`'s `a_group_notice_dialog_posts_the_scene_call`
-    /// drives the decode against a scene that only records the post and answers
-    /// `Applied`, and the 24 in `group_notice_send/tests.rs` enter that post from
-    /// behind, so a switch that read another dialog, a dispatch arm that routed
-    /// the packet to a different call, a post that dropped the agent the circuit
-    /// had matched, or a fan-out that delivered to nobody would leave every one of
-    /// them green.
+    /// running region. Every other test of this path holds one half of it and
+    /// none holds the join. `crates/ferroan-client`'s
+    /// `a_group_notice_dialog_posts_the_scene_call` drives the decode against a
+    /// scene that only records the post and answers `Applied`, and the tests in
+    /// `group_notice_send/tests.rs` enter that post from behind, so a switch that
+    /// read another dialog, a dispatch arm that routed the packet to a different
+    /// call, a post that dropped the agent the circuit had matched, or a fan-out
+    /// that delivered to nobody would leave every one of them green.
     ///
     /// Every value is case 4's own, read out of
     /// [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt)
@@ -6297,7 +6297,7 @@ mod tests {
     /// `if (hasAttachment)` at `GroupsService.cs` 1149-1155 causes; and the
     /// sender's own circuit is never read, so this test witnesses that the two
     /// members are reached and not that the sender is not — 518's refusal of a
-    /// member who holds no `ReceiveNotices` belongs to the 24.
+    /// member who holds no `ReceiveNotices` belongs to those tests.
     #[tokio::test]
     async fn a_group_notice_a_viewer_sends_is_stored_and_reaches_two_members() {
         let answers = case_4_answers();

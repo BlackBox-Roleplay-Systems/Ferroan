@@ -38,7 +38,7 @@
 //   (658-674) belonging to the eject row and no Ferroan path reaching either; and
 //   the message the arm forwards is `ferroan_scene`'s `OutboundMessage`, which
 //   carries the same thirteen fields as the pin's `GridInstantMessage`
-//   (`crates/ferroan-region/src/instant_message.rs` 86-100 is the port of
+//   (`crates/ferroan-region/src/instant_message.rs` is the port of
 //   `GridInstantMessage.cs` 35-48 and the two agree field for field) and is the
 //   type the delivery seam already takes, so one type crosses 748 and 526.
 // Copyright (c) 2026 Ferroan contributors
@@ -63,9 +63,9 @@
 //! `m_sceneList` is one read, `TerrainFrame::seated`, and the three tests are
 //! `Some` for the first and two, and `!seat.child && seat.actor` for the second —
 //! the child rule the region's own arrival walk reads
-//! (`crates/ferroan-region/src/light_share_push.rs` 686: `is_child` is
+//! (`crates/ferroan-region/src/light_share_push.rs`: `is_child` is
 //! `child || !actor`, so a presence that was posed but never arrived is not a root
-//! either, and `crates/ferroan-region/src/region_info_write.rs` 3984-3989 names
+//! either, and `crates/ferroan-region/src/region_info_write.rs` names
 //! the same two facts). A presence the frame no longer holds is the deleted one.
 //!
 //! # What is not mounted

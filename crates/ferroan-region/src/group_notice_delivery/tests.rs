@@ -125,7 +125,7 @@ impl Recorded {
             return Vec::new();
         }
         assert!(
-            text.len() % 2 == 0,
+            text.len().is_multiple_of(2),
             "the recorded {key} has an odd number of hex digits"
         );
         (0..text.len() / 2)

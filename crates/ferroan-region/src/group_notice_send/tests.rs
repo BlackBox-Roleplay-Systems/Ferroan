@@ -36,7 +36,7 @@
 //! `LLClientView` put on the socket. Ferroan's circuit writes that packet from the
 //! [`AvatarPacket`] the frame queued, and the two halves are witnessed separately:
 //! the alert through [`ferroan_client::agent_alert`], which is the mapping
-//! `crates/ferroan-region/src/main.rs` 2576-2579 applies, byte for byte against
+//! `crates/ferroan-region/src/main.rs` applies, byte for byte against
 //! `wire_N_alert_message`; the instant message off the
 //! [`ImprovedInstantMessage`] the frame carries, field for field against
 //! `wire_N_im_*`. The UDP framing itself is `ferroan_client`'s encoder's business —
@@ -153,7 +153,7 @@ fn rig_foreign() -> Uuid {
 /// transcribed. The index is the rig's own counter over `rig.Connector.Members`,
 /// which the oracle fills in the order at `Program.cs` 816-823.
 fn member_agent(index: usize) -> Uuid {
-    Uuid::parse_str(&recorded("5").value(&format!("member_{index}_agent_id")))
+    Uuid::parse_str(recorded("5").value(&format!("member_{index}_agent_id")))
         .unwrap_or_else(|error| panic!("case 5's member {index} is not an identifier: {error}"))
 }
 
@@ -215,7 +215,7 @@ const GROUP: &str = "76700002-0000-4000-8000-000000000001";
 /// The rig group and its five roles, as the store's two tables.
 ///
 /// `OwnerRoleID` is the zero id on purpose. `powers_of` (`GroupRules.cs` 161-175,
-/// ported at `crates/ferroan-services/src/groups/rules.rs` 171-185) answers
+/// ported at `crates/ferroan-services/src/groups/rules.rs`) answers
 /// `ALL_POWERS` for a principal holding the group's owners role, and a group that
 /// named one would hand case 5's `MemberA` and `MemberB` every bit whatever their
 /// stored mask — the one figure those two rows record. The zero id matches no held
@@ -230,7 +230,7 @@ const GROUP: &str = "76700002-0000-4000-8000-000000000001";
 ///
 /// `InsigniaID` and `FounderID` are written although the rig's fake connector
 /// carries neither, because `membership_of` parses both as UUIDs
-/// (`crates/ferroan-services/src/groups/service.rs` 781 and 785) and the schema's
+/// (`crates/ferroan-services/src/groups/service.rs`) and the schema's
 /// default for a `char(36)` column is the empty string, which does not parse. A
 /// group row that left them out would fail the membership read every case depends
 /// on, and the failure would arrive as the arm's unregistered-connector exit
@@ -254,7 +254,7 @@ INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers) VALUES
 /// column to the two verdicts case 5 records.
 fn member_sql(principal: &str, held: &str, accept: bool) -> String {
     // `held` is the role the membership row names and is always a full identifier:
-    // `membership_of` parses `SelectedRoleID` with `uuid()` (service.rs 766) and
+    // `membership_of` parses `SelectedRoleID` with `uuid()` (service.rs) and
     // the empty string the schema defaults it to does not parse. A member with no
     // powers at all — case 1b — holds the **zero** role id and no
     // `os_groups_rolemembership` row, which is `held.is_empty()` and answers 0
@@ -732,7 +732,7 @@ impl Region {
     /// Two facts make both calls necessary. `post_login` alone is a pose and
     /// answers `actor: false`, so it seats an agent that is not a root; `arrive`
     /// gives the presence its physics actor
-    /// (`crates/ferroan-region/src/region_info_write.rs` 3985-3999 names the same
+    /// (`crates/ferroan-region/src/region_info_write.rs` names the same
     /// two facts and does the same two calls in the same order). And the alert and
     /// the delivery only reach a viewer the frame holds, so a feed is attached for
     /// every agent a case alerts or delivers to.
@@ -754,7 +754,7 @@ impl Region {
     /// One notice, as the arm runs it, with the frame's own barrier behind it.
     ///
     /// The frame holds one FIFO queue
-    /// (`crates/ferroan-scene/src/frame.rs` 13131-13133 is `mpsc::Sender::send`) and
+    /// (`crates/ferroan-scene/src/frame.rs` is `mpsc::Sender::send`) and
     /// [`FrameDelivery::send`] posts synchronously, so every request the arm made —
     /// each alert and each delivery, to any recipient — is ahead of this read on it.
     /// When the read answers, the feeds hold what the arm sent and a negative
@@ -1095,9 +1095,9 @@ fn limit_hits(limit: &str, action: &str) -> u64 {
 /// recorded for it.
 ///
 /// The frame queues `AvatarPacket::AgentAlertModal(text, modal)`
-/// (`crates/ferroan-scene/src/frame.rs` 16888-16893) and the region's circuit writes
+/// (`crates/ferroan-scene/src/frame.rs`) and the region's circuit writes
 /// it with [`ferroan_client::agent_alert`]
-/// (`crates/ferroan-region/src/main.rs` 2576-2579), so the two halves are compared
+/// (`crates/ferroan-region/src/main.rs`), so the two halves are compared
 /// separately and against the fixture's own bytes: the literal and the flag here,
 /// the wire field there. What is **not** compared is the datagram's framing and
 /// length, which are `ferroan_client`'s encoder's and are witnessed by the crate's
@@ -1107,7 +1107,7 @@ fn the_alert_matches_the_record(case: &Recorded, got: &[(String, bool)]) {
         case.value("alert_literal").to_owned(),
         case.flag("alert_modal"),
     );
-    assert_eq!(got, &[want.clone()], "the alert the arm sent");
+    assert_eq!(got, std::slice::from_ref(&want), "the alert the arm sent");
     let agent = case.id("alert_to_agent");
     assert_eq!(agent, rig_sender(), "the alert went to the sender");
     assert_eq!(case.value("wire_0_alert_agent_id"), agent.to_string());
@@ -1505,7 +1505,7 @@ fn no_attachment_bucket() -> Vec<u8> {
     let plain = env_value("bucket_plain_length") as usize;
     let head = 2 + 16;
     assert!(
-        head + 1 <= plain,
+        head < plain,
         "the fixture's figure leaves room for the flag, the type, the group id and the NUL"
     );
     let mut bucket = vec![0u8; plain];
@@ -1749,7 +1749,7 @@ async fn case_2_a_disabled_module_reads_nothing_and_stores_nothing() {
     // Seeded with case 5's five members so that a region which did read the member
     // list would deliver three and this case would fail rather than pass on an
     // empty group.
-    let region = Region::open(&FAN_OUT, Some("false"), Some(Answer::Null)).await;
+    let region = Region::open(FAN_OUT, Some("false"), Some(Answer::Null)).await;
     let feed = region.seat(sender).await;
     let outcome = region
         .send(sender, packet(case.value("body"), Vec::new()))
@@ -1845,7 +1845,7 @@ async fn case_4_the_split_is_at_the_first_pipe() {
     );
     assert_eq!(
         case.call_count("connector_calls", "getgroupnotice"),
-        delivered_count as usize,
+        delivered_count,
         "522 reads the notice back once per delivered member"
     );
 
@@ -1908,7 +1908,7 @@ async fn case_4_the_split_is_at_the_first_pipe() {
     let delivered = messages(&to_feed);
     assert_eq!(
         delivered.len(),
-        delivered_count as usize,
+        delivered_count,
         "one message to one member"
     );
     witness_message(
@@ -1955,7 +1955,7 @@ async fn case_4_the_split_is_at_the_first_pipe() {
 async fn case_5_the_fan_out_filters_on_the_choice_and_the_power() {
     let case = recorded("5");
     let sender = rig_sender();
-    let region = Region::open(&FAN_OUT, None, Some(Answer::Null)).await;
+    let region = Region::open(FAN_OUT, None, Some(Answer::Null)).await;
     let mut feeds = Vec::new();
     for index in 0..5 {
         feeds.push((
@@ -1978,7 +1978,7 @@ async fn case_5_the_fan_out_filters_on_the_choice_and_the_power() {
     );
     assert_eq!(
         case.call_count("connector_calls", "getgroupnotice"),
-        delivered_count as usize,
+        delivered_count,
         "522 reads once per delivered member and not once for the walk"
     );
 
@@ -2050,7 +2050,7 @@ async fn case_5_the_fan_out_filters_on_the_choice_and_the_power() {
             .split(',')
             .collect::<Vec<&str>>()
             .len(),
-        delivered_count as usize,
+        delivered_count,
         "the recorded order carries one id per delivered message"
     );
     // The nineteen-byte bucket 1177-1194 writes for a notice with no attachment.
@@ -2196,7 +2196,7 @@ async fn case_6_the_delivered_message_carries_the_attachment() {
     assert!(case.flag("id_is_a_notice_the_rig_holds"));
 
     let delivered = messages(&to_feed);
-    assert_eq!(delivered.len(), delivered_count as usize);
+    assert_eq!(delivered.len(), delivered_count);
     witness_message(
         &delivered[0],
         &case,
