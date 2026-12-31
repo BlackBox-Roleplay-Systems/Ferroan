@@ -963,10 +963,22 @@ impl Scene {
                 // arrive; each chunk is its own feed entry, one `OutPacket` per
                 // chunk exactly as 3769 and 3802 do, for the reason
                 // [`AvatarPacket::TransferPacket`] documents.
-                self.send(&claim.agent, AvatarPacket::TransferInfo(Box::new(info)));
-                for packet in packets {
-                    self.send(&claim.agent, AvatarPacket::TransferPacket(Box::new(packet)));
-                }
+                //
+                // They ride as **one reply**, because [`crate::MAX_AVATAR_PACKETS`] can
+                // refuse and a header refused nothing but its chunks is a viewer
+                // handed a `Size` and no bytes: the pin's family has no resend, so
+                // the chunks would never come and nothing on the wire would say
+                // they were not. [`Self::send_reply`] measures the room for the
+                // whole of it under one hold of the queue and queues it whole or
+                // not at all; the byte figure was measured above, before the cut.
+                let mut reply = Vec::with_capacity(packets.len() + 1);
+                reply.push(AvatarPacket::TransferInfo(Box::new(info)));
+                reply.extend(
+                    packets
+                        .into_iter()
+                        .map(|packet| AvatarPacket::TransferPacket(Box::new(packet))),
+                );
+                self.send_reply(&claim.agent, reply);
             }
         }
     }
@@ -982,6 +994,28 @@ impl Scene {
     /// state changes, which is what the pin does and what an unrecognised id
     /// would do by falling out of the circuit's decode chain.
     pub(super) fn apply_transfer_abort(&self, _agent: Uuid, _transfer_id: Uuid, _channel: i32) {}
+
+    /// Queue one viewer's **whole reply**, or none of it — the transfer answer's
+    /// header and its chunks as one batch.
+    ///
+    /// [`Self::send`] is the one-packet door, and a refusal there costs the caller
+    /// that one packet, which is why it answers nothing. A reply is not one
+    /// packet. The viewer reads `Size` off the header before the chunks arrive, so
+    /// a header queued and its chunks refused at
+    /// [`crate::MAX_AVATAR_PACKETS`] leaves a notecard panel waiting for bytes that
+    /// were never sent, in a family whose every refusal is the pin's bare `return`
+    /// and which has no resend to bring them later. This door measures the room for
+    /// the whole reply under one hold of the queue's lock (`AvatarPackets::push_all`)
+    /// and answers it whole or not at all, reported once on `region.avatar-packets`.
+    ///
+    /// The seat is read the way [`Self::send`] reads it, so a viewer the frame holds
+    /// no seat for is told nothing and spends nothing — the same silence
+    /// [`Self::reserve_transfer`] refuses at the door for.
+    fn send_reply(&self, to: &Uuid, packets: Vec<AvatarPacket>) {
+        if let Some(viewer) = self.viewers.get(to) {
+            viewer.link.feed.send_avatar_reply(packets);
+        }
+    }
 }
 
 /// The two answers `AssetReceived` earns, spelled out because the arm above

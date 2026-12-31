@@ -1099,6 +1099,33 @@ impl ViewerFeed {
         }
     }
 
+    /// Queue a whole reply under one hold of the feed, or none of it, and answer
+    /// with whether it was queued.
+    ///
+    /// [`Self::send_avatar_packet`] is the one-packet door: it refuses one packet
+    /// past [`crate::MAX_AVATAR_PACKETS`] and tells nobody, because a caller
+    /// sending one packet has nothing to lose but that packet. A reply whose
+    /// header and chunks go through it one at a time can land its header and lose
+    /// its chunks, which is a viewer told an asset is 601 bytes and handed nothing
+    /// — and for a transfer answer nothing ever comes to take the loss back, the
+    /// pin's family having no resend. This is the door for a reply that is one
+    /// message: the room is measured for the whole of it
+    /// ([`AvatarPackets::push_all`]) and the wake is given once.
+    ///
+    /// The kill side-effect of [`Self::send_avatar_packet`] is not here. A reply
+    /// carries no kill, and a caller that needs one sends it through the
+    /// one-packet door first.
+    ///
+    /// It answers nothing, as [`Self::send_avatar_packet`] does: a refusal is
+    /// reported by `region.avatar-packets` with the observed figure, and every
+    /// other refusal in the transfer family is the pin's own bare `return`, so
+    /// there is nothing left for the caller to do with the answer.
+    pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) {
+        if self.packets().push_all(packets) {
+            self.wake.notify_one();
+        }
+    }
+
     /// `SendObjectPropertiesFamilyData` for the root local id.
     pub(crate) fn enqueue_family(&self, local_id: u32, request_flags: u32) {
         self.properties().enqueue_family(local_id, request_flags);
@@ -1180,6 +1207,18 @@ impl ViewerFeed {
     /// taken and opens another is charged only for the run still waiting.
     pub fn transfer_outstanding(&self) -> usize {
         self.packets().transfer_outstanding()
+    }
+
+    /// Slots this viewer's feed holds, which `region.avatar-packets` counts.
+    ///
+    /// Test-only, for the same reason [`AvatarPackets::queued`] is: a test that
+    /// **stages** a queue to one slot below the bound has to know the staging
+    /// took every slot it claimed. Nothing in the feed's own path reads the
+    /// figure — [`Self::send_avatar_packet`] asks the queue, and the queue
+    /// refuses.
+    #[cfg(test)]
+    pub fn packet_count(&self) -> usize {
+        self.packets().queued()
     }
 
     /// `SendEntityUpdate` for an avatar's terse flags. A full queue refuses
@@ -2457,6 +2496,11 @@ mod tests {
     /// waiting terse update.
     #[test]
     fn an_undrained_feed_refuses_past_its_bound_and_reports_it() {
+        // The lock is here because this test fires `region.avatar-packets` and
+        // `frame/tests/asset_transfer_replay.rs` measures that id's counter as a
+        // delta around one of its own answers: without it the two race and the
+        // delta is wrong.
+        let _lock = crate::parcels::limits_lock();
         let feed = ViewerFeed::new(AvatarBoard::default());
         feed.offer_terse(1, 7);
         for id in 0..crate::avatars::MAX_AVATAR_PACKETS as u32 {

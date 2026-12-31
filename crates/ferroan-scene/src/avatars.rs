@@ -1008,6 +1008,53 @@ impl AvatarPackets {
         true
     }
 
+    /// Queue a whole reply, or none of it.
+    ///
+    /// A transfer answer is one [`AvatarPacket::TransferInfo`] and then its
+    /// chunks, and the viewer reads `Size` off the header before the chunks
+    /// arrive, so a header that lands without them is a notecard panel that waits
+    /// forever: every refusal in that family is the pin's own bare `return` and
+    /// nothing on the wire says the read failed. [`MAX_AVATAR_PACKETS`] is the
+    /// bound that can separate the two, so the room is measured for the **whole**
+    /// reply under one hold of the queue's lock and the reply is then queued whole
+    /// or refused whole, once, on that id.
+    ///
+    /// The measurement counts every entry in the batch, so a batch carrying a
+    /// `CoarseLocationUpdate` that would replace one waiting at the back is
+    /// counted a slot long; no reply this door carries does, and being strict here
+    /// costs an answer that would have fitted rather than admitting one that would
+    /// not. [`Self::push`] keeps refusing on its own past the bound, because that
+    /// is the ordinary one-packet door's bound and not this one: a chunk that
+    /// reaches `push` from here has already been measured, and a chunk that gets
+    /// there any other way has not.
+    ///
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) is not measured
+    /// here. The frame measures the answer's bytes ahead of the cut that turns it
+    /// into chunks (`scene_asset_transfer.rs` 943), and this counts entries; the
+    /// two doors are independent and neither leaks into the other.
+    pub(crate) fn push_all(&mut self, packets: Vec<AvatarPacket>) -> bool {
+        let total = self.waiting.len().saturating_add(packets.len());
+        if total > MAX_AVATAR_PACKETS {
+            refuse(
+                REGION_AVATAR_PACKETS,
+                Kind::Hard,
+                MAX_AVATAR_PACKETS as u64,
+                total as u64,
+                "avatar-packets",
+            );
+            return false;
+        }
+        for packet in packets {
+            // Cannot refuse. The room above was measured for the whole reply and
+            // this holds the queue's lock, so nothing between the two loops takes
+            // a slot; the `Coarse` case in `push` cannot fire either, a reply
+            // carries no minimap update, and if one ever did it would replace the
+            // back rather than take a slot the measurement already paid for.
+            let _ = self.push(packet);
+        }
+        true
+    }
+
     /// The oldest `max` packets, in order.
     ///
     /// Every transfer chunk this gives back releases its own data from
@@ -1030,6 +1077,19 @@ impl AvatarPackets {
     /// Bytes of transfer answer this queue still carries.
     pub(crate) fn transfer_outstanding(&self) -> usize {
         self.transfer_bytes
+    }
+
+    /// Slots the queue holds, which is what [`MAX_AVATAR_PACKETS`] counts.
+    ///
+    /// A test-only reading: nothing in the production path needs it, because
+    /// [`Self::push`] measures the queue itself and [`Self::transfer_bytes`] is
+    /// the figure the frame measures an answer against. A test that **stages** a
+    /// full queue has to know whether the staging took every slot it claimed,
+    /// or a run left short would leave room the answer under test was meant not
+    /// to have and pass for the wrong reason.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.waiting.len()
     }
 
     #[cfg(test)]
@@ -1061,6 +1121,10 @@ mod tests {
 
     #[test]
     fn packets_past_the_bound_are_refused_and_the_rest_keep_their_order() {
+        // The refused push below fires `region.avatar-packets`, and
+        // `frame/tests/asset_transfer_replay.rs` measures that id's counter as a
+        // delta around one of its own answers, so the two take the same lock.
+        let _lock = crate::parcels::limits_lock();
         let mut packets = AvatarPackets::default();
         for id in 0..MAX_AVATAR_PACKETS as u32 {
             assert!(packets.push(AvatarPacket::Kill(vec![id])));

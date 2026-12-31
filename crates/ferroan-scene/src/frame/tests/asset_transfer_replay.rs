@@ -871,6 +871,30 @@ impl Rig {
     fn waiting(&self) -> usize {
         self.scene.transfer_waiting.load(Ordering::Acquire)
     }
+
+    /// Stage `entries` **non-transfer** packets on the viewer's feed and hand back
+    /// how many the feed took, which is the state a viewer the circuit has stopped
+    /// draining runs in.
+    ///
+    /// The filler is [`AvatarPacket::Health`] because its content is irrelevant
+    /// and only two facts about it matter: each entry takes one slot of
+    /// [`MAX_AVATAR_PACKETS`], and none of them is a transfer chunk, so
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) stays at zero
+    /// and [`Rig::bytes`] cannot be mistaken for the answer under test. A
+    /// `Kill` would take the same slot and drop entity updates beside it, which
+    /// is noise this case does not want, and a `TransferPacket` would spend the
+    /// byte figure the bound tests above measure.
+    ///
+    /// The count handed back is the feed's own and not the argument, so a caller
+    /// staging to one slot below the bound can prove the staging arrived whole:
+    /// a run left short would leave the room the answer was meant not to have,
+    /// and the case would then pass for the wrong reason.
+    fn stage_filler(&mut self, entries: usize) -> usize {
+        for _ in 0..entries {
+            self.feed.send_avatar_packet(AvatarPacket::Health(f32::MAX));
+        }
+        self.feed.packet_count()
+    }
 }
 
 /// Take the transfer queue out of a scene built by hand. A hand-built scene has no
@@ -2649,6 +2673,153 @@ fn a_session_that_drains_the_feed_keeps_opening_items_past_the_byte_bound() {
         headers, READS,
         "every one of the {READS} reads was answered, which is the ordinary session the bound has to \
          leave alone"
+    );
+}
+
+/// `region.avatar-packets`: a transfer answer is reserved **whole**, so a header
+/// never reaches the viewer without the data behind it.
+///
+/// **Not a fixture expectation.** The pin has no such bound to break: `SendAsset`
+/// (3726-3808) writes the header at 3758 and each chunk at 3769 and 3802 straight
+/// onto the viewer's task outbox, which carries no counter and refuses nothing, so
+/// at the pin a header and its chunks are never separated. The 4,096 entries are
+/// Ferroan's, [docs/limits/region.avatar-packets.md](../../../../docs/limits/region.avatar-packets.md)
+/// holds them, and what this witnesses is Ferroan's own bound refusing the
+/// **answer** rather than whichever part of it happened to fit.
+///
+/// The first arrangement is the one the review reports: one slot left free, and
+/// 601 bytes to answer. 601 is one byte past a chunk, so `CalculateNumPackets`
+/// (13386-13399) answers 2 and the reply is a header plus two `TransferPacket`s —
+/// three entries into one slot. Queued one at a time the header takes the slot and
+/// both chunks are refused at 4096, leaving the viewer a `TransferInfo` whose
+/// `Size` is 601 with no data behind it: a notecard panel that waits for the rest
+/// forever, because every refusal in this family is the pin's own bare `return`
+/// and nothing on the wire says the read failed.
+///
+/// The second is the same reply into three slots, which lands **exactly** on the
+/// bound and is served whole. Without it the reservation could be a `>=` and no
+/// case here would notice: both phases would refuse, and the viewer of a region
+/// whose feed is ever exactly full would be told nothing forever.
+#[test]
+fn a_transfer_answer_is_reserved_whole_and_never_arrives_half_queued() {
+    let _lock = crate::parcels::limits_lock();
+    const REPLY: usize = 601;
+    const ENTRIES: usize = 3;
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::REGION_AVATAR_PACKETS,
+    );
+
+    let mut rig = Rig::seated(Vec::new(), AGENT, true).with_asset(ASKED_ASSET, 0, REPLY);
+    let filled = rig.stage_filler(crate::MAX_AVATAR_PACKETS - 1);
+    assert_eq!(
+        filled,
+        crate::MAX_AVATAR_PACKETS - 1,
+        "the staging took every slot it claimed, so exactly one is left free for the answer"
+    );
+
+    rig.post_request(SOURCE_ASSET, asset_request_params(ASKED_ASSET));
+    rig.answer_queue();
+
+    assert_eq!(
+        rig.bytes(),
+        0,
+        "`transfer.bytes` is untouched by a refusal, because a chunk that was never queued was never \
+         charged: the two figures are measured at different doors and neither leaks into the other"
+    );
+    let seen = rig.seen();
+    let headers = seen
+        .iter()
+        .filter(|packet| matches!(packet, AvatarPacket::TransferInfo(_)))
+        .count();
+    let chunks = seen
+        .iter()
+        .filter(|packet| matches!(packet, AvatarPacket::TransferPacket(_)))
+        .count();
+    assert_eq!(
+        (headers, chunks, seen.len()),
+        (0, 0, filled),
+        "one slot free and a {REPLY}-byte asset needs {ENTRIES} entries, so the answer is refused
+         whole: the viewer is told nothing and the feed is exactly where the staging left it, rather
+         than holding a `TransferInfo` whose `Size` is {REPLY} with both chunks missing"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::REGION_AVATAR_PACKETS
+        ) - before,
+        1,
+        "and the refusal is reported once, on the id this bound already owns, with the observed
+         figure {ENTRIES} entries past it"
+    );
+
+    let filled = rig.stage_filler(crate::MAX_AVATAR_PACKETS - ENTRIES);
+    assert_eq!(
+        filled,
+        crate::MAX_AVATAR_PACKETS - ENTRIES,
+        "the second staging took every slot it claimed, leaving exactly the {ENTRIES} the reply
+         needs"
+    );
+
+    rig.post_request(SOURCE_ASSET, asset_request_params(ASKED_ASSET));
+    rig.answer_queue();
+
+    assert_eq!(
+        rig.bytes(),
+        REPLY,
+        "the served answer charges the bytes of its two chunks and not the header, which is the
+         figure `transfer.bytes` has always measured"
+    );
+    let seen = rig.seen();
+    // The staged filler is still on the feed — draining it would free the slots the
+    // reply was measured against — so the carried entries are read out of it rather
+    // than handed to `kinds`, which names the recording's three and panics on a fourth.
+    let carried: Vec<&str> = seen
+        .iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::TransferInfo(_) => Some("transfer_info"),
+            AvatarPacket::TransferPacket(_) => Some("transfer_packet"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        carried,
+        ["transfer_info", "transfer_packet", "transfer_packet"],
+        "three slots free and the reply is {ENTRIES} entries, so it lands exactly on the bound and
+         is served whole: a header and both chunks, in the order the pin writes them at 3758, 3769
+         and 3802. The comparison in `push_all` is a strict `>`, and that one character is the whole
+         difference between this and a bound that refuses the 4,096th entry"
+    );
+    assert_eq!(
+        seen.len(),
+        filled + ENTRIES,
+        "and the {filled} staged entries are beside it, untouched and in front of it"
+    );
+    let sizes: Vec<usize> = seen
+        .iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::TransferPacket(chunk) => Some(chunk.transfer_data.data.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            MAX_TRANSFER_BYTES_PER_PACKET,
+            REPLY - MAX_TRANSFER_BYTES_PER_PACKET
+        ],
+        "and the two chunks carry 600 bytes and one, which is `CalculateNumPackets` (13386-13399)
+         cutting {REPLY} at the pin's own `MaxTransferBytesPerPacket` (347) — the cut the reservation
+         has to be measured against, because it is what turns one answer into {ENTRIES} entries"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::REGION_AVATAR_PACKETS
+        ) - before,
+        1,
+        "and the second phase reported nothing more: an arrival that lands exactly on the bound is
+         not over it"
     );
 }
 
