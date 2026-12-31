@@ -3076,6 +3076,26 @@ fn detect_records_within_caps(
     Ok(())
 }
 
+/// One part's detect array past its cap, charged on its own (Q928's third
+/// finding): [`detect_records_within_caps`] fires its readout under `limit`
+/// and the array is then emptied, so the part whose array was refused hears
+/// nothing and the other part of the same collision route — a different post
+/// as far as the queue is concerned — still goes. The pin's own order is the
+/// reason: `SendCollisionEvent` notifies the destination (2946 at Pin10
+/// `7dbaf74dd6`) and reads `PassCollisions` after it (2949), so the destination's
+/// array is built, charged and delivered before the root's is looked at, and a
+/// root array too long for its post cannot take the destination's event with it.
+///
+/// Emptied rather than the command dropped: the arm's gate is
+/// `handled && !detect.is_empty()` (2945, 2957), which is the pin's own
+/// "notify nothing on an empty array", and the route still carries the two
+/// parts, their item lists and the pass flag the arm reads to reach the second.
+fn refuse_over_cap(records: &mut DetectVars, limit: &'static str, route: &str) {
+    if detect_records_within_caps(records, limit, route).is_err() {
+        *records = DetectVars::empty();
+    }
+}
+
 /// Validate one object post before it crosses to the script thread (Q272's
 /// caps, shared by [`ScriptThread::post_object`] and
 /// [`ScriptThread::post_object_touch`]): the detect record count at most
@@ -8208,13 +8228,21 @@ impl ScriptThread {
     /// own `try_send`, and a full queue is [`ScheduleError::Backlog`] the caller
     /// logs and drops, as the touch post's refusal is. The caps are
     /// [`ScriptThread::post_object`]'s and reported under the same
-    /// `script.object-post-detect` id, walked once over each of the two arrays:
-    /// as far as the queue is concerned one route carries two posts, and a
-    /// refusal before the queue drops both with one readout.
+    /// `script.object-post-detect` id, walked once over each of the two arrays.
+    ///
+    /// Each array is charged to its own post and refuses on its own. The pin
+    /// notifies the destination at 2946 and only then reads `PassCollisions`
+    /// (2949), so an array too long for one post says nothing about the other:
+    /// a route carrying one child record and 65 root records delivers the
+    /// child's, and [`refuse_over_cap`] empties the root's after its readout.
+    /// Emptied rather than dropped-with-the-command because the arm's own gate
+    /// is `handled && !detect.is_empty()` (2945, 2957) — an empty array is the
+    /// one the pin posts nothing on — and because the route still carries the
+    /// parts, their masks and their pass flag the arm reads.
     pub fn post_object_collision(
         &self,
         event: ObjectEvent,
-        route: ObjectCollisionRoute,
+        mut route: ObjectCollisionRoute,
     ) -> Result<(), ScheduleError> {
         if !matches!(
             event,
@@ -8229,9 +8257,9 @@ impl ScriptThread {
                 "a collision post carries one of the three collision events".to_owned(),
             ));
         }
-        detect_records_within_caps(&route.detect, SCRIPT_OBJECT_POST_DETECT, "object-post")?;
-        if let Some(root) = route.root.as_ref() {
-            detect_records_within_caps(&root.detect, SCRIPT_OBJECT_POST_DETECT, "object-post")?;
+        refuse_over_cap(&mut route.detect, SCRIPT_OBJECT_POST_DETECT, "object-post");
+        if let Some(root) = route.root.as_mut() {
+            refuse_over_cap(&mut root.detect, SCRIPT_OBJECT_POST_DETECT, "object-post");
         }
         self.submit(Command::PostObjectCollision { event, route })
     }
@@ -11722,11 +11750,24 @@ fn script_main(
                 // (`PhloxEngine.cs` 2036-2044); an item the thread does not hold
                 // is skipped, as the pin's `PostScriptEvent` answers false and the
                 // lane moves on.
+                //
+                // The mask is the **effective** subscription and not the declared
+                // one. `SetScriptEventFlags` (`LSLSystemAPI.cs` 559-570 at Pin10
+                // `7dbaf74dd6`) clears the flags a stopped or locally disabled
+                // script contributes — its gate at 563 is `GeneralEnable &&
+                // Enabled && LocalDisable == None`, and `Enabled` is itself
+                // `GeneralEnable && LocalDisable == None` (`RuntimeState.cs`
+                // 347-353) — so a part's `ScriptEvents`, which 2942 and 2954
+                // test, no longer carries the bit of a script that is not
+                // running. [`effective_subscription`] is that word; reading the
+                // declared mask here let a child whose script was stopped claim
+                // the event for its part and suppress the root's own branch at
+                // 2954, which the pin reaches because 2942 is clear for it.
                 let bit = 1u64 << (event.index() as u64 - 1);
                 let mut dest_handled = false;
                 for item in &route.items {
                     if let Some(held) = started.get(item)
-                        && session_subscription_mask(&held.session) & bit != 0
+                        && effective_subscription(held) & bit != 0
                     {
                         dest_handled = true;
                         break;
@@ -11772,10 +11813,13 @@ fn script_main(
                     && let Some(root) = &route.root
                     && root.local_id != route.dest
                 {
+                    // 2954's `(root.ScriptEvents & ev) != 0`, on the effective
+                    // subscription for the reason the destination's gate above
+                    // carries.
                     let mut root_handled = false;
                     for item in &root.items {
                         if let Some(held) = started.get(item)
-                            && session_subscription_mask(&held.session) & bit != 0
+                            && effective_subscription(held) & bit != 0
                         {
                             root_handled = true;
                             break;

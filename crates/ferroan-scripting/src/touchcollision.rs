@@ -2705,31 +2705,165 @@ collision(integer n) { llSay(0, \"collide\"); } }";
         }
     }
 
-    /// The route rides `post_object`'s caps over **both** arrays: as far as the
-    /// queue is concerned one route carries two posts, and a refusal before the
-    /// queue drops both with one readout under `script.object-post-detect`. The
-    /// root's array is the one walked here, so the walk is proved to reach
-    /// past the destination's.
+    /// The route rides `post_object`'s caps over **both** arrays, and each
+    /// array is charged to the post it belongs to and not to the route (Q928's
+    /// third finding). This is the review's probe turned around: the struck
+    /// part's own array is one record past the cap and the root's is valid, with
+    /// `llPassCollisions` on so the root's branch is reached. 2945 withholds the
+    /// destination's notification because its array is now empty - the bound and
+    /// its readout are kept, as the finding asked - and the root's valid array
+    /// still reaches 2958, which a route-wide refusal would have dropped along
+    /// with the child's event in the case below.
     #[test]
-    fn a_collision_post_walks_the_caps_over_both_arrays() {
+    fn an_over_cap_destination_array_does_not_cancel_the_roots_event() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
         let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92819), &sources, "collide");
+        start_recording_script(&mut thread, item(92820), &sources, "collide");
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: true,
+            items: vec![item(92819)],
+            detect: DetectVars::many(vec![
+                collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7);
+                POST_DETECT_RECORDS + 1
+            ]),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92820)],
+                detect: DetectVars::one(collision_det(COLLIDER_B, "crate", [13.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert!(
+            read_log(&thread, item(92819)).is_empty(),
+            "2945 withholds the destination's notification: its own array is past \
+             the cap and is emptied, and the bound is kept rather than lifted"
+        );
+        assert_eq!(
+            log_pairs(&thread, item(92820)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "and the root's valid array still reached 2958 on its own post"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("script.object-post-detect"),
+            "the refused array left no readout"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The review's own probe, and the reason the cap is charged per post: one
+    /// child record and 65 root records, which is what a route carries when
+    /// only the child's filter lets the colliders through, `llPassCollisions`
+    /// off and the child's handler running. 2946 notifies the child and 2949
+    /// returns before the root is examined, so the root's array being too long
+    /// for its post says nothing about the child's event. Before this the
+    /// refusal answered `Err` for the whole command and the child's valid
+    /// record was dropped with it.
+    #[test]
+    fn an_over_cap_root_array_does_not_cancel_the_struck_parts_event() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92821), &sources, "collide");
+        start_recording_script(&mut thread, item(92822), &sources, "collide");
+
         let route = ObjectCollisionRoute {
             dest: STRUCK_PART,
             pass_collisions: false,
-            items: vec![],
-            detect: DetectVars::empty(),
+            items: vec![item(92821)],
+            detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
             root: Some(ObjectCollisionRoot {
                 local_id: STRUCK_ROOT,
-                items: vec![],
-                detect: DetectVars::many(vec![DetectRecord::default(); POST_DETECT_RECORDS + 1]),
+                items: vec![item(92822)],
+                detect: DetectVars::many(vec![
+                    collision_det(
+                        COLLIDER_B,
+                        "crate",
+                        [13.5, 40.0, 23.0],
+                        7
+                    );
+                    POST_DETECT_RECORDS + 1
+                ]),
             }),
         };
-        let error = thread
-            .post_object_collision(ObjectEvent::CollisionEnd, route)
-            .unwrap_err();
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(92821)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "2946 notified the struck part before the pass flag was read at 2948"
+        );
         assert!(
-            matches!(error, ScheduleError::Engine(_)),
-            "the refusal is the cap's, on the root's array: {error}"
+            read_log(&thread, item(92822)).is_empty(),
+            "the root was never reached: 2949 returned"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("script.object-post-detect"),
+            "the root's over-cap array still reported under its own id"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// `SetScriptEventFlags` (`LSLSystemAPI.cs` 559-570 at Pin10
+    /// `7dbaf74dd6`) writes **zero** for a script that may not run — its gate
+    /// at 563 is `GeneralEnable && Enabled && LocalDisable == None` — so a part
+    /// whose only collision handler is stopped carries a clear `ScriptEvents`
+    /// and 2942's test is false for it: the whole branch is skipped,
+    /// `PassCollisions` at 2948 is never read, and the walk falls through to
+    /// 2952 where the root takes the event on its own mask alone. Reading the
+    /// declared mask instead let the stopped child claim the event for its part,
+    /// and with `llPassCollisions` off the root heard nothing at all — the
+    /// review's probe, which got zero events.
+    #[test]
+    fn a_stopped_child_script_does_not_suppress_the_roots_collision() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(92823), &sources, "collide");
+        start_recording_script(&mut thread, item(92824), &sources, "collide");
+        assert!(
+            thread.region_set_enabled(item(92823), false).unwrap(),
+            "the struck part's session is there to stop, so the gate below is not vacuous"
+        );
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        let route = ObjectCollisionRoute {
+            dest: STRUCK_PART,
+            pass_collisions: false,
+            items: vec![item(92823)],
+            detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            root: Some(ObjectCollisionRoot {
+                local_id: STRUCK_ROOT,
+                items: vec![item(92824)],
+                detect: DetectVars::one(collision_det(COLLIDER_A, "box", [12.5, 40.0, 23.0], 7)),
+            }),
+        };
+        thread
+            .post_object_collision(ObjectEvent::CollisionStart, route)
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert!(
+            read_log(&thread, item(92823)).is_empty(),
+            "2942 is clear for a stopped script: its declared handler no longer subscribes the event"
+        );
+        assert_eq!(
+            log_pairs(&thread, item(92824)),
+            vec![(ObjectEvent::CollisionStart, PostedOutcome::Ran)],
+            "the root took the collision on its own mask, as 2954 gives it"
         );
         thread.stop().unwrap();
     }
