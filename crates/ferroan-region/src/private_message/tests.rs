@@ -57,7 +57,10 @@ use ferroan_scene::{
 };
 use uuid::Uuid;
 
-use super::{Accepted, MAX_UNDER_WAY_PER_RECIPIENT, MAX_VIEWERS_TRACKED, Outcome, PrivateMessage};
+use super::{
+    Accepted, DELIVERY_QUEUE, Lane, MAX_UNDER_WAY_PER_RECIPIENT, MAX_VIEWERS_TRACKED, Outcome,
+    PrivateMessage,
+};
 
 /// The sender. Attached, and the id the circuit would stamp.
 const SENDER: u128 = 0x943_0001;
@@ -710,6 +713,63 @@ async fn the_sixty_fifth_viewer_is_refused_and_reports() {
     drop(held);
 }
 
+/// A region queueing past [`DELIVERY_QUEUE`] is refused with the readout.
+///
+/// The queue is filled with [`Lane`]'s worker left unstarted, which is what
+/// [`Lane::queued`] is for. A started worker drains as fast as this loop posts —
+/// one delivery is two frame round trips — so a test that raced it would be
+/// measuring the frame and not the bound, and on a loaded machine the fill could
+/// be gone before the thirty-third post arrived.
+///
+/// The fill is spread over four recipients because the gate is in front of the
+/// queue: [`PrivateMessage::accept`] refuses a ninth message for one recipient
+/// under `im.viewer-under-way`, so four recipients at [`MAX_UNDER_WAY_PER_RECIPIENT`]
+/// each is exactly [`DELIVERY_QUEUE`] accepted deliveries and no more, and a
+/// fifth recipient's first post is the one that reaches the full queue. Nothing
+/// here posts a ninth to any of the four, so the test moves
+/// `im.viewer-under-way` not at all and needs no share of `UNDER_WAY_METRICS`.
+#[tokio::test]
+async fn a_full_delivery_queue_is_refused_and_reports() {
+    let frame = frame();
+    let (lane, _inbox) = Lane::queued(module(&frame));
+    let before = limit_hits(ferroan_diag::IM_DELIVERY_QUEUE, "refuse");
+
+    let fillers = [RECIPIENT, BYSTANDER, 0x20_0000u128, 0x20_0001u128];
+    assert_eq!(
+        fillers.len() * MAX_UNDER_WAY_PER_RECIPIENT,
+        DELIVERY_QUEUE,
+        "the fill no longer spans the queue's whole depth, so what it tests moved"
+    );
+    for _ in 0..MAX_UNDER_WAY_PER_RECIPIENT {
+        for to in fillers {
+            lane.post(packet(to, DIALOG_MESSAGE_FROM_AGENT));
+        }
+    }
+    assert_eq!(
+        limit_hits(ferroan_diag::IM_DELIVERY_QUEUE, "refuse") - before,
+        0,
+        "a queue at its bound rather than past it was refused"
+    );
+
+    // The queue holds four recipients' whole budgets, so this fifth recipient
+    // has a place free and is refused by the queue and not by the gate.
+    lane.post(packet(0x20_0002, DIALOG_MESSAGE_FROM_AGENT));
+    assert_eq!(
+        limit_hits(ferroan_diag::IM_DELIVERY_QUEUE, "refuse") - before,
+        1,
+        "the post past the bound left no readout"
+    );
+
+    // And the queue is still exactly full: a refusal takes nothing out of it,
+    // so the next post is refused the same way and the readout counts both.
+    lane.post(packet(0x20_0003, DIALOG_MESSAGE_FROM_AGENT));
+    assert_eq!(
+        limit_hits(ferroan_diag::IM_DELIVERY_QUEUE, "refuse") - before,
+        2,
+        "the second post past the bound left no readout"
+    );
+}
+
 /// How many slots in the table hold a place, and how many hold none.
 ///
 /// [`places`] answers zero both for "the table has no slot for this recipient"
@@ -776,6 +836,7 @@ fn recipient_of(round: u64) -> u128 {
 /// releases taken one after another by a single thread are several times wider
 /// than that window, so a burst of that shape cannot fit inside it however long
 /// the run. Eight threads passing one another is the shape that can.
+#[allow(clippy::too_many_arguments)]
 fn holder(
     module: PrivateMessage,
     round: Arc<AtomicU64>,
@@ -846,6 +907,7 @@ fn holder(
 ///
 /// The recipient is read from `round` on every turn rather than fixed, for the
 /// reason [`recipient_of`] gives.
+#[allow(clippy::too_many_arguments)]
 fn hammer(
     module: PrivateMessage,
     round: Arc<AtomicU64>,

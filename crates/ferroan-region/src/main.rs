@@ -1596,35 +1596,35 @@ fn group_chat_post(
 /// callback puts on the sender's feed when the delivery fails.
 ///
 /// The pin raises this from `HandlerImprovedInstantMessage`
-/// (`LLClientView.cs` 9126-9149) on the client's own task and
-/// `MessageTransferModule.SendInstantMessage` (140-184) runs to completion
-/// there, so one sender's flood is only what `LLUDPServer`'s read loop lets
-/// through. Ferroan's delivery is async — the frame's request channel refuses
-/// nothing while its loop lives — and the circuit posts this fire-and-forget, so
-/// the work rides a spawned task exactly as a group chat line's does
-/// ([`group_chat_post`]) and the recipient's place is taken **before** the task
-/// starts. That is the whole of the bound: a packet that cannot get a place
-/// costs one map lookup and one readout and starts no task, so the count between
-/// a flood and the requests it names is `im.viewer-under-way` and not the number
-/// of tasks the runtime happens to be holding.
+/// (`LLClientView.cs` 9126-9149) on the client's own packet worker — 8546 marks
+/// the packet async and 786 queues it on the engine 555 builds per client — and
+/// that worker runs one action to completion before taking the next
+/// (`JobEngine.cs` 71, 225, 246), so one sender's flood is only what its own
+/// queue lets through. Ferroan's delivery is async — the frame's request channel
+/// refuses nothing while its loop lives — and the circuit posts this
+/// fire-and-forget, so the work rides the region's lane and not a task of its
+/// own: one queue and one worker per region, taking the accepted packets in the
+/// order they were posted, which is what keeps a viewer's stop-typing ahead of
+/// the text that follows it. The recipient's place is taken **before** the
+/// packet is queued, so the two bounds are reached in order. A packet with no
+/// place for its recipient costs one map lookup and one readout and never
+/// reaches the queue, which is what keeps `im.viewer-under-way` the count between
+/// a flood and the requests it names; a region queueing past `DELIVERY_QUEUE`
+/// refuses with `im.delivery-queue`'s readout and drops the packet, as the pin
+/// drops one past its own 5000 (`JobEngine.cs` 187, 205-215).
 ///
 /// The answer is `Applied` whether the message was delivered, refused a place,
-/// answered as not logged in or dropped by a stopping frame, because the viewer
-/// reads no answer to this packet on either server: what it can read is the
-/// reply the callback writes to the sender's own feed, and that comes back on
-/// the feed and not as this answer. The sender's identity is not read here —
-/// the circuit stamps `from_agent` off its own connection and not off the
-/// packet, so a claimed id never reaches the module.
+/// queued past the bound, answered as not logged in or dropped by a stopping
+/// frame, because the viewer reads no answer to this packet on either server:
+/// what it can read is the reply the callback writes to the sender's own feed,
+/// and that comes back on the feed and not as this answer. The sender's identity
+/// is not read here — the circuit stamps `from_agent` off its own connection and
+/// not off the packet, so a claimed id never reaches the module.
 fn private_message_post(
-    private_message: &ferroan_region::private_message::PrivateMessage,
+    lane: &ferroan_region::private_message::Lane,
     packet: PrivateMessagePacket,
 ) -> SceneAnswer {
-    let Some(accepted) = private_message.accept(packet) else {
-        return SceneAnswer::Ready(Ok(SceneReply::Applied));
-    };
-    tokio::spawn(async move {
-        let _outcome = accepted.deliver().await;
-    });
+    lane.post(packet);
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
@@ -5782,7 +5782,7 @@ mod tests {
     /// Q943 end to end over the region harness: a seated viewer's
     /// `MessageFromAgent` rides UDP into the region's circuit, the circuit's
     /// dialog switch posts it as one `SceneCall::PrivateMessage`,
-    /// `private_message_post` spawns the module, the module reads the
+    /// `private_message_post` queues the module's lane, the worker reads the
     /// recipient's seat off the frame and sends through
     /// `TerrainFrame::send_instant_message`, and the packet comes back out of
     /// the *other* viewer's socket.
@@ -6061,6 +6061,158 @@ mod tests {
         off.finish().await.unwrap();
         drop(on);
         drop(off);
+    }
+
+    /// The next `count` `ImprovedInstantMessage` datagrams off `socket`, in the
+    /// order they arrived, every other datagram passed by.
+    ///
+    /// [`only_packet`] returns the first of an id and so cannot witness an order,
+    /// and [`instant_message_silent`] waits for one not to come and so cannot
+    /// witness one that does. A sequence has to be read as a sequence, and a short
+    /// read fails on the count it got rather than on a timeout alone.
+    async fn instant_messages_in_order(
+        socket: &tokio::net::UdpSocket,
+        count: usize,
+    ) -> Vec<ferroan_protocol::msgs::ImprovedInstantMessage> {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+        let mut heard = Vec::with_capacity(count);
+        let mut bytes = vec![0; 65536];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while heard.len() < count {
+            let short = || {
+                panic!(
+                    "only {} of the {count} instant messages the sender posted arrived",
+                    heard.len()
+                )
+            };
+            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                short()
+            };
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == ImprovedInstantMessage::ID => {
+                        heard.push(packet.decode::<ImprovedInstantMessage>().unwrap())
+                    }
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => short(),
+            }
+        }
+        heard
+    }
+
+    /// Q943: six numbered packets one viewer sends reach the recipient in the
+    /// order the viewer sent them, a typing indicator among them.
+    ///
+    /// The pin raises `HandlerImprovedInstantMessage` on the sender's own worker
+    /// (`LLClientView.cs` 555, 786, 8546 at Pin10 `7dbaf74dd6`) and that worker
+    /// runs one action at a time (`JobEngine.cs` 75, 191, 225, 246), so the
+    /// viewer's second packet is not taken before its first is finished. The
+    /// region spawned one task per accepted packet and the six were free to finish
+    /// in whatever order the runtime put them on: on the reviewed SHA a run of six
+    /// arrived 0, 2, 1, 3, 4, 5, and the recipient read the text before the
+    /// stop-typing that preceded it.
+    ///
+    /// The witness is the recipient's own socket and the order the datagrams come
+    /// off it, because that is what a viewer reads and the only place the two
+    /// orders can be told apart. Each text carries its own number and the typing
+    /// indicator is told from a text by its dialog byte, so a reordering fails on
+    /// the sequence and not on a count. The six are sent six times over, because
+    /// one round of six reorders on the shape above about twice in five and a
+    /// test that fails two runs in five is not a regression test.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn six_numbered_packets_from_one_viewer_reach_the_recipient_in_order() {
+        use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+        /// How many packets one viewer sends in one round. Six is what the review
+        /// ran and saw reorder, and it stays under the recipient's eight places
+        /// so every packet of a round is delivered and none is refused at the
+        /// gate: a refusal would end the round as a missing packet and not as a
+        /// reordering, and this test is about the order.
+        const COUNT: usize = 6;
+        /// The one packet of a round that is a typing indicator and not a text.
+        const TYPING: u32 = 2;
+        /// Rounds. One round reorders about twice in five on the shape this
+        /// replaces — each accepted packet went to its own task and the six were
+        /// free to finish in whatever order the runtime put them on — so a single
+        /// round is a witness and not a proof. Six rounds make a reordering round
+        /// near-certain on that shape and cost a fraction of a second, and every
+        /// round has to come out in order for the test to pass.
+        const ROUNDS: usize = 6;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+
+        let (sender, sender_socket) = seated_viewer(&harness).await;
+        let recipient = harness.admit_other().await;
+        let recipient_socket = open(&harness, recipient).await;
+        movement(&recipient_socket, recipient, 2).await;
+        wait_arrival(&recipient_socket).await;
+
+        let dialog_of = |n: u32| {
+            if n == TYPING {
+                ferroan_client::DIALOG_STOP_TYPING
+            } else {
+                ferroan_client::DIALOG_MESSAGE_FROM_AGENT
+            }
+        };
+        let expected: Vec<(u8, String)> = (0..COUNT as u32)
+            .map(|n| (dialog_of(n), format!("packet {n}")))
+            .collect();
+        // 1 and 2 are the sequences `seated_viewer` already spent on this socket
+        // — `open` sends `UseCircuitCode` and `movement` sends an agent update —
+        // so the first packet here is 3 and every sequence after it is one more.
+        let mut sequence = 3;
+        let mut sent = 0u32;
+        for round in 0..ROUNDS {
+            for n in 0..COUNT as u32 {
+                let mut packet = ImprovedInstantMessage::default();
+                packet.agent_data.agent_id = sender.agent_id;
+                packet.agent_data.session_id = sender.session_id;
+                packet.message_block.to_agent_id = recipient.agent_id;
+                packet.message_block.id = Uuid::from_u128(0x943_0010 + u128::from(sent));
+                packet.message_block.dialog = dialog_of(n);
+                packet.message_block.from_agent_name = b"Claimed\0Name\0\0".to_vec();
+                packet.message_block.message = format!("packet {n}\0").into_bytes();
+                send(&sender_socket, &packet, sequence).await;
+                sequence += 1;
+                sent += 1;
+            }
+
+            let heard = instant_messages_in_order(&recipient_socket, COUNT).await;
+            let read: Vec<(u8, String)> = heard
+                .iter()
+                .map(|im| {
+                    (
+                        im.message_block.dialog,
+                        String::from_utf8_lossy(&im.message_block.message)
+                            .trim_end_matches('\0')
+                            .to_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                read, expected,
+                "round {round}: the recipient read the {COUNT} packets in a different \
+                 order from the one the sender posted them: the pin's worker runs one \
+                 action at a time (JobEngine.cs 75, 191, 225, 246), so a stop-typing \
+                 posted before a text has to reach the recipient before it"
+            );
+        }
+
+        harness.finish().await.unwrap();
+        drop(harness);
     }
 
     /// The second seat `Harness::admit_other` names, as text, and the two rows

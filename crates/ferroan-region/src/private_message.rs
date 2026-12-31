@@ -79,11 +79,11 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use uuid::Uuid;
 
 use ferroan_client::{PrivateMessagePacket, is_answered_dialog, is_private_dialog};
-use ferroan_diag::{Kind, drop_bound};
+use ferroan_diag::{Kind, drop_bound, refuse};
 use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
 use ferroan_scene::{Seat, TerrainFrame};
 
@@ -117,8 +117,26 @@ pub const MAX_UNDER_WAY_PER_RECIPIENT: usize = 8;
 /// with it — and the id's own file names the recipient.
 pub const MAX_VIEWERS_TRACKED: usize = 64;
 
+/// How many accepted deliveries one region may hold for [`Lane`]'s worker before
+/// a post is refused (Q943), with the `im.delivery-queue` readout.
+///
+/// The pin raises the handler on the sending client's own packet worker
+/// (`LLClientView.cs` 555 and 8546 at Pin10 `7dbaf74dd6`, so 786 queues it),
+/// runs one action at a time (`JobEngine.cs` 71, 225, 246) and bounds that
+/// worker's queue at 5000 per client, dropping the job past it behind one log
+/// line (`JobEngine.cs` 66, 187, 205-215). Ferroan keeps the shape — one queue,
+/// one worker, concurrency one, refuse past the bound — and not the depth, for
+/// the two reasons [`Lane`] gives: its one worker serves every circuit in the
+/// region and not one client, and a queued delivery already holds its
+/// recipient's place, so [`MAX_UNDER_WAY_PER_RECIPIENT`] caps what one recipient
+/// can put in the queue. Thirty-two is therefore four recipients' whole place
+/// budgets, and a region queueing past that is queueing deliveries faster than
+/// its one worker can put them on feeds.
+pub const DELIVERY_QUEUE: usize = 32;
+
 const ROUTE_UNDER_WAY: &str = "private-message-under-way";
 const ROUTE_VIEWERS: &str = "private-message-viewers";
+const ROUTE_DELIVERY_QUEUE: &str = "private-message-delivery-queue";
 
 /// What one message did, read off the outcome and not off a packet: the pin
 /// gives the sender nothing to read either, and the only thing a viewer is ever
@@ -200,16 +218,16 @@ impl PrivateMessage {
     /// places for this message, or `None` when that recipient already holds every
     /// place it may hold or the region holds no place for one more recipient.
     ///
-    /// Taking the place here and not inside [`Self::deliver`] is what bounds the
-    /// spawned task: a message that cannot get a place never starts one, so a
-    /// flood costs one map lookup and one readout per packet and no task. The
-    /// place is keyed on the **recipient** and not on the sender, because what
-    /// the bound counts is what one viewer can have under way on its own feed,
-    /// and because the place is the permit the frame gives back once the packet
-    /// is there.
+    /// Taking the place here and not inside [`Self::deliver`] is what keeps the
+    /// gate ahead of the queue: a message that cannot get a place is refused at
+    /// the post site, so a flood costs one map lookup and one readout per packet
+    /// and never fills [`Lane`]'s queue. The place is keyed on the **recipient**
+    /// and not on the sender, because what the bound counts is what one viewer
+    /// can have under way on its own feed, and because the place is the permit
+    /// the frame gives back once the packet is there.
     ///
     /// A refusal has no counterpart at the pin, which bounds nothing and so
-    /// refuses nothing. The packet is dropped and no task starts, and the post is
+    /// refuses nothing. The packet is dropped and none is queued, and the post is
     /// still answered `Applied`, because the pin's handler is void and a viewer is
     /// owed no answer to its own packet. The reply the pin's callback writes for a
     /// message it could not deliver is [`Self::answer`]'s, and it belongs to
@@ -512,10 +530,10 @@ impl PrivateMessage {
 /// One accepted private message: the packet, and its viewer's place already
 /// taken.
 ///
-/// The region binary spawns one of these per post, the shape `group_chat_post`
-/// gives a group chat line: the closure answers `Applied` at once and drops it,
-/// so a `Waiting` answer here would be cancelled unpolled and the delivery would
-/// never run.
+/// [`Lane`] holds one of these per queued post and its worker runs them in the
+/// order they were posted. The place is taken at the post site and not by the
+/// worker, for the reason [`PrivateMessage::accept`] gives, so what the worker
+/// holds is a packet and a guard and nothing it has to wait for.
 pub struct Accepted {
     module: PrivateMessage,
     packet: PrivateMessagePacket,
@@ -532,6 +550,110 @@ impl Accepted {
             place,
         } = self;
         module.deliver(packet, place).await
+    }
+}
+
+/// One region's ordered lane for private-message deliveries (Q943).
+///
+/// One lane is one queue and one worker, and the worker runs the accepted
+/// packets in the order they were posted. That order is the pin's: the handler
+/// is raised on the sending client's own packet worker — `LLClientView.cs` 8546
+/// at Pin10 `7dbaf74dd6` registers `ImprovedInstantMessage` async, 786 queues
+/// the async handlers on `m_asyncPacketProcess`, and 555 builds that per client —
+/// and that worker runs one action to completion before taking the next
+/// (`JobEngine.cs` 71, 225, 246), so a viewer's second packet is not taken
+/// before its first is finished. A region that spawned a task per packet instead
+/// let six numbered packets from one viewer reach the recipient 0, 2, 1, 3, 4,
+/// 5, and the recipient read a text before the stop-typing that preceded it.
+///
+/// The lane is per **region** and not per circuit, which is the one place it
+/// departs from the pin's shape. The pin's worker belongs to one client, so two
+/// clients' handlers do run at the same time there; here one worker serves every
+/// circuit, so two senders' messages are ordered between them as well as within
+/// one. The order a viewer can observe is its own circuit's, and that is kept;
+/// the concurrency between circuits is not, and the departure is recorded in
+/// [docs/found/Q943.md](../../../docs/found/Q943.md).
+///
+/// The worker is one task for the life of the region and it ends when every
+/// sender is gone, which is shutdown: deliveries left in the queue never run and
+/// their senders are owed nothing, as `region_info_write`'s worker ends for the
+/// same reason. Nothing is detached per packet, so a flood costs the queue its
+/// bound and no more.
+#[derive(Clone)]
+pub struct Lane {
+    module: PrivateMessage,
+    jobs: mpsc::Sender<Accepted>,
+}
+
+impl Lane {
+    /// One lane over one module and the queue its worker will drain, the split
+    /// `region_info_write::spawn_write_worker` gives: the queue is made here and
+    /// the worker is started by [`Self::start`], so a test can fill the queue
+    /// with nothing draining it.
+    pub fn queued(module: PrivateMessage) -> (Self, mpsc::Receiver<Accepted>) {
+        let (jobs, inbox) = mpsc::channel::<Accepted>(DELIVERY_QUEUE);
+        (Self { module, jobs }, inbox)
+    }
+
+    /// Start one region's lane over one module. The caller must be inside a
+    /// runtime, which the region's dispatch is.
+    pub fn start(module: PrivateMessage) -> Self {
+        let (lane, inbox) = Self::queued(module);
+        tokio::spawn(run_deliveries(inbox));
+        lane
+    }
+
+    /// One viewer's packet: the gate, then the queue.
+    ///
+    /// [`PrivateMessage::accept`] runs here and not in the worker, so a packet
+    /// whose recipient has no place left is refused at the post site under
+    /// `im.viewer-under-way`'s or `im.viewers-tracked`'s readout and never
+    /// reaches the queue — both bounds keep the meaning their own files give
+    /// them, and a flood is stopped at the gate rather than by filling the
+    /// queue. A packet that is accepted and then cannot be queued is refused
+    /// under `im.delivery-queue`'s and dropped. Neither is answered: the pin's
+    /// handler is void and a viewer is owed no answer to its own packet.
+    pub fn post(&self, packet: PrivateMessagePacket) {
+        let Some(accepted) = self.module.accept(packet) else {
+            return;
+        };
+        match self.jobs.try_send(accepted) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    ferroan_diag::IM_DELIVERY_QUEUE,
+                    Kind::Hard,
+                    DELIVERY_QUEUE as u64,
+                    (DELIVERY_QUEUE + 1) as u64,
+                    ROUTE_DELIVERY_QUEUE,
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                tracing::warn!(
+                    "ferroan-region: the private-message delivery worker is gone; the packet was dropped"
+                );
+            }
+        }
+    }
+}
+
+/// [`Lane`]'s worker: one delivery at a time, in the order the packets were
+/// posted.
+///
+/// The one-at-a-time is the pin's and not an accident of the loop. Its worker
+/// takes a job and runs `currentJob.Action()` to completion before it takes the
+/// next (`JobEngine.cs` 225, 246 at Pin10 `7dbaf74dd6`), with a concurrency of
+/// one (71), so a viewer's second packet is not taken before its first is
+/// finished. A lane that spawned a task per queued packet would keep the queue's
+/// order and still deliver out of it, which is the shape the review found: six
+/// numbered packets from one viewer reached the recipient 0, 2, 1, 3, 4, 5 and
+/// the recipient read a text before the stop-typing that preceded it.
+///
+/// The loop ends when every sender is gone, which is shutdown, and the
+/// deliveries left in the queue then never run.
+async fn run_deliveries(mut inbox: mpsc::Receiver<Accepted>) {
+    while let Some(accepted) = inbox.recv().await {
+        let _outcome = accepted.deliver().await;
     }
 }
 

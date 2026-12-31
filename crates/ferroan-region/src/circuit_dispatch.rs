@@ -231,6 +231,11 @@ pub(super) async fn dispatch_circuits(
         // gives `Identity`'s, and the estate parent is read per message off the
         // frame and not here.
         //
+        // The lane started here carries the region's one delivery worker, and it
+        // lives as long as this closure and the sender with it: the worker ends
+        // when the last sender goes, so a stopped region's queued deliveries are
+        // dropped and not run against a frame that is leaving.
+        //
         // Built only when `[Messaging] InstantMessageModule` selects this module
         // (`RegionConfig::instant_message_module`), because the pin's own
         // `Initialise` (`InstantMessageModule.cs` 54-64) leaves `m_enabled` false
@@ -243,7 +248,9 @@ pub(super) async fn dispatch_circuits(
         // A region with no `[Messaging]` section keeps the module, as 56's own
         // guard does.
         let private_message = config.instant_message_module.then(|| {
-            ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id)
+            ferroan_region::private_message::Lane::start(
+                ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id),
+            )
         });
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
@@ -390,16 +397,17 @@ pub(super) async fn dispatch_circuits(
             // object mail — `ImprovedInstantMessage` dialogs 0, 19, 20, 41 and
             // 42, which `InstantMessageModule.OnInstantMessage` (141-190) admits
             // and `GroupsMessagingModule` leaves to it. The pin raises the module
-            // on the client's own task and runs it to completion there; the
-            // circuit posts this fire-and-forget, so the delivery rides a spawned
-            // task and the recipient's place is taken before the task starts
-            // (`private_message_post`). The viewer reads no answer to this packet
-            // on either server: what it can read is the reply the pin's callback
-            // writes to the sender's own feed when the delivery fails, and that
-            // comes back on the feed and not as this answer.
+            // on the client's own packet worker and runs it to completion there
+            // (`LLClientView.cs` 555, 786, 8546; `JobEngine.cs` 71, 225, 246);
+            // the circuit posts this fire-and-forget, so the delivery rides the
+            // region's lane and the recipient's place is taken before the packet
+            // is queued (`private_message_post`). The viewer reads no answer to
+            // this packet on either server: what it can read is the reply the
+            // pin's callback writes to the sender's own feed when the delivery
+            // fails, and that comes back on the feed and not as this answer.
             if let SceneCall::PrivateMessage(packet) = call {
                 return match private_message.as_ref() {
-                    Some(module) => private_message_post(module, packet),
+                    Some(lane) => private_message_post(lane, packet),
                     // 54-64 left the module disabled, so 78-79 returned before
                     // the subscription at 95 and no client ever raised
                     // `OnInstantMessage`. The post is still answered `Applied`,
