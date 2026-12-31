@@ -205,7 +205,7 @@ fn cs_group(parts: Vec<ObjectPart>) -> crate::ObjectGroup {
 /// The item a part's script rides, derived from the part's own uuid so no two
 /// parts of a rig share one and none collides with another test's.
 fn cs_item(uuid: u128) -> Uuid {
-    Uuid::from_u128(CS_ITEM_BASE + (uuid & 0xFF) as u128)
+    Uuid::from_u128(CS_ITEM_BASE + (uuid & 0xFF))
 }
 
 /// The struck part's script: one handler, one line. `collision_start` and
@@ -879,7 +879,7 @@ fn a_static_scripted_part_is_told_of_an_avatar_that_lands_on_it() {
             got.settled,
             got.says
         );
-        let pose = take_physics_heartbeat(&physics, &mut scene, Some(&mut map))
+        let pose = take_physics_heartbeat(&physics, &mut scene, Some(&map))
             .expect("the frame's post reaches the worker");
         scene
             .time_dilation
@@ -895,7 +895,7 @@ fn a_static_scripted_part_is_told_of_an_avatar_that_lands_on_it() {
         // script thread published — but a handler that does read them must not
         // find a rig that withheld them.
         while let Ok((call, reply)) = calls_rx.try_recv() {
-            let answer = scene.scene_call(&call, Some(&mut map), Some(&physics));
+            let answer = scene.scene_call(&call, Some(&map), Some(&physics));
             let _ = reply.send(answer);
         }
         while let Ok(note) = rx.try_recv() {
