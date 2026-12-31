@@ -21655,6 +21655,277 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q941 FIX 3's distinguishing case: the pin resolves the item owner's
+    /// presence, checks the client is active and **saves that client** at
+    /// `Scene.Inventory.cs` 676-679, *before* 680's folder read, and the three
+    /// messages ride the saved client. A reconnect during the read therefore
+    /// leaves the trio on the seat that was seated when the fallback ran. This
+    /// test reproduces the reconnect: the stub holds 680's `GETFOLDER` on a
+    /// semaphore, the test replaces the frame's viewer for the same agent with a
+    /// second seat carrying a second session while the worker is inside that
+    /// hold, and only then releases the read. The removal's `SessionId` (13574)
+    /// must be the first seat's. Resolving the feed at delivery time — what the
+    /// first pass of this item did — hands the trio to the replacement instead
+    /// and this case goes red on the session assertion.
+    #[tokio::test]
+    async fn the_removal_keeps_the_session_of_the_seat_saved_before_the_parent_read_when_the_owner_reconnects_during_it()
+     {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{AvatarLook, ViewerLink};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The sink the region installs at startup, as the circuit test above has.
+        let elements: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::default();
+        let sink = Arc::clone(&elements);
+        frame
+            .set_give_sender(Arc::new(move |to, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((to, String::from_utf8_lossy(bytes).into_owned()));
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let adds = Arc::new(AtomicUsize::new(0));
+        let root = Uuid::from_u128(0x941_03f0);
+        let folder_owner: Arc<Mutex<Uuid>> = Arc::new(Mutex::new(Uuid::nil()));
+        // 680's hold. A semaphore and not a notification because the order the
+        // test needs is the one the pin's slow service gives: the permit may be
+        // added before or after the handler asks for it and the read still ends
+        // exactly once, after the replacement seat is in.
+        let release = Arc::new(Semaphore::new(0));
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let adds = Arc::clone(&adds);
+                let folder_owner = Arc::clone(&folder_owner);
+                let release = Arc::clone(&release);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let adds = Arc::clone(&adds);
+                    let folder_owner = Arc::clone(&folder_owner);
+                    let release = Arc::clone(&release);
+                    let root = root;
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let terms = posted_terms(&body);
+                        let owner = *folder_owner
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        let folder_row = format!(
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT><folder type=\"List\"><ParentID>00000000-0000-0000-0000-000000000000</ParentID><Type>-1</Type><Version>1</Version><Name>a folder</Name><Owner>{owner}</Owner><ID>{root}</ID></folder></ServerResponse>"
+                        );
+                        let answer = match posted_term(&terms, "METHOD").as_str() {
+                            // 616's add refused and 658's answered, as the
+                            // circuit test above has.
+                            "ADDITEM" => {
+                                let seen = adds.fetch_add(1, Ordering::SeqCst);
+                                format!(
+                                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>{}</RESULT></ServerResponse>",
+                                    if seen > 0 { "True" } else { "False" }
+                                )
+                            }
+                            // 680's read of the resolved folder's parent: held
+                            // until the test seats the replacement.
+                            "GETFOLDER" => {
+                                let _permit = release
+                                    .acquire()
+                                    .await
+                                    .expect("a semaphore this size cannot close");
+                                folder_row
+                            }
+                            "GETROOTFOLDER" => folder_row,
+                            _ => "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>".to_owned(),
+                        };
+                        (axum::http::StatusCode::OK, answer)
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        scene_until(
+            &frame,
+            |f| f.presence(expect.agent_id).unwrap(),
+            Option::is_some,
+        )
+        .await;
+        *folder_owner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = expect.agent_id;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        elements
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+
+        // The same 426 the circuit test above walks: one block naming a folder of
+        // its own, so 657 holds and 661 runs.
+        let item = Uuid::from_u128(0x941_0301);
+        let folder = Uuid::from_u128(0x941_03f1);
+        let mut link = ferroan_protocol::msgs::LinkInventoryItem::default();
+        link.agent_data.agent_id = expect.agent_id;
+        link.agent_data.session_id = expect.session_id;
+        link.inventory_block = ferroan_protocol::msgs::link_inventory_item::InventoryBlock {
+            callback_id: 41,
+            folder_id: folder,
+            transaction_id: Uuid::nil(),
+            old_item_id: item,
+            type_: 24,
+            inv_type: 6,
+            name: b"Jacket\0".to_vec(),
+            description: b"an outfit piece\0".to_vec(),
+        };
+        send(&socket, &link, 3).await;
+
+        // Wait until 680's read has reached the service and is inside the hold:
+        // the handler records the body before it asks for the permit, so seeing
+        // the request means the worker is past its seat question and inside the
+        // read the pin would be slow on.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let seen = recorded
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .iter()
+                .any(|body| {
+                    posted_terms(body)
+                        .iter()
+                        .any(|(key, value)| key == "METHOD" && value == "GETFOLDER")
+                });
+            if seen {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "680's read never reached the service"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // The reconnect: the same agent, a second seat, a second session — what
+        // `circuit_dispatch.rs`'s attach site does on a reconnect, done here
+        // against the frame directly because the point is the seat the worker's
+        // read answers, not the circuit that carries it.
+        let replacement_session = Uuid::new_v4();
+        assert_ne!(
+            replacement_session, expect.session_id,
+            "the two sessions differ, or the assertion below proves nothing"
+        );
+        let replacement = frame.new_feed_for(replacement_session);
+        let replacement_link = ViewerLink {
+            feed: Arc::clone(&replacement),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Re".to_string(),
+                last_name: "Connected".to_string(),
+                title: String::new(),
+                visual_params: Vec::new(),
+                texture: Vec::new(),
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
+            rights: ferroan_scene::DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+        };
+        frame
+            .attach(expect.agent_id, replacement_link)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // The hold ends only now: 680's answer, and everything behind it, runs
+        // after the replacement seat is the one the frame holds.
+        release.add_permits(1);
+
+        let reply =
+            wait_decoded::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(&socket).await;
+        assert_eq!(
+            reply.inventory_data[0].callback_id, 41,
+            "the link's own callback id, so the reply is this packet's"
+        );
+
+        let owed = {
+            let elements = elements.lock().unwrap_or_else(|poison| poison.into_inner());
+            elements.clone()
+        };
+        assert_eq!(
+            owed.len(),
+            2,
+            "681's removal and 682's bulk update, and no third: {owed:?}"
+        );
+        for (to, _) in &owed {
+            assert_eq!(
+                *to, expect.agent_id,
+                "event delivery stays agent-addressed, as FIX 3 asks: the seat \
+                 carries the session and the agent id names the queue"
+            );
+        }
+        let removal = &owed[0].1;
+        assert!(
+            removal.contains("<string>RemoveInventoryItem</string>"),
+            "the first element is 13575's removal and not the bulk: {removal}"
+        );
+        assert!(
+            removal.contains(&format!(
+                "<key>SessionID</key><uuid>{}</uuid>",
+                expect.session_id
+            )),
+            "13574's SessionID is the session of the seat 676-679 resolved and 679 \
+             saved, before 680's read — not the replacement's: {removal}"
+        );
+        assert!(
+            !removal.contains(&replacement_session.to_string()),
+            "and the replacement session the reconnect left in `viewers` is not on \
+             the wire, which is the difference FIX 3 draws: {removal}"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// Q929's closing check, holding the same chain Q855's does for a removal and
     /// over the two packets the row adds: a 316 and then a 317 out over the
     /// admitted agent's own UDP socket, through the circuit's arms, through the

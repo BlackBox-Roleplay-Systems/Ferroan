@@ -549,17 +549,20 @@ pub struct ViewerFeed {
     ///
     /// It is here and not on the job because the one writer that needs it —
     /// `ChangePlacement`'s `SendRemoveInventoryItems` (681), whose
-    /// `AgentData.SessionID` is 13574's `SessionId` — reads it off **this**
-    /// feed. 676 and 679 resolve the presence and the client where they run, so
-    /// `Scene::deliver_placement` looks the item owner up in the frame's
-    /// `viewers` at delivery and takes the session off the feed it finds: the
-    /// feed of the seat that holds the owner now, stamped when that seat
-    /// attached. It is therefore **not** the circuit Q912 FIX 6 captures for a
-    /// reply. FIX 6 is about 1777's `UpdateCreateInventoryItem`, which takes
-    /// `remoteClient` and never re-resolves it; `ChangePlacement` is not a reply
-    /// and takes no `remoteClient`. The two agree for one unbroken seat and part
-    /// company the moment an item moves for an owner other than the agent who
-    /// raised the packet.
+    /// `AgentData.SessionID` is 13574's `SessionId` — reads it off the seat's
+    /// feed. 676 and 679 resolve the presence and the client where they run,
+    /// and they run **before** 680's read, so the posting worker resolves the
+    /// seat through `TerrainFrame::placement_seat` before that read and
+    /// `crate::placement::PlacementNotice` carries this feed until the frame
+    /// writes: the feed of the seat that held the owner when the seat was
+    /// resolved, stamped when that seat attached. It is therefore **not** the
+    /// circuit Q912 FIX 6 captures for a reply. FIX 6 is about 1777's
+    /// `UpdateCreateInventoryItem`, which takes `remoteClient` and never
+    /// re-resolves it; `ChangePlacement` is not a reply and takes no
+    /// `remoteClient`. The two agree for one unbroken seat and part company the
+    /// moment an item moves for an owner other than the agent who raised the
+    /// packet — and a reconnection during 680's read parts them for the owner's
+    /// own agent too, the element keeping the resolved seat's session (Q941 FIX 3).
     ///
     /// The nil is the seam's and the tests': [`ViewerFeed::sharing`] builds one
     /// with no circuit behind it, and the production feed is built by

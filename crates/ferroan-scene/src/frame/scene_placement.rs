@@ -28,26 +28,32 @@
 //! `UpdateCreateInventoryItem` takes `remoteClient` and never re-resolves it, so
 //! the create arm of [`crate::inventory_ops::OpDelivery`] sends on
 //! `OpAnswer::circuit`. `ChangePlacement` is not a reply and does not take
-//! `remoteClient` — it reads `GetScenePresence(item.Owner)` (676) and
-//! `sp.ControllingClient` (679), both resolved where it runs. Writing the removal
-//! on the arriving circuit would send it to a session that is not the one the
-//! pin's `SessionId` field (13574) names whenever the two differ, which is every
-//! time another agent's item is moved. So this module resolves
-//! [`Scene::viewers`] by `notice.item.owner_id` and takes the session off that
-//! viewer's feed, and an agent with no seated viewer gets nothing, which is 677's
-//! `sp is not null` and its `IsActive`.
+//! `remoteClient` — it reads `GetScenePresence(item.Owner)` (676) and saves
+//! `sp.ControllingClient` (679) **before** 680's service call, and the client it
+//! saved is the one 681-686 write on. So the posting worker resolves the seat
+//! through [`TerrainFrame::placement_seat`] before it makes 680's read, in the
+//! pin's order, and [`crate::placement::PlacementNotice`] carries the
+//! [`ViewerFeed`] `Arc` to the frame, which writes on the seat the notice holds.
+//! Resolving at delivery instead — reading [`Scene::viewers`] when the element
+//! is written — would let a reconnection during the read move the seat, and
+//! 13574's `SessionId` would name the replacement's session rather than the one
+//! the saved client holds. An agent with no seated viewer gets nothing, which is
+//! 677's `sp is not null` and its `IsActive`, and the gate closes **before**
+//! 680, so a closed gate reads no parent either.
 //!
 //! The session reaches the feed at attach: [`TerrainFrame::new_feed_for`] is the
 //! only production builder of a viewer's feed and
 //! `circuit_dispatch.rs`'s attach site hands it the circuit's `session_id`, so
-//! the value 13574 writes is the session of the connection that holds the item
-//! owner now.
+//! the value 13574 writes is the session of the connection that held the item
+//! owner when [`TerrainFrame::placement_seat`] resolved the seat.
 //!
-//! `frame.rs` carries this `mod` line, the [`Request::InventoryPlacement`]
-//! declaration and its dispatch arm, and nothing else of this feature. The
-//! region reaches it through [`crate::inventory_ops::OpDelivery::Placement`],
-//! which posts ahead of the same add's create reply so the frame writes the
-//! three before packet 267 as 661 does.
+//! `frame.rs` carries this `mod` line, the [`Request::InventoryPlacement`] and
+//! [`Request::PlacementSeat`] declarations and their dispatch arms, and nothing
+//! else of this feature. The region reaches the trio through
+//! [`crate::inventory_ops::OpDelivery::Placement`] on Q912's jobs and through
+//! [`TerrainFrame::inventory_placement`] on the take's own path, and both post
+//! ahead of the same add's create reply so the frame writes the three before
+//! packet 267 as 661 does.
 
 use super::*;
 
@@ -66,31 +72,49 @@ impl TerrainFrame {
     ) -> Result<(), TerrainError> {
         self.request(Request::InventoryPlacement { notice })
     }
+
+    /// 676-679's seat read, to run **before** the caller makes 680's parent
+    /// read: the item owner's own [`ViewerFeed`], `Arc`-cloned off
+    /// [`Scene::viewers`], which is this thread's state and which the region's
+    /// workers cannot read (D39).
+    ///
+    /// `None` is 677's gate closed — no presence, or one that is not active —
+    /// and the pin's `ChangePlacement` returns there: a caller holding a `None`
+    /// makes no 680 read and posts no trio, as the pin's `return` says. The
+    /// `Arc` keeps the seat in the caller's hands even when a later attach of
+    /// the same agent replaces the frame's entry, which is the whole of why the
+    /// trio writes on the seat 679 saved and not on a replacement (Q941 FIX 3).
+    pub fn placement_seat(
+        &self,
+        owner: Uuid,
+    ) -> Result<Pending<Option<Arc<ViewerFeed>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PlacementSeat { owner, reply })?;
+        Ok(answer)
+    }
 }
 
 impl Scene {
-    /// [`Request::InventoryPlacement`]'s arm: 676-677's gate, then
-    /// [`Self::write_placement`] on the seated viewer's own feed.
+    /// [`Request::InventoryPlacement`]'s arm: [`Self::write_placement`] on the
+    /// seat the notice carries, resolved by [`TerrainFrame::placement_seat`]
+    /// **before** 680's read and not here at delivery.
     pub(super) fn deliver_placement(&self, notice: crate::placement::PlacementNotice) {
-        // 676: `GetScenePresence(item.Owner)`. The item owner and not the agent
-        // who raised the packet, which for a take is the deleter and for a god
-        // deleting another's object is neither.
-        let Some(viewer) = self.viewers.get(&notice.item.owner_id) else {
-            // 677's `sp is not null`, so `ChangePlacement` returns without
-            // reading the parent (680) or sending anything.
-            return;
-        };
-        self.write_placement(notice.item.owner_id, &viewer.link.feed, &notice);
+        // The item owner and not the agent who raised the packet, which for a
+        // take is the deleter and for a god deleting another's object is
+        // neither: 676 reads the owner's presence, and the seat it resolved is
+        // the one on `notice`.
+        self.write_placement(notice.item.owner_id, &notice.seat, &notice);
     }
 
     /// 681, 682 and 686 for `to`, on `feed`, in the pin's order.
     ///
-    /// `feed` is the presence's own `ControllingClient` (679) and its
-    /// [`ViewerFeed::session`](crate::terse::ViewerFeed::session) is the
-    /// `SessionId` 13574 writes into the removal beside the agent id. The
-    /// session rides the feed and not the notice because the notice is built on
-    /// the region's worker thread, where no circuit session exists; the feed is
-    /// this thread's state and is the one place the two meet.
+    /// `feed` is the presence's own `ControllingClient` (679), carried on the
+    /// notice as [`PlacementNotice::seat`](crate::placement::PlacementNotice::seat)
+    /// and resolved before 680's read — 676-679 run before 680 in the pin — so
+    /// its [`ViewerFeed::session`](crate::terse::ViewerFeed::session) is the
+    /// `SessionId` 13574 writes into the removal beside the agent id: the
+    /// session of the seat that held the owner when the trio was built, which a
+    /// reconnection landing during the read cannot move.
     ///
     /// 682's transaction is 13632's `UUID.Random()`, drawn per element, so it is
     /// drawn here and not carried by the item — the same reason the `Bulk` arm of

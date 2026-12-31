@@ -4357,10 +4357,15 @@ pub(crate) enum Request {
     },
     /// One fallback's `ChangePlacement` trio (`Scene.Inventory.cs` 674–688),
     /// posted by a region worker that added an item into a folder the packet did
-    /// not name (661) and holds no place on the job queue of its own. The frame
-    /// resolves the item owner's presence — 676 — and writes the removal (681),
-    /// the bulk update (682) and the alert naming both folders (686) on it; an
-    /// agent with no seated viewer gets none of the three, as 677's gate says.
+    /// not name (661) and holds no place on the job queue of its own. The notice
+    /// carries the seat the worker resolved with [`Request::PlacementSeat`]
+    /// **before** 680's read, which is the pin's order: 676-679 resolve the
+    /// presence and save the client, and 680's service call runs after. The
+    /// frame writes the removal (681), the bulk update (682) and the alert
+    /// naming both folders (686) on the seat the notice carries, so a
+    /// replacement attach landing while 680's read is in flight cannot move the
+    /// session 13574 writes; an agent with no seated viewer never gets here —
+    /// its worker made no 680 read and posted no trio, as 677's gate says.
     /// The body is `Scene::deliver_placement` in `frame/scene_placement.rs`.
     ///
     /// This is the take's door and not Q912's three: those ride
@@ -4370,6 +4375,19 @@ pub(crate) enum Request {
     /// wait on the delivery, as `InventoryCreateUpdate` above does not.
     InventoryPlacement {
         notice: crate::placement::PlacementNotice,
+    },
+    /// The 676-679 read of one item owner's seat — `GetScenePresence(item.Owner)`,
+    /// its `IsActive` and its `ControllingClient` — answered **before** the
+    /// caller makes 680's parent read, which is the pin's order in
+    /// `ChangePlacement` (674-688). `None` is 677's gate closed, no presence or
+    /// one that is not active, and a caller holding a `None` makes no 680 read
+    /// and posts no trio, as the pin's `return` says. The answer is the seat's
+    /// own feed, `Arc`-cloned off `viewers`, so a later attach of the same agent
+    /// replaces the entry without moving the value in the caller's hands. This
+    /// does not take an inbound slot.
+    PlacementSeat {
+        owner: Uuid,
+        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
     },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
     /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
@@ -15426,11 +15444,23 @@ fn answer(
         Request::InventoryEdit { agent, edit, slot } => {
             scene.admit_inventory_edit(agent, edit, slot);
         }
-        // Q941's take-side door: 676's `GetScenePresence(item.Owner)` is read off
-        // `viewers` here and not on the worker that posted it, which cannot read
-        // this thread's state (D39).
+        // Q941's take-side door: the trio writes on the seat the worker resolved
+        // with `PlacementSeat` before 680's read, so this arm resolves nothing
+        // and reads nothing — 676-679 already ran, on this thread and ahead of
+        // the service call, which is the order the pin's `ChangePlacement` keeps.
         Request::InventoryPlacement { notice } => {
             scene.deliver_placement(notice);
+        }
+        // Q941's seat read: `viewers` is this thread's state (D39) and the
+        // worker cannot read it, so 676-679 answer through here and the caller
+        // carries the `Arc` off until 681-686 are written on it.
+        Request::PlacementSeat { owner, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&owner)
+                    .map(|viewer| Arc::clone(&viewer.link.feed)),
+            );
         }
         Request::Invulnerable {
             agent,

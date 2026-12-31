@@ -64,8 +64,11 @@
 //! `Scene::emit_event`, the alert through that viewer's own `ViewerFeed`, which
 //! is where its session comes from too. Neither rides the circuit Q912 FIX 6
 //! captures for the reply — 676 and 679 re-resolve the presence and the client
-//! where `ChangePlacement` runs, so `frame/scene_placement.rs` reads
-//! `Scene::viewers` by the item's owner and takes the feed off it.
+//! where `ChangePlacement` runs, and they run **before** 680's read, so the
+//! posting worker resolves the seat first (`TerrainFrame::placement_seat`,
+//! `frame/scene_placement.rs`) and this notice carries the seat's
+//! [`ViewerFeed`] to the frame, which writes on the seat it holds rather than
+//! on whichever one the owner holds when the element is written.
 //!
 //! Both writers are transcriptions of the pin's source, not recordings of it.
 //! The rig that would witness their bytes reaches `LLClientView`'s own writers
@@ -76,12 +79,15 @@
 //! writes an empty array (`LLSDxmlEncode.cs` 419-424, `<key>NAME</key><array />`),
 //! the sibling of `LLSDxmlEncode2.AddEmptyArray` the pin's 13637 calls.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use crate::create_update::CreateUpdateItem;
 use crate::inventory_transfer::{
     binary_element, boolean_element, escaped, integer_element, uuid_element,
 };
+use crate::terse::ViewerFeed;
 
 /// `PermissionMask.All` (`Util.cs` 86), whose own value is `0x8e000`:
 /// `Transfer` (1 << 13, `0x02000`) | `Modify` (1 << 14, `0x04000`) | `Copy`
@@ -161,6 +167,13 @@ pub struct PlacementNotice {
     pub folder: String,
     /// `parent.Name` (684-685), when 680's read answered a folder.
     pub parent: Option<String>,
+    /// 679's `sp.ControllingClient` as the seat that held the item owner
+    /// **before** 680's read ran: `TerrainFrame::placement_seat` answers it off
+    /// `Scene::viewers` and the notice carries the `Arc` until the frame writes
+    /// 681, 682 and 686 on it. A reconnection during the read replaces the
+    /// frame's entry but not this value, which is why the session 13574 writes
+    /// is the seat's and not the replacement's (Q941 FIX 3).
+    pub seat: Arc<ViewerFeed>,
 }
 
 impl PlacementNotice {
@@ -172,15 +185,14 @@ impl PlacementNotice {
     /// `LLClientView.SendRemoveInventoryItems` (13561-13586) over the one item
     /// 681 names, as a `RemoveInventoryItem` event on `agent`'s queue.
     ///
-    /// `session` is `LLClientView.SessionId` (404), written at 13574. The pin
-    /// reads it off the client 679 resolved, so the value is the **seated
-    /// viewer's own** and not the circuit the add's packet arrived on:
-    /// `frame/scene_placement.rs` resolves `Scene::viewers` by the item's owner
-    /// at delivery and takes the feed's session off it, and that feed carries
-    /// the session of the circuit that opened the seat
-    /// (`circuit_dispatch.rs`'s attach site stamps it). A viewer that
-    /// reconnected before this element is written therefore carries a different
-    /// one, which is the seat's and not the packet's (Q941).
+    /// `session` is `LLClientView.SessionId` (404), written at 13574, and the
+    /// caller passes it off [`PlacementNotice::seat`]: the feed 679's
+    /// `ControllingClient` belongs to, resolved **before** 680's read — 676-679
+    /// run before 680 in `ChangePlacement` — and carried here on the notice.
+    /// The feed stamps the session of the circuit that opened the seat
+    /// (`circuit_dispatch.rs`'s attach site), so a viewer that reconnects while
+    /// the read is in flight leaves this element on the seat's session, which
+    /// is the one the pin's saved client holds (Q941 FIX 3).
     ///
     /// 681 passes a one-element array, so the loop at 13578-13583 runs once and
     /// this writes one map. The element is `AgentData` — an array holding one
@@ -351,6 +363,10 @@ mod tests {
             },
             folder: "root".to_owned(),
             parent: Some("the root's parent".to_owned()),
+            // Inert for these two elements, which take the agent and the
+            // session as arguments; the notice only carries the seat to the
+            // frame, and the frame reads its session off it.
+            seat: Arc::new(ViewerFeed::new(crate::terse::AvatarBoard::default())),
         }
     }
 

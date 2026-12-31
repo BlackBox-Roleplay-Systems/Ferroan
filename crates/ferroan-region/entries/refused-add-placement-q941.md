@@ -10,10 +10,14 @@ to name (657's `IsNotZero`), `Moved { folder }` for the fallback that did (661),
 `Refused` for the two adds that both failed. The boolean it replaces was the pin's
 own answer and every caller discarded it, so the outcome is what the three messages
 are gated on and the discard is unchanged. `take_drive.rs`'s `placement_notice`
-performs 680's `InventoryService.GetFolder(f.Owner, f.ParentID)` and answers `None`
-on a failure, which is what `XInventoryServicesConnector.cs` 630–647 does by
-catching and returning null; the parent's name is then simply absent from 683–685's
-sentence and the item is still placed.
+resolves 676–679's seat first — [`TerrainFrame::placement_seat`](../../../crates/ferroan-scene/src/frame/scene_placement.rs)
+answers the owner's own feed before 680's read, which is the pin's order, and a
+closed 677 gate answers no seat, no notice and no 680 read at all (Q941 FIX 3) —
+then performs 680's `InventoryService.GetFolder(f.Owner, f.ParentID)` and answers
+`None` for the parent on a failure, which is what
+`XInventoryServicesConnector.cs` 630–647 does by catching and returning null; the
+parent's name is then simply absent from 683–685's sentence and the item is still
+placed.
 
 Three roads post the notice and then their own reply, in that order, so the frame
 writes 681, 682 and 686 before packet 267 as 661 does: `take_drive.rs`'s
@@ -27,8 +31,11 @@ matches the three outcomes and sends
 of `OpDelivery::CreateUpdate`. That arm deliberately does **not** ride the circuit
 Q912's FIX 6 captured — see
 [`frame/scene_placement.rs`](../../../crates/ferroan-scene/entries/frame-scene_placement.md)
-for why, in short, because 661 re-resolves the presence and the client where it runs
-and FIX 6 is about a reply that takes `remoteClient`.
+for why, in short, because 661 re-resolves the presence and the client where it
+runs — before 680's read — and FIX 6 is about a reply that takes `remoteClient`.
+The seat it resolved rides the notice as an `Arc<ViewerFeed>` (Q941 FIX 3), so the
+three write on the seat 679 saved and not on whichever seat holds the owner when
+the delivery lands.
 
 Three cases drive the take and the buy's two posts, because a frame with no viewer
 seated drops what it is posted and the recorded link case was the only one that
@@ -56,7 +63,8 @@ new folder 2260 had built the item in.
 `circuit_dispatch.rs`'s attach site now builds the viewer's feed with
 [`TerrainFrame::new_feed_for`](../../../crates/ferroan-scene/src/frame.rs), which
 carries the arriving circuit's `session_id`, so the `SessionId` 13574 writes is the
-session of the connection holding the item owner and not a nil. The three cases above
+session of the connection that held the item owner when the seat was resolved and
+not a nil. The three cases above
 build their own seats and so cannot witness that hand-off, which is why
 `the_removal_a_refused_add_owes_over_a_real_circuit_carries_that_circuits_session` in
 `main.rs` exists beside Q912's rig: it seats the viewer by logging it in over a real
@@ -66,7 +74,13 @@ the attach site to `new_feed()` writes `<key>SessionID</key><uuid />` and redden
 it alone; the two
 worker cases and `terse.rs`'s feed test stay green either way, the first because they
 call `new_feed_for` themselves and the second because it builds feeds through
-`sharing` and `with_session`. No new bound comes with any of it: the two folder names
+`sharing` and `with_session`. The seat's timing has a witness of its own —
+`the_removal_keeps_the_session_of_the_seat_saved_before_the_parent_read_when_the_owner_reconnects_during_it`
+(Q941 FIX 3): it seats the viewer, walks a refused add whose 680 read the stub
+holds on a semaphore, attaches a replacement seat while that read waits, and
+asserts the removal element keeps the session of the seat saved before the read.
+Code that resolved the feed at delivery reddens it with the replacement's session.
+No new bound comes with any of it: the two folder names
 are inventory replies already bounded by
 [`inventory.row-bytes`](../../../docs/limits/inventory.row-bytes.md) and
 [`inventory.fields`](../../../docs/limits/inventory.fields.md), and the alert's

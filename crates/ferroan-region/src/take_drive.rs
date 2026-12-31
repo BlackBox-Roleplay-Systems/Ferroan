@@ -370,13 +370,15 @@ async fn copy_bundle(
         // `AddInventoryItem` and the packet 267 below is after the call. Both
         // posts go on the frame's one channel, so the frame writes them in this
         // order and the viewer is told where the item went before it is told
-        // the item exists.
-        let notice = placement_notice(inventory, &reply, &folder).await;
-        if let Err(error) = frame.inventory_placement(notice) {
-            tracing::error!(
-                "ferroan-region: the placement of taken item {} was not posted: {error}; the taker is not told which folder it went to",
-                item.id
-            );
+        // the item exists. The seat resolves inside `placement_notice` before
+        // 680's read; a closed 677 gate answers no notice and posts nothing.
+        if let Some(notice) = placement_notice(frame, inventory, &reply, &folder).await {
+            if let Err(error) = frame.inventory_placement(notice) {
+                tracing::error!(
+                    "ferroan-region: the placement of taken item {} was not posted: {error}; the taker is not told which folder it went to",
+                    item.id
+                );
+            }
         }
     }
     if let Err(error) = frame.inventory_create_update(agent, reply) {
@@ -523,9 +525,10 @@ async fn folder_lookup(
 /// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The answer is
 /// [`AddOutcome`] rather than that `bool` alone because 661 needs one more
 /// thing: the folder the fallback resolved, whose name 683 reads for the alert
-/// and whose parent 680 reads. [`placement_notice`] is 680 and 683–685's half
-/// of `ChangePlacement`; the frame's `frame/scene_placement.rs` writes 681,
-/// 682 and 686 from the notice it hands back (Q941).
+/// and whose parent 680 reads. [`placement_notice`] is 676–679's seat, 680 and
+/// 683–685's half of `ChangePlacement`, in the pin's order; the frame's
+/// `frame/scene_placement.rs` writes 681, 682 and 686 from the notice it hands
+/// back (Q941).
 ///
 /// `Err` is a service exception and not a refusal, and the two stay apart
 /// because the pin keeps them apart (Q912 FIX 2). `AddItem` (413–445),
@@ -622,9 +625,19 @@ impl AddOutcome {
     }
 }
 
-/// `ChangePlacement`'s 680 read and 683–685's text, the two halves of 661 that
-/// are not packets. [`ferroan_scene::placement::PlacementNotice`] carries them
-/// and the item to the frame, which writes 681, 682 and 686 from it.
+/// `ChangePlacement`'s 676–679 seat read, 680 read and 683–685's text — the
+/// halves of 661 that are not packets, in the pin's order.
+/// [`ferroan_scene::placement::PlacementNotice`] carries them, the item and the
+/// seat to the frame, which writes 681, 682 and 686 from it.
+///
+/// The seat is resolved **first**, before 680's read, because that is the pin's
+/// order: `ChangePlacement` reads `GetScenePresence(item.Owner)` (676), gates on
+/// `IsActive` (677) and saves `sp.ControllingClient` (679) before the 680
+/// service call, and the client it saved is the one the three write on. `None`
+/// — 677's gate closed — means the caller posts nothing **and makes no 680
+/// read**, as the pin's `return` at 677 precedes 680; a refused or stopped
+/// frame answers the seat read as an `Err` and the caller posts nothing either,
+/// a Ferroan failure mode the pin does not have, logged here.
 ///
 /// `reply` is the [`CreateUpdateItem`] the caller builds for its own packet 267
 /// and the two describe **one** item: 682's element and 1777's packet are the
@@ -632,18 +645,47 @@ impl AddOutcome {
 /// from the caller's own reply and not from a second conversion of the same
 /// [`InvItem`] that could disagree with it field for field.
 ///
-/// This cannot fail, and the reason is 680's connector and not the fold:
-/// `GetFolder` (`XInventoryServicesConnector.cs` 630–647) wraps the whole read
-/// in a `try` and answers **null** on any exception, so an outage reads as a
-/// missing parent and 684–685's clause is left off the alert — the pin's own
+/// 680's read itself cannot fail, and the reason is 680's connector and not the
+/// fold: `GetFolder` (`XInventoryServicesConnector.cs` 630–647) wraps the whole
+/// read in a `try` and answers **null** on any exception, so an outage reads as
+/// a missing parent and 684–685's clause is left off the alert — the pin's own
 /// answer, and not an `Err` here. That is the one read in this add whose failure
 /// the pin catches; 616's, 629's and 641's are not, and they stay [`Err`] as
 /// Q912 FIX 2 asks.
 pub(crate) async fn placement_notice(
+    frame: &TerrainFrame,
     inventory: &InventoryClient,
     reply: &CreateUpdateItem,
     folder: &InvFolder,
-) -> PlacementNotice {
+) -> Option<PlacementNotice> {
+    // 676–679: `GetScenePresence(item.Owner)`, its `IsActive` and its
+    // `ControllingClient`, resolved before 680's read and carried on the
+    // notice, so a reconnection landing during the read cannot move the seat
+    // the three write on (Q941 FIX 3). The frame answers off its own `viewers`;
+    // a closed gate is silent, as the pin's `return` at 677 logs nothing, and
+    // only a refused or stopped frame — a failure mode the pin does not have —
+    // gets a line.
+    let seat = match frame.placement_seat(reply.owner_id) {
+        Ok(pending) => match pending.wait().await {
+            Ok(seat) => seat?,
+            Err(error) => {
+                tracing::error!(
+                    "ferroan-region: the seat read for item {}'s owner {} failed: {error}; no placement trio is posted, a failure mode the pin does not have",
+                    reply.item_id,
+                    reply.owner_id
+                );
+                return None;
+            }
+        },
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the seat read for item {}'s owner {} was refused: {error}; no placement trio is posted, a failure mode the pin does not have",
+                reply.item_id,
+                reply.owner_id
+            );
+            return None;
+        }
+    };
     // 680: `InventoryService.GetFolder(f.Owner, f.ParentID)`.
     let parent = match inventory.folder(folder.owner, folder.parent_id).await {
         Ok(parent) => parent,
@@ -658,7 +700,7 @@ pub(crate) async fn placement_notice(
             None
         }
     };
-    PlacementNotice {
+    Some(PlacementNotice {
         // Borrowed and cloned rather than taken, because the caller's own reply
         // is the same item and goes to the frame after this notice: 682's
         // element and 1777's packet are one `InventoryItemBase` at the pin and
@@ -668,7 +710,8 @@ pub(crate) async fn placement_notice(
         folder: folder.name.clone(),
         // 684–685: `if (parent is not null) message += " under " + parent.Name`.
         parent: parent.map(|parent| parent.name),
-    }
+        seat,
+    })
 }
 
 /// `DeleteSceneObject`'s `RemoveObject` (131–135) through the frame's backup

@@ -1111,7 +1111,7 @@ async fn copy_job(
     let actor = job.actor;
     let circuit = job.circuit.clone();
     let mut delivered = false;
-    perform_copy(&job, inventory, gates, &mut |delivery| {
+    perform_copy(&job, frame, inventory, gates, &mut |delivery| {
         delivered = true;
         // Every post holds the job's place, cloned in from the job (Q912 FIX
         // 5). A copy is the job this bites: it posts one answer per block and
@@ -1154,6 +1154,7 @@ async fn copy_job(
 /// one did.
 async fn perform_copy(
     job: &CopyJob,
+    frame: &TerrainFrame,
     inventory: &InventoryClient,
     gates: &EditGates,
     send: &mut impl FnMut(OpDelivery),
@@ -1265,7 +1266,7 @@ async fn perform_copy(
             // zero `UUID.TryParse` leaves (`InvItem::from_library`'s doc).
             experience_id: source.experience_id,
         };
-        if create_new_inventory_item(inventory, job.actor, item.callback_id, &new, send)
+        if create_new_inventory_item(frame, inventory, job.actor, item.callback_id, &new, send)
             .await
             .is_err()
         {
@@ -1441,7 +1442,15 @@ async fn perform_link(
     // an `Err` has nothing left to end and an `Ok` has nothing left to do, so
     // both answers leave the job finished and the callee's own log line as the
     // whole of the difference.
-    let _ = create_new_inventory_item(inventory, job.actor, job.link.callback_id, &new, send).await;
+    let _ = create_new_inventory_item(
+        frame,
+        inventory,
+        job.actor,
+        job.link.callback_id,
+        &new,
+        send,
+    )
+    .await;
 }
 
 /// The arguments `CreateNewInventoryItem`'s private core
@@ -1506,12 +1515,15 @@ struct NewItem {
 /// [`OpDelivery::Placement`] ahead of the create-update below — the pin's order,
 /// because 661 is inside `AddInventoryItem` and 1777 is after the call (Q941).
 ///
-/// Neither reply needs the frame, and that is Q912 FIX 5: the alert is a
-/// delivery of the job's own (`OpDelivery::FailedToCreate`) and rides the same
+/// Both replies ride the job's own `send`, and that is Q912 FIX 5: the alert is
+/// a delivery of the job's own (`OpDelivery::FailedToCreate`) and rides the same
 /// `send` the create-update rides, so the place the job holds in
 /// `region.inventory-op-jobs` is still held while the alert is in flight instead
 /// of being released with it. The frame builds the packet from the constant, as
-/// it builds every other alert's, and this function names no text.
+/// it builds every other alert's, and this function names no text. The
+/// placement notice is the one delivery that also reads the frame, Q941's:
+/// `placement_notice` resolves 676–679's seat off it **before** 680's read, and
+/// the notice then rides this `send` like the others.
 ///
 /// `Err` is a service exception and not a refusal, and the caller stops on it
 /// (Q912 FIX 2). `CreateNewInventoryItem`'s core (1745–1786) has no `try`, so
@@ -1519,6 +1531,7 @@ struct NewItem {
 /// or the link's remaining blocks are never made; the refusal at 1779 is the only
 /// road to the alert, and a malformed reply is not one.
 async fn create_new_inventory_item(
+    frame: &TerrainFrame,
     inventory: &InventoryClient,
     owner: Uuid,
     callback_id: u32,
@@ -1565,13 +1578,25 @@ async fn create_new_inventory_item(
             // and 1777's packet are the pin's one `InventoryItemBase`.
             //
             // The post carries the job's place like every other delivery here
-            // (Q912 FIX 5), and the frame resolves 676's presence off its own
-            // `viewers` and ignores the job's captured circuit: `ChangePlacement`
-            // is not one of 1777's two replies and does not take `remoteClient`.
-            let notice =
-                crate::take_drive::placement_notice(inventory, &create_update_item(&item), &folder)
-                    .await;
-            send(OpDelivery::Placement(notice));
+            // (Q912 FIX 5), and the job's captured circuit plays no part in it:
+            // `ChangePlacement` is not one of 1777's two replies and does not
+            // take `remoteClient`. `placement_notice` resolved 676–679's seat
+            // off the frame **before** 680's read and the notice carries it, so
+            // the three write on the seat the owner held before the read and not
+            // on whichever seat holds the owner when the delivery lands (Q941
+            // FIX 3). A closed 677 gate answers no notice and sends nothing
+            // here — 1777's reply below rides regardless, on `remoteClient` as
+            // the pin's does.
+            if let Some(notice) = crate::take_drive::placement_notice(
+                frame,
+                inventory,
+                &create_update_item(&item),
+                &folder,
+            )
+            .await
+            {
+                send(OpDelivery::Placement(notice));
+            }
         }
         Ok(crate::take_drive::AddOutcome::Refused) => {
             // 1779-1785: the alert first and the warning after, in the pin's
@@ -5147,19 +5172,25 @@ mod tests {
 
     /// A frame with no map and no viewers. Q912's link worker posts to one —
     /// 1815's presence read — so the link replays carry one, and the cases that
-    /// seat a viewer seat it into this. The copy worker posts to none at all
-    /// since Q912 made the create-failure alert a delivery of the job's own.
+    /// seat a viewer seat it into this. Q941's copy replays carry one too: the
+    /// moved arm's `placement_notice` reads 676–679's seat off the frame before
+    /// 680's read, and the seat read is posted and awaited like the presence read
+    /// is, so no case that walks a successful fallback needs a barrier for it.
     fn edit_frame() -> Arc<TerrainFrame> {
         Arc::new(TerrainFrame::start_without_map().expect("a frame starts without a map"))
     }
 
     /// Seat one viewer the way the login flow leaves it, so 1815's
-    /// `TryGetScenePresence` answers. The feed it hands back is the one a job
-    /// admitted over this viewer would carry as its circuit, and no replay reads
-    /// it: since Q912 the worker's answers ride `OpAnswer` and the frame seats
-    /// them, so a replay that collects `OpDelivery` values never reaches a feed.
-    /// This is `light_share_push`'s seat, and for the reason its own doc gives the
-    /// seat is `Arrive` and not `Pose`.
+    /// `TryGetScenePresence` answers and — since Q941 — so a fallback's
+    /// `placement_seat` read answers a feed rather than 677's closed gate. The
+    /// feed it hands back is the one a job admitted over this viewer would carry
+    /// as its circuit, and no replay reads that value: since Q912 the worker's
+    /// answers ride `OpAnswer` and the frame seats them, so a replay that
+    /// collects `OpDelivery` values never reaches a feed — the seat a placement
+    /// notice carries is the frame's own `Arc` clone, read back through
+    /// `PlacementSeat` and not through this return. This is `light_share_push`'s
+    /// seat, and for the reason its own doc gives the seat is `Arrive` and not
+    /// `Pose`.
     async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
         seat(frame, agent, ferroan_scene::GodController::default()).await
     }
@@ -5213,12 +5244,12 @@ mod tests {
     /// this is a barrier over the frame's one request channel.
     ///
     /// Q912 left it with one caller, `link_run`, and the reason the other three
-    /// lost it is that the service halves no longer post anything: the
-    /// create-failure alert is a delivery of the job's own now
-    /// (`OpDelivery::FailedToCreate`) and rides the same `send` the
-    /// create-update rides, so `perform_copy` reaches no frame at all and
-    /// `perform_link` reaches one only for 1815's presence read, which it awaits
-    /// inside the call.
+    /// lost it is that the service halves no longer post anything fire-and-forget:
+    /// the create-failure alert is a delivery of the job's own now
+    /// (`OpDelivery::FailedToCreate`) and rides the same `send` the create-update
+    /// rides, and what the two do reach the frame for — 1815's presence read and,
+    /// since Q941, the moved arm's 676–679 seat read — each awaits its own answer
+    /// inside the call, so no post is still in flight when one returns.
     async fn settled(frame: &TerrainFrame, agent: Uuid) {
         frame
             .presence(agent)
@@ -5590,13 +5621,18 @@ mod tests {
             &[],
         );
 
+        // Q941's seat read: a fallback's moved arm resolves 676–679's seat off
+        // the frame before 680's read, so the replay carries one. No case here
+        // walks a fallback that succeeds — the one refused case refuses every
+        // add — so the seat is never read and the refusals below stay read off
+        // `delivered` and not off a feed: the create-failure alert is a delivery
+        // of the job's own since Q912 and rides the same `send` the create-update
+        // rides.
+        let frame = edit_frame();
+
         for case in &cases {
             let what = name(case);
             let blocks = fixture_array(&case["input"], "items", &what);
-            // No frame: since Q912 `perform_copy` posts nothing to one. The
-            // create-failure alert is a delivery of the job's own and rides the
-            // same `send` the create-update rides, so the refusals below are read
-            // off `delivered` and not off a feed.
             let mock = MockMove::new();
             *lock(&mock.add_answer) = !fixture_flag(&case["input"], "refuseAdd", &what);
             // The type folder the pin's fake answers `GetFolderForType` with, which
@@ -5610,9 +5646,15 @@ mod tests {
             let client = mock_service(mock.clone()).await;
 
             let mut delivered: Vec<OpDelivery> = Vec::new();
-            perform_copy(&copy_job_from(case), &client, &gates, &mut |delivery| {
-                delivered.push(delivery);
-            })
+            perform_copy(
+                &copy_job_from(case),
+                &frame,
+                &client,
+                &gates,
+                &mut |delivery| {
+                    delivered.push(delivery);
+                },
+            )
             .await;
 
             assert_eq!(
@@ -5862,11 +5904,14 @@ mod tests {
             let present = fixture_flag(&case["input"], "present", &what);
             let admitted = fixture_flag(&case["input"], "allowCreate", &what);
             let frame = edit_frame();
-            // 1815's presence read is the one thing this worker posts to the
-            // frame, and it awaits its own answer inside the call, so the seat is
-            // taken before it and no barrier follows. The feed is not kept: since
-            // Q912 the create-failure alert is a delivery of the job's own and
-            // `perform_link` sends it through `send`, so no replay reads a feed.
+            // Two things this worker reads off the frame, each awaiting its own
+            // answer inside the call, so the seat is taken before them and no
+            // barrier follows: 1815's presence read and — for the one case that
+            // walks a successful fallback — Q941's 676–679 seat read, which
+            // `placement_notice` answers with the feed this seat carries. The
+            // feed value itself is not kept: since Q912 the create-failure alert
+            // is a delivery of the job's own and `perform_link` sends it through
+            // `send`, so no replay reads a feed.
             if present {
                 seated(&frame, editor()).await;
             }
@@ -6126,10 +6171,20 @@ mod tests {
         let (_tree, gates) = recorded_gates(&case, what);
         let client = mock_service(mock.clone()).await;
 
+        // A frame for the replay, as `every_recorded_copy_replays` carries one:
+        // no case here walks a fallback that succeeds, so the seat read the moved
+        // arm would make is never made.
+        let frame = edit_frame();
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
-            delivered.push(delivery);
-        })
+        perform_copy(
+            &copy_job_from(&case),
+            &frame,
+            &client,
+            &gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
         .await;
 
         assert_eq!(
@@ -6219,10 +6274,20 @@ mod tests {
         let (_tree, gates) = recorded_gates(&case, what);
         let client = mock_service(mock.clone()).await;
 
+        // A frame for the replay, as `every_recorded_copy_replays` carries one:
+        // no case here walks a fallback that succeeds, so the seat read the moved
+        // arm would make is never made.
+        let frame = edit_frame();
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
-            delivered.push(delivery);
-        })
+        perform_copy(
+            &copy_job_from(&case),
+            &frame,
+            &client,
+            &gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
         .await;
 
         assert_eq!(
@@ -6297,10 +6362,20 @@ mod tests {
         let (_tree, gates) = recorded_gates(&case, what);
         let client = mock_service(mock.clone()).await;
 
+        // A frame for the replay, as `every_recorded_copy_replays` carries one:
+        // no case here walks a fallback that succeeds, so the seat read the moved
+        // arm would make is never made.
+        let frame = edit_frame();
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
-            delivered.push(delivery);
-        })
+        perform_copy(
+            &copy_job_from(&case),
+            &frame,
+            &client,
+            &gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
         .await;
 
         assert_eq!(
@@ -6355,10 +6430,20 @@ mod tests {
         let (_tree, gates) = recorded_gates(&case, what);
         let client = mock_service(mock.clone()).await;
 
+        // A frame for the replay, as `every_recorded_copy_replays` carries one:
+        // no case here walks a fallback that succeeds, so the seat read the moved
+        // arm would make is never made.
+        let frame = edit_frame();
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
-            delivered.push(delivery);
-        })
+        perform_copy(
+            &copy_job_from(&case),
+            &frame,
+            &client,
+            &gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
         .await;
 
         assert_eq!(
@@ -6419,10 +6504,20 @@ mod tests {
         let (_tree, gates) = recorded_gates(&case, what);
         let client = mock_service(mock.clone()).await;
 
+        // A frame for the replay, as `every_recorded_copy_replays` carries one:
+        // no case here walks a fallback that succeeds, so the seat read the moved
+        // arm would make is never made.
+        let frame = edit_frame();
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
-            delivered.push(delivery);
-        })
+        perform_copy(
+            &copy_job_from(&case),
+            &frame,
+            &client,
+            &gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
         .await;
 
         assert_eq!(
@@ -6562,10 +6657,20 @@ mod tests {
         let (_tree, gates) = recorded_gates(&case, what);
         let client = mock_service(mock.clone()).await;
 
+        // A frame for the replay, as `every_recorded_copy_replays` carries one:
+        // no case here walks a fallback that succeeds, so the seat read the moved
+        // arm would make is never made.
+        let frame = edit_frame();
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
-            delivered.push(delivery);
-        })
+        perform_copy(
+            &copy_job_from(&case),
+            &frame,
+            &client,
+            &gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
         .await;
 
         assert_eq!(
@@ -6644,10 +6749,20 @@ mod tests {
         let (_tree, gates) = recorded_gates(&case, what);
         let client = mock_service(mock.clone()).await;
 
+        // A frame for the replay, as `every_recorded_copy_replays` carries one:
+        // no case here walks a fallback that succeeds, so the seat read the moved
+        // arm would make is never made.
+        let frame = edit_frame();
         let mut delivered: Vec<OpDelivery> = Vec::new();
-        perform_copy(&copy_job_from(&case), &client, &gates, &mut |delivery| {
-            delivered.push(delivery);
-        })
+        perform_copy(
+            &copy_job_from(&case),
+            &frame,
+            &client,
+            &gates,
+            &mut |delivery| {
+                delivered.push(delivery);
+            },
+        )
         .await;
 
         assert_eq!(

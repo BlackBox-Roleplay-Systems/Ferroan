@@ -262,12 +262,18 @@ async fn copy_job(
         // before it is told the item exists.
         let reply = create_update_item(&item);
         if let AddOutcome::Moved { folder } = &outcome {
-            let notice = crate::take_drive::placement_notice(inventory, &reply, folder).await;
-            if let Err(error) = frame.inventory_placement(notice) {
-                tracing::error!(
-                    "ferroan-region: the placement of bought item {} was not posted: {error}; the buyer is not told which folder it went to",
-                    item.id
-                );
+            // `placement_notice` resolves 676–679's seat before 680's read, in
+            // the pin's order; a closed 677 gate answers no notice and posts
+            // nothing.
+            if let Some(notice) =
+                crate::take_drive::placement_notice(frame, inventory, &reply, folder).await
+            {
+                if let Err(error) = frame.inventory_placement(notice) {
+                    tracing::error!(
+                        "ferroan-region: the placement of bought item {} was not posted: {error}; the buyer is not told which folder it went to",
+                        item.id
+                    );
+                }
             }
         }
         // `SendInventoryItemCreateUpdate(item, 0)` (232). The frame resolves
@@ -390,18 +396,23 @@ async fn contents_job(
                     // packets. This branch sends no packet 267 per item — 2264–2277
                     // names none — so the three are all the viewer is told about
                     // an item a fallback moved, and they are posted before
-                    // `buy_results` below on the frame's one channel.
-                    let notice = crate::take_drive::placement_notice(
+                    // `buy_results` below on the frame's one channel. The seat
+                    // resolves inside `placement_notice` before 680's read; a
+                    // closed 677 gate answers no notice and posts nothing.
+                    if let Some(notice) = crate::take_drive::placement_notice(
+                        frame,
                         inventory,
                         &create_update_item(&item),
                         &folder,
                     )
-                    .await;
-                    if let Err(error) = frame.inventory_placement(notice) {
-                        tracing::error!(
-                            "ferroan-region: the placement of bought task item {} was not posted: {error}; the buyer is not told which folder it went to",
-                            item.id
-                        );
+                    .await
+                    {
+                        if let Err(error) = frame.inventory_placement(notice) {
+                            tracing::error!(
+                                "ferroan-region: the placement of bought task item {} was not posted: {error}; the buyer is not told which folder it went to",
+                                item.id
+                            );
+                        }
                     }
                 }
                 if removes_from_prim(task, bypass) {

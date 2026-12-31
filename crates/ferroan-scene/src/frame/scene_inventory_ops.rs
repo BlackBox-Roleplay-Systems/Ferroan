@@ -384,9 +384,12 @@ impl Scene {
                 // here, which is the one place in this function where FIX 6 does
                 // not apply: `ChangePlacement` is not one of 1777's two replies
                 // and does not take `remoteClient`, it reads
-                // `GetScenePresence(item.Owner)` and `sp.ControllingClient`
-                // (676–679). `deliver_placement` resolves that presence on this
-                // thread and takes the `SessionId` 13574 writes off its feed.
+                // `GetScenePresence(item.Owner)` and saves `sp.ControllingClient`
+                // (676–679) before 680's read. The worker resolved that seat
+                // through `TerrainFrame::placement_seat` before making the read
+                // and the notice carries it, so this arm writes on the seat 679
+                // saved and takes the `SessionId` 13574 writes off its feed —
+                // not on whichever seat the owner holds when the element lands.
                 self.deliver_placement(notice);
             }
             crate::inventory_ops::OpDelivery::Bulk(update) => {

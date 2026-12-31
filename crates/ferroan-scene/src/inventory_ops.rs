@@ -550,7 +550,10 @@ pub enum OpDelivery {
     ///
     /// It carries the notice whole rather than three fields because the three
     /// messages are one method's: the item 13662-13693 reads, the folder
-    /// 683 names and the parent 684-685 appends travel together or not at all.
+    /// 683 names and the parent 684-685 appends travel together or not at all —
+    /// and so does the seat, the owner's own `ViewerFeed` resolved at 676-679
+    /// **before** 680's read, which is why a reconnection landing during the
+    /// read cannot move the session 13574 writes (Q941 FIX 3).
     Placement(crate::placement::PlacementNotice),
     /// `SendInventoryItemCreateUpdate(item, callbackID)`
     /// (`LLClientView.cs` 2861-2920): the `UpdateCreateInventoryItem` (267)
