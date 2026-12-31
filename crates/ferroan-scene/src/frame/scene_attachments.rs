@@ -1002,6 +1002,29 @@ impl Scene {
             return false;
         }
 
+        // Q887's review FIX 1: the change bound's gate stands here, in front of
+        // the wear-replaced lift below and not behind it. That lift takes the
+        // list entry and the group-side mark of every group at the point the
+        // wear replaces, and the inventory leg at 725–726 is the first place on
+        // this path that writes an unread presence's appearance model — so a
+        // gate asked only down there refuses the wear *after* the outfit it
+        // would have changed has already been taken off: the resident loses the
+        // replaced item from view and from the attachment list while the model
+        // still holds it, and the region still saves it as worn. Nothing is
+        // recorded between the two, so one question here is the whole of it,
+        // and it is asked for the same case the leg at 725–726 runs for — an
+        // inventory add, on a presence that is not an NPC. A refusal answers
+        // false the way the copy refusal below does: the wear is refused before
+        // the seat, the groups it would have replaced stay on, and the group it
+        // was for keeps the ground it arrived on.
+        let is_npc = self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
+        if add_to_inventory && !is_npc && !self.admits_attachment_change(agent) {
+            return false;
+        }
+
         // 709–711: `DetachFromBackup` has no counterpart (above); the point and
         // the offset are written by the seat and [`Self::attach_to_agent`]
         // inside the lock below, in one pass, as the pin's 1146–1148 do.
@@ -1080,11 +1103,9 @@ impl Scene {
         // [`crate::take::DerezGate::None`]: a `PERM_COPY` gate on this leg would
         // refuse a wear the pin performs, and the loss it buys is larger than the
         // nil `FromItemID` it guards — a nil id costs the next drop, and a
-        // refused leg costs the attachment (Q571g).
-        let is_npc = self
-            .presences
-            .get(&agent)
-            .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
+        // refused leg costs the attachment (Q571g). `is_npc` is the gate's own
+        // read above, taken before the wear-replaced lift; nothing between the
+        // two changes it.
         if add_to_inventory
             && !is_npc
             && !self.update_user_inventory_with_attachment(agent, root, point, append)
@@ -1237,6 +1258,15 @@ impl Scene {
     /// answer `false` for a group the pin wears, and the wear that costs is
     /// larger than the nil `FromItemID` it would protect against: a nil id costs
     /// a drop, and a refused leg costs the attachment.
+    ///
+    /// The change bound's gate is not asked here. Q887's review FIX 1 moved it in
+    /// front of the wear-replaced lift in [`Self::attach_object_internal`], this
+    /// method's only caller, for the same case it runs for — an inventory add on
+    /// a presence that is not an NPC — because a gate asked down here refused the
+    /// wear *after* that lift had already taken the replaced groups off, leaving
+    /// the outfit the wearer sees and the rows the service holds disagreeing.
+    /// Nothing is recorded between the two, so the caller's one question is the
+    /// whole of it.
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
@@ -1244,16 +1274,6 @@ impl Scene {
         point: u8,
         append: bool,
     ) -> bool {
-        // Q887's review FIX 2: the change bound's gate, in front of the only leg
-        // that writes an unread presence's appearance model. It answers false the
-        // way the copy refusal below does — the wear is refused here, before the
-        // seat, and the group keeps the ground it arrived on — so the outfit the
-        // wearer would have seen and the rows the service would hold cannot part
-        // company. Both refusals are Ferroan's own rather than the pin's: the pin
-        // keeps no list to fill.
-        if !self.admits_attachment_change(agent) {
-            return false;
-        }
         let from_item = self.objects.group_meta(root).0;
         if from_item.is_nil() {
             // 1198–1202: `CopyToInventory(DeRezAction.TakeCopy, the Object

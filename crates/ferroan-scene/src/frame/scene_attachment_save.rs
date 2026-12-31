@@ -433,6 +433,24 @@ impl Scene {
             );
             return;
         }
+        // 930–932 reads the item id first, because the gate below is asked for a
+        // group with an item id only: "If this didn't come from inventory, it
+        // also shouldn't go there on detach. It's likely a temp attachment."
+        let from_item = self.objects.group_meta(root).0;
+        // Q887's review FIX 1: the change bound's gate stands in front of the
+        // script-permission and camera clears below, not behind them. A take-off
+        // the record cannot carry must leave the item on with its control and
+        // camera permissions intact: 927 strips two permission bits from every
+        // part of the group and 928 clears the follow-cam property, and the gate
+        // at the lift refused only after both had run — so an item that stayed on
+        // lost the two permissions and its camera for nothing. The temporary
+        // branch is not asked: a nil item id matches no record, records nothing
+        // and must not be refused, and the pin runs the two clears before the
+        // temp branch anyway, so a temp attachment loses the two bits exactly as
+        // the ground form's does.
+        if !from_item.is_nil() && !self.admits_attachment_change(agent) {
+            return;
+        }
         // 927: `so.RemoveScriptsPermissions(4 | 2048)`, over every part of the
         // group, as the ground detach's 898 runs it. The pin runs it before
         // the temp branch, so a temp attachment loses the two bits too.
@@ -441,9 +459,6 @@ impl Scene {
         // 928: `ClearScriptedCamera(sp, so)`, whose `?.` Ferroan's `send`
         // swallows the same way.
         self.send_clear_follow_cam_properties(agent, root);
-        // 930–932: "If this didn't come from inventory, it also shouldn't go
-        // there on detach. It's likely a temp attachment."
-        let from_item = self.objects.group_meta(root).0;
         if from_item.is_nil() {
             // 934: `PrepareScriptInstanceForSave(so, true)` — no counterpart.
             // 936–943: the lock, the appearance detach (which finds no record
@@ -508,15 +523,10 @@ impl Scene {
         // 965: the lock is structural, as it is for the ground detach.
         // 970–972: the appearance detach and the save queue behind it. The
         // record Q887 keeps is behind the same answer, and the point it carries
-        // is the one the lifted record sat at.
-        //
-        // Q887's review FIX 2: the change bound's gate sits in front of the lift,
-        // as it does at the ground form, so a take-off the record cannot carry is
-        // refused here and the wearer keeps the item on rather than meeting it
-        // again at the next login.
-        if !self.admits_attachment_change(agent) {
-            return;
-        }
+        // is the one the lifted record sat at. The change bound's gate is not
+        // here: Q887's review FIX 1 moved it above, in front of the two clears,
+        // so a take-off the record cannot carry is refused before the item that
+        // stays on loses its control and camera permissions.
         let lifted = self
             .presences
             .get_mut(&agent)

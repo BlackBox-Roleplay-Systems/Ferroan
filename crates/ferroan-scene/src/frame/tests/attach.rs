@@ -2924,6 +2924,85 @@ fn the_wear_past_the_change_bound_is_refused_before_it_changes_the_outfit() {
     );
 }
 
+/// The review round's FIX 1: a *replacing* wear at the bound, which the case
+/// above cannot see because it wears at a free point and so has nothing to
+/// lift. The gate stood behind the wear-replaced lift, so a wear of C at the
+/// point A already held lifted A — the list entry and the group-side mark —
+/// before the gate refused the wear itself. The resident lost A from view and
+/// from the attachment list while the appearance model still held A at point 1,
+/// and the region would still save it as worn: the two halves of the outfit
+/// parted company, which is the divergence this record exists to close.
+///
+/// The gate now stands in front of the lift, so the refusal leaves A on. The
+/// run is 63 wear-and-drop cycles — 126 changes — then the two wears that fill
+/// the bound, A at point 1 and B at point 2; the 129th change is the wear of C
+/// at point 1, which replaces A.
+#[test]
+fn a_replacing_wear_past_the_bound_is_refused_before_it_lifts_what_it_replaces() {
+    let (mut scene, mut save_rx) = unread_scene(cycle_groups(66));
+
+    for index in 0..63 {
+        wear_and_drop_cycle(&mut scene, index);
+    }
+    // A at point 1 and B at point 2 fill the bound: 126 changes plus the two.
+    let a = root_of_uuid(&scene, cycle_group_uuid(63));
+    let b = root_of_uuid(&scene, cycle_group_uuid(64));
+    attach_post(&mut scene, wearer(), a, 1);
+    attach_post(&mut scene, wearer(), b, 2);
+    assert_eq!(
+        scene.presences[&wearer()]
+            .attachment_changes
+            .snapshot()
+            .len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "the stretch is at the bound, so the replacing wear is the 129th"
+    );
+
+    let c = root_of_uuid(&scene, cycle_group_uuid(65));
+    attach_post(&mut scene, wearer(), c, 1);
+
+    // The model is what the wear would have changed, and it is unchanged: A is
+    // still at point 1 and B at point 2.
+    let mut worn = worn_rows(&scene, wearer());
+    worn.sort_unstable();
+    assert_eq!(
+        worn,
+        vec![
+            (1, cycle_group_item(63), Uuid::nil()),
+            (2, cycle_group_item(64), Uuid::nil()),
+        ],
+        "the refused wear changed nothing the model holds; the model wears {worn:?}"
+    );
+    // The half the gate's position decides: the lift ran behind it on the shape
+    // this module had, so A left the list and the group mark while the wear it
+    // made room for was refused.
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        2,
+        "the attachment list still holds A and B: the refused wear lifted \
+         neither, and the item it would have replaced is still on"
+    );
+    assert!(
+        scene.objects.is_attachment(a) && scene.objects.attachment_point(a) == 1,
+        "A is still worn at the point it was worn at"
+    );
+    assert!(
+        scene.objects.is_attachment(b) && scene.objects.attachment_point(b) == 2,
+        "and B with it"
+    );
+    assert!(
+        !scene.objects.is_attachment(c),
+        "the wear past the bound is refused, so C is not on the wearer"
+    );
+
+    let job = armed_by_wear_save(&mut scene, &mut save_rx);
+    assert_eq!(
+        job.changes.len(),
+        crate::frame::attachment_changes::ATTACHMENT_CHANGES,
+        "and the 128 changes the wearer did make still ride"
+    );
+}
+
 /// The bound's refusal at the two take-off doors, which the wear case above does
 /// not reach: a wear it cannot carry leaves the group on the ground it arrived
 /// on, but a take-off it cannot carry would lift the item *off* the wearer and

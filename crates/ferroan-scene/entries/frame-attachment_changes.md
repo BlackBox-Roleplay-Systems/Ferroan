@@ -74,12 +74,15 @@ holds at most `Constants.MaxAgentAttachments` (38,
 `Source/OpenSim.Framework/Constants.cs` 33) at once, while this list holds wear
 and take-off cycles rather than only what is worn now. A change past it is
 refused **before** the wearer's outfit changes. `Scene::admits_attachment_change`
-stands in front of all three writers — the wear's inventory leg
-(`src/frame/scene_attachments.rs`), the ground detach's lift
+stands in front of all three writers — the wear's wear-replaced lift in
+`Scene::attach_object_internal` (`src/frame/scene_attachments.rs`), in front of
+the groups the wear replaces leaving, the ground detach's lift
 (`src/frame/scene_detach.rs`) and the inventory form's lift
-(`src/frame/scene_attachment_save.rs`) — and a refusal answers without touching
+(`src/frame/scene_attachment_save.rs`), the last two in front of their
+script-permission and camera clears — and a refusal answers without touching
 anything, so the outfit the wearer sees and the rows the service holds never
-disagree and a wear refused for a group keeps the ground it arrived on. The list
+disagree, a wear refused for a group keeps the ground it arrived on, and an item
+a take-off was refused for keeps its control and camera permissions. The list
 keeps every change it does hold: a delta missing the changes before it is not one
 the worker can merge, and emptying it would throw away the 128 the wearer did
 make. Those changes still go out on the next save, so what the service stores

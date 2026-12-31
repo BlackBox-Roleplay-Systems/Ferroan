@@ -216,15 +216,19 @@ fn report_refusal(agent: Uuid) {
 
 impl Scene {
     /// The gate in front of the three doors that change an unread presence's
-    /// outfit (Q887's review FIX 2): the wear's inventory leg
-    /// (`Scene::update_user_inventory_with_attachment`), the ground detach's lift
-    /// and the inventory form's lift.
+    /// outfit (Q887's review FIX 2, repositioned by FIX 1): the wear's
+    /// wear-replaced lift in `Scene::attach_object_internal` — in front of the
+    /// groups the wear replaces leaving, not behind them — the ground detach's
+    /// lift and the inventory form's lift, the last two in front of their
+    /// script-permission and camera clears.
     ///
-    /// It answers before any of them writes the model, so a refusal leaves the
-    /// outfit the wearer sees and the rows the service holds saying the same
-    /// thing, and the group a wear was refused for keeps the ground it arrived
-    /// on. A presence whose rows were read admits every change: it records none,
-    /// so its list stays empty and the gate is never its refusal.
+    /// It answers before any of them touches the outfit, so a refusal leaves the
+    /// wearer's attachment list, the group marks, the model and the rows the
+    /// service holds all saying the same thing, the group a wear was refused for
+    /// keeps the ground it arrived on, and an item a take-off was refused for
+    /// keeps its control and camera permissions. A presence whose rows were read
+    /// admits every change: it records none, so its list stays empty and the gate
+    /// is never its refusal.
     pub(super) fn admits_attachment_change(&self, agent: Uuid) -> bool {
         if self
             .presences
