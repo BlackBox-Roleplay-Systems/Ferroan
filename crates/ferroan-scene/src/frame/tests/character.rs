@@ -4771,6 +4771,211 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
     );
 }
 
+/// Q909's counting rule, first half, and the half the record test above does not
+/// carry: an answer that carries a collision plane and no state spends no number.
+///
+/// The rule is stated at `character.rs` 1356-1360 and it is load-bearing rather
+/// than cosmetic, because the number the two lines carry is the one a reader
+/// pairs the two servers' logs by, and a frame that only tells an avatar which
+/// plane it stands on asked the worker for no steps: `ReportStep` drains the
+/// characters and only then calls `DispatchContacts` (`JoltScene.cs` 3203-3219 at
+/// Pin10). Spending a number for it would put this region's count ahead of the
+/// steps it ran, and the two counts are already known not to start together
+/// (`log_step`'s doc), so a reader has nothing left to pair them by.
+///
+/// The test is here because a mutation says it must be, and not because a reviewer
+/// guessed. Widening the guard at 1365 to
+/// `!answer.states.is_empty() || !answer.planes.is_empty()` left all 5264 tests of
+/// this crate green (`.scratch/q909/mut-m4-r9.log`, rc=0, `ok. 5264 passed;
+/// 0 failed`), measured before this test existed. The reason is visible in the
+/// suite: its only two plane-carrying answers are `an_answered_plane_that_is_not_finite_is_refused`
+/// and `the_seat_going_puts_the_plane_back`, and neither reads `physics_steps`,
+/// while the three that do -- this module's record test and its two heartbeat
+/// tests -- carry no plane. That mutation is the shape the rule's own prose
+/// invites, since the guard's subject reads as "the answer carries something" and
+/// the plane is something.
+///
+/// And this is the test that catches it. The same mutation over the same crate now
+/// answers rc=101, `FAILED. 5265 passed; 1 failed; 1 ignored`
+/// (`.scratch/q909/mut-witness-r9.log`), the one failure being this test and the
+/// assertion being the count at the foot of it -- `left: 1, right: 0`. One failure
+/// out of 5266 is the whole of the witness: no other test in the suite can see a
+/// plane-only answer, which is why the gap was there.
+#[test]
+fn an_answer_that_carries_only_a_collision_plane_spends_no_number() {
+    let agent = Uuid::from_u128(911);
+    let mut scene = character_scene(agent, [128.0, 64.0, 9.0]);
+    scene.physics_step_log = true;
+    let local_id = place(&mut scene, agent, 7);
+
+    // The one drain the setup ran, `place`'s, carries a create and no state, so
+    // the count is still at the zero the spawn line read. Asserted and not
+    // assumed: were `place` ever to start spending a number, the assertion after
+    // the apply below would pass on a scene that had already moved and this test
+    // would witness nothing.
+    assert_eq!(
+        scene.physics_steps, 0,
+        "the setup drained one answer, which carried no state, and the count moved \
+         anyway"
+    );
+
+    let lines = capture_lines(|| {
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: Vec::new(),
+                planes: vec![(local_id, [0.0, 0.0, 1.0, 26.05])],
+                steps_run: 1,
+                step_records: Vec::new(),
+            },
+            APPLY_NOW_MS,
+        );
+    });
+
+    assert_eq!(
+        scene.presences[&agent].collision_plane,
+        [0.0, 0.0, 1.0, 26.05],
+        "the answer carried no usable plane, so it was not the plane-only frame \
+         this test is about and the count would stay at zero whatever the guard \
+         says"
+    );
+    assert_eq!(
+        scene.physics_steps, 0,
+        "an answer that carries a collision plane and no state spent a number: the \
+         guard at character.rs 1365 keys on the states and not on the answer being \
+         non-empty"
+    );
+    assert!(
+        !lines.contains("[PHYSICS STEP] ferroan step="),
+        "a plane-only answer wrote a step line, so the loop over the states ran on \
+         an empty set; captured:\n{lines}"
+    );
+}
+
+/// Q909's counting rule, second half: one drain carrying two states spends one
+/// number and writes both of its lines under that one number.
+///
+/// Two states is the cheapest shape in which the rule's two halves can be told
+/// apart, and the reason this is not a restatement of
+/// `a_heartbeat_that_ran_three_steps_writes_three_lines_numbered_in_order`. That
+/// test varies `steps_run` over one state, so a count that advanced per state
+/// rather than per heartbeat -- `steps_run * states.len()` in place of
+/// `steps_run` at `character.rs` 1368 -- answers it exactly as today's does and
+/// leaves it green. Here the multiplier is two and the sum is not, so the same
+/// mutation reddens on the count and nowhere else.
+///
+/// The two equal numbers are the other half, and they are a claim about the log
+/// and not about the counter: `step` is read once at 1370 and every line the loop
+/// writes carries it. A number taken per state -- a loop counter, or the seat's
+/// index -- would give the two lines below different numbers, and a reader pairing
+/// the two servers' logs by the order of the lines would then pair one of them
+/// against the wrong other without either side looking wrong.
+#[test]
+fn one_drain_of_two_states_spends_one_number_and_writes_both_lines_under_it() {
+    let first = Uuid::from_u128(912);
+    let second = Uuid::from_u128(913);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::Characters;
+    arrive_in(&mut scene, first, [128.0, 64.0, 9.0]);
+    arrive_in(&mut scene, second, [130.0, 64.0, 9.0]);
+    scene.physics_step_log = true;
+
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 2, "two arrived presences, two creates");
+    assert!(work.remove.is_empty(), "an arrival removes nothing");
+    // Read by key and not off the map's iteration order, which a HashMap does not
+    // promise, so the same run gives the same two lines twice.
+    let first_id = scene.characters[&first].local_id;
+    let second_id = scene.characters[&second].local_id;
+    assert_ne!(
+        first_id, second_id,
+        "the two seats share a local id, so the two lines below could not be told \
+         apart and the assertion after them would pass on one line"
+    );
+
+    // Both seats placed, by an answer that carries no state, so the count is still
+    // at zero when the drain below runs.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: vec![(first_id, 7), (second_id, 8)],
+            refused: Vec::new(),
+            states: Vec::new(),
+            planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    assert_eq!(
+        scene.physics_steps, 0,
+        "the two creates were answered by one drain that carried no state, and the \
+         count moved anyway"
+    );
+
+    let lines = capture_lines(|| {
+        // One step with both characters drained in it: the shape the worker answers
+        // a one-step heartbeat with when two avatars are in the region, `step_records`
+        // empty because a one-step heartbeat has no step before its last one.
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: vec![
+                    state(first_id, [128.5, 64.0, 9.0], [1.0, 0.0, 0.0], true),
+                    state(second_id, [130.5, 64.0, 9.0], [1.0, 0.0, 0.0], true),
+                ],
+                planes: Vec::new(),
+                steps_run: 1,
+                step_records: Vec::new(),
+            },
+            APPLY_NOW_MS,
+        );
+    });
+
+    let steps: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.contains("[PHYSICS STEP] ferroan step="))
+        .collect();
+    assert_eq!(
+        steps.len(),
+        2,
+        "one line per drained state and not one per drain, so the two avatars are \
+         not told the same thing twice; captured:\n{lines}"
+    );
+    let mut numbers = Vec::with_capacity(steps.len());
+    for line in &steps {
+        numbers.push(
+            line.split("step=")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+                .unwrap_or("<no step=>")
+                .to_string(),
+        );
+    }
+    assert_eq!(
+        numbers[0], numbers[1],
+        "the two lines of one drain carry two numbers, {:?} and {:?}, so a reader \
+         pairing the two servers' logs pairs one of them against the wrong other",
+        numbers[0], numbers[1]
+    );
+    assert_eq!(
+        numbers[0], "1",
+        "the number is the count after this heartbeat's steps were spent, the same \
+         one the record test above reads, and not the count before it and not the \
+         seat's index"
+    );
+    assert_eq!(
+        scene.physics_steps, 1,
+        "the count advanced by the one step the heartbeat ran and not once per \
+         state: two states and one step spent {} numbers",
+        scene.physics_steps
+    );
+}
+
 /// Q909's second FIX on the scene side: a heartbeat that ran more than one
 /// backend step writes a line for each of them, in the order the steps ran, and
 /// the numbers are the heartbeat's own and not one per drain.
