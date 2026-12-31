@@ -3329,9 +3329,11 @@ mod tests {
         /// makes in one method, so a region that configured a URI and names no
         /// user-management module has no `OnAvatarInterestUpdate` handler either —
         /// 12419's `?.Invoke` finds an empty delegate and the viewer hears nothing.
-        /// `Missing` and no call, and the gate is this module's and not the
-        /// handler's: `circuit_dispatch.rs` answers the arm before the frame is
-        /// reached and `scene_call.rs`'s arm answers the same silence.
+        /// `Missing` and no call, and the gate this leg drives is the handler's
+        /// own: `avatar_properties.rs` tests `subscribed()` itself ahead of 1597.
+        /// The refusal stands at the two doors as well — `circuit_dispatch.rs`'s
+        /// arm answers it before the frame is reached and `scene_call.rs`'s arm
+        /// answers the same silence — and this leg reaches neither.
         #[tokio::test]
         async fn a_region_with_no_subscriber_answers_nothing_for_a_175() {
             let (addr, calls, _server) = stub(SUCCESS).await;
