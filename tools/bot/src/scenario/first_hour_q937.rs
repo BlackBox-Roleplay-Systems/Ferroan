@@ -1167,7 +1167,11 @@ fn unhex(text: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::body::read_http_request;
     use ferroan_protocol::build_packet;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
 
     /// The fixture the appearance constants are pinned to, compiled in. The same
     /// file [`super::super::set_appearance`] reads, so the two copies of the
@@ -1754,6 +1758,201 @@ mod tests {
         assert!(
             asked < table,
             "the delegation sits behind the answer table, so a step with no entry never reaches this module"
+        );
+    }
+
+    /// The raw bytes the texture and the mesh steps post, small and recognisable:
+    /// the body assertion below asks for them at the end of a recorded request, so
+    /// a hop that wrapped them in LLSD instead of posting them raw reddens.
+    const POSTED_BYTES: &[u8] = b"q937 posted bytes";
+
+    /// The folder the offer names. A fixed id, because the offer's `folder_id` is
+    /// not what these tests are about and a random one would make the recorded
+    /// request unreadable.
+    const FOLDER: Uuid = Uuid::from_u128(7);
+
+    fn http_reply(status: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// An offer in the shape `BunchOfCaps` answers it: `state` "upload", the
+    /// `uploader` it names and a price of 0, which is what both regions answered
+    /// on the walk.
+    fn offer_reply(uploader: &str) -> Vec<u8> {
+        http_reply(
+            "200 OK",
+            format!("<llsd><map><key>state</key><string>upload</string><key>uploader</key><string>{uploader}</string><key>upload_price</key><integer>0</integer></map></llsd>").as_bytes(),
+        )
+    }
+
+    /// What `serve_cap` hands back: the requests it recorded, and the task serving
+    /// them. A name, because `Arc<Mutex<Vec<Vec<u8>>>>` in a return position trips
+    /// clippy's `type_complexity`.
+    type Served = (Arc<Mutex<Vec<Vec<u8>>>>, tokio::task::JoinHandle<()>);
+
+    /// A loopback stand-in for the `NewFileAgentInventory` capability. The caller
+    /// binds first, because the offer's `uploader` has to name this server for the
+    /// second hop to be one `exchange` would really make, and then hands the
+    /// listener over with the replies in order.
+    ///
+    /// Each request is recorded **whole and before the reply is written**, so a
+    /// request whose answer the client already holds is in the record by the time
+    /// the call that made it returns: the counts below are read without a wait and
+    /// cannot race the server. A request past the end of `replies` is answered 500
+    /// rather than left open, so a step that posts a hop it should not post is
+    /// recorded and reddens on the count instead of hanging on an accept.
+    fn serve_cap(listener: TcpListener, replies: Vec<Vec<u8>>) -> Served {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let server = tokio::spawn(async move {
+            let mut replies = replies.into_iter();
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let request = read_http_request(&mut sock).await;
+                recorded.lock().unwrap().push(request);
+                let reply = match replies.next() {
+                    Some(reply) => reply,
+                    None => http_reply("500 Internal Server Error", b"past the last reply"),
+                };
+                let _ = sock.write_all(&reply).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (seen, server)
+    }
+
+    /// The two URLs a step is given: the capability the offer is posted to, and the
+    /// `uploader` the offer would name.
+    async fn cap_listener() -> (TcpListener, String, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        (
+            listener,
+            format!("http://{addr}/cap"),
+            format!("http://{addr}/bytes"),
+        )
+    }
+
+    /// The texture step is the two hops the harness's own upload makes and the two
+    /// `BunchOfCaps` serves: an LLSD map to the capability, then the raw bytes to
+    /// the `uploader` the offer named. Nothing here is multipart on either side.
+    #[tokio::test]
+    async fn the_texture_upload_posts_the_offer_and_then_the_bytes() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (seen, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                http_reply(
+                    "200 OK",
+                    b"<llsd><map><key>state</key><string>complete</string></map></llsd>",
+                ),
+            ],
+        );
+        let http = crate::login::http_client().unwrap();
+        let upload = exchange(&http, POSTED_BYTES, &url, FOLDER, false)
+            .await
+            .expect("the texture completes");
+        server.abort();
+        assert!(
+            upload.complete.is_some(),
+            "the second hop is the completion"
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "a texture upload is two POSTs and no more");
+        let first = String::from_utf8_lossy(&seen[0]);
+        assert!(first.starts_with("POST /cap HTTP/1.1"), "{first}");
+        assert!(
+            first
+                .to_ascii_lowercase()
+                .contains("content-type: application/llsd+xml"),
+            "{first}"
+        );
+        assert!(
+            first.contains("<key>asset_type</key><string>texture</string>")
+                && first.contains("<key>inventory_type</key><string>texture</string>"),
+            "the offer names the two types the reference's map recognises: {first}"
+        );
+        let second = String::from_utf8_lossy(&seen[1]);
+        assert!(second.starts_with("POST /bytes HTTP/1.1"), "{second}");
+        assert!(
+            second
+                .to_ascii_lowercase()
+                .contains("content-type: application/octet-stream"),
+            "{second}"
+        );
+        assert!(
+            seen[1].ends_with(POSTED_BYTES),
+            "the bytes go as the body and not wrapped in LLSD"
+        );
+    }
+
+    /// A refusal is a complete answer: the region took the request and said no, so
+    /// there is no uploader to post to and the second hop is not made. Without the
+    /// short-circuit above it the walk would post bytes to an empty path.
+    #[tokio::test]
+    async fn a_refused_offer_is_answered_by_one_hop_alone() {
+        let refusal = http_reply(
+            "200 OK",
+            b"<llsd><map><key>state</key><string>error</string><key>error</key><map><key>message</key><string>missing model information.</string></map></map></llsd>",
+        );
+        let (listener, url, _uploader) = cap_listener().await;
+        let (seen, server) = serve_cap(listener, vec![refusal]);
+        let http = crate::login::http_client().unwrap();
+        let upload = exchange(&http, POSTED_BYTES, &url, FOLDER, false)
+            .await
+            .expect("a refusal is an answer and not a transport failure");
+        server.abort();
+        assert!(upload.complete.is_none(), "there is nothing to complete");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "the second hop is not made to a refusal");
+        let refusal = upload.refusal();
+        assert!(
+            refusal.contains("missing model information."),
+            "the region's own words are the finding: {refusal}"
+        );
+    }
+
+    /// **The mesh guard is this item's idempotency property and nothing else in the
+    /// module witnesses it.** Completing a mesh upload rezzes a prim per instance
+    /// at the pin (`UploadCompleteHandler`, `LLClientView.cs` 762-1092), which
+    /// would leave the region changed and a second run unable to reproduce the
+    /// table, so the mesh is walked at the offer hop alone. The offer here is a
+    /// good one and its `uploader` would answer, so deleting the guard posts the
+    /// bytes and this reddens on the count and on `complete`; the readers the other
+    /// upload test covers stay green through that deletion, which is why they are
+    /// not the witness.
+    #[tokio::test]
+    async fn a_mesh_offer_posts_one_hop_and_never_the_bytes() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (seen, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                http_reply(
+                    "200 OK",
+                    b"<llsd><map><key>state</key><string>complete</string></map></llsd>",
+                ),
+            ],
+        );
+        let http = crate::login::http_client().unwrap();
+        let upload = exchange(&http, POSTED_BYTES, &url, FOLDER, true)
+            .await
+            .expect("the offer is an answer");
+        server.abort();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "the mesh is walked at the offer hop alone");
+        assert!(upload.complete.is_none(), "and it never completes");
+        let first = String::from_utf8_lossy(&seen[0]);
+        assert!(
+            first.contains("<key>asset_type</key><string>mesh</string>")
+                && first.contains("<key>inventory_type</key><string>object</string>"),
+            "the mesh offer names the two types the reference's map recognises: {first}"
         );
     }
 }
