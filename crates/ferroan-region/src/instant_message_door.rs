@@ -762,6 +762,7 @@ mod tests {
     };
     use ferroan_diag::{SCRIPT_INSTANT_MESSAGE_OFFLINE_QUEUE, SCRIPT_INSTANT_MESSAGE_QUEUE};
     use ferroan_scene::instant_message::{DoorError, InstantMessageDoor, OutboundMessage};
+    use std::sync::Mutex;
     use std::sync::mpsc::sync_channel;
     use uuid::Uuid;
 
@@ -783,9 +784,30 @@ mod tests {
         }
     }
 
+    /// The readout the two drop tests measure, held across each of their windows.
+    ///
+    /// Both meters are process-global and libtest runs tests in parallel threads,
+    /// so a test that asserts a step on one of them has to be the only thing
+    /// moving it while it measures. Without this the sibling test's own drop on
+    /// `script.instant-message-queue` lands inside the second queue's window and
+    /// the assertion that the first queue did not move reads a step it did not
+    /// cause — which is exactly how this was found: the first full debug run of
+    /// the suite answered 1632 passed and this test FAILED, on the second of its
+    /// two assertions and not the first.
+    ///
+    /// The lock is enough, and that is measured rather than assumed. `DoorSink`
+    /// is built here and by [`ScriptInstantMessage::install`], and the one test in
+    /// this binary that calls `stage_environment` for real — `startup.rs` 5085 —
+    /// installs the door and sends no message through it, so the sibling is the
+    /// only other mover of the first meter and nothing else moves the second.
+    /// Poisoning is not a failure here: a test that panicked has already reported
+    /// itself, and the other one still has to run and say what it saw.
+    static DROP_READOUT: Mutex<()> = Mutex::new(());
+
     /// One bound's drop counter, the way the give drive's refusal counters are
     /// read: the counter is process-global and the tests share it, so what is
-    /// asserted is the step and not the total.
+    /// asserted is the step and not the total, and a test that asserts one takes
+    /// [`DROP_READOUT`] first.
     fn drops(id: &str) -> u64 {
         let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
         ferroan_diag::metrics()
@@ -800,6 +822,10 @@ mod tests {
     /// (`LSLSystemAPI.cs` 1710), so the script learns nothing either way.
     #[test]
     fn a_full_queue_drops_the_message_and_reports_the_bound() {
+        // The readout is shared with the second queue's test and both measure a
+        // step on this meter, so one of them holds it at a time. See
+        // [`DROP_READOUT`].
+        let _readout = DROP_READOUT.lock().unwrap_or_else(|p| p.into_inner());
         // `_rx` holds the receiving end open for the length of the test; the
         // queue is filled through the sink's own `try_send`, the path the
         // frame's handler takes, so nothing here can block.
@@ -834,6 +860,11 @@ mod tests {
     /// would take the last send and leave this test with no report to read.
     #[test]
     fn a_full_offline_queue_drops_the_message_and_reports_its_own_bound() {
+        // Held across the whole window, because the second assertion is that the
+        // *first* queue's meter did not move and a step taken by the sibling test
+        // inside this window would read as this drop having moved it. See
+        // [`DROP_READOUT`].
+        let _readout = DROP_READOUT.lock().unwrap_or_else(|p| p.into_inner());
         // `_rx` is held open and never read, which is the parked worker: the store
         // call inside it does not return for the length of the test.
         let (tx, _rx) = sync_channel::<Queued>(INSTANT_MESSAGE_OFFLINE_QUEUE);
