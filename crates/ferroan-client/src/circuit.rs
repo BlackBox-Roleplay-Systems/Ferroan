@@ -8183,8 +8183,8 @@ impl State {
         // (`BunchOfCaps.cs` 2210) answering a member list from it (Q762). A
         // circuit whose crossing carried no group still owes the initialize,
         // because the pin's gate at 5462 then never runs and the constructor's
-        // word is all the presence has; and so does an arrival after an earlier
-        // one on the same circuit, which is why the flag is not cleared here: a
+        // word is all the presence has. An arrival after an earlier one on the
+        // same circuit owes none, which is why the flag is not cleared here: a
         // teleport runs neither write again, `DoTeleportInternal` copying with
         // `isCrossUpdate` false at `EntityTransferModule.cs` 1168 and 1397 so
         // that 5289 fills no title and 5462 never runs, and the presence the
