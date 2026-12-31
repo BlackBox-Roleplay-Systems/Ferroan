@@ -901,6 +901,19 @@ async fn the_queue_is_bounded_and_reports_under_its_own_id() {
          the undeliverable hook is not raised for a message never tried"
     );
 
+    // The cap holds while the queue is full and the gate is shut, which is the
+    // only moment it can be read: the three in flight stay three and the other
+    // sixty-one wait on the queue. A worker that spawned on arrival would drain
+    // the queue into posts here and this would read sixty-seven. The wait is
+    // what lets the worker run at all — the loop above is synchronous and this
+    // test's runtime is current-thread, so nothing before this point yields to
+    // it, and the assertion above is read while the worker is still parked.
+    let held = after(|| fake.presence_count()).await;
+    assert_eq!(
+        held, GRID_SEND_WORKERS,
+        "the three in flight are the three, with the whole queue behind them"
+    );
+
     // Open the gate and let everything through: the bound refused one message
     // and lost none of the others.
     let total = in_flight + admitted;

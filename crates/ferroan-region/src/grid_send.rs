@@ -324,7 +324,7 @@ impl GridSendRoute {
         };
         match sender.try_send(job) {
             Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            Err(mpsc::error::TrySendError::Full(job)) => {
                 let bound = u64::try_from(GRID_SEND_QUEUE).unwrap_or(u64::MAX);
                 refuse(
                     IM_GRID_SEND_QUEUE,
@@ -333,9 +333,16 @@ impl GridSendRoute {
                     bound + 1,
                     "grid send",
                 );
+                // The job comes back out of the error to be named and then
+                // dropped: the recipient says whose message the region turned
+                // away, and the region is not named because the route has not
+                // resolved it yet — that is the presence service's answer, taken
+                // after the queue. The text, the key and the session are not
+                // written, as they are nowhere in this module's log.
                 tracing::warn!(
-                    "ferroan-region: grid send: the queue is full; a send was refused under \
-                     im.grid-send-queue"
+                    "ferroan-region: grid send: the queue is full; the message for {} was \
+                     refused under im.grid-send-queue",
+                    job.message.to_agent_id
                 );
                 Err(GridSendError::QueueFull)
             }
@@ -618,6 +625,10 @@ impl GridSendRoute {
 /// outstanding and the three the pin's `ObjectJobEngine` runs side by side
 /// collapse to one. Slow sends are the only case the concurrency is worth
 /// anything in, which is why the narrow shape was worth catching.
+///
+/// The cap is read at both places that spawn — the refill at the top and the
+/// arm at the bottom — and the second is the one that runs while every slot is
+/// out, so a full set waits on its sends instead of taking one more message.
 async fn run_worker(mut rx: mpsc::Receiver<GridSendJob>, route: Arc<GridSendRoute>) {
     let mut in_flight = tokio::task::JoinSet::new();
     loop {
@@ -640,7 +651,16 @@ async fn run_worker(mut rx: mpsc::Receiver<GridSendJob>, route: Arc<GridSendRout
             continue;
         }
         tokio::select! {
-            received = rx.recv() => {
+            // The cap lives here and not only in the refill above, because this
+            // arm is the one that runs while every slot is still out: a message
+            // taken into a full set would be a fourth post in flight, and the
+            // three the module's bounds, the catalog and the limits row all
+            // state would be false. A disabled arm leaves the worker waiting on
+            // the sends alone, which is the right wait while the slots are full
+            // — the queue holds the rest and `enqueue` refuses what does not
+            // fit — and the set is never empty here, so `join_next` always has
+            // something to answer and no arm is left disabled.
+            received = rx.recv(), if in_flight.len() < GRID_SEND_WORKERS => {
                 let Some(job) = received else {
                     // Nothing more will be queued, so this is the same ending
                     // as the disconnected arm above.
