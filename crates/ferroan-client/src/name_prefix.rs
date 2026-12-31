@@ -551,10 +551,10 @@ mod tests {
     /// The divergence, taken apart: it is the combining dot above and nothing else.
     ///
     /// A test that only said "this row differs" would pass just as well if the
-    /// lower-casing stopped happening at all. These three assertions say where the
-    /// difference is — the query keys to the eight code points the recording's own
-    /// `lower_query` holds, the name keys to nine because the dot survives, and the
-    /// name still finds itself under a query that carries the dot.
+    /// lower-casing stopped happening at all. The assertions below say where the
+    /// difference is, in three claims: the query keys to the eight code points the
+    /// recording's own `lower_query` holds, the name keys to nine because the dot
+    /// survives, and the name still finds itself under a query that carries the dot.
     #[test]
     fn the_divergence_is_the_combining_dot_above_and_nothing_else() {
         let recording = recording();
@@ -572,9 +572,8 @@ mod tests {
             "U+0069 U+0073 U+0074 U+0061 U+006E U+0062 U+0075 U+006C",
             "en-US lower-cases U+0130 to a single U+0069"
         );
-        assert_eq!(
-            pair["lower_is_invariant"].as_bool().expect("the flag"),
-            false,
+        assert!(
+            !pair["lower_is_invariant"].as_bool().expect("the flag"),
             "and ToLowerInvariant leaves the capital alone, on this row and no other"
         );
 
@@ -582,20 +581,17 @@ mod tests {
         // makes of the name where the pin holds eight.
         assert_eq!(key("İstanbul"), "i\u{307}stanbul");
         assert_eq!(key("istanbul"), "istanbul");
-        assert_eq!(
-            QueryKey::new("istanbul").matches("İstanbul"),
-            false,
+        assert!(
+            !QueryKey::new("istanbul").matches("İstanbul"),
             "the row the pin answers true and this file answers false"
         );
-        assert_eq!(
+        assert!(
             QueryKey::new("i\u{307}stanbul").matches("İstanbul"),
-            true,
             "and the name is still found by a query that carries the dot, so the \
              lower-casing happens and only the mapping differs"
         );
-        assert_eq!(
-            QueryKey::new("i\u{307}stanbul").matches("istanbul"),
-            false,
+        assert!(
+            !QueryKey::new("i\u{307}stanbul").matches("istanbul"),
             "the dot is not folded away either, which is the same rule as the acute's"
         );
     }
