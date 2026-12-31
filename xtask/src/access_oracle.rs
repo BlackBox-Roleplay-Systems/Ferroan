@@ -27,7 +27,10 @@ pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
 /// [`run_into`] with the tool's `--doc <doc>` argument appended to the action.
 /// The experience tool writes two documents from one build — Q643's
 /// `caps.json` and Q644's `preferences.json` — and both take the same fixture
-/// directory and the same revision.
+/// directory and the same revision. Q763 does the same for `GroupMembersOracle`:
+/// `group-roles roles-generate|verify` writes and checks
+/// `fixtures/group-roles/roles.json` from the build and the revision
+/// `group-members members-generate|members-verify` already binds.
 pub fn run_into_doc(
     name: &str,
     project: &str,
