@@ -30,6 +30,9 @@
 //     (SetAppearance 93, SetAvatar 142, the `setavatar` form)
 //   Source/OpenSim.Services.Interfaces/IAvatarService.cs (AvatarData 139,
 //     ToKeyValuePairs, ToAvatarAppearance)
+//   Source/OpenSim.Framework/AvatarAppearance.cs (the merge Q887 lands:
+//     AppendAttachment 582, ReplaceAttachment 607, SetAttachment 634 and
+//     DetachAttachment 724, at Pin10 7dbaf74dd6)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 //     (AvatarFactoryModule.cs, AvatarServicesConnector.cs, IAvatarService.cs
 //      and AvatarServerPostHandler.cs — the reply forms the tests below
@@ -72,10 +75,23 @@
 //! wears, and they stand (Q571g). A failed read or write is logged and the worker
 //! keeps draining, as C# ignores the `SetAppearance` result. Shutdown abandons a
 //! write in flight, as it abandons a take copy.
+//!
+//! Standing is the right answer to a save nothing changed and the wrong one to a
+//! save that did (Q887): a wear made after the failed read lives in the presence's
+//! model and nowhere this worker can reach, so the job also carries the explicit
+//! changes the wearer made — one per wear and per take-off, in order — and this
+//! worker merges them into the rows it read back before it writes. The pin needs
+//! no merge, because `SaveAppearance` persists the same appearance object
+//! `ShowAttachInUserInventory` already wrote (`AvatarFactoryModule.cs` 923 over
+//! `AttachmentsModule.cs` 1414); the merge is the price of Ferroan reading the row
+//! back instead of holding one per agent. A job carrying neither a list nor a
+//! change — the look-only save on a presence whose rows were never read — goes on
+//! preserving the stored rows, as Q571g made it.
 
 use std::collections::BTreeMap;
 
 use ferroan_http::{Field, FieldMap};
+use ferroan_scene::AttachmentChange;
 use ferroan_scene::set_appearance::{AppearanceSave, WornAttachment};
 use ferroan_services::avatar::{AppearanceItem, AvatarAppearance, AvatarData};
 use ferroan_services::parse_i32;
@@ -126,8 +142,17 @@ async fn save(uri: &str, job: &AppearanceSave) -> Result<(), SaveError> {
     // `getavatar` failed and the frame had nothing to wear — and the read above
     // is then the only thing that knows what the resident wears, so the stored
     // rows stand and this write replaces the look alone.
+    //
+    // Q887: standing is not the whole of that answer. A wear made after the
+    // failed read is in the presence's model and not in the rows read above, so
+    // the job carries the explicit changes the wearer made beside the `None`, and
+    // they are merged into the rows read back before the write. A job carrying
+    // neither — the look-only save on an unread presence — goes on preserving
+    // them, as Q571g made it.
     if let Some(rows) = &job.attachments {
         appearance.attachments = attachment_rows(rows);
+    } else if !job.changes.is_empty() {
+        apply_changes(&mut appearance.attachments, &job.changes);
     }
     let data = AvatarData::from_appearance(&appearance).map_err(|_| SaveError::Record)?;
     let mut fields = service_fields("setavatar");
@@ -173,6 +198,124 @@ fn attachment_rows(rows: &[WornAttachment]) -> BTreeMap<i32, Vec<AppearanceItem>
         });
     }
     points
+}
+
+/// `AvatarAppearance.SetAttachment`'s append bit (675), which the change carries
+/// in the point exactly as the write was given. `ferroan_scene::attachments`
+/// keeps its own copy crate-private, so the merge names the bit here with its
+/// citation rather than widening that module for one caller in another crate.
+const APPEND_BIT: i32 = 0x80;
+/// The mask `SetAttachment` strips the append bit with (661, 678), which recovers
+/// the key the pin's reader writes the row under — it ORs the same bit back on
+/// (`IAvatarService.cs` 411, `appearance.SetAttachment(point | 0x80, …)`), and
+/// the reader before it clears the point's whole list through 646.
+const POINT_MASK: i32 = 0x7F;
+
+/// The explicit changes a presence made while its stored rows were unknown
+/// (Q887), applied to the rows this worker read back.
+///
+/// The rules are `AvatarAppearance`'s own, run in the order the wearer made the
+/// changes, because the merge has to reach the state the presence's model would
+/// have reached had it started from these rows — and the pin's own model starts
+/// from nothing, which is why Q571g's `None` and this merge are both needed:
+/// the pin persists the object 1414 wrote, and Ferroan reads the row back.
+///
+/// * A wear runs `SetAttachment` (634–688). Its own lift of the record the item
+///   already sits at (668–670, which is `DetachAttachment` 724–745 — the FIRST
+///   match in key order) comes first, so an item moved from one point to another
+///   leaves the point it was on; then the append bit at 675 picks
+///   `AppendAttachment` (582–605), which skips a point that already carries the
+///   item, or `ReplaceAttachment` (607–617), which drops the point's whole list
+///   and leaves the record alone on it. The key is the point with `0x80`
+///   stripped either way (678–684). The already-attached refusal at 661–665
+///   cannot fire on these rows: the reader answers a stored row's asset back as
+///   `UUID.Zero` (`IAvatarService.cs` 411), so the first of that line's two
+///   conditions is false and 670's lift runs — which is the lift above.
+/// * A take-off runs `DetachAttachment` (724–745) alone, which lifts by item and
+///   not by point and takes the point's entry with it once the list runs empty
+///   (736–738). The change's own point is not consulted, because the pin's lift
+///   consults none; it rides for the readout and for the frame's own record.
+///
+/// 645–646's zero-item removal is not one of the merge's branches, because no
+/// recorded change carries a nil item: the wear path refuses one at 1397–1401
+/// before it reaches 1414, and `scene_attachments.rs` 1374–1379 ports that
+/// refusal, while a take-off lifts by an item the frame's model never holds as
+/// nil because its own reader skips one (`IAvatarService.cs` 409–411, 411 sitting
+/// inside the `TryParse`). The reader's clear at 406 is the one nil-item call the
+/// pin makes, and it is the login replay's, not a change the wearer made.
+///
+/// The merge is idempotent, so a second save for the same presence writes the
+/// same rows: a wear whose item already sits at its point is skipped by
+/// `AppendAttachment` or dropped by `ReplaceAttachment`, and a take-off whose
+/// item is gone finds nothing to lift.
+fn apply_changes(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, changes: &[AttachmentChange]) {
+    for change in changes {
+        // 668–670's lift for a wear, and 859–861's for a take-off.
+        lift_item(rows, change.item);
+        if !change.worn {
+            continue;
+        }
+        let point = change.point & POINT_MASK;
+        if change.point & APPEND_BIT == 0 {
+            // 615: `m_attachments[attach.AttachPoint] = new List<…> { attach }`
+            // is an indexer store, so the point's whole list is dropped.
+            rows.insert(
+                point,
+                vec![AppearanceItem {
+                    item: change.item,
+                    asset: uuid::Uuid::nil(),
+                }],
+            );
+        } else {
+            let list = rows.entry(point).or_default();
+            if !list.iter().any(|prev| prev.item == change.item) {
+                list.push(AppearanceItem {
+                    item: change.item,
+                    asset: uuid::Uuid::nil(),
+                });
+            }
+        }
+    }
+}
+
+/// `AvatarAppearance.DetachAttachment` (724–745) over the rows this worker read
+/// back: the first record in key order whose item matches leaves its list, and
+/// the point's entry leaves with it once the list runs empty (736–738). It
+/// answers nothing: whether a record was there is the frame's own answer, given
+/// when it recorded the change, and the point the record sat at is re-read here
+/// because the search and the lift are two borrows of the same map, as
+/// `AppearanceAttachments::detach_attachment` makes them in `ferroan-scene`.
+///
+/// 736–738's removal has no readout, and the pin says why: `AvatarData`'s own
+/// constructor builds the `_ap_` keys from `GetAttachments()` keeping only a
+/// non-zero item and creating a point's list inside that test
+/// (`IAvatarService.cs` 259–271, the guard at 263 and the list at 265–266), so a
+/// point left behind holding an empty list posts no `_ap_<point>` key at all —
+/// the same form as one taken away, and a later wear at the point reaches the
+/// same list through `entry(..).or_default()` either way.
+/// `AvatarData::from_appearance`
+/// (`crates/ferroan-services/src/avatar/appearance.rs` 325–340, the nil filter
+/// at 327 and the `if !ids.is_empty()` at 337) keeps both halves of it. No
+/// posted form can tell the two apart, so
+/// `a_lift_takes_the_emptied_point_with_it_and_a_later_wear_lands_in_one_list`
+/// below runs `apply_changes` over the map itself and reads it back; that is the
+/// only witness the branch has.
+fn lift_item(rows: &mut BTreeMap<i32, Vec<AppearanceItem>>, item: uuid::Uuid) {
+    let Some((&point, _)) = rows
+        .iter()
+        .find(|(_, list)| list.iter().any(|row| row.item == item))
+    else {
+        return;
+    };
+    let Some(list) = rows.get_mut(&point) else {
+        return;
+    };
+    if let Some(index) = list.iter().position(|row| row.item == item) {
+        list.remove(index);
+    }
+    if list.is_empty() {
+        rows.remove(&point);
+    }
 }
 
 /// `GetAvatar` (`AvatarServicesConnector.GetAvatar`) read back as the appearance
@@ -605,8 +748,11 @@ mod tests {
                     .expect("the job's height") as f32,
                 // Neither recorded scenario wears an attachment, so neither
                 // its stored reply nor its write form carries an `_ap_` row
-                // and the job has read them and none to hand on.
+                // and the job has read them and none to hand on. Neither job
+                // carries a change either: a presence whose rows were read
+                // records none (Q887).
                 attachments: Some(Vec::new()),
+                changes: Vec::new(),
             };
             let stub = Stub {
                 stored_reply: Some(
@@ -764,6 +910,7 @@ mod tests {
                     })
                     .collect(),
             ),
+            changes: Vec::new(),
         };
         let stub = Stub {
             stored_reply: Some(stored),
@@ -810,12 +957,18 @@ mod tests {
     /// over it would take the saved attachments off: the service deletes every
     /// appearance row the written one does not carry (`AvatarService.cs` 112 at
     /// Pin10 `7dbaf74dd6`). The pin has no such write to make, its connector
-    /// answering a failed call with `null` (`AvatarServicesConnector.cs` 99–137)
+    /// answering a failed call with `null` (`AvatarServicesConnector.cs` 99–140)
     /// and the appearance never built from it, and it states the same rule for
     /// the wearable half of this same save: an item this region cannot resolve
     /// "is a statement about the inventory lookup, not about what the avatar is
     /// wearing", and the slot keeps the wearable already in it
     /// (`AvatarFactoryModule.cs` 968–985, the rule at 979).
+    ///
+    /// Q887 keeps this leg exactly as it is and adds the one beside it: a job
+    /// carrying `None` **and** a change merges that change into the rows read
+    /// back, and a job carrying `None` and no change — the look-only save below,
+    /// which is what an unread presence that wore and took nothing off sends —
+    /// goes on preserving them.
     #[tokio::test]
     async fn a_save_with_rows_never_read_keeps_the_stored_ones() {
         let held = worn_id(0xb5);
@@ -828,6 +981,7 @@ mod tests {
             visual_params: vec![9, 8, 7],
             height: 1.95,
             attachments: None,
+            changes: Vec::new(),
         };
         let stub = Stub {
             stored_reply: Some(stored),
@@ -859,6 +1013,252 @@ mod tests {
             Some("9,8,7"),
             "and the look the job carries is still written"
         );
+
+        // The read-back is not run here. Q887's review FIX 3 named this exact
+        // shape — the posted fields handed to Ferroan's own decoder — as the
+        // reason a broken relog path could still pass a closing test, and the
+        // decoder is the product under test rather than a witness of it. The
+        // look-only save's next login is witnessed instead by
+        // `a_failed_login_read_saves_a_wear_a_take_off_and_a_look` in `main.rs`,
+        // where a real second admission reads the rows back out of what a real
+        // worker wrote and compares them against the pin's own `relog`
+        // observation for the same operation.
+    }
+
+    /// The saved attachment rows for every operation Q887's deferred save can
+    /// make, each one compared against the pin's own observation of it.
+    ///
+    /// Q887's review FIX 3 named the shape this replaces: these tests built
+    /// their jobs by hand, served rows of their own construction and read the
+    /// relog back through Ferroan's own decoder, so a worker that wrote the
+    /// wrong row — or none — could still pass. Every input and every
+    /// expectation here comes from `fixtures/avatar/appearance.json`'s
+    /// `operations`, which `cargo xtask avatar appearance-generate` records at
+    /// Pin10 `7dbaf74dd6` by running the pin's own reader
+    /// (`IAvatarService.ToAvatarAppearance` 398–412) and the pin's own writer
+    /// (`AvatarData(AvatarAppearance)` 213–275) over the same stored fields: the
+    /// fields the service holds before the operation, the form the write then
+    /// persists, and the appearance the next login reads back out of them. The
+    /// job is built from the recorded `kind`, `point` and `item` — which are
+    /// Ferroan's `AttachmentChange`'s own three fields, the append bit riding in
+    /// the point exactly as it does there — and not restated here, so no id or
+    /// point exists on only one side of the comparison.
+    ///
+    /// Three tests went with it, and the coverage they carried is the fixture's:
+    /// `a_wear_after_a_failed_read_reaches_the_rows_the_next_login_reads` and
+    /// `a_take_off_after_a_failed_read_does_not_come_back_at_the_relog` read the
+    /// relog back through the helper `relog`, which handed the posted fields to
+    /// Ferroan's own `AvatarData::to_appearance` — the round trip FIX 3 names —
+    /// and both operations are recorded here at the pin and walked for real in
+    /// `main.rs`; `a_wear_with_no_append_bit_replaces_the_whole_point` is the
+    /// fifth operation, "wear replacing the stored item", whose recorded fields
+    /// keep only the replacement at `_ap_5` where the stored pair held two
+    /// items. The helpers `stored_at_5`, `stored_at_points`, `field_of`,
+    /// `relog` and `items_at` went with them, each used by those three alone.
+    ///
+    /// What is compared is the attachment rows and nothing else. The rest of the
+    /// posted form — the wearable slots C# fills into the empty ones, the field
+    /// count, the reply bytes — is the connector capture's, compared term for
+    /// term by `a_save_posts_the_pinned_setavatar_form_and_takes_success`, and
+    /// restating it here would put a second copy of that observation in the
+    /// fixture for no new witness.
+    ///
+    /// The relog is not run here either: it needs a decoder, and the one this
+    /// crate has is the product under test. `main.rs`'s
+    /// `a_failed_login_read_saves_a_wear_a_take_off_and_a_look` admits a real
+    /// second session, lets a real stub serve a real worker's write back, and
+    /// compares the rows that arrival reads against the pin's `relog` for the
+    /// same operation.
+    #[tokio::test]
+    async fn the_worker_writes_the_attachment_rows_the_pin_writes_for_each_operation() {
+        let fixture = appearance_fixture();
+        let operations = fixture["operations"]
+            .as_array()
+            .expect("the recorded operations");
+        assert_eq!(operations.len(), 6, "the six recorded operations");
+        for operation in operations {
+            let name = operation["name"].as_str().expect("an operation name");
+            let kind = operation["kind"].as_str().expect("an operation kind");
+            let point = operation["point"].as_i64().expect("an operation point") as i32;
+            let item = operation["item"].as_str();
+            // The three doors a wearer's packet reaches, as the pin recorded
+            // them. A look records no change at all: it is the save an unread
+            // presence that wore and took nothing off sends.
+            let changes = match kind {
+                "wear" => vec![AttachmentChange::worn(point, recorded_item(name, item))],
+                "take-off" => vec![AttachmentChange::taken_off(
+                    point,
+                    recorded_item(name, item),
+                )],
+                "look" => Vec::new(),
+                other => panic!("{name}: no door for the recorded kind {other}"),
+            };
+            let job = AppearanceSave {
+                agent: uuid::Uuid::from_u128(UNREAD),
+                visual_params: vec![9, 8, 7],
+                height: 1.95,
+                attachments: None,
+                changes,
+            };
+            let (uri, stub, task) = spawn_stub(stored_reply(&operation["stored"])).await;
+            save(&uri, &job)
+                .await
+                .unwrap_or_else(|error| panic!("{name}: the write was refused: {error:?}"));
+            task.abort();
+
+            let posts = stub
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .posts
+                .clone();
+            assert_eq!(posts.len(), 1, "{name}: one write arrives");
+            // Both directions, because the two take-offs and the look-only save
+            // differ from every other operation by a key the pin does not write
+            // at all: a row the pin posts must be there with its value, and a
+            // row it does not post must not be invented.
+            let written = rows_of(&posts[0]);
+            let expected = rows_of_object(operation["fields"].as_object().expect("the form"));
+            assert_eq!(
+                written, expected,
+                "{name} ({kind} at {point}): the saved attachment rows"
+            );
+        }
+    }
+
+    /// The `fixtures/avatar/appearance.json` observations, with its pin: what the
+    /// pinned reader and the pinned writer do to a set of stored fields.
+    fn appearance_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/avatar/appearance.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        fixture
+    }
+
+    /// The `getavatar` reply the stub serves for one recorded operation: the
+    /// stored fields the pin read before it, written the way the pinned handler
+    /// writes them — `AvatarServerPostHandler.GetAvatar` puts
+    /// `avatar.ToKeyValuePairs()` in a `result` element typed `List`. The rows
+    /// are the pin's own and not a Ferroan construction, which is the other half
+    /// of what FIX 3 asked for: the read the worker makes is the read the
+    /// service makes, over the fields the service was recorded as holding.
+    fn stored_reply(stored: &serde_json::Value) -> Stub {
+        let mut rows = String::new();
+        for pair in stored.as_array().expect("the stored fields") {
+            let key = pair[0].as_str().expect("a stored field name");
+            let value = pair[1].as_str().expect("a stored field value");
+            // `_ap_<point>` and nothing else. The rows are spliced into
+            // `STORED_XML` rather than written through
+            // `ferroan_http::build_xml_response`, which is the only writer that
+            // runs `encode_local_name` over a name, so a recorded key carrying a
+            // space or a colon would go out as an invalid element name, the
+            // reader's `catch` would answer the empty map and the save would
+            // fail on a read that looks like it succeeded. That is the shape
+            // `main.rs`'s `stored_avatar_xml` hit and this refuses by name
+            // instead.
+            assert!(
+                key.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "{key}: a stored key this reply cannot name without escaping"
+            );
+            rows.push('<');
+            rows.push_str(key);
+            rows.push('>');
+            rows.push_str(value);
+            rows.push_str("</");
+            rows.push_str(key);
+            rows.push('>');
+        }
+        Stub {
+            stored_reply: Some(STORED_XML.replace(
+                "</result></ServerResponse>",
+                &format!("{rows}</result></ServerResponse>"),
+            )),
+            ..Default::default()
+        }
+    }
+
+    /// One recorded item id, with the operation's name in the panic: an id the
+    /// pin could not have parsed would otherwise surface further down as a
+    /// comparison against a row nothing wrote.
+    fn recorded_item(operation: &str, item: Option<&str>) -> uuid::Uuid {
+        let item = item.expect("a wear and a take-off each name an item");
+        uuid::Uuid::parse_str(item).unwrap_or_else(|error| {
+            panic!("{operation}: the recorded item {item:?} is not a uuid: {error}")
+        })
+    }
+
+    /// The attachment rows of one posted form, in key order: every `_ap_` key
+    /// and its comma-joined ids, which is the whole of what the service stores
+    /// about what the avatar wears.
+    fn rows_of(post: &[(String, String)]) -> Vec<(String, String)> {
+        let mut rows: Vec<(String, String)> = post
+            .iter()
+            .filter(|(key, _)| key.starts_with("_ap_"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// The same rows read out of one recorded form.
+    fn rows_of_object(
+        fields: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<(String, String)> {
+        let mut rows: Vec<(String, String)> = fields
+            .iter()
+            .filter(|(key, _)| key.starts_with("_ap_"))
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value.as_str().expect("a recorded row").to_owned(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+    /// The merge's own two rules off the rows map and not off the wire, because
+    /// one of them has no readout: a posted form cannot tell a point whose entry
+    /// 736–738 took away from one left behind holding an empty list, since the
+    /// writer posts no key for an empty list either way. The map can, and this
+    /// is the only test that reads it.
+    #[test]
+    fn a_lift_takes_the_emptied_point_with_it_and_a_later_wear_lands_in_one_list() {
+        let held = worn_id(0xb5);
+        let put_on = worn_id(0xc1);
+        let mut rows = std::collections::BTreeMap::from([(
+            5,
+            vec![AppearanceItem {
+                item: held,
+                asset: uuid::Uuid::nil(),
+            }],
+        )]);
+
+        // The take-off's lift, and 736–738 with it: the last record leaves and
+        // so does the point.
+        apply_changes(&mut rows, &[AttachmentChange::taken_off(5, held)]);
+        assert!(
+            rows.is_empty(),
+            "736–738 takes the point's entry with the last record"
+        );
+
+        // A wear at that point now starts from nothing, and `AppendAttachment`
+        // 582–605 creates the point with the record rather than finding a list
+        // already there.
+        apply_changes(&mut rows, &[AttachmentChange::worn(0x80 | 5, put_on)]);
+        assert_eq!(
+            rows.get(&5).map(|list| list.len()),
+            Some(1),
+            "the wear lands in one list, not in two"
+        );
+        assert_eq!(rows.get(&5).map(|list| list[0].item), Some(put_on));
     }
 
     /// A refused write (the `Failure` form) and a write reply with no `result`
@@ -880,6 +1280,7 @@ mod tests {
             visual_params: vec![9, 8, 7],
             height: 1.95,
             attachments: Some(Vec::new()),
+            changes: Vec::new(),
         };
         assert!(matches!(
             save(&uri, &job(REFUSED)).await,
@@ -911,6 +1312,7 @@ mod tests {
                 visual_params: vec![9, 8, 7],
                 height: 1.95,
                 attachments: Some(Vec::new()),
+                changes: Vec::new(),
             };
             let stub = Stub {
                 stored_reply: Some(reply),
@@ -949,6 +1351,7 @@ mod tests {
             visual_params: vec![9, 8, 7],
             height: 1.95,
             attachments: Some(Vec::new()),
+            changes: Vec::new(),
         };
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         tx.send(job(UNREADABLE)).await.unwrap();
