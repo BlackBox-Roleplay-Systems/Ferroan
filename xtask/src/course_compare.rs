@@ -61,10 +61,23 @@
 //! a tilt outside both bands is flat ground with a difference on it and not an edge
 //! (`GROUND_FACE_METRES`, [`Sample::resolve`]).
 //!
+//! The re-review's first FIX added the second reading, and it closes the fault the
+//! first left on the course's own step. The ground's band is the platform's and
+//! reaches 0.25 m up no face, so a wrong normal held at the low step's own top
+//! elevation - 25.2500 m at 4 and 8 degrees in the review's reproduction, at the
+//! recorded point and at the middle of the step - stayed an edge on both sides and
+//! was judged by nothing. A candidate edge is now read against every flat face the
+//! course rezzes above the ground as well: a point strictly inside one of those
+//! faces' footprints, read in the walk frame the recording's own positions give, and
+//! a support at that face's own elevation are flat ground with a difference on it and
+//! not a contact with an edge of one (`FACE_TOLERANCE_METRES`, [`COURSE_FACES`],
+//! [`Sample::resolve`]).
+//!
 //! Nothing else is inferred from the position. The position is what the walking and
 //! feet rows measure, no verdict on it is read off the case a sample took, and the
-//! geometry the case is read against is the course's own layout and not anything
-//! either server did.
+//! geometry the case is read against - the ground's elevation, the faces' footprints
+//! and the walk frame they are read in - is the course's own layout and the
+//! recording's own positions, and not anything either server did.
 //!
 //! # What the recording cannot witness
 //!
@@ -263,6 +276,148 @@ the step is read as a support on the ground"
     );
 };
 
+/// How far, in metres, a candidate edge's support can sit from one of the course's
+/// upper faces' own tops and still be read as resting on that face.
+///
+/// The re-review's first FIX, and the second reading [`Sample::resolve`] takes. The
+/// band above is the platform's: it is [`Z_TOL`], the vertical error a placement
+/// carries, and it reaches 0.25 m up no face - which is what the review exploited. It
+/// held two copies of the complete new Ferroan leg 1 with only the plane at
+/// (130.1919, 127.6233, 26.3000) changed, normals tilted 4 and 8 degrees about the
+/// walk line and the support held at the low step's own 25.2500 m, and sample 5 was
+/// an edge on both sides and judged by nothing: zero failures at both tilts, and at
+/// the middle of the step at (130.5000, 128.1000) the same, while 0 against 2 degrees
+/// at that point failed the table's 1 degree. The low step's top is a face the course
+/// rezzes flat - `physics_course.rs` 344's piece at `pitch: 0.0`, its top
+/// [`COURSE_STEP_METRES`] above the ground - so a wrong normal held at that elevation
+/// is a difference on a flat face exactly as the platform's was, and the reading has
+/// to reach it.
+///
+/// It cannot reach it with the platform's fifty millimetres, and this is why the
+/// reading is a second one and not a widened first. The upper faces have genuine
+/// contacts of their own that the platform has not: a capsule rolling over a face's
+/// edge reports the solver's manifold beside the rim, and those contacts' supports
+/// sit within tens of millimetres of the face's own elevation. The twelve saved legs
+/// of both sets carry three such contacts inside or beside a footprint - 29.170
+/// degrees 18.3 mm above the low step's top at 2.0416 m down the walk line, 7.999
+/// degrees 32.0 mm above it at 2.5666 m, and 40.561 degrees 20.1 mm below it at
+/// 2.3536 m - so a fifty-millimetre band around an upper face would take those back
+/// and move the class of real recordings. Twelve and a half millimetres, a quarter of
+/// the ground's band, sits between the two: 5.5 mm above the largest placement error
+/// the twelve legs carry (7.019 mm) and 5.8 mm below the nearest rim contact inside a
+/// footprint (18.3 mm). A support at a face's own elevation is that face read back; a
+/// support scattered millimetres around it is the rim, and the table's "away from
+/// edges" excludes the rim.
+///
+/// Both conditions of the reading carry weight on the saved legs alone, and this is
+/// the arithmetic of why: the leg 2 candidate at 31.541 degrees sits 12.3 mm below
+/// the step's top - 0.16 mm inside a band of 12.5 - at 3.9379 m down the walk line,
+/// 0.94 m past the step's far edge, and the leg 1 candidate at 36.024 degrees sits
+/// 2.5 mm above the step's top, inside the band, at 1.8661 m, 0.13 m before the
+/// step's near edge. The elevation reaches neither, and the footprint reaches both.
+const FACE_TOLERANCE_METRES: f32 = GROUND_FACE_METRES / 4.0;
+
+/// One flat face the course rezzes above the ground the whole course stands on,
+/// and the footprint its top covers as read in a [`WalkFrame`].
+///
+/// The re-review's first FIX, and the geometry [`Sample::resolve`] reads a candidate
+/// edge against once the ground's band has passed it by. The numbers are the
+/// `COURSE` array's own at `tools/bot/src/scenario/physics_course.rs` 343: each
+/// piece's top sits at `above + size.z / 2` above the ground the course is laid out
+/// from, its footprint is `along ± size.x / 2` down the walk line and `± size.y / 2`
+/// across it, and the walk line is the centreline the fixed input script walks. The
+/// numbers are carried as a centre and two halves and not as edges alone so the
+/// assertions below can hold the relationships the reading depends on.
+#[derive(Clone, Copy)]
+struct CourseFace {
+    /// The piece's own name, as `physics_course.rs` spells it.
+    name: &'static str,
+    /// The piece's centre down the walk line, metres from the origin the course was
+    /// laid out from.
+    along: f32,
+    /// Half the piece's extent along the walk line.
+    half_along: f32,
+    /// Half the piece's extent across the walk line.
+    half_across: f32,
+    /// The rise of the piece's top above the ground the course stands on:
+    /// `above + size.z / 2` at `physics_course.rs` 347 and 348, 366 and 367, and
+    /// 373 and 374.
+    rise: f32,
+}
+
+/// The faces the re-review's first FIX reads a candidate edge against: the three
+/// flat tops the course rezzes above the ground, in the order the walk meets them.
+///
+/// The platform is not here and needs no reading: its top is the ground's own
+/// elevation and [`GROUND_FACE_METRES`] already is its band. The ramp is not here
+/// either, and its absence is a fact about the course and not an oversight: the
+/// ramp's class comes from its pitch alone ([`RAMP_PITCH_DEGREES`] and
+/// [`RAMP_FACE_DEGREES`]), its face is rezzed at that pitch and not at zero, and the
+/// contacts that sit on its footprint at other tilts are rim contacts - the saved
+/// legs carry one at 43.745 degrees and one at 24.797 - which the reading must not
+/// take back. The review's attack is on a flat top, and this table is the flat tops:
+/// the step at `above: 0.125` with a 0.25 m box, the step-high at `above: 0.4` with
+/// a 0.8 m box and the landing at `above: 1.2` with a 0.4 m box, each a 3.0 m wide
+/// piece whose top is at 0.25, 0.8 and 1.4 m above the ground.
+const COURSE_FACES: [CourseFace; 3] = [
+    CourseFace {
+        name: "step",
+        along: 2.5,
+        half_along: 0.5,
+        half_across: 1.5,
+        rise: COURSE_STEP_METRES,
+    },
+    CourseFace {
+        name: "step-high",
+        along: 8.0,
+        half_along: 0.5,
+        half_across: 1.5,
+        rise: 0.8,
+    },
+    CourseFace {
+        name: "landing",
+        along: 13.0,
+        half_along: 1.5,
+        half_across: 1.5,
+        rise: 1.4,
+    },
+];
+
+/// That the ground's band cannot reach the low step's, that no two faces' bands
+/// overlap and that no two footprints overlap along the walk line are facts about
+/// constants and not about any one run, so the compiler holds them here: a band wide
+/// enough to touch a neighbour would read a support on one face as a support on
+/// another and settle the class on the table's order and not on the geometry.
+const _: () = {
+    assert!(
+        GROUND_FACE_METRES + FACE_TOLERANCE_METRES < COURSE_FACES[0].rise,
+        "the ground's band and the low step's band must stay apart, or a support on the ground \
+is read as a support on the step and the step's own edge contacts lose their class"
+    );
+    assert!(
+        2.0 * FACE_TOLERANCE_METRES < COURSE_FACES[1].rise - COURSE_FACES[0].rise,
+        "the step's band and the step-high's band must stay apart in walk order, or a support \
+sits inside two of them"
+    );
+    assert!(
+        2.0 * FACE_TOLERANCE_METRES < COURSE_FACES[2].rise - COURSE_FACES[1].rise,
+        "the step-high's band and the landing's band must stay apart in walk order, or a \
+support sits inside two of them"
+    );
+    assert!(
+        COURSE_FACES[0].along + COURSE_FACES[0].half_along
+            < COURSE_FACES[1].along - COURSE_FACES[1].half_along,
+        "the step's footprint and the step-high's must stay apart along the walk line, or a \
+point sits inside two of them"
+    );
+    assert!(
+        COURSE_FACES[1].along + COURSE_FACES[1].half_along
+            < COURSE_FACES[2].along - COURSE_FACES[2].half_along,
+        "the step-high's footprint and the landing's must stay apart along the walk line, or a \
+point sits inside two of them"
+    );
+};
+
 /// The line of the dispatch that answers Q153d's second gap, cited by every
 /// arrival finding because the table has no row of its own to cite.
 const ARRIVAL_LINE: &str = "the dispatch: the arrival pose is compared exactly, \
@@ -285,37 +440,66 @@ struct Sample {
     /// Every measure reads this field and none reads [`reported_face`], so
     /// the class a sample is in is one fact in the program and not one per measure.
     face: Face,
-    /// Whether [`reported_face`] said [`Face::Edge`] and the geometry took it
-    /// back: the support sits within [`GROUND_FACE_METRES`] of the ground the course
-    /// stands on, which is a face rezzed at `pitch: 0.0` and so cannot carry a tilt
-    /// outside both bands. `false` for every sample that was never a candidate, and
-    /// for a candidate the geometry left standing as an edge.
-    edge_refuted: bool,
+    /// Which reading took this sample back from being an edge, or that none did:
+    /// [`Refuted::Ground`] when the support sits within [`GROUND_FACE_METRES`] of the
+    /// ground the course stands on, and [`Refuted::Face`] when the point sits inside
+    /// one of the course's upper faces' footprints and the support sits at that
+    /// face's own elevation within [`FACE_TOLERANCE_METRES`]. `None` for every sample
+    /// that was never a candidate, and for a candidate the geometry left standing as
+    /// an edge.
+    refuted: Option<Refuted>,
 }
 
 impl Sample {
     /// The class this sample takes once the course's geometry has been read against
-    /// what its plane reports, and whether that reading took an edge back.
+    /// what its plane reports, and which reading took a candidate edge back.
     ///
     /// `ground` is the elevation the recording's own arrival reports, which is the
     /// ground the course stands on, or `None` when the arrival carries no support to
-    /// read it off. A candidate edge is taken back only when that elevation is known:
-    /// with no ground to be measured against, the tilt is the only evidence there is
-    /// and the sample stays what its plane says it is, which is the reading this FIX
-    /// found too easy to reach and not a wrong one.
-    fn resolve(&self, ground: Option<f32>) -> (Face, bool) {
+    /// read it off, and `frame` is the direction the recording's own positions walk
+    /// in, or `None` when they give none. A candidate edge is taken back only when
+    /// those are known: with no ground to be measured against, the tilt is the only
+    /// evidence there is and the sample stays what its plane says it is, which is the
+    /// reading this FIX found too easy to reach and not a wrong one.
+    ///
+    /// Two readings take one back, in order. The first is Q909's: a support within
+    /// [`GROUND_FACE_METRES`] of the ground stands on the platform's flat top, a face
+    /// rezzed at `pitch: 0.0`, and a tilt outside both bands there is a difference on
+    /// a flat face. The second is the re-review's: the ground's band is the
+    /// platform's and reaches no other face, and the course rezzes three more flat
+    /// tops above it - the step, the step-high and the landing, [`COURSE_FACES`] -
+    /// each of which a wrong normal can hide on the same way. A point strictly inside
+    /// one of those footprints in the recording's own walk frame and a support at
+    /// that face's own elevation within [`FACE_TOLERANCE_METRES`] is a difference on
+    /// that face and not a contact with its edge, and the sample is [`Face::Ground`].
+    /// A candidate no reading takes back is an edge, printed with its tilt and judged
+    /// by nothing.
+    fn resolve(&self, ground: Option<f32>, frame: Option<&WalkFrame>) -> (Face, Option<Refuted>) {
         let reported = reported_face(&self.plane);
         if reported != Face::Edge {
-            return (reported, false);
+            return (reported, None);
         }
         let (Some(ground), Some(elevation)) = (ground, self.support_elevation()) else {
-            return (Face::Edge, false);
+            return (Face::Edge, None);
         };
         if (elevation - ground).abs() <= GROUND_FACE_METRES {
-            (Face::Ground, true)
-        } else {
-            (Face::Edge, false)
+            return (Face::Ground, Some(Refuted::Ground));
         }
+        if let Some(frame) = frame {
+            if let Some(face) = face_under(frame, self.position) {
+                let top = ground + face.rise;
+                if (elevation - top).abs() <= FACE_TOLERANCE_METRES {
+                    return (
+                        Face::Ground,
+                        Some(Refuted::Face {
+                            name: face.name,
+                            rise: face.rise,
+                        }),
+                    );
+                }
+            }
+        }
+        (Face::Edge, None)
     }
 
     /// How far this sample's own point sits above the surface its plane reports,
@@ -351,6 +535,115 @@ impl Sample {
     }
 }
 
+/// The direction the walk ran in, read off the recording's own positions and off
+/// nothing a server reported.
+///
+/// The re-review's first FIX, and the frame [`Sample::resolve`] reads a candidate
+/// edge's position in when it asks whether the point sits on a face the course
+/// rezzes above the ground. The origin is the recording's own arrival - the first
+/// row, the same one [`Recording::ground`] reads - and the direction is from it
+/// toward the row farthest away, which is where the fixed input script walks to:
+/// the course's walk is one direction down the line and the farthest row is the end
+/// of it. The frame is per recording because the two sides' walks are laid out from
+/// their own arrivals, and it is f32 throughout like the rest of this file's
+/// arithmetic.
+struct WalkFrame {
+    /// The origin's X and Y, the arrival's own.
+    origin: [f32; 2],
+    /// The unit direction from the origin toward the farthest row.
+    forward: [f32; 2],
+}
+
+impl WalkFrame {
+    /// Where a position falls in this frame: metres down the walk line from the
+    /// origin and metres across it, positive to the left of [`WalkFrame::forward`].
+    ///
+    /// The projection is of the horizontal offset alone: Z is what the support
+    /// elevations are read against and not what locates a point down the course.
+    fn project(&self, position: [f32; 3]) -> (f32, f32) {
+        let dx = position[0] - self.origin[0];
+        let dy = position[1] - self.origin[1];
+        let along = dx * self.forward[0] + dy * self.forward[1];
+        let across = -dx * self.forward[1] + dy * self.forward[0];
+        (along, across)
+    }
+}
+
+/// The frame a recording's positions give, or `None` when they give none.
+///
+/// The origin is the first row and the direction is from it toward the row farthest
+/// away; a recording that holds one row, or rows that all sit at the same point,
+/// carries no direction to read, and a direction read off a walk too short to have
+/// one would be noise the face reading would then trust. The guard is on the
+/// distance and not on a threshold of consequence: the course's nearest face has
+/// its near edge 2.0 m down the walk line (`physics_course.rs` 346, the step at
+/// `along: 2.5` with a 1.0 m box), so a recording whose every row sits inside that
+/// cannot hold a candidate on any face above the ground for this frame to resolve
+/// anyway, and a walk of a millimetre or less is placement jitter and not a walk.
+fn walk_frame(samples: &[Sample]) -> Option<WalkFrame> {
+    let first = samples.first()?.position;
+    let origin = [first[0], first[1]];
+    let mut farthest: Option<(f32, [f32; 3])> = None;
+    for sample in samples.iter().skip(1) {
+        let dx = sample.position[0] - origin[0];
+        let dy = sample.position[1] - origin[1];
+        let squared = dx * dx + dy * dy;
+        if farthest.is_none_or(|(best, _)| squared > best) {
+            farthest = Some((squared, sample.position));
+        }
+    }
+    let (squared, far) = farthest?;
+    let distance = squared.sqrt();
+    if !(distance > 1e-6) {
+        return None;
+    }
+    Some(WalkFrame {
+        origin,
+        forward: [
+            (far[0] - origin[0]) / distance,
+            (far[1] - origin[1]) / distance,
+        ],
+    })
+}
+
+/// The upper face this position sits strictly inside, read in the recording's own
+/// frame, or `None` when it sits in no face's footprint or on one's boundary.
+///
+/// The re-review's first FIX, and the question it asks before an exemption is
+/// granted: "Resolve the point against the rezzed face and its boundary before
+/// granting the exemption." A point on a face's boundary line is a contact with the
+/// edge of that face and the table excludes it, so the footprints are read strictly
+/// inside and not on the line; a point past the last face's far edge is on ground
+/// the course does not rezz past it, and no face holds it.
+fn face_under(frame: &WalkFrame, position: [f32; 3]) -> Option<CourseFace> {
+    let (along, across) = frame.project(position);
+    COURSE_FACES
+        .iter()
+        .find(|face| {
+            (along - face.along).abs() < face.half_along && across.abs() < face.half_across
+        })
+        .copied()
+}
+
+/// Which reading took a candidate edge back, and onto what.
+///
+/// [`Sample::resolve`] returns one of these beside the class and the coverage
+/// section prints it beside the sample's own numbers: a class moved in silence is a
+/// class a reader cannot audit, which is the reason the first FIX's refutation is
+/// printed and not only counted.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Refuted {
+    /// The support sits within [`GROUND_FACE_METRES`] of the ground the course
+    /// stands on: Q909's first FIX, the platform's own face.
+    Ground,
+    /// The point sits strictly inside one of the [`COURSE_FACES`] footprints in the
+    /// recording's own walk frame and the support sits within
+    /// [`FACE_TOLERANCE_METRES`] of that face's own top: the re-review's first FIX.
+    /// The face's name and rise ride along because the print names the face the
+    /// support was read against and not only the class it took.
+    Face { name: &'static str, rise: f32 },
+}
+
 /// The surface class one sample's plane reports, and the only case a recording
 /// can state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -366,24 +659,37 @@ enum Face {
     /// elevation is within [`GROUND_FACE_METRES`] of the ground the course stands on
     /// is in this class too, because the course rezzes that ground flat and a tilt
     /// outside both bands on it is a difference on a flat face and not a contact
-    /// with an edge of one. [`Sample::resolve`] is the reading, and the two
-    /// band-derived names above still hold for every sample that did not need it.
+    /// with an edge of one. The re-review's first FIX gave it a third: a support
+    /// whose point sits strictly inside one of the [`COURSE_FACES`] footprints in
+    /// the recording's own walk frame and whose elevation is within
+    /// [`FACE_TOLERANCE_METRES`] of that face's own top is in this class too, for
+    /// the same reason on the same kind of face - the step's top, the step-high's
+    /// and the landing's are rezzed flat, and a tilt outside both bands on one of
+    /// them is a difference on a flat one. [`Sample::resolve`] is the reading, and
+    /// the two band-derived names above still hold for every sample that did not
+    /// need them.
     Ground,
     /// A walkable support within [`RAMP_FACE_DEGREES`] of the ramp's
     /// [`RAMP_PITCH_DEGREES`], and no other.
     Ramp,
     /// A walkable support at a tilt neither band holds, and which the course's
     /// geometry leaves there: its elevation is off the ground the course stands on by
-    /// more than [`GROUND_FACE_METRES`], or that elevation cannot be read off the
-    /// recording at all. A contact with an edge of a face rather than with the face.
+    /// more than [`GROUND_FACE_METRES`], no face of [`COURSE_FACES`] holds its point
+    /// at an elevation within [`FACE_TOLERANCE_METRES`] of that face's own top, or
+    /// either of those elevations cannot be read off the recording at all. A contact
+    /// with an edge of a face rather than with the face.
     ///
     /// Q909's first FIX moved the tilt out of the verdict and into the candidate:
     /// before it, a support outside both bands was in this class and nothing asked
     /// where the point lay, so a worse normal on the flat platform - the review's own
     /// reproduction, a 4 degree tilt at a support elevation of 25.0000 m, 0.17 m from
     /// the arrival the course was laid out from - turned a failure green under the
-    /// exemption the table's "away from edges" asks for. The class is printed with
-    /// its number and is never passed, never failed and never read as a step.
+    /// exemption the table's "away from edges" asks for. The re-review found the same
+    /// hole one face up: 4 and 8 degrees at the low step's own 25.2500 m produced
+    /// zero failures at the recorded point and at the middle of the step, because
+    /// the ground's band reaches the platform and no other face. Both reproductions
+    /// are retained as tests below. The class is printed with its number and is
+    /// never passed, never failed and never read as a step.
     Edge,
     /// A support the pin's `MaxSlopeAngle` refuses. The course rezzed one until
     /// Q909's fourth FIX took the wall out, so a recording of it carries no sample
@@ -2149,7 +2455,7 @@ is an edge, not judged, against no row of the table and passed by none",
             let Some(elevation) = sample.support_elevation() else {
                 continue;
             };
-            if !sample.edge_refuted {
+            if sample.refuted != Some(Refuted::Ground) {
                 continue;
             }
             let off = (elevation - ground).abs();
@@ -2172,6 +2478,51 @@ and the tilt is a difference on a flat face: each is flat ground, judged by the 
 none is exempted as an edge",
                 refuted.len(),
                 refuted.join(", ")
+            ),
+        );
+    }
+    // The re-review's first FIX, on the same readout and beside the first's: the
+    // ground's band is the platform's and reaches no other face, and the course
+    // rezzes three more flat tops above it. A candidate whose point sits strictly
+    // inside one of those footprints in the recording's own walk frame and whose
+    // support sits at the face's own elevation is taken back the same way and for
+    // the same reason - a difference on a flat face and not a contact with an edge
+    // of one - and it is named beside the sample's numbers with both elevations and
+    // the face's own name, for the reason the first's is.
+    let mut faces = Vec::new();
+    for (which, recording) in [("a", a), ("b", b)] {
+        let Some(ground) = recording.ground else {
+            continue;
+        };
+        for (index, sample) in recording.samples.iter().enumerate() {
+            let Some(elevation) = sample.support_elevation() else {
+                continue;
+            };
+            let Some(Refuted::Face { name, rise }) = sample.refuted else {
+                continue;
+            };
+            let top = ground + rise;
+            let off = (elevation - top).abs();
+            faces.push(format!(
+                "side {which} sample {} at {} on a support {elevation:.4} m, {off:.4} m from \
+the {name}'s own top at {top:.4} m, the face the course rezzes {rise:.4} m above the {ground:.4} \
+m the ground stands at on this side",
+                index + 1,
+                tilt_word(sample.plane.tilt_degrees())
+            ));
+        }
+    }
+    if !faces.is_empty() {
+        report.push(
+            Verdict::Print,
+            "coverage",
+            format!(
+                "{} support(s) carry a tilt outside both bands and sit on one of the flat faces \
+the course rezzes above the ground - {} - so the tilt is a difference on a flat one and not a \
+contact with an edge of one: each is flat ground, judged by the plane row, and none is exempted \
+as an edge",
+                faces.len(),
+                faces.join(", ")
             ),
         );
     }
@@ -2965,10 +3316,15 @@ fn read_recording(path: &Path) -> Result<Recording, String> {
     // carries - a run of identical rows keeps its first - so this is the file's own
     // arrival and not a row the compaction moved.
     let ground = samples.first().and_then(Sample::support_elevation);
+    // The re-review's first FIX, and the second whole-file reading: the frame the
+    // faces are located in comes from the recording's own positions, the same opening
+    // row the ground is read from and the farthest row the walk ends at, so it is
+    // read after the compaction that fixes the rows and beside the ground.
+    let frame = walk_frame(&samples);
     for sample in &mut samples {
-        let (face, edge_refuted) = sample.resolve(ground);
+        let (face, refuted) = sample.resolve(ground, frame.as_ref());
         sample.face = face;
-        sample.edge_refuted = edge_refuted;
+        sample.refuted = refuted;
     }
     Ok(Recording {
         ground,
@@ -3120,11 +3476,11 @@ fn read_row(path: &Path, line: usize, text: &str) -> Result<Sample, String> {
         at_ms,
         position,
         // The class this plane reports on its own. `read_recording` reads it against
-        // the ground the course stands on once the whole file is parsed, because that
-        // ground is a property of the recording and not of the row, and no measure
-        // reads this half directly.
+        // the ground the course stands on and the frame the faces sit in once the
+        // whole file is parsed, because both are properties of the recording and not
+        // of the row, and no measure reads this half directly.
         face: reported_face(&plane),
-        edge_refuted: false,
+        refuted: None,
         plane,
     })
 }
@@ -3305,6 +3661,159 @@ mod tests {
     /// platform turned a failure green - and [`fabricated_tilt_is_judged_as_flat_ground`]
     /// below holds both halves of it.
     const FABRICATED_TWO_DEGREES: &str = "c6f20e3d0000000014d87f3fc5a9eb41";
+    /// The sixteen rows the Ferroan server wrote on leg 1 of the new set - "the
+    /// complete new Ferroan leg 1" the re-review compared two copies of - verbatim.
+    /// The avatar arrives at 128.1570 127.5370 26.0438 on a support reading back as
+    /// 24.993765 m, walks 7.1178 m down the line to 135.2684 127.8385, and its
+    /// fifth sample after the duplicate opening row compacts is the recorded point
+    /// the review named, 130.1919 127.6233 26.3000: 2.0367 m down the walk line,
+    /// 0.0367 m inside the step's near face at 2.0 m, on the captured flat plane
+    /// whose support reads back as 25.2500 m - the low step's own top.
+    ///
+    /// The leg carries three edge candidates of its own and none of them moves
+    /// under the re-review's reading: sample 4 at 36.024 degrees sits 2.5 mm above
+    /// the step's top, inside the band, at 1.8661 m, 0.13 m before the near face;
+    /// sample 10 at 31.541 degrees sits 36.7 mm below the top at 3.8982 m, 0.90 m
+    /// past the far face; and sample 13 at 23.483 degrees sits 365.9 mm above the
+    /// top at 6.0254 m, past every face. The elevation reaches the first and the
+    /// footprint reaches all three.
+    const NEW_LEG1_ROWS: &str = "405 128.1570 127.5370 26.0438 78b3243caa8b1fbc96f97f3f2d4dc841
+405 128.1570 127.5370 26.0438 78b3243caa8b1fbc96f97f3f2d4dc841
+3651 128.3275 127.5442 26.0500 6eef0f30d00654b20000803fffffc741
+4463 129.8782 127.6100 26.2523 6fef0f30d10654b20000803fffffc741
+4463 130.0214 127.6161 26.3032 646c16bfd836ccbccb0b4f3f1ca66cc2
+4666 130.1919 127.6233 26.3000 00000000000000000000803f0000ca41
+5070 131.0872 127.6613 26.2864 e29463b0c1a5a7320000803f0100ca41
+5070 131.2578 127.6685 26.0890 6aef0f30d40654b20000803fffffc741
+5274 131.4283 127.6757 26.0500 00000000000000000000803f0000c841
+5478 131.9023 127.6958 26.2103 68ef0f30c50654b20000803fffffc741
+5680 132.0517 127.7022 26.2591 87cb05bffba2b5bc2c2e5a3f247449c2
+5680 132.2108 127.7089 26.3018 736584bed5bc33bcea46773f744b33c1
+6691 134.0065 127.7850 26.7517 746584be00bd33bceb46773f7e4b33c1
+6894 134.1770 127.7922 26.6146 bbd6cb3eff5d8a3c18cc6a3fca219e42
+6894 134.3902 127.8013 26.0500 00000000000000000000803f0000c841
+7503 135.2684 127.8385 26.0500 6bef0f30cc0654b20000803fffffc741";
+    /// The sixteen rows the Ferroan server wrote on leg 2 of the new set, verbatim:
+    /// the same arrival row and the same ground, 24.993765 m, at stamps 2 ms later.
+    /// This is the leg whose sample 10 is the tightest witness that both conditions
+    /// of the re-review's reading carry weight: at 31.541 degrees its support reads
+    /// back as 25.231426 m, 12.3 mm below the step's own top - 0.16 mm inside a
+    /// band of 12.5 - and the footprint alone holds it, at 3.9379 m down the walk
+    /// line, 0.94 m past the step's far edge at 3.0 m. Sample 4 is the other half
+    /// of the pair: 36.024 degrees, 2.5 mm above the top, inside the band, at
+    /// 1.8661 m, 0.13 m before the near edge. Neither moves.
+    const NEW_LEG2_ROWS: &str = "403 128.1570 127.5370 26.0438 78b3243caa8b1fbc96f97f3f2d4dc841
+403 128.1570 127.5370 26.0438 78b3243caa8b1fbc96f97f3f2d4dc841
+3663 128.3702 127.5460 26.0500 6eef0f30d00654b20000803fffffc741
+4480 129.8782 127.6100 26.2523 6fef0f30d10654b20000803fffffc741
+4480 130.0214 127.6161 26.3032 646c16bfd836ccbccb0b4f3f1ca66cc2
+4683 130.2346 127.6251 26.3000 00000000000000000000803f0000ca41
+5091 131.0872 127.6613 26.2864 e29463b0c1a5a7320000803f0100ca41
+5091 131.2578 127.6685 26.0890 6aef0f30d40654b20000803fffffc741
+5295 131.4283 127.6757 26.0500 00000000000000000000803f0000c841
+5497 131.9023 127.6958 26.2103 68ef0f30c50654b20000803fffffc741
+5497 132.0914 127.7038 26.2698 87cb05bffba2b5bc2c2e5a3f247449c2
+5699 132.2505 127.7106 26.3125 736584bed5bc33bcea46773f784b33c1
+6725 134.0491 127.7868 26.7375 716584befcbc33bce946773f724b33c1
+6725 134.2196 127.7941 26.4725 d9d6cb3e795d8a3c12cc6a3fd5219e42
+6927 134.3902 127.8013 26.0500 00000000000000000000803f0000c841
+7333 135.2684 127.8385 26.0500 6bef0f30cc0654b20000803fffffc741";
+    /// The eighteen rows the Ferroan server wrote on leg 3 of the new set, verbatim,
+    /// and the leg whose walk carries the saved run's tightest genuine rim contact:
+    /// sample 4 after the duplicate opening row compacts, at 29.170 degrees, sits
+    /// inside the step's own footprint at 2.0416 m down the walk line - 0.0416 m
+    /// past the near face - on a support reading back as 25.268141 m, 18.3 mm above
+    /// the step's top and 5.8 mm outside [`FACE_TOLERANCE_METRES`]'s band. Samples
+    /// 11 and 14 are the other two candidates: at 24.797 and 21.817 degrees they
+    /// sit on the ramp's footprint and past every face respectively, and no face of
+    /// [`COURSE_FACES`] holds either at any elevation. The leg's ground is
+    /// 24.999849 m and all three stay edges.
+    const NEW_LEG3_ROWS: &str = "402 128.0001 128.0001 26.0498 eb8b1fbc54b4243c94f97f3f344dc841
+402 128.0001 128.0001 26.0498 eb8b1fbc54b4243c94f97f3f344dc841
+3643 128.1706 128.0074 26.0500 75ef0f30d40654b20000803fffffc741
+4456 129.8842 128.0803 26.2693 75ef0f30d40654b20000803fffffc741
+4658 130.0399 128.0869 26.3000 e253f9be8b3ea9bc6b885f3fcca12fc2
+4658 130.2105 128.0942 26.3000 e89463b0c5a5a7320000803f0100ca41
+5064 131.0631 128.1305 26.2878 e89463b0c5a5a7320000803f0100ca41
+5266 131.2763 128.1396 26.0500 63ef0f30c80654b20000803fffffc741
+5266 131.4468 128.1468 26.0500 6cef0f30cd0654b20000803fffffc741
+5469 131.7889 128.1614 26.1051 6cef0f30cd0654b20000803fffffc741
+5469 131.9089 128.1665 26.2249 66ef0f30d50654b20000803fffffc741
+5672 132.0650 128.1731 26.2680 2d8ad6be22a091bcae65683fdce30ac2
+5672 132.2241 128.1799 26.3107 756584bed7bc33bcea46773f7e4b33c1
+6686 134.0223 128.2565 26.7403 736584befebc33bceb46773f7c4b33c1
+6888 134.1928 128.2637 26.4981 211dbe3e780b813cdaa96d3f3a3c9742
+6888 134.3634 128.2710 26.0500 00000000000000000000803f0000c841
+7293 135.2484 128.3087 26.0500 6cef0f30cd0654b20000803fffffc741
+7495 135.2484 128.3087 26.0500 6cef0f30cd0654b20000803fffffc741";
+    /// The captured plane at the recorded point, flat at the low step's own
+    /// 25.2500 m: the normal straight up and the height term `0x41ca0000`. This is
+    /// the review's control's lesser side - "0° against 2° at that point failed the
+    /// 1° rule" - paired against [`FABRICATED_MID_TWO`] at the same moved point.
+    const LEG1_STEP_PLANE: &str = "00000000000000000000803f0000ca41";
+    /// A plane the re-review fabricated over the new leg 1's recorded point at
+    /// 4.000000 degrees: "changing only the plane at the recorded point (130.1919,
+    /// 127.6233, 26.3000) and keeping its support at 25.2500 m". Derived, not
+    /// captured, and the derivation is stated because the review held two things
+    /// fixed while changing the third - the position and the support.
+    ///
+    /// The normal is `[sin 4 degrees, 0, cos 4 degrees]` about the walk line, each
+    /// word rounded to f32 as a recording carries it; the depth is the normal's own
+    /// Z times the 1.05 m between the position's 26.3000 and the held 25.2500,
+    /// `1.0474414825439453`; and the height term is `normal . position - depth`,
+    /// which is `34.27021789550781` and not 25.25 because a tilted plane's height
+    /// term is measured along its own normal and not along Z. Read back the way
+    /// [`recorded_plane`] reads it, at the row's own position, the tilt is 3.999978
+    /// degrees - outside [`GROUND_DEGREES`]'s band and the ramp's, [`RAMP_PITCH_DEGREES`]
+    /// plus or minus [`RAMP_FACE_DEGREES`] - so the reported tilt alone called it
+    /// [`Face::Edge`], the support elevation is `25.249998092651367`, the held
+    /// 25.2500 m after the depth term's own f32 rounding: 0.006233 m above the
+    /// step's own top at 25.243765 m and inside [`FACE_TOLERANCE_METRES`]'s 12.5 mm
+    /// by 6.3 mm, and the depth is `1.0474433898925781` after the height term's own
+    /// rounding.
+    ///
+    /// The four words read little-endian are `0x3d8edc7b` = `0.06975647062063217`
+    /// (sin 4 degrees), `0x00000000` = 0, `0x3f7f605c` = `0.9975640773773193`
+    /// (cos 4 degrees) and `0x420914b4` = `34.27021789550781`.
+    const FABRICATED_STEP_FOUR: &str = "7bdc8e3d000000005c607f3fb4140942";
+    /// The same plane at the re-review's other tilt, 8.000000 degrees: "Normals
+    /// tilted 4° and 8° produced zero failures". The same derivation, with
+    /// `sin 8 degrees` = `0.13917310535907745`, a depth of `1.0397807359695435`
+    /// and a height term of `43.12348175048828`, reading back a tilt of 7.999983
+    /// degrees, a support elevation of `25.250001907348633`, 0.006237 m above the
+    /// step's top, and a depth of `1.0397796630859375`. Its words are
+    /// `0x3e0e8365`, `0x00000000`, `0x3f7d8235` and `0x422c7e72`.
+    const FABRICATED_STEP_EIGHT: &str = "65830e3e0000000035827d3f727e2c42";
+    /// The re-review's second reproduction, moved to the middle of the step: the
+    /// same 4 degree plane anchored at (130.5000, 128.1000, 26.3000) with the
+    /// support held at 25.2500 m, the height term `34.291709899902344` and the word
+    /// `0x42092ab6`. The point reads back at 2.3647 m down the walk line and
+    /// 0.4633 m across it, inside the step's footprint, on a support of
+    /// `25.249998092651367`.
+    const FABRICATED_MID_FOUR: &str = "7bdc8e3d000000005c607f3fb62a0942";
+    /// The 8 degree plane at the same moved point: the height term
+    /// `43.166358947753906`, the word `0x422caa5a`, the support
+    /// `25.250001907348633`.
+    const FABRICATED_MID_EIGHT: &str = "65830e3e0000000035827d3f5aaa2c42";
+    /// The 2 degree plane at the moved point, the review's control: "while 0°
+    /// against 2° at that point failed the 1° rule". Two degrees is inside
+    /// [`GROUND_DEGREES`], so both sides of the control are [`Face::Ground`] from
+    /// the reported tilt alone and the re-review's reading has nothing to take
+    /// back: the failure is the table's own. `sin 2 degrees` =
+    /// `0.03489949554204941`, a depth of `1.049359679222107` and a height term of
+    /// `29.78900146484375`, reading back a tilt of 1.999978 degrees - which prints
+    /// as 2.000 - a support of `25.25` and a depth of `1.0493602752685547`, 0.639
+    /// mm from the captured plane's own 1.0499992370605469 and inside
+    /// [`DEPTH_METRES`]'s 1 mm, so the one degree is the control's only failure.
+    /// Its words are `0x3d0ef2c6`, `0x00000000`, `0x3f7fd814` and `0x41ee4fe0`.
+    const FABRICATED_MID_TWO: &str = "c6f20e3d0000000014d87f3fe04fee41";
+    /// The 4 degree plane for the no-walk case, at (128.0001, 128.0001, 26.3000)
+    /// with the support held at 25.2500 m: the height term `34.117332458496094`,
+    /// the word `0x42087826`, reading back a tilt of 3.999978 degrees and a
+    /// support of `25.250001907348633`. Paired with leg 3's own arrival row at the
+    /// same X and Y, it is a candidate at the step's own elevation in a recording
+    /// whose positions carry no direction.
+    const NO_WALK_FOUR: &str = "7bdc8e3d000000005c607f3f26780842";
     /// A vertical face: a normal along the walk line, 130.0 m down it, and the
     /// pin's `MaxSlopeAngle` refusing a 90 degree tilt.
     const WALL_FACE: &str = "0000803f000000000000000000000242";
@@ -3906,6 +4415,61 @@ carried, in hex, unnormalised\n\
         rows.join("\n") + "\n"
     }
 
+    /// The re-review's reproduction on the new leg 1: the captured rows with only
+    /// the plane at the recorded point replaced. Mirrors [`fabricated`] against
+    /// [`NEW_LEG1_ROWS`], and the row the review named keeps its stamp and its
+    /// position: "changing only the plane at the recorded point (130.1919,
+    /// 127.6233, 26.3000) and keeping its support at 25.2500 m".
+    fn fabricated_step(plane: &str) -> String {
+        fabricated_row(NEW_LEG1_ROWS, "130.1919 127.6233", plane, None)
+    }
+
+    /// The re-review's second reproduction: the same row moved to the middle of the
+    /// step at (130.5000, 128.1000, 26.3000), keeping its stamp, and carrying the
+    /// given plane. "Moving the point to the middle of the step ... gave the same
+    /// false green" before the FIX; the moved point reads back 2.3647 m down the
+    /// walk line and 0.4633 m across it, inside the step's footprint.
+    fn fabricated_step_mid(plane: &str) -> String {
+        fabricated_row(
+            NEW_LEG1_ROWS,
+            "130.1919 127.6233",
+            plane,
+            Some("130.5000 128.1000 26.3000"),
+        )
+    }
+
+    /// One row of `rows` at the anchor's position rewritten to carry `plane`, and
+    /// optionally moved to `position`. The anchor is the row's own position text,
+    /// so the replacement is witnessed against the capture and not against an
+    /// index, and the stamp is kept either way.
+    fn fabricated_row(rows: &str, anchor: &str, plane: &str, position: Option<&str>) -> String {
+        let mut rows: Vec<String> = rows.lines().map(str::to_string).collect();
+        let sample = rows
+            .iter()
+            .position(|row| row.contains(anchor))
+            .unwrap_or_else(|| {
+                panic!("the captured leg carries no sample at the point the review named")
+            });
+        let mut cells: Vec<String> = rows[sample]
+            .split_whitespace()
+            .take(1)
+            .map(str::to_string)
+            .collect();
+        match position {
+            Some(position) => cells.extend(position.split_whitespace().map(str::to_string)),
+            None => cells.extend(
+                rows[sample]
+                    .split_whitespace()
+                    .skip(1)
+                    .take(3)
+                    .map(str::to_string),
+            ),
+        }
+        cells.push(plane.to_string());
+        rows[sample] = cells.join(" ");
+        rows.join("\n") + "\n"
+    }
+
     /// **A tilt inside the ground band is judged, and the review's lesser tilt
     /// produced one failure.**
     ///
@@ -4045,6 +4609,376 @@ carried, in hex, unnormalised\n\
             ),
             (2, 1),
             "the three failures are not the plane row's two and the feet row's one:\n{}",
+            context()
+        );
+        dir.assert_removed();
+    }
+
+    /// **The review's reproduction on the new leg, judged: 4 degrees against 8 at
+    /// the recorded point no longer produces zero failures.**
+    ///
+    /// The re-review's first FIX, in its own words: "I compared two copies of the
+    /// complete new Ferroan leg 1, changing only the plane at the recorded point
+    /// (130.1919, 127.6233, 26.3000) and keeping its support at 25.2500 m. Normals
+    /// tilted 4° and 8° produced zero failures. Sample 5 was called an edge on both
+    /// sides." Both copies here are [`NEW_LEG1_ROWS`] with only that row's plane
+    /// column changed, and the sample the review numbered is the fifth after the
+    /// duplicate opening row compacts.
+    ///
+    /// Before the FIX the pair was skipped on both sides: each support reads back at
+    /// the step's own 25.2500 m, the ground's band is the platform's and reaches no
+    /// face above it, and the candidate stayed an edge judged by nothing. Now the
+    /// point resolves against the step's footprint - 2.0367 m down the walk line,
+    /// 0.0367 m inside its near face - and the supports sit 6.2 mm from the step's
+    /// own top at 25.2438 m, inside [`FACE_TOLERANCE_METRES`]'s 12.5 mm, so both
+    /// sides are [`Face::Ground`], the pair is judged, and the table's one degree
+    /// and its 1 mm fail it three times: the plane row's normal at the 4.000
+    /// degrees between the two, its 1 mm at the 7.66 mm between the two depths, and
+    /// the feet row's "at most 1 mm of depth against an isolated flat face, away
+    /// from edges" a third time.
+    #[test]
+    fn a_fabricated_tilt_on_the_step_is_judged() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-step-four-vs-eight");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("ferroan", &fabricated_step(FABRICATED_STEP_FOUR)),
+            &recording("ferroan", &fabricated_step(FABRICATED_STEP_EIGHT)),
+        );
+        let context = || transcript(&report);
+        // The exemption is gone on both sides: no measure prints sample 5 as an
+        // edge, not judged. The leg's own three candidates still do, and are not
+        // this assertion's subject.
+        for measure in ["collision plane", "position", "contact moment"] {
+            assert!(
+                !selected(&report, "PRINT", measure)
+                    .iter()
+                    .any(|line| line.contains("sample 5") && line.contains("edge, not judged")),
+                "the {measure} half still exempts sample 5 as an edge:\n{}",
+                context()
+            );
+        }
+        // Three failures where the review measured zero: the plane row's two and
+        // the feet row's one.
+        assert_eq!(
+            report.failures,
+            3,
+            "the fabricated tilt on the step was not judged at three failures:\n{}",
+            context()
+        );
+        assert_eq!(
+            (
+                selected(&report, "FAIL", "collision plane").len(),
+                selected(&report, "FAIL", "position").len(),
+            ),
+            (2, 1),
+            "the three failures are not the plane row's two and the feet row's one:\n{}",
+            context()
+        );
+        assert!(
+            selected(&report, "FAIL", "collision plane")
+                .iter()
+                .any(|line| line.contains("normal is 4.000 degrees")
+                    && line.contains("the normal within 1 degree on an isolated flat face")),
+            "the plane row does not fail the 4.000 degrees between the two normals:\n{}",
+            context()
+        );
+        // The face refutation is named beside the sample's numbers on both sides,
+        // with the step's own name, both elevations and the rise - the figures the
+        // f32 arithmetic gives, printed at the four places the coverage prints.
+        let coverage = selected(&report, "PRINT", "coverage");
+        assert!(
+            coverage.iter().any(|line| line
+                .contains("2 support(s) carry a tilt outside both bands and sit on one of the flat faces")
+                && line.contains("side a sample 5 at 4.000 degrees")
+                && line.contains("on a support 25.2500 m")
+                && line.contains("0.0062 m from the step's own top at 25.2438 m")
+                && line.contains(
+                    "the face the course rezzes 0.2500 m above the 24.9938 m the ground stands at on this side"
+                )),
+            "side a's refuted support is not named with the step and both elevations:\n{}",
+            context()
+        );
+        assert!(
+            coverage
+                .iter()
+                .any(|line| line.contains("side b sample 5 at 8.000 degrees")
+                    && line.contains("on a support 25.2500 m")
+                    && line.contains("0.0062 m from the step's own top at 25.2438 m")),
+            "side b's refuted support is not named with the step and both elevations:\n{}",
+            context()
+        );
+        // And the leg's own three candidates stay edges: the reading reached the
+        // fabricated sample and none of the genuine ones beside it.
+        assert!(
+            coverage
+                .iter()
+                .any(|line| line.contains("an edge: 3 sample(s) on side a and 3 on side b")),
+            "the coverage section does not count the leg's three candidates on each side:\n{}",
+            context()
+        );
+        for (sample, tilt) in [
+            ("sample 4", "36.024"),
+            ("sample 10", "31.541"),
+            ("sample 13", "23.483"),
+        ] {
+            assert!(
+                coverage
+                    .iter()
+                    .any(|line| line.contains(&format!("side a {sample} at {tilt} degrees"))),
+                "the edge list no longer names side a {sample} at {tilt} degrees:\n{}",
+                context()
+            );
+        }
+        dir.assert_removed();
+    }
+
+    /// **The review's second reproduction, moved to the middle of the step, and
+    /// its control.**
+    ///
+    /// "Moving the point to the middle of the step at (130.5000, 128.1000) gave the
+    /// same false green, while 0° against 2° at that point failed the 1° rule."
+    /// The moved point reads back 2.3647 m down the walk line and 0.4633 m across
+    /// it - inside the step's footprint at its middle - so the same reading takes
+    /// the 4 and 8 degree supports back and the pair is judged at the same three
+    /// failures, named the same way.
+    ///
+    /// The control is the review's own lesser half: flat against 2 degrees at the
+    /// same moved point fails the table's one degree once and once only. Two
+    /// degrees is inside [`GROUND_DEGREES`], both sides are [`Face::Ground`] from
+    /// the reported tilt alone, the geometry has nothing to take back, and the
+    /// depths sit 0.639 mm apart inside [`DEPTH_METRES`]'s 1 mm - so the one
+    /// failure is the normal's and the FIX changes nothing here.
+    #[test]
+    fn the_middle_of_the_step_is_judged_too() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-step-middle");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("ferroan", &fabricated_step_mid(FABRICATED_MID_FOUR)),
+            &recording("ferroan", &fabricated_step_mid(FABRICATED_MID_EIGHT)),
+        );
+        let context = || transcript(&report);
+        assert_eq!(
+            report.failures,
+            3,
+            "the moved reproduction was not judged at three failures:\n{}",
+            context()
+        );
+        assert_eq!(
+            (
+                selected(&report, "FAIL", "collision plane").len(),
+                selected(&report, "FAIL", "position").len(),
+            ),
+            (2, 1),
+            "the three failures are not the plane row's two and the feet row's one:\n{}",
+            context()
+        );
+        assert!(
+            selected(&report, "PRINT", "coverage")
+                .iter()
+                .any(|line| line.contains("side a sample 5 at 4.000 degrees")
+                    && line.contains("0.0062 m from the step's own top at 25.2438 m")
+                    && line.contains("side b sample 5 at 8.000 degrees")),
+            "the moved point's refutations are not named:\n{}",
+            context()
+        );
+        dir.assert_removed();
+
+        // The control: the review's 0° against 2° at the same moved point.
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-step-middle-control");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("ferroan", &fabricated_step_mid(LEG1_STEP_PLANE)),
+            &recording("ferroan", &fabricated_step_mid(FABRICATED_MID_TWO)),
+        );
+        let context = || transcript(&report);
+        assert_eq!(
+            report.failures,
+            1,
+            "the control did not fail the one degree once:\n{}",
+            context()
+        );
+        let planes = selected(&report, "FAIL", "collision plane");
+        assert_eq!(
+            planes.len(),
+            1,
+            "the control's one failure is not on the plane row:\n{}",
+            context()
+        );
+        assert!(
+            planes[0].contains("normal is 2.000 degrees"),
+            "the control does not cite the table's one degree:\n{}",
+            context()
+        );
+        // Nothing was taken back: two degrees is inside the band from the reported
+        // tilt alone, so no refutation prints on either side.
+        assert!(
+            !context().contains("sit on one of the flat faces")
+                && !context().contains("sit within 0.050 m of the ground"),
+            "the geometry reading spoke on a sample whose tilt was inside the band:\n{}",
+            context()
+        );
+        dir.assert_removed();
+    }
+
+    /// **The new leg 3 compared with itself: its three candidates stay edges.**
+    ///
+    /// Leg 3 of the new set carries the saved run's tightest genuine rim contact:
+    /// sample 4 after the duplicate opening row compacts, at 29.170 degrees, sits
+    /// inside the step's own footprint - 2.0416 m down the walk line, 0.0416 m past
+    /// its near face - on a support 18.3 mm above the step's own top and 5.8 mm
+    /// outside [`FACE_TOLERANCE_METRES`]'s band. The footprint alone would take it
+    /// back and the band alone would not; both conditions together leave it, and
+    /// samples 11 and 14 - on the ramp's footprint and past every face - leave with
+    /// it. A self-comparison fails nothing, and the coverage section still names
+    /// all three beside their tilts.
+    #[test]
+    fn the_new_leg_three_candidates_stay_edges() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-new-leg-three");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("ferroan", NEW_LEG3_ROWS),
+            &recording("ferroan", NEW_LEG3_ROWS),
+        );
+        let context = || transcript(&report);
+        assert_eq!(
+            report.failures,
+            0,
+            "the leg's self-comparison went red:\n{}",
+            context()
+        );
+        let coverage = selected(&report, "PRINT", "coverage");
+        assert!(
+            coverage
+                .iter()
+                .any(|line| line.contains("an edge: 3 sample(s) on side a and 3 on side b")),
+            "the coverage section does not count the leg's three candidates on each side:\n{}",
+            context()
+        );
+        for (sample, tilt) in [
+            ("sample 4", "29.170"),
+            ("sample 11", "24.797"),
+            ("sample 14", "21.817"),
+        ] {
+            assert!(
+                coverage
+                    .iter()
+                    .any(|line| line.contains(&format!("side a {sample} at {tilt} degrees"))),
+                "the edge list no longer names side a {sample} at {tilt} degrees:\n{}",
+                context()
+            );
+        }
+        assert!(
+            !context().contains("sit on one of the flat faces")
+                && !context().contains("sit within 0.050 m of the ground"),
+            "a genuine rim contact was taken back as a face or platform difference:\n{}",
+            context()
+        );
+        dir.assert_removed();
+    }
+
+    /// **The new leg 2 compared with itself: the in-band candidate stays an edge
+    /// because the footprint holds it.**
+    ///
+    /// Leg 2's sample 10 is the tightest witness that both conditions carry weight:
+    /// at 31.541 degrees its support reads back 12.3 mm below the step's own top -
+    /// 0.16 mm inside a band of 12.5 - and only the footprint excludes it, at
+    /// 3.9379 m down the walk line, 0.94 m past the step's far edge at 3.0 m.
+    /// Sample 4 is the other half of the pair: 2.5 mm above the top, inside the
+    /// band, 0.13 m before the near edge. A self-comparison fails nothing and
+    /// neither moves.
+    #[test]
+    fn the_new_leg_two_candidates_stay_edges() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-new-leg-two");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("ferroan", NEW_LEG2_ROWS),
+            &recording("ferroan", NEW_LEG2_ROWS),
+        );
+        let context = || transcript(&report);
+        assert_eq!(
+            report.failures,
+            0,
+            "the leg's self-comparison went red:\n{}",
+            context()
+        );
+        let coverage = selected(&report, "PRINT", "coverage");
+        assert!(
+            coverage
+                .iter()
+                .any(|line| line.contains("an edge: 3 sample(s) on side a and 3 on side b")),
+            "the coverage section does not count the leg's three candidates on each side:\n{}",
+            context()
+        );
+        for (sample, tilt) in [
+            ("sample 4", "36.024"),
+            ("sample 10", "31.541"),
+            ("sample 13", "23.483"),
+        ] {
+            assert!(
+                coverage
+                    .iter()
+                    .any(|line| line.contains(&format!("side a {sample} at {tilt} degrees"))),
+                "the edge list no longer names side a {sample} at {tilt} degrees:\n{}",
+                context()
+            );
+        }
+        assert!(
+            !context().contains("sit on one of the flat faces")
+                && !context().contains("sit within 0.050 m of the ground"),
+            "a genuine rim contact was taken back as a face or platform difference:\n{}",
+            context()
+        );
+        dir.assert_removed();
+    }
+
+    /// **A recording whose positions carry no direction takes no candidate back.**
+    ///
+    /// The face reading needs the walk frame, and a recording whose rows all sit at
+    /// the same point has none: [`walk_frame`] returns `None` on its distance guard
+    /// and the candidate stays what its plane says it is. The review's 4 degrees at
+    /// the step's own elevation is here on leg 3's own arrival X and Y, with no
+    /// second position to give a direction, 0.25 m above the ground the arrival
+    /// reports - outside the platform's band, and no face to resolve against - so
+    /// it stays an edge judged by nothing.
+    #[test]
+    fn a_recording_with_no_walk_takes_no_candidate_back() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-no-walk");
+        let rows = format!(
+            "402 128.0001 128.0001 26.0498 eb8b1fbc54b4243c94f97f3f344dc841\n\
+             4666 128.0001 128.0001 26.3000 {NO_WALK_FOUR}\n"
+        );
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("ferroan", &rows),
+            &recording("ferroan", &rows),
+        );
+        let context = || transcript(&report);
+        assert_eq!(
+            report.failures,
+            0,
+            "the no-walk self-comparison went red:\n{}",
+            context()
+        );
+        let coverage = selected(&report, "PRINT", "coverage");
+        assert!(
+            coverage
+                .iter()
+                .any(|line| line.contains("an edge: 1 sample(s) on side a and 1 on side b")),
+            "the coverage section does not count the candidate on each side:\n{}",
+            context()
+        );
+        assert!(
+            coverage.iter().any(|line| {
+                line.contains("side a sample 2 at 4.000 degrees")
+                    && line.contains("side b sample 2 at 4.000 degrees")
+            }),
+            "the edge list does not name the candidate on both sides:\n{}",
+            context()
+        );
+        assert!(
+            !context().contains("sit on one of the flat faces")
+                && !context().contains("sit within 0.050 m of the ground"),
+            "a candidate was taken back in a recording whose positions give no frame:\n{}",
             context()
         );
         dir.assert_removed();
