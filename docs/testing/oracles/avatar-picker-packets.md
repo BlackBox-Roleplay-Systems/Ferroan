@@ -180,7 +180,7 @@ distinct blocks and `search` adds two more of its own, `88888888-…` for seeded
 cache entries and `55555555-…` for the UUID the stub answers with, and the endpoint
 is the RFC 5737 documentation address `192.0.2.7:54616`.
 
-Three readers hold it, and none restates a row.
+Four readers hold it, and none restates a row.
 `recording()` in `crates/ferroan-client/src/circuit_avatar_picker.rs` 476
 `include_str!`s the file, and the seven tests beside it compare a Ferroan datagram
 against the rows: the header, the flags, the empty extra block and the body of
@@ -189,13 +189,18 @@ of an empty loop; the two flush offsets against the recording's own figures;
 `name-array-256-count-wraps` as a cut and not a match; `name-wider-than-the-buffer`
 as a refusal and not a match; and the fourteen `name_arrays` between them, ten
 matched, two cut and two witness-only, the three counts required to add up to the
-fixture's own. `picker_recording()` in `crates/ferroan-region/src/main.rs` 5508
+fixture's own. `picker_recording()` in `crates/ferroan-region/src/main.rs` 5552
 does the same on the route side: a real (26) over a real socket through the real
 circuit and dispatch, the (28) required byte for byte on the socket that asked.
 `the_name_array_count_is_the_one_the_pinned_encoder_allocated_for` in
 `crates/ferroan-protocol/src/tests.rs` 307 reads the file off the filesystem rather
 than `include_str!`ing it, and takes the count rule over the twelve rows a Rust
-`String` can hold an input for.
+`String` can hold an input for. `recording()` in
+`crates/ferroan-client/src/name_prefix.rs` 157 is Q953's and reads the
+`search` block rather than the datagram cases: it takes the eleven pairs under
+`search.culture.pairs` and thirteen of the twenty-seven cases under `search.cases`
+out of the fixture and replays the cache pass at 309-319 over each one's own seeds,
+asserting the rows the pin answered and not a list any of them restates.
 
 What those settle is the (28)'s bytes, the name field's width under
 [`client.avatar-picker-name-bytes`](../../limits/client.avatar-picker-name-bytes.md)

@@ -5016,6 +5016,37 @@ mod tests {
         (expect, socket)
     }
 
+    /// [`seated_viewer`] for a viewer whose **id and two names the caller names**,
+    /// which is the only way a recorded cache seed reaches this region (Q953).
+    ///
+    /// The pin's harness seeds `m_userCacheByID` directly. This region's name cache
+    /// is seeded by an arrival and by nothing a (26) writes —
+    /// [`Harness::admit_as`] submits the login whose `first_name` and `last_name`
+    /// `circuit_dispatch.rs` 1269 hands to `Scene.CacheUserName` — so a replay that
+    /// wants the recording's own ids and names in the cache has to seat an arrival
+    /// carrying them. The id matters as much as the names: the (28)'s rows carry it
+    /// (`LLClientView.cs` 3119), so a replay that seated the fixture's agent under
+    /// the recording's names would answer the right names under an id the recording
+    /// never held.
+    ///
+    /// `session_id`, `secure_session_id` and `circuit_code` come from [`seat`],
+    /// which is what [`picker_reply`] needs distinct: it picks a (28) out of a
+    /// socket by the query id, and two viewers seated on one region each hold a
+    /// socket of their own.
+    async fn seated_viewer_as(
+        harness: &Harness,
+        agent_id: Uuid,
+        first: &str,
+        last: &str,
+        seat: u16,
+    ) -> (CircuitExpect, tokio::net::UdpSocket) {
+        let expect = harness.admit_as(agent_id, first, last, seat).await;
+        let socket = open(harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        (expect, socket)
+    }
+
     /// [`seated_viewer`] for a **visitor**: the same arrival with
     /// `ProfileServerURI` added to the circuit's `serviceurls`, the one key of the
     /// four the writes read and the one `LLLoginService.cs` 1107-1133 copies off
@@ -5540,6 +5571,89 @@ mod tests {
             .find(|case| case["name"].as_str() == Some(name))
             .unwrap_or_else(|| panic!("the recording holds a case named {name}"))
             .clone()
+    }
+
+    /// One named case of the `search` block Q953's run of the same oracle added
+    /// beside Q920's sixteen datagram cases, with the pin asserted first.
+    ///
+    /// The two blocks are siblings in one file and are not the same shape: `cases`
+    /// holds a user list and the (28) the pinned sender wrote for it, while
+    /// `search.cases` holds one run of the pinned handler itself —
+    /// `UserManagementModule.GetUserData(query, 500, 1)` given account results and
+    /// a name cache, with the lookup it made, the rows it answered or the silence,
+    /// and the cache before and after. [`picker_case`] reads the first block and
+    /// this reads the second, and both assert `recording["pin"]` for the same
+    /// reason: a case read out of a fixture recorded at another revision replays a
+    /// handler that is not the one this file cites.
+    fn search_case(recording: &Value, name: &str) -> Value {
+        assert_eq!(
+            recording["pin"]
+                .as_str()
+                .expect("the recording names its pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is from the pin this row's header names"
+        );
+        recording["search"]["cases"]
+            .as_array()
+            .expect("the search cases")
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording holds a search case named {name}"))
+            .clone()
+    }
+
+    /// One seed the oracle put in the pin's `m_userCacheByID` before it called the
+    /// handler: the id, the two names exactly as the cache holds them and the
+    /// code-point strings the fixture records beside them.
+    ///
+    /// The names come back as the fixture spells them and not as the recording's
+    /// `*_codepoints` field does, because that field is the *evidence* that the two
+    /// Unicode spellings of one accented letter are two spellings and not one
+    /// string that happens to look alike: in the first accented case the seed
+    /// carries `U+004A U+006F U+0073 U+00E9` while the query carries
+    /// `U+006A U+006F U+0073 U+0065 U+0301`. A test that compared code-point
+    /// strings instead of the names would be comparing the fixture against itself.
+    fn recorded_seed(case: &Value, index: usize) -> (Uuid, String, String) {
+        let seed = &case["seeds"][index];
+        (
+            Uuid::parse_str(seed["id"].as_str().expect("the seed's id")).expect("a recorded id"),
+            seed["first"]
+                .as_str()
+                .expect("the seed's first name")
+                .to_owned(),
+            seed["last"]
+                .as_str()
+                .expect("the seed's last name")
+                .to_owned(),
+        )
+    }
+
+    /// One row the recording says the handler answered, as the id and the two names
+    /// the (28) must carry. [`recorded_user`] reads the same three fields out of
+    /// Q920's `users` block and the two blocks are not interchangeable: a search
+    /// case's answer is the `UserData` list `GetUserData` built, and the datagram
+    /// cases' `users` is what the oracle's own sender was handed.
+    ///
+    /// The answer's `local`, `unknown` and `tried` are read beside this and
+    /// asserted in the test that uses them, because the (28) carries an id and two
+    /// names and nothing else (`LLClientView.cs` 3096-3160) and the three are a
+    /// precondition of the replay rather than something the wire holds. The four
+    /// stamp figures under `search.stamps` are masked by the oracle and are
+    /// asserted on nowhere in this file.
+    fn recorded_answer(case: &Value, index: usize) -> (Uuid, String, String) {
+        let row = &case["answer"][index];
+        (
+            Uuid::parse_str(row["id"].as_str().expect("the answer's id"))
+                .expect("a recorded answer id"),
+            row["first"]
+                .as_str()
+                .expect("the answer's first name")
+                .to_owned(),
+            row["last"]
+                .as_str()
+                .expect("the answer's last name")
+                .to_owned(),
+        )
     }
 
     /// One user of a case, as the row the stub answers and the row the (28) must
@@ -6341,6 +6455,188 @@ mod tests {
              the module never reached `m_Enabled = true` at 100",
         );
         harness.finish().await.unwrap();
+    }
+
+    /// Q953's item 1, second half: the recorded search cases replayed through this
+    /// region's own dispatch — a real (26) over a real UDP socket into a real
+    /// region — and not through [`super::avatar_picker::avatar_picker`] called
+    /// directly, which is what `avatar_picker.rs`'s own test module does with a
+    /// synthetic [`ferroan_client::RegionNames`].
+    ///
+    /// Seven of the twenty-seven recorded cases replay. Each gets a region of its
+    /// own, because the name cache is per region and the seven seeds would otherwise
+    /// answer one another: the accented four are four spellings of one name and a
+    /// second case asked of the first region would read an entry the recording's own
+    /// harness never put in its cache. Each case's seeds are seated as **arrivals**
+    /// carrying the recording's own ids and names ([`seated_viewer_as`]), which is
+    /// the only way this region's cache takes a seed at all, and the account service
+    /// answers nothing, which is what the pin's 288 skips and what makes the cache
+    /// pass the whole of the answer.
+    ///
+    /// The rows are compared as a **set** and not in order. The pin walks
+    /// `m_userCacheByID.Values`, a dictionary's value order, and this region walks a
+    /// `HashMap`; `avatar_picker.rs` records that as one of the divergences it keeps,
+    /// and it is reachable here because the first case below answers two rows and
+    /// the two can arrive in either order. Which rows answer is the claim; which
+    /// order they answer in is not.
+    ///
+    /// The twenty cases that do not replay, and why, are named in
+    /// [docs/found/Q953.md](../../../docs/found/Q953.md) rather than left to be
+    /// guessed at from the seven below.
+    #[tokio::test]
+    async fn a_26_replays_the_recorded_search_cases_through_the_regions_own_dispatch() {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+
+        let recording = picker_recording();
+        const REPLAYED: [&str; 7] = [
+            // 285-306's counterpart in the cache: a prefix of either name.
+            "the-cache-pass-matches-a-prefix-of-either-name",
+            // The last name alone, which is the second half of 317-318.
+            "the-cache-pass-matches-the-last-name-alone",
+            // The qualified form under the base module, whose `AddAdditionalUsers`
+            // (262-264) is empty and so adds nobody however the query is spelled.
+            "the-qualified-form-under-the-basic-module-finds-nobody",
+            // The accented four, which are item 2's rule and the reason this row
+            // exists beside Q920's: one code point under two, and the two mirror
+            // images that must answer nothing.
+            "an-accented-name-in-one-spelling-under-a-query-in-the-other",
+            "an-accented-name-in-the-other-spelling-under-a-query-in-this-one",
+            "a-name-without-the-accent-under-an-accented-query",
+            "an-accented-name-under-a-query-without-the-accent",
+        ];
+
+        for name in REPLAYED {
+            let case = search_case(&recording, name);
+            let label = case["name"].as_str().expect("the case is named");
+            let seeds = case["seeds"].as_array().expect("the case's seeds");
+            let answers = case["answer"].as_array().expect("the case's answer");
+            // The four preconditions the replay reads rather than reproduces. A
+            // case that failed one would be replaying something else.
+            assert!(
+                case["accounts"]
+                    .as_array()
+                    .expect("the accounts")
+                    .is_empty(),
+                "{label}: the case gives the account service rows, so the first pass \
+                 answers and this replay cannot read the cache pass alone"
+            );
+            assert!(
+                case["silence"].is_null() && case["handle_threw"].is_null(),
+                "{label}: the case records silence or a throw and not a reply, so \
+                 there is no (28) to compare"
+            );
+            assert_eq!(
+                case["datagram_count"].as_u64(),
+                Some(1),
+                "{label}: the case answers with {} datagram(s) and only a \
+                 one-datagram answer is the shape [`picker_rows`] reads",
+                case["datagram_count"]
+            );
+            assert_eq!(
+                answers.len(),
+                case["answer_count"].as_u64().expect("the answer count") as usize,
+                "{label}: the answer array and the count beside it disagree"
+            );
+            for (index, answer) in answers.iter().enumerate() {
+                assert!(
+                    answer["local"].as_bool().expect("the local flag")
+                        && !answer["unknown"]
+                            .as_bool()
+                            .expect("the unknown flag")
+                        && answer["tried"]
+                            .as_bool()
+                            .expect("the tried flag"),
+                    "{label}: answer {index} is not a known, tried, local user, so the \
+                     cache pass's skip at 315-316 would drop it and the recording's \
+                     own answer would not be reachable from a seeded cache"
+                );
+            }
+
+            let rows = Arc::new(Mutex::new(Vec::new()));
+            let (account, bodies, _stub) = account_search_stub(Arc::clone(&rows)).await;
+            let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+            let mut harness = Harness::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                Some(frame),
+                GodAccount::plain(),
+                format!("[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}"),
+            )
+            .await;
+
+            // Every seed seated as an arrival, in the recording's order, and the
+            // first of them is the one that asks. The recording's asker is the
+            // oracle's own viewer and is not one of its seeds; here the asker is
+            // seed 0, which puts the asker's id in the cache the same way an
+            // arrival does and answers nothing differently, because the query the
+            // seven carry matches no seed's name except the seeds the case means to
+            // answer.
+            let mut asker: Option<(CircuitExpect, tokio::net::UdpSocket)> = None;
+            for seat in 0..seeds.len() {
+                let (id, first, last) = recorded_seed(&case, seat);
+                let seated = seated_viewer_as(&harness, id, &first, &last, seat as u16).await;
+                if seat == 0 {
+                    asker = Some(seated);
+                }
+            }
+            let (asker, socket) = asker.expect("every replayed case holds a seed");
+
+            let query = case["query"].as_str().expect("the case's query");
+            let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+                .expect("a recorded query id");
+            picker_request(&socket, &asker, query, query_id, 3).await;
+
+            let reply = picker_reply(&socket, query_id, Duration::from_secs(10))
+                .await
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: the region did not answer the (26). The stub took {} \
+                         post(s), {} of them `getaccounts`: {:?}",
+                        bodies.lock().expect("the stub's log").len(),
+                        searches(&bodies).len(),
+                        bodies.lock().expect("the stub's log")
+                    )
+                });
+            let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+            assert_eq!(packet.id, AvatarPickerReply::ID, "{label}: the answer is a (28)");
+
+            // The lookup the case records, read after the (28) and not before it:
+            // the handler posts the search at 287 and answers at the end of the
+            // third pass, so a (28) on the socket proves the post happened and
+            // reading the log before it would be a race the region's own ordering
+            // does not lose. This is the half of item 1 the recording calls
+            // `lookups`, and the post is this region's answer to it.
+            let found = searches(&bodies);
+            assert_eq!(found.len(), 1, "{label}: one (26) posted one search: {found:?}");
+            assert_eq!(
+                posted_field(&found[0], "query"),
+                query,
+                "{label}: the query went over raw, neither trimmed nor lower-cased, \
+                 as `GetUserData` hands its argument to `GetUserAccounts` (287)"
+            );
+
+            let mut answered = picker_rows(&packet.body);
+            answered.sort();
+            let mut want: Vec<(Vec<u8>, String, String)> = answers
+                .iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    let (id, first, last) = recorded_answer(&case, index);
+                    (wire_uuid(id).to_vec(), first, last)
+                })
+                .collect();
+            want.sort();
+            assert_eq!(
+                answered, want,
+                "{label}: the recording answers {want:?} and this region answered \
+                 {answered:?}"
+            );
+
+            harness.finish().await.unwrap();
+        }
     }
 
     /// Q885's registration gate, on the pin's second `Enabled = false` return:
@@ -19521,6 +19817,93 @@ mod tests {
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
                 generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
+                region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+            }
+        }
+
+        /// A viewer whose **id, first and last names and seat the caller names**
+        /// (Q953), the login fixture's body with those four fields replaced.
+        ///
+        /// [`Harness::admit`] and [`Harness::admit_other`] take the fixture's
+        /// names; a replay of the recorded search cases needs the recording's own,
+        /// because the region's name cache is seeded by an arrival — this body's
+        /// `first_name` and `last_name` are what `circuit_dispatch.rs` 1269 hands
+        /// to `Scene.CacheUserName` — and a (26)'s rows carry the arriving agent's
+        /// id. The pin's harness seeds its cache directly and this one cannot.
+        ///
+        /// `seat` is what tells two seated viewers apart, and it moves four
+        /// fields: the circuit code, the session id, the secure session id and the
+        /// capability path. The circuit code alone would not do — the circuit's own
+        /// identity is the triple `(code, id, session_id)`
+        /// (`ferroan_client::circuit`'s `same_agent`) — and the session ids must
+        /// not be the fixture's, because this harness keeps one `users` map from
+        /// session to agent and a shared session would leave the first viewer's
+        /// entry overwritten by the second's. The capability path is the one that
+        /// refuses a second seat outright: `simulation.rs` 1261-1264 registers
+        /// `/CAPS/{caps_path}0000/` for the agent and answers
+        /// `Could not create seed capability` when the registration fails, and the
+        /// fixture's path is one path, so two viewers on the fixture's would
+        /// collide there before either circuit opened. [`Harness::admit_other`]
+        /// takes the same route with a path of its own. Seat 0 is the circuit code
+        /// 1, the sessions `60` and `61` and the path `70`, which no other
+        /// admission in this file uses.
+        async fn admit_as(
+            &self,
+            agent_id: Uuid,
+            first: &str,
+            last: &str,
+            seat: u16,
+        ) -> CircuitExpect {
+            let mut body: Value = serde_json::from_str(include_str!(
+                "../../../fixtures/region-login/create-agent.request.json"
+            ))
+            .unwrap();
+            body["agent_id"] = json!(agent_id.to_string());
+            body["first_name"] = json!(first);
+            body["last_name"] = json!(last);
+            body["circuit_code"] = json!((1 + u32::from(seat)).to_string());
+            let session = Uuid::from_u128(60 + u128::from(seat) * 2);
+            let secure = Uuid::from_u128(61 + u128::from(seat) * 2);
+            body["session_id"] = json!(session.to_string());
+            body["secure_session_id"] = json!(secure.to_string());
+            body["caps_path"] = json!(Uuid::from_u128(70 + u128::from(seat)).to_string());
+            self.sessions.lock().unwrap().insert(session.to_string());
+            self.users
+                .lock()
+                .unwrap()
+                .insert(session.to_string(), agent_id.to_string());
+            self.online
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let started = self.started.count.load(Ordering::Acquire);
+            let response = reqwest::Client::builder()
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap()
+                .post(format!("{}/agent/{}/", self.base, agent_id))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                response.status().is_success(),
+                "the mock grid service refused the admission: {}",
+                response.status()
+            );
+            let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(value["success"], true, "{value}");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while self.started.count.load(Ordering::Acquire) == started {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            CircuitExpect {
+                agent_id,
+                session_id: session,
+                generation: Uuid::nil(),
+                circuit_code: 1 + u32::from(seat),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
         }
