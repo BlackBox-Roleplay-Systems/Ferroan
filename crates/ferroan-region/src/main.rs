@@ -20568,9 +20568,15 @@ mod tests {
         assert!(chain[3]["item"].is_null(), "a look names no item");
 
         // The fields the service holds when the save reads them: the pin's own
-        // recorded stored fields for the look-only save, which are what the
-        // wear, the append and the take-off before it left behind.
-        let mut stored: Vec<(String, String)> = last["stored"]
+        // recorded stored fields for the *first* operation, the wear at the free
+        // point, which hold no attachment row — what the resident wore before
+        // this walk. Q887's review FIX 2 seeds from here and not from the last
+        // operation's stored fields: those already hold `_ap_5` = the second
+        // item, the very row this walk expects after the wear, the append and
+        // the take-off, so a worker that dropped every change would still post
+        // it and the merge would go unwitnessed. From the first operation's
+        // empty rows the written `_ap_5` can only come from the merge.
+        let mut stored: Vec<(String, String)> = chain[0]["stored"]
             .as_array()
             .expect("the stored fields")
             .iter()
