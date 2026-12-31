@@ -114,6 +114,15 @@ const CHAT_TEXT: &str = "first hour 922";
 const IM_TEXT: &str = "first hour 922 im";
 const IM_FROM_AVATAR: u8 = 0;
 
+/// Who a refusal of an instant message comes from.
+///
+/// `InstantMessageModule.OnInstantMessage` (181-186 at Pin10 `7dbaf74dd6`) builds
+/// the failed delivery's `BusyAutoResponse` with the literal `"System"` as its
+/// `fromAgentName`, and `LLClientView.SendInstantMessage` (1167-1200) writes it into
+/// the packet. The sentence it carries is not compared, and [`refusal_read`] says
+/// why.
+const REFUSAL_FROM: &str = "System";
+
 /// The messages that answer one step, by number. The name the recording prints
 /// comes from the template, not from here, so a step's answer list cannot drift
 /// from the message it names.
@@ -140,13 +149,15 @@ static MESSAGE_ANSWERS: [MsgId; 1] = [InstantMessagePacket::ID];
 ///
 /// [`Where::Either`] is a message the region broadcasts to every agent in the
 /// region, so either viewer's circuit carries it and both are worth polling. The
-/// other two are a message only one of the two viewers can be the answer to, and
-/// polling both circuits for one is how a sender-only chat echo, a bounced
-/// instant message or another avatar's profile came to satisfy a row: the region
-/// addresses those to one client, and the two circuits are the only thing that
-/// says which client got it. `ChatFromSimulator` carries no recipient field at
+/// single-circuit variants are a message only one of the two viewers can be the
+/// answer to, and polling both circuits for one is how a sender-only chat echo, a
+/// bounced instant message or another avatar's profile came to satisfy a row: the
+/// region addresses those to one client, and the two circuits are the only thing
+/// that says which client got it. `ChatFromSimulator` carries no recipient field at
 /// all -- `LLClientView.SendChatMessage` (1108-1122 at Pin10 `7dbaf74dd6`) writes
-/// a source, an owner, a type and the text, and nothing else.
+/// a source, an owner, a type and the text, and nothing else. [`Where::Delivery`]
+/// is the exception that proves the rule: one exchange, two circuits, and each
+/// circuit's packet read by a different predicate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Where {
     /// Either circuit.
@@ -155,12 +166,32 @@ enum Where {
     Owner,
     /// The standing observer's circuit, the one that did not ask.
     Chat,
+    /// Both circuits, each carrying a different fact about one exchange.
+    ///
+    /// An instant message is the one step whose answer is not on a single circuit.
+    /// `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`)
+    /// relays a delivery to the recipient and, when the relay fails and the
+    /// recipient's client is not null, calls `client.SendInstantMessage` on the
+    /// *sender's* client with a `BusyAutoResponse` (181-186). Allowing only the
+    /// recipient -- which is what [`Where::Chat`] did -- therefore could not see a
+    /// refusal at all, and a region that answered a delivery with a refusal recorded
+    /// MISSING, the one verdict `gaps.txt` excuses. Both circuits are polled and
+    /// each is read by its own predicate: [`message_read`] on the recipient's and
+    /// [`refusal_read`] on the sender's, and only the first can return
+    /// [`Read::Answer`], so a successful delivery is still required.
+    Delivery,
 }
 
 impl Where {
     /// Whether this step's rule allows a packet that arrived on `circuit`.
+    ///
+    /// `circuit` is always one of the two the walk actually drives, so
+    /// [`Where::Delivery`] is a rule and never an arrival.
     fn permits(self, circuit: Where) -> bool {
-        self == Where::Either || self == circuit
+        match self {
+            Where::Either | Where::Delivery => true,
+            Where::Owner | Where::Chat => self == circuit,
+        }
     }
 }
 
@@ -168,9 +199,13 @@ impl Where {
 /// [`answers`] is never asked, and the walk's own [`Where`] for it is unused.
 fn circuit_of(id: &str) -> Where {
     match id {
-        // The region relays both of these to a viewer other than the one that
-        // sent them, and only that viewer's circuit is the answer.
-        "chat" | "instant-message" => Where::Chat,
+        // The region relays a chat to a viewer other than the one that sent it,
+        // and only that viewer's circuit is the answer.
+        "chat" => Where::Chat,
+        // A delivery reaches the recipient and a refusal of it reaches the sender,
+        // so both circuits are polled and each carries a different fact. See
+        // [`Where::Delivery`].
+        "instant-message" => Where::Delivery,
         // `LLClientView.SendAvatarProperties` (3380-3397 at Pin10) writes the
         // reply on the circuit that asked for it.
         "look-at-profile" => Where::Owner,
@@ -841,21 +876,34 @@ fn answers(id: &str) -> &'static [MsgId] {
     }
 }
 
+/// Whether `packet` carries one of the message numbers [`answers`] lists for the
+/// step `id`.
+fn is_answer_to(packet: &IncomingPacket, id: &str) -> bool {
+    answers(id).contains(&packet.id)
+}
+
 /// What an arriving packet is to the step it is being read for.
 ///
 /// The message number is the first question and not the last one. [`answers`]
 /// lists the messages the region sends *to the client* for a step, which rules
 /// out the viewer's own packet coming back, and [`Seek`] then rules out the
 /// traffic that happens to be in flight: the other viewer's avatar, the box the
-/// link step rezzed, a chat about somebody else, a profile for another avatar.
+/// link step rezzed, a profile for another avatar.
 ///
 /// A packet that is neither is [`Read::Other`] and the wait carries on, because
 /// keeping unrelated traffic out of the verdict is the point: a region that
 /// answers a build with an object update and a region that sends an unrelated prim
 /// update in the same window are not the same fact, and only one of them is a
-/// PASS.
+/// PASS. So is traffic that names an identity this step is not about -- another
+/// avatar talking, another avatar's instant message -- which used to be a
+/// [`Read::Wrong`] and turned a region's silence into a FAIL that blamed it for
+/// something it was doing correctly.
+///
+/// This is the recipient's side of the question. [`read_on`] is the one
+/// [`slice`] asks, because an instant message has a second predicate on the
+/// sender's circuit and only the drain knows which circuit a packet came on.
 fn read_of(packet: &IncomingPacket, id: &str, seek: &Seek, built: &Built) -> Read {
-    if !answers(id).contains(&packet.id) {
+    if !is_answer_to(packet, id) {
         return Read::Other;
     }
     match seek {
@@ -866,6 +914,28 @@ fn read_of(packet: &IncomingPacket, id: &str, seek: &Seek, built: &Built) -> Rea
         Seek::Message { who, to, text } => message_read(packet, *who, *to, text),
         Seek::Profile { who, avatar } => profile_read(packet, *who, *avatar),
     }
+}
+
+/// [`read_of`] for a packet that arrived on `arrived`, which for an instant
+/// message decides which of the step's two predicates asks the question.
+///
+/// A delivery and a refusal of one delivery carry the same message number on two
+/// different circuits -- `InstantMessageModule.OnInstantMessage` (141-190 at Pin10
+/// `7dbaf74dd6`) relays a successful delivery to the recipient and sends the
+/// *sender* a `BusyAutoResponse` when the relay fails (181-186) -- and the circuit
+/// is the only thing that says which arrived. Which circuit a packet came on is a
+/// property of the drain rather than of the seek, so this is where the two are
+/// told apart and [`read_of`] keeps one question per seek. Every other step ignores
+/// `arrived`: [`Where::Either`] polls both circuits for one broadcast, and the
+/// single-circuit steps only ever poll one.
+fn read_on(packet: &IncomingPacket, id: &str, seek: &Seek, built: &Built, arrived: Where) -> Read {
+    if !is_answer_to(packet, id) {
+        return Read::Other;
+    }
+    if let (Where::Owner, Seek::Message { who, to, .. }) = (arrived, seek) {
+        return refusal_read(packet, *who, *to);
+    }
+    read_of(packet, id, seek, built)
 }
 
 /// Whether a reported position is [`MOVED`] further along the walk's axis than
@@ -965,13 +1035,25 @@ fn linked_read(packet: &IncomingPacket, root: u32, child: u32) -> Read {
 /// source, an owner, a type, a position and the text, and no recipient, so the
 /// circuit is what says the intended viewer got it and the source is what says the
 /// words are the walker's. A packet with each expected message number and zero
-/// body bytes qualified before, and so did a chat from another avatar.
+/// body bytes qualified before.
+///
+/// A say from another avatar is neither a wrong answer nor an answer at all. The
+/// pin writes no recipient, so the region relays every say in the region to every
+/// client and the observer's circuit carries other avatars' words as a matter of
+/// course; calling one a wrong answer turned a region that never relayed the
+/// walker's words into a FAIL blaming it for traffic it had every right to send,
+/// which is FIX 4's second half. A say with no source at all is a different fact
+/// and still a wrong answer: `nil` is not a third avatar, it is this step's
+/// message number carrying nothing, and that is the packet the review replayed.
 fn chat_read(packet: &IncomingPacket, who: Uuid, text: &str) -> Read {
     let Ok(chat) = packet.decode::<ChatFromSimulator>() else {
         return Read::Wrong("a chat the bot could not decode".to_owned());
     };
     if chat.chat_data.source_id != who {
-        return Read::Wrong("a chat from another avatar".to_owned());
+        if chat.chat_data.source_id.is_nil() {
+            return Read::Wrong("a chat with no source at all".to_owned());
+        }
+        return Read::Other;
     }
     if chat.chat_data.chat_type != world::CHAT_SAY {
         return Read::Wrong("a chat that is not a say".to_owned());
@@ -988,13 +1070,22 @@ fn chat_read(packet: &IncomingPacket, who: Uuid, text: &str) -> Read {
 /// `LLClientView.SendInstantMessage` (1167-1200 at Pin10 `7dbaf74dd6`) writes the
 /// sender into `AgentData.AgentID` and the recipient, the dialog and the text into
 /// the message block, so a bounce -- which swaps the two ids or answers in another
-/// dialog -- and a message about somebody else are both on the wire to refuse.
+/// dialog -- is on the wire to refuse. A message somebody else sent is not: it is
+/// traffic on the recipient's circuit and not a reply to this step, for the reason
+/// [`chat_read`] gives, and an instant message with no sender at all is the packet
+/// the review replayed rather than a stranger's.
+///
+/// This is the recipient's predicate. A refusal of the delivery is read on the
+/// sender's circuit by [`refusal_read`], and only this one can answer.
 fn message_read(packet: &IncomingPacket, who: Uuid, to: Uuid, text: &str) -> Read {
     let Ok(message) = packet.decode::<InstantMessagePacket>() else {
         return Read::Wrong("an instant message the bot could not decode".to_owned());
     };
     if message.agent_data.agent_id != who {
-        return Read::Wrong("an instant message from another avatar".to_owned());
+        if message.agent_data.agent_id.is_nil() {
+            return Read::Wrong("an instant message with no sender at all".to_owned());
+        }
+        return Read::Other;
     }
     if message.message_block.to_agent_id != to {
         return Read::Wrong("an instant message addressed to another avatar".to_owned());
@@ -1008,6 +1099,54 @@ fn message_read(packet: &IncomingPacket, who: Uuid, to: Uuid, text: &str) -> Rea
         );
     }
     Read::Answer
+}
+
+/// A refusal of the delivery, read on the circuit of the viewer that sent it.
+///
+/// `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`) hands an
+/// incoming message to the transfer module with a callback, and when the relay fails
+/// and the recipient's client is not null it calls `client.SendInstantMessage` on
+/// the *sender's* client (181-186) with a `GridInstantMessage` whose `fromAgentName`
+/// is the literal `"System"`, under the `BusyAutoResponse` dialog, saying
+/// `Unable to send instant message. User is not logged in.`
+/// `LLClientView.SendInstantMessage` (1167-1200) writes the original message's
+/// `fromAgentID` into `AgentData.AgentID` and its `toAgentID` into `ToAgentID`, so a
+/// refusal on the sender's circuit names this step's sender and this step's
+/// recipient, and the region sends no other instant message on that circuit: a
+/// successful delivery is relayed to the recipient alone, which is what
+/// [`Where::Delivery`] is for.
+///
+/// A refusal is a [`Read::Wrong`] and not an answer -- the step asks whether the
+/// delivery arrived and a refusal says it did not -- and it does not end the wait
+/// either, so a region that refuses and then delivers still records PASS:
+/// [`Heard::wrong`] keeps the first and [`resolve`] puts an answer over it. What it
+/// cannot be is silence, which is the defect: with the recipient saying nothing, a
+/// refusal nobody polled left the row MISSING and `fixtures/first-hour/gaps.txt`
+/// excused it.
+///
+/// Neither the dialog byte nor the sentence is compared. `BusyAutoResponse` is an
+/// `InstantMessageDialog` value, that enum lives in OpenMetaverse, and the pin's
+/// tree does not carry it, so its byte is not measurable here -- [`IM_FROM_AVATAR`]
+/// is what this step *sent*, not what a refusal comes back in. Comparing the
+/// sentence too would turn a refusal worded differently from this revision's back
+/// into silence, which is the same defect by another route, so the three fields the
+/// pin writes are the whole question. The note names the refusal without carrying
+/// the region's own bytes: a recording is one line per row
+/// (`first_hour::recording_text`) and a note with a newline in it would break
+/// `first_hour::parse_recording`, which splits on lines.
+fn refusal_read(packet: &IncomingPacket, who: Uuid, to: Uuid) -> Read {
+    let Ok(message) = packet.decode::<InstantMessagePacket>() else {
+        return Read::Wrong(
+            "an instant message on the sending circuit the bot could not decode".to_owned(),
+        );
+    };
+    if message.agent_data.agent_id != who || message.message_block.to_agent_id != to {
+        return Read::Other;
+    }
+    if field_str(&message.message_block.from_agent_name) != REFUSAL_FROM {
+        return Read::Other;
+    }
+    Read::Wrong("the region refused the delivery instead of making it".to_owned())
 }
 
 /// The profile's answer: the asked-about avatar's profile, to the viewer that
@@ -1041,10 +1180,14 @@ fn name_of(packet: &IncomingPacket) -> String {
 /// Drive the circuits until an answer arrives, and say what the wait heard.
 ///
 /// The circuits are only the ones [`circuit_of`] allows for the step, and a
-/// packet is only the step's answer if [`read_of`] says so. Both were looser
+/// packet is only the step's answer if [`read_on`] says so. Both were looser
 /// before: either circuit was polled for every step, and the message number was
 /// the whole question, so a sender-only chat echo, a bounced instant message and
 /// another avatar's profile could each satisfy the row.
+///
+/// Each session is passed to [`slice`] as the circuit it is, which is what lets one
+/// step read a delivery on the recipient's circuit and a refusal of that delivery
+/// on the sender's.
 async fn wait_for_answer(
     owner: &mut Session,
     chat: &mut Session,
@@ -1056,10 +1199,14 @@ async fn wait_for_answer(
     let deadline = Instant::now() + first_hour::STEP_WAIT;
     let mut heard = Heard::default();
     while Instant::now() < deadline {
-        if circuit.permits(Where::Owner) && slice(owner, id, seek, built, &mut heard).await {
+        if circuit.permits(Where::Owner)
+            && slice(owner, id, seek, built, Where::Owner, &mut heard).await
+        {
             return heard;
         }
-        if circuit.permits(Where::Chat) && slice(chat, id, seek, built, &mut heard).await {
+        if circuit.permits(Where::Chat)
+            && slice(chat, id, seek, built, Where::Chat, &mut heard).await
+        {
             return heard;
         }
     }
@@ -1078,11 +1225,16 @@ async fn wait_for_answer(
 /// to discard it with `continue`, which made a broken circuit indistinguishable
 /// from a region that said nothing, and MISSING is the one verdict a gaps line
 /// can excuse.
+///
+/// `arrived` is the circuit this session is, and [`read_on`] reads it: an instant
+/// message's delivery and its refusal carry the same message number on the two
+/// circuits, and this is the only place that knows which one a packet came on.
 async fn slice(
     session: &mut Session,
     id: &str,
     seek: &Seek,
     built: &mut Built,
+    arrived: Where,
     heard: &mut Heard,
 ) -> bool {
     if let Err(error) = session.drive(SLICE).await {
@@ -1091,7 +1243,7 @@ async fn slice(
     }
     while let Some(packet) = session.poll_inbox() {
         built.walker.note(&packet, built.walker.who);
-        match read_of(&packet, id, seek, built) {
+        match read_on(&packet, id, seek, built, arrived) {
             Read::Answer => {
                 heard.answer = Some(name_of(&packet));
                 return true;
@@ -1339,7 +1491,7 @@ mod tests {
     use super::{
         APART, Built, CHAT_TEXT, HERE, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_REASON,
         Read, Seek, Verdict, Where, advanced, answers, built_in, circuit_of, copy_place,
-        duplicate_of, link_of, no_builder, read_gaps, read_of, read_untried, row_of,
+        duplicate_of, link_of, no_builder, read_gaps, read_of, read_on, read_untried, row_of,
     };
     use crate::session::Agent;
     use crate::world;
@@ -2065,16 +2217,18 @@ mod tests {
         );
     }
 
-    /// The circuits the three message steps may answer on, and only those.
+    /// The circuits the knocked steps may answer on, and only those.
     ///
     /// `LLClientView.SendChatMessage` writes no recipient field, so the circuit is
     /// what says the intended viewer got the words; the profile request goes out on
-    /// the owner's circuit and its reply comes back on it. Every other step's answer
-    /// is a scene broadcast, which both circuits carry.
+    /// the owner's circuit and its reply comes back on it; an instant message's
+    /// delivery reaches the recipient and a refusal of it reaches the sender, so
+    /// that step polls both and [`read_on`] reads each with its own predicate.
+    /// Every other step's answer is a scene broadcast, which both circuits carry.
     #[test]
     fn the_circuits_are_the_ones_that_can_carry_the_answer() {
         assert_eq!(circuit_of("chat"), Where::Chat);
-        assert_eq!(circuit_of("instant-message"), Where::Chat);
+        assert_eq!(circuit_of("instant-message"), Where::Delivery);
         assert_eq!(circuit_of("look-at-profile"), Where::Owner);
         assert_eq!(circuit_of("walk"), Where::Either);
         assert_eq!(circuit_of("build-object"), Where::Either);
@@ -2085,6 +2239,97 @@ mod tests {
         assert!(!Where::Owner.permits(Where::Chat));
         assert!(Where::Chat.permits(Where::Chat));
         assert!(Where::Either.permits(Where::Owner) && Where::Either.permits(Where::Chat));
+        // A delivery is a rule about two arrivals and never one of them: `slice` is
+        // only ever called with the circuit a session actually is.
+        assert!(Where::Delivery.permits(Where::Owner) && Where::Delivery.permits(Where::Chat));
+    }
+
+    /// An ordinary say from a third identity is traffic and not a wrong answer.
+    ///
+    /// FIX 4's second half. `LLClientView.SendChatMessage` (1108-1122 at Pin10
+    /// `7dbaf74dd6`) writes no recipient field, so the region relays every say in
+    /// the region to every client and the observer's circuit carries other avatars'
+    /// words as a matter of course. `chat_read` called a say from another identity a
+    /// wrong answer, which turned the silence of a region that never relayed the
+    /// walker's words into a FAIL blaming the region for traffic it had every right
+    /// to send -- the review supplied exactly that packet and got a wrong answer.
+    ///
+    /// A say that *is* the walker's stays a wrong answer when its channel or its
+    /// text is not what the step asked for, and so does a chat with no source at
+    /// all: `nil` is not a third avatar, it is a packet that carried no body, and
+    /// the region sending this step's message number with nothing in it is a
+    /// different fact from a stranger talking.
+    #[test]
+    fn a_chat_from_a_third_avatar_is_traffic_and_not_a_wrong_answer() {
+        let walker = Uuid::from_u128(0xA1);
+        let stranger = Uuid::from_u128(0xC7);
+        let built = Built::default();
+        let seek = Seek::Chat {
+            who: walker,
+            text: CHAT_TEXT,
+        };
+
+        let mut said = ChatFromSimulator::default();
+        said.chat_data.source_id = stranger;
+        said.chat_data.chat_type = world::CHAT_SAY;
+        said.chat_data.message = b"somebody else's business".to_vec();
+        assert!(
+            matches!(
+                read_of(
+                    &packet_of(ChatFromSimulator::ID, &said),
+                    "chat",
+                    &seek,
+                    &built
+                ),
+                Read::Other
+            ),
+            "a stranger's say is unrelated traffic and must not answer the row"
+        );
+
+        // The walker's own words on another channel are still about this step.
+        said.chat_data.source_id = walker;
+        said.chat_data.chat_type = 0;
+        assert!(matches!(
+            read_of(
+                &packet_of(ChatFromSimulator::ID, &said),
+                "chat",
+                &seek,
+                &built
+            ),
+            Read::Wrong(_)
+        ));
+
+        // And a chat with no source at all is the packet the review replayed.
+        assert!(matches!(
+            read_of(&empty_body(ChatFromSimulator::ID), "chat", &seek, &built),
+            Read::Wrong(_)
+        ));
+    }
+
+    /// The sender's circuit is polled for an instant message, because a refusal of
+    /// the delivery arrives there and nowhere else.
+    ///
+    /// FIX 4's first half. `InstantMessageModule.OnInstantMessage` (141-190 at
+    /// Pin10 `7dbaf74dd6`) relays a failed delivery to the recipient and, when the
+    /// relay fails and the recipient's client is not null, calls
+    /// `client.SendInstantMessage` on the *sender's* client (181-186) with a
+    /// `BusyAutoResponse` from `"System"`. The gate allowed only the recipient, so
+    /// the loop in `wait_for_answer` never drove the sender's circuit, a refusal was
+    /// never read, and with the recipient silent the row recorded MISSING -- which
+    /// `fixtures/first-hour/gaps.txt:45` excuses. A refusal that can only be seen by
+    /// nobody cannot be a door the server never opened.
+    #[test]
+    fn the_sending_circuit_is_polled_for_a_refusal_of_the_delivery() {
+        assert!(
+            circuit_of("instant-message").permits(Where::Owner),
+            "the sender's circuit is not polled, so a refusal of the delivery cannot be seen"
+        );
+        // The recipient still carries the delivery itself, and a chat -- which the
+        // pin addresses to one viewer and never refuses -- is still that viewer's
+        // alone.
+        assert!(circuit_of("instant-message").permits(Where::Chat));
+        assert_eq!(circuit_of("chat"), Where::Chat);
+        assert!(!Where::Chat.permits(Where::Owner));
     }
 
     /// A chat, an instant message and a profile reply are decoded and checked, and
@@ -2094,6 +2339,13 @@ mod tests {
     /// message number was the whole question and a zero-length body decodes to
     /// zero-valued fields rather than failing. A sender-only chat echo, a bounced
     /// instant message and a profile for another avatar could each satisfy the row.
+    ///
+    /// The zero-valued fields are also what tells a stranger from a nonentity: a
+    /// chat or an instant message naming another avatar is traffic on the recipient's
+    /// circuit and [`Read::Other`], while one naming nobody is this step's message
+    /// number carrying nothing and stays a [`Read::Wrong`]. [`chat_read`] and
+    /// [`message_read`] are the recipient's predicates; the sender's is
+    /// [`refusal_read`], tested below.
     #[test]
     fn a_chat_an_instant_message_and_a_profile_are_read_and_not_counted() {
         let walker = Uuid::from_u128(0xA1);
@@ -2119,7 +2371,8 @@ mod tests {
             ),
             Read::Answer
         ));
-        // The same words from another avatar.
+        // The same words from another avatar, which is traffic the region relays to
+        // every client and not a reply to this step.
         said.chat_data.source_id = observer;
         assert!(matches!(
             read_of(
@@ -2128,7 +2381,7 @@ mod tests {
                 &seek,
                 &built
             ),
-            Read::Wrong(_)
+            Read::Other
         ));
         // Somebody else talking, in the walker's own words.
         said.chat_data.source_id = walker;
@@ -2194,6 +2447,8 @@ mod tests {
             Read::Wrong(_)
         ));
         sent.message_block.to_agent_id = observer;
+        // A message somebody else sent, which reaches this circuit as traffic and
+        // not as a reply to the step.
         sent.agent_data.agent_id = observer;
         assert!(matches!(
             read_of(
@@ -2202,7 +2457,7 @@ mod tests {
                 &seek,
                 &built
             ),
-            Read::Wrong(_)
+            Read::Other
         ));
         // Another dialog, which is how a blue box and a system message arrive.
         sent.agent_data.agent_id = walker;
@@ -2216,7 +2471,8 @@ mod tests {
             ),
             Read::Wrong(_)
         ));
-        // Somebody else's message, and the packet the review replayed.
+        // The walker's own message with somebody else's text, and the packet the
+        // review replayed.
         sent.message_block.dialog = IM_FROM_AVATAR;
         sent.message_block.message = b"another message".to_vec();
         assert!(matches!(
@@ -2285,6 +2541,88 @@ mod tests {
                 &built
             ),
             Read::Wrong(_)
+        ));
+    }
+
+    /// A refusal of the delivery is a wrong answer on the sender's circuit, and
+    /// nothing on that circuit is an answer.
+    ///
+    /// FIX 4's first half at the predicate. The packet is the shape the pin builds:
+    /// `InstantMessageModule.OnInstantMessage` (181-186 at Pin10 `7dbaf74dd6`) calls
+    /// `client.SendInstantMessage` on the *sender's* client with the original
+    /// message's two ids and the literal `"System"` as its `fromAgentName`, and
+    /// `LLClientView.SendInstantMessage` (1167-1200) writes them into
+    /// `AgentData.AgentID`, `ToAgentID` and `FromAgentName`.
+    ///
+    /// The dialog byte is left at a value this crate cannot measure -- `BusyAutoResponse`
+    /// is an `InstantMessageDialog` value and the pin's tree does not carry that enum,
+    /// so its byte is only ever measured by reflecting the deployed `OpenMetaverse.dll`
+    /// -- and the last case below is the one that matters for it: a refusal must not be
+    /// able to earn PASS, so the sender's predicate never returns [`Read::Answer`] and
+    /// the recipient's is unchanged.
+    #[test]
+    fn a_refusal_of_the_delivery_is_a_wrong_answer_on_the_sending_circuit() {
+        /// The packet the pin's failed-delivery callback builds.
+        fn refusal(walker: Uuid, observer: Uuid, from: &str) -> InstantMessagePacket {
+            let mut message = InstantMessagePacket::default();
+            message.agent_data.agent_id = walker;
+            message.message_block.to_agent_id = observer;
+            // Not `IM_FROM_AVATAR`: a refusal comes back in another dialog, and
+            // which one is not measurable from the pin.
+            message.message_block.dialog = 1;
+            message.message_block.from_agent_name = from.as_bytes().to_vec();
+            message.message_block.message =
+                b"Unable to send instant message. User is not logged in.".to_vec();
+            message
+        }
+
+        let walker = Uuid::from_u128(0xA1);
+        let observer = Uuid::from_u128(0xB5);
+        let built = Built::default();
+        let seek = Seek::Message {
+            who: walker,
+            to: observer,
+            text: IM_TEXT,
+        };
+        let read = |packet: &IncomingPacket, arrived: Where| {
+            read_on(packet, "instant-message", &seek, &built, arrived)
+        };
+
+        // The pin's refusal, on the circuit it arrives on.
+        let refused = refusal(walker, observer, "System");
+        assert!(matches!(
+            read(&packet_of(InstantMessagePacket::ID, &refused), Where::Owner),
+            Read::Wrong(_)
+        ));
+        // Not from "System", which is another avatar's message and not a refusal.
+        let named = refusal(walker, observer, "Resident Someone");
+        assert!(matches!(
+            read(&packet_of(InstantMessagePacket::ID, &named), Where::Owner),
+            Read::Other
+        ));
+        // Addressed to somebody else, which is not what this circuit is carrying.
+        let elsewhere = refusal(walker, Uuid::from_u128(0xC7), "System");
+        assert!(matches!(
+            read(
+                &packet_of(InstantMessagePacket::ID, &elsewhere),
+                Where::Owner
+            ),
+            Read::Other
+        ));
+
+        // No refusal can answer, on either circuit: the recipient's predicate still
+        // answers the delivery, and the sender's never answers at all.
+        let mut delivered = InstantMessagePacket::default();
+        delivered.agent_data.agent_id = walker;
+        delivered.message_block.to_agent_id = observer;
+        delivered.message_block.dialog = IM_FROM_AVATAR;
+        delivered.message_block.message = IM_TEXT.as_bytes().to_vec();
+        let delivery = packet_of(InstantMessagePacket::ID, &delivered);
+        assert!(matches!(read(&delivery, Where::Chat), Read::Answer));
+        assert!(!matches!(read(&delivery, Where::Owner), Read::Answer));
+        assert!(!matches!(
+            read(&packet_of(InstantMessagePacket::ID, &refused), Where::Chat),
+            Read::Answer
         ));
     }
 
