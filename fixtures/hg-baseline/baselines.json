@@ -206,7 +206,166 @@
           "band": "immediate"
         }
       ],
-      "regions": "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4\t1101710651287552\tFerroan HG\tNULL\tNULL\trandom-uuid\tNULL\t127.0.0.1\t9012\thttp://127.0.0.1:9012/\t256512\t256000\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\trandom-uuid\t9012\tNULL\t2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947\tNULL\t13\t00000000-0000-0000-0000-000000000000\t256\t256\t4\tclock\t00000000-0000-0000-0000-000000000000\t\t00000000-0000-0000-0000-000000000000\tNULL\nb7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5\t1099511628032000\thttp://127.0.0.1:9013/ Ferroan HG Partner\tNULL\tNULL\t1103909674543104\tNULL\t127.0.0.1\t0\thttp://127.0.0.1:9013/\t256000\t256000\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\trandom-uuid\t9013\tNULL\t00000000-0000-0000-0000-000000000000\tNULL\t0\t00000000-0000-0000-0000-000000000000\t256\t256\t524\tzero\t00000000-0000-0000-0000-000000000000\t\t00000000-0000-0000-0000-000000000000\tNULL"
+      "regions": "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4\t1101710651287552\tFerroan HG\tNULL\tNULL\trandom-uuid\tNULL\t127.0.0.1\t9012\thttp://127.0.0.1:9012/\t256512\t256000\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\trandom-uuid\t9012\tNULL\t2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947\tNULL\t13\t00000000-0000-0000-0000-000000000000\t256\t256\t4\tclock\t00000000-0000-0000-0000-000000000000\t\t00000000-0000-0000-0000-000000000000\tNULL\nb7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5\t1099511628032000\thttp://127.0.0.1:9013/ Ferroan HG Partner\tNULL\tNULL\t1103909674543104\tNULL\t127.0.0.1\t0\thttp://127.0.0.1:9013/\t256000\t256000\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\trandom-uuid\t9013\tNULL\t00000000-0000-0000-0000-000000000000\tNULL\t0\t00000000-0000-0000-0000-000000000000\t256\t256\t524\tzero\t00000000-0000-0000-0000-000000000000\t\t00000000-0000-0000-0000-000000000000\tNULL",
+      "hyperlink": {
+        "phases": [
+          {
+            "phase": "before the link",
+            "lookups": [
+              {
+                "kind": "grid",
+                "label": "the linked region by name",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f62795f6e616d652653434f504549443d30303030303030302d303030302d303030302d303030302d303030303030303030303030264e414d453d687474703a2f2f3132372e302e302e313a393031332f20466572726f616e20484720506172746e6572",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              },
+              {
+                "kind": "grid",
+                "label": "the linked region by position",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f62795f706f736974696f6e2653434f504549443d30303030303030302d303030302d303030302d303030302d30303030303030303030303026583d32353630303026593d323536303030",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              },
+              {
+                "kind": "grid",
+                "label": "the linked region by range",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f72616e67652653434f504549443d30303030303030302d303030302d303030302d303030302d30303030303030303030303026584d494e3d32353630303026584d41583d32353632353526594d494e3d32353630303026594d41583d323536323535",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              }
+            ],
+            "show": {
+              "command": "show hyperlinks",
+              "band": "immediate",
+              "lines": [
+                "No hyperlinks"
+              ]
+            }
+          },
+          {
+            "phase": "after the link",
+            "lookups": [
+              {
+                "kind": "grid",
+                "label": "the linked region by name",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f62795f6e616d652653434f504549443d30303030303030302d303030302d303030302d303030302d303030303030303030303030264e414d453d687474703a2f2f3132372e302e302e313a393031332f20466572726f616e20484720506172746e6572",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              },
+              {
+                "kind": "grid",
+                "label": "the linked region by position",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f62795f706f736974696f6e2653434f504549443d30303030303030302d303030302d303030302d303030302d30303030303030303030303026583d32353630303026593d323536303030",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c7420747970653d224c697374223e3c757569643e62376434653266392d356331382d346136332d396530372d3266386231643634613363353c2f757569643e3c6c6f63583e3235363030303c2f6c6f63583e3c6c6f63593e3235363030303c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e687474703a2f2f3132372e302e302e313a393031332f20466572726f616e20484720506172746e65723c2f726567696f6e4e616d653e3c666c6167733e3532343c2f666c6167733e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393031333c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393031332f3c2f7365727665725552493e3c736572766572506f72743e303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e72616e646f6d2d757569643c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f70617263656c4d6170546578747572653e3c6163636573733e303c2f6163636573733e3c726567696f6e5365637265743e313130333930393637343534333130343c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              },
+              {
+                "kind": "grid",
+                "label": "the linked region by range",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f72616e67652653434f504549443d30303030303030302d303030302d303030302d303030302d30303030303030303030303026584d494e3d32353630303026584d41583d32353632353526594d494e3d32353630303026594d41583d323536323535",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e62376434653266392d356331382d346136332d396530372d3266386231643634613363353c2f757569643e3c6c6f63583e3235363030303c2f6c6f63583e3c6c6f63593e3235363030303c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e687474703a2f2f3132372e302e302e313a393031332f20466572726f616e20484720506172746e65723c2f726567696f6e4e616d653e3c666c6167733e3532343c2f666c6167733e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393031333c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393031332f3c2f7365727665725552493e3c736572766572506f72743e303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e72616e646f6d2d757569643c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f70617263656c4d6170546578747572653e3c6163636573733e303c2f6163636573733e3c726567696f6e5365637265743e313130333930393637343534333130343c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e"
+              }
+            ],
+            "show": {
+              "command": "show hyperlinks",
+              "band": "immediate",
+              "lines": [
+                "Region Name",
+                "Location                         Region UUID",
+                "------------------------------------------------------------------------",
+                "http://127.0.0.1:9013/ Ferroan HG Partner",
+                "256000,256000 (1000,1000)        b7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5"
+              ]
+            }
+          },
+          {
+            "phase": "after the unlink",
+            "lookups": [
+              {
+                "kind": "grid",
+                "label": "the linked region by name",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f62795f6e616d652653434f504549443d30303030303030302d303030302d303030302d303030302d303030303030303030303030264e414d453d687474703a2f2f3132372e302e302e313a393031332f20466572726f616e20484720506172746e6572",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              },
+              {
+                "kind": "grid",
+                "label": "the linked region by position",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f62795f706f736974696f6e2653434f504549443d30303030303030302d303030302d303030302d303030302d30303030303030303030303026583d32353630303026593d323536303030",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              },
+              {
+                "kind": "grid",
+                "label": "the linked region by range",
+                "method": "POST",
+                "path": "/grid",
+                "body": "4d4554484f443d6765745f726567696f6e5f72616e67652653434f504549443d30303030303030302d303030302d303030302d303030302d30303030303030303030303026584d494e3d32353630303026584d41583d32353632353526594d494e3d32353630303026594d41583d323536323535",
+                "requestContentType": "application/x-www-form-urlencoded",
+                "status": 200,
+                "contentType": "application/xml",
+                "connection": "close",
+                "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+              }
+            ],
+            "show": {
+              "command": "show hyperlinks",
+              "band": "immediate",
+              "lines": [
+                "No hyperlinks"
+              ]
+            }
+          }
+        ],
+        "unlink": {
+          "label": "unlink the partner's region",
+          "command": "unlink-region \"http://127.0.0.1:9013/ Ferroan HG Partner\"",
+          "output": "Successfully unlinked http://127.0.0.1:9013/ Ferroan HG Partner",
+          "band": "immediate"
+        },
+        "regionsAfterUnlink": "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4\t1101710651287552\tFerroan HG\tNULL\tNULL\trandom-uuid\tNULL\t127.0.0.1\t9012\thttp://127.0.0.1:9012/\t256512\t256000\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\trandom-uuid\t9012\tNULL\t2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947\tNULL\t13\t00000000-0000-0000-0000-000000000000\t256\t256\t4\tclock\t00000000-0000-0000-0000-000000000000\t\t00000000-0000-0000-0000-000000000000\tNULL"
+      }
     },
     {
       "side": "b",
