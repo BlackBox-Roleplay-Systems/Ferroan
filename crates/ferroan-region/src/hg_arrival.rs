@@ -30,17 +30,17 @@
 //      OnNewClient 160-163 and OnCompleteMovementToRegion 165-179, the
 //      firing this module arms; the handler's decision core is hg_groups.rs)
 //   Addons/OpenSim.Addons.OfflineIM/OfflineIMRegionModule.cs
-//     (Initialise 50-81, the AddRegion registration at 88 and Name 132-134:
+//     (Initialise 50-81, the AddRegion registration at 88 and Name 132-135:
 //      the offline module's selection gate)
 //   Addons/OpenSim.Addons.OfflineIM/Remote/OfflineIMServiceRemoteConnector.cs
-//     (the config constructor 56-77, GetMessages 82-104 and MakeRequest
-//      161-176: the fetch path this module's client ports)
+//     (the config constructor 56-79, GetMessages 82-119 and MakeRequest
+//      162-176: the fetch path this module's client ports)
 //   Addons/OpenSim.Addons.OfflineIM/Service/OfflineIMService.cs
 //     (GetMessages 99-117, read for the fetch's read-then-delete contract
 //      and not re-ported; the compiled pin records it in
 //      fixtures/offlineim/service.json)
 //   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs
-//     (Initialise 70-89: the transfer module's selection gate; the decision
+//     (Initialise 70-88: the transfer module's selection gate; the decision
 //      core this module forwards through is Q331's instant_message.rs)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleCompleteAgentMovement 9456-9463, read for the event's firing
@@ -76,7 +76,7 @@
 //!   selects the module, and a non-empty `[Messaging] OfflineMessageURL`
 //!   selects its remote connector. The client posts `METHOD=GET` with the
 //!   `PrincipalID` to `{OfflineMessageURL}/offlineim` exactly as the pin's
-//!   `OfflineIMServiceRemoteConnector.GetMessages` (82–104, 161–176) does,
+//!   `OfflineIMServiceRemoteConnector.GetMessages` (82–119, 162–176) does,
 //!   and decodes each answered message with the store's own pinned grammar
 //!   (`ferroan_services`' `StoredMessage::from_fields`, the
 //!   `OfflineIMDataUtils.GridInstantMessage` reader). An empty URL is a
@@ -231,27 +231,35 @@ pub struct OfflineImClient {
 pub enum StoreReply {
     /// `reason = string.Empty; return true;` (145–146). Reached by a `RESULT`
     /// the dictionary does not hold — which is what an empty or undecodable
-    /// reply gives — and by any string that is neither `NULL` nor `false`.
+    /// reply gives — and by any string both of 135's tests miss.
     Saved,
-    /// `return false` with the reason at 137–141: `RESULT` is `NULL` or
-    /// `false`, case-insensitively, and `REASON` carries the service's words or
-    /// the connector's own `"Unknown error"`.
+    /// `return false` with the reason at 137–141. 135 is one `||` of two tests
+    /// that do not share a rule: `result == "NULL"` is C#'s ordinal string
+    /// equality and so case-sensitive, while `result.Equals("false",
+    /// InvariantCultureIgnoreCase)` is not. `null` and `Null` are therefore
+    /// saves and every case of `false` a refusal, and `REASON` carries the
+    /// service's words or the connector's own `"Unknown error"`. The asymmetry
+    /// costs the pin nothing, because the only writer of that element is its
+    /// own server: `NullResult` (`OfflineIMServiceRobustConnector.cs` 180–184)
+    /// writes `NULL` exactly and `BoolResult` 196–216 writes C#'s `True` and
+    /// `False`. A service of anyone else's could answer a lowercase `null` and
+    /// have its message stored and reported as saved.
     Refused(String),
 }
 
 impl OfflineImClient {
     /// `{OfflineMessageURL}/offlineim`, the URL the pin's `MakeRequest` posts
-    /// to (161–176).
+    /// to (162–176, the endpoint at 169).
     pub fn new(base_uri: &str) -> Self {
         Self {
             endpoint: format!("{base_uri}/offlineim"),
         }
     }
 
-    /// `OfflineIMServiceRemoteConnector.GetMessages` (82–104): `METHOD=GET`
+    /// `OfflineIMServiceRemoteConnector.GetMessages` (82–119): `METHOD=GET`
     /// with the `PrincipalID`, and the reply's `RESULT`. A missing `RESULT`, a
-    /// `NULL` or `false` (case-insensitive) string, and any non-map result are
-    /// the pin's empty list; a map is decoded entry by entry, each value that
+    /// `NULL` spelled exactly so or a `false` in any case, and any non-map
+    /// result are the pin's empty list; a map is decoded entry by entry, each value that
     /// is itself a map becoming one message and each other value skipped
     /// (100–103). The service deletes the rows inside this call
     /// (`OfflineIMService.cs` 116–117), so running it destroys the set it
@@ -280,9 +288,9 @@ impl OfflineImClient {
                 messages
             }
             Some(Field::Str(result)) => {
-                // `NULL` and `false` (case-insensitive) are the pin's logged
-                // failures; any other string falls through to the empty list
-                // exactly as the connector's `if`/`else if` does.
+                // 98's two tests: `NULL` exactly, or `false` in any case.
+                // Either is the pin's logged failure; any other string falls
+                // through to the empty list exactly as its `if` does.
                 if result == "NULL" || result.eq_ignore_ascii_case("false") {
                     let reason = match reply.get("REASON") {
                         Some(Field::Str(text)) => text.clone(),
@@ -304,11 +312,13 @@ impl OfflineImClient {
     /// `OfflineIMRegionModule.UndeliveredMessage` 225 (Q869): the thirteen
     /// fields of [`StoredMessage::to_fields`] with `METHOD=STORE` appended by
     /// `MakeRequest` (164), posted to the same `{OfflineMessageURL}/offlineim`
-    /// endpoint the `GET` uses (169), and the
-    /// reply's `RESULT` read the same way — `NULL` and `false`
-    /// (case-insensitive) are the two refusals, and a `RESULT` that is neither
-    /// a string nor absent falls through to [`StoreReply::Saved`] exactly as
-    /// `o.ToString()` does on a value that is not the string `"NULL"`.
+    /// endpoint the `GET` uses (169), and the reply's `RESULT` read the same
+    /// way — 135's `NULL` exactly and `false` in any case are the two
+    /// refusals, and a `RESULT` that is neither a string nor absent falls
+    /// through to [`StoreReply::Saved`] exactly as `o.ToString()` does on a
+    /// value that is not the string `"NULL"`: `ScanXmlResponse` (`ServerUtils.cs`
+    /// 460–493) puts only a string or a nested map in the reply, so no boolean
+    /// ever reaches that compare.
     ///
     /// The `Err` is the pin's throw, not a fourth answer: see [`StoreReply`].
     /// The reply bound is the region's existing service-call allowance
