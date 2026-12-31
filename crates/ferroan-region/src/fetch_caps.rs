@@ -1625,8 +1625,8 @@ impl FetchCaps {
         // (177-180), and `AssetServerPostHandler.cs` 106-112 serializes that
         // answer as a **200** carrying the zero as its `<string>`, setting no
         // status of its own on the path. `AssetClient::store` reads a completed
-        // exchange whose echo is not the id it sent as `Ok(false)`
-        // (`remote_asset.rs` 139-158), and 412-420 reads neither result: 416
+        // exchange whose reply reaches no UUID but the zero as `Ok(None)`
+        // (`remote_asset.rs` 134-148), and 412-420 reads neither result: 416
         // runs and **persists** 413's repoint. The item is therefore left
         // pointing at an asset nothing stored, and 419 answers the id that was
         // never stored to a viewer told the save completed.
@@ -3513,9 +3513,7 @@ mod tests {
                         log_assets.lock().unwrap().push("asset".to_owned());
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -3668,9 +3666,7 @@ mod tests {
                         recorded.lock().unwrap().push(format!("{creator} {id}"));
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -3829,9 +3825,7 @@ mod tests {
                         }
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -4182,9 +4176,7 @@ mod tests {
                     }
                     (
                         StatusCode::OK,
-                        format!(
-                            "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                        ),
+                        crate::remote_asset::serializer_document(&id.to_string()),
                     )
                 }
             }),
@@ -4507,9 +4499,7 @@ mod tests {
                             .push(format!("{name} {kind} {id} desc={description}"));
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -4935,12 +4925,12 @@ mod tests {
         /// refusal, so a further read fails the way the pin's service would.
         answers: std::sync::Mutex<Vec<SaveAnswer>>,
         /// What the asset service does with a stored document. Only `Admits`
-        /// echoes back the id the region sent; `Refuses` answers as
-        /// `AssetService.Store` does when the database could not take it, with
-        /// an id of its own, and both read as `Ok(false)` from
-        /// `AssetClient::store` (`remote_asset.rs` 139-158), while `Fails`
-        /// answers the status the pin's fault leaves behind HTTP and reads as
-        /// that client's `Err`.
+        /// echoes back the id the region sent, which reads as `Ok(Some(id))`
+        /// from `AssetClient::store` (`remote_asset.rs` 119-132); `Refuses`
+        /// answers as `AssetService.Store` does when the database could not
+        /// take it, with that zero as an id of its own, which reads as
+        /// `Ok(None)` (134-148), while `Fails` answers the status the pin's
+        /// fault leaves behind HTTP and reads as that client's `Err`.
         store: AssetStore,
         /// What `UPDATEITEM` does with the write: `Admits` and `Refuses` answer
         /// `True` and `False`, which `check_return` reports as `Ok`, and
@@ -5258,13 +5248,15 @@ mod tests {
     enum AssetStore {
         /// `AssetService.Store` (`AssetService.cs` 170-189) takes the document
         /// and the service echoes back the id that was sent, so
-        /// `AssetClient::store` answers `Ok(true)` (`remote_asset.rs` 139-158).
+        /// `AssetClient::store` answers `Ok(Some(id))` of that id
+        /// (`remote_asset.rs` 119-132).
         Admits,
         /// The database could not take the document and `Store` answers
-        /// `UUID.Zero` (177-180) — a normal reply carrying an id of its own,
-        /// which `AssetClient::store` reads as a store that did not take the
-        /// asset because the echoed id is not the one it sent. The reply is a
-        /// **200**: `AssetServerPostHandler.cs` 106-112 serializes `Store`'s
+        /// `UUID.Zero` (177-180) — a normal reply carrying that zero as its
+        /// `<string>`, which parses as a UUID and is the zero, so
+        /// `AssetClient::store` answers `Ok(None)` (`remote_asset.rs`
+        /// 134-148) and the asset stays on the id that was sent. The reply is
+        /// a **200**: `AssetServerPostHandler.cs` 106-112 serializes `Store`'s
         /// answer and sets no status of its own on that path.
         Refuses,
         /// Nothing answers the request at all, which is what a throw inside
@@ -5460,10 +5452,9 @@ mod tests {
                 axum::routing::post(move |request: axum::extract::Request| {
                     let mock = asset_mock;
                     async move {
-                        let bytes =
-                            axum::body::to_bytes(request.into_body(), 32 * 1024 * 1024)
-                                .await
-                                .unwrap();
+                        let bytes = axum::body::to_bytes(request.into_body(), 32 * 1024 * 1024)
+                            .await
+                            .unwrap();
                         mock.record("/assets/", bytes.to_vec());
                         let sent = ferroan_services::decode_asset(&bytes)
                             .map(|decoded| decoded.asset.id)
@@ -5496,9 +5487,7 @@ mod tests {
                         };
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{echoed}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&echoed.to_string()),
                         )
                     }
                 }),

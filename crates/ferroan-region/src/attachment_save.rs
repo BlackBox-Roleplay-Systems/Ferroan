@@ -522,7 +522,7 @@ mod tests {
         item: ItemAnswer,
         update: Answer,
         /// The asset service refuses the store, which `AssetClient::store`
-        /// reports as `Ok(false)` (`remote_asset.rs` 127–129).
+        /// reports as `Ok(None)` (`remote_asset.rs` 134–148).
         store_refused: AtomicBool,
         recorded: Mutex<Vec<(String, Vec<u8>)>>,
     }
@@ -822,9 +822,7 @@ mod tests {
     /// The .NET serializer string document the asset service answers with, the
     /// id it echoes being what makes `AssetClient::store` answer true.
     fn asset_reply(id: Uuid) -> String {
-        format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-        )
+        crate::remote_asset::serializer_document(&id.to_string())
     }
 
     fn result_reply(success: bool) -> String {

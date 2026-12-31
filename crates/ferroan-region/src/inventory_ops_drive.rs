@@ -5271,6 +5271,14 @@ mod tests {
         /// A status that is not a success, which the connector's 353-360 `catch`
         /// turns into the same `null` an empty reply gives.
         Outage,
+        /// A `<string>` carrying a default namespace, with an id that would
+        /// otherwise be assigned. `WebUtil.cs` 1674 and 1712 deserialize the
+        /// reply as a `string` and throw on that namespace however valid the id
+        /// inside it is, so the connector's 355 sees no reply and 372 assigns
+        /// nothing. This is the shape every mock in the crate answered with
+        /// before Q911 finding 1, and the one the review measured against the
+        /// pinned serializer.
+        Namespaced(Uuid),
     }
 
     /// The creator Q911's tests use. Distinct from [`MOVER`] and from
@@ -5445,16 +5453,6 @@ mod tests {
         }
     }
 
-    /// The document `AssetServerPostHandler.cs` 108-112 writes for the string
-    /// `AssetService.Store` answered: `ServerUtils.SerializeResult` over
-    /// `XmlSerializer(typeof(string))`, whose element `xml_string`
-    /// (`crates/ferroan-region/src/remote_asset.rs` 193-199) reads.
-    fn serializer_document(text: &str) -> String {
-        format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{text}</string>"
-        )
-    }
-
     /// The `GETFOLDER`, `GETFOLDERFORTYPE` and `GETROOTFOLDER` row the connector
     /// reads at 630-648, 190-199 and 180-188: the six fields `build_folder`
     /// takes, in the document's own order.
@@ -5496,23 +5494,41 @@ mod tests {
                         .unwrap_or_else(|error| panic!("the stored asset decodes: {error}"));
                     lock(&mock.timeline).push("METHOD=STOREASSET".to_owned());
                     lock(&mock.assets).push(decoded.asset.clone());
-                    // The five answers `AssetServicesConnector.Store` can read,
-                    // each in the document `AssetServerPostHandler.cs` 108-112
-                    // writes for it.
-                    let (status, text) = match lock(&mock.asset_answer).clone() {
-                        AssetAnswer::Echo => {
-                            (axum::http::StatusCode::OK, decoded.asset.id.to_string())
-                        }
-                        AssetAnswer::Replaced(id) => (axum::http::StatusCode::OK, id.to_string()),
-                        AssetAnswer::Zero => (axum::http::StatusCode::OK, Uuid::nil().to_string()),
-                        AssetAnswer::Garbage => {
-                            (axum::http::StatusCode::OK, "not-a-uuid".to_owned())
-                        }
+                    // The answers `AssetServicesConnector.Store` can read, each
+                    // in the document `AssetServerPostHandler.cs` 108-112 writes
+                    // for it — and one that is not that document at all, whose
+                    // whole point is a reply the pin's serializer throws on.
+                    let (status, body) = match lock(&mock.asset_answer).clone() {
+                        AssetAnswer::Echo => (
+                            axum::http::StatusCode::OK,
+                            crate::remote_asset::serializer_document(&decoded.asset.id.to_string()),
+                        ),
+                        AssetAnswer::Replaced(id) => (
+                            axum::http::StatusCode::OK,
+                            crate::remote_asset::serializer_document(&id.to_string()),
+                        ),
+                        AssetAnswer::Zero => (
+                            axum::http::StatusCode::OK,
+                            crate::remote_asset::serializer_document(&Uuid::nil().to_string()),
+                        ),
+                        AssetAnswer::Garbage => (
+                            axum::http::StatusCode::OK,
+                            crate::remote_asset::serializer_document("not-a-uuid"),
+                        ),
                         AssetAnswer::Outage => {
                             (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new())
                         }
+                        // The namespaced root `XmlSerializer(typeof(string))`
+                        // refuses, carrying an id that is valid and would
+                        // otherwise be assigned at 372.
+                        AssetAnswer::Namespaced(id) => (
+                            axum::http::StatusCode::OK,
+                            format!(
+                                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
+                            ),
+                        ),
                     };
-                    (status, serializer_document(&text)).into_response()
+                    (status, body).into_response()
                 }
             })
         };
@@ -6038,6 +6054,50 @@ mod tests {
                 "{what}: the service's id never reaches the item"
             );
         }
+    }
+
+    /// Q911 finding 1's fix over the shape the review measured. A `<string>`
+    /// carrying a default namespace is a document `XmlSerializer(typeof(string))`
+    /// throws on at `WebUtil.cs` 1674 and 1712, however valid the id inside it
+    /// is, so the connector's 355 sees no reply, 372 assigns nothing, and 218
+    /// leaves the item — and so the 267 — on the id `CreateAsset` drew.
+    ///
+    /// The decoder this replaced took the first literal `<string` element it
+    /// found and no namespace at all, so the same reply parsed and moved the
+    /// item onto [`REPLACED_ASSET`]: an asset no service holds, named by an item
+    /// the viewer was told was made.
+    #[tokio::test]
+    async fn a_landmark_create_keeps_the_drawn_id_when_the_reply_is_a_document_the_serializer_refuses()
+     {
+        let mock = MockCreate::new();
+        mock.seed(packet_folder(), creator());
+        mock.answer_asset_with(AssetAnswer::Namespaced(REPLACED_ASSET));
+        let (client, assets) = create_service(mock.clone()).await;
+        let made = match perform_create(&create(12, 3, 0), facts(), &client, Some(&assets)).await {
+            CreateEnd::Made(item) => item,
+            CreateEnd::Refused(item) => panic!("the add was served: {}", item.id),
+            CreateEnd::Nothing => panic!("a landmark create always makes an item"),
+        };
+        assert_eq!(
+            made.asset_id,
+            mock.stored_asset().id,
+            "218 reads the id the asset still carries, which is the drawn one"
+        );
+        assert_ne!(
+            made.asset_id, REPLACED_ASSET,
+            "a document the serializer refuses assigns nothing at 372"
+        );
+        let added = form_fields(&mock.of_method("ADDITEM")[0]);
+        assert_eq!(
+            values(&added, "AssetID"),
+            [made.asset_id.to_string()],
+            "1775's add carries the drawn id"
+        );
+        assert_eq!(
+            create_update_item(&made).asset_id,
+            made.asset_id,
+            "and 1777's 267 carries it too, the block copying the item's own field"
+        );
     }
 
     /// 226-238's branch: the viewer's subtype is the item's flags and the item is
