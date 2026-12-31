@@ -29,8 +29,15 @@
     </Reference>
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
+    <!-- This edge carries no AdditionalProperties, and none may be added unless the build
+         command passes the same property to every path. A property only this edge carries
+         makes every project reachable by both this edge and the pin's own bare edges exist
+         as two MSBuild instances writing one output directory, which is the intermittent
+         "being used by another process" a clean build reports (Q794, and the measurement in
+         fixtures/walk/README.md). GeneratePackageOnBuild is a no-op here: the one project in
+         the pin that sets it true, OpenSim.Data.Model, is in this graph neither directly nor
+         transitively. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.POS/OpenSim.Region.PhysicsModules.POS.csproj">
-      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
       <ReferenceOutputAssembly>true</ReferenceOutputAssembly>
     </ProjectReference>
   </ItemGroup>
