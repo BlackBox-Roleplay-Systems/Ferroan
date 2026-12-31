@@ -104,6 +104,57 @@ pub const TASK_INVENTORY_FILE_BYTES: &str = "task-inventory.file-bytes";
 /// (`xfer.files-bytes`), so the cache never holds more bytes than the engine it
 /// feeds. Charged on the refusal, under the route `task-inventory`.
 pub const TASK_INVENTORY_FILES_BYTES: &str = "task-inventory.files-bytes";
+/// Reads one viewer may hold open at once (`transfer.inflight`, Q939). The pin
+/// bounds nothing: `MakeAssetRequest` (`LLClientView.cs` 13292-13309 at Pin10)
+/// calls `m_assetService.Get` for every `TransferRequest` it admits and
+/// `LocalAssetServiceConnector.Get` (231-265) hands each miss straight to the
+/// connector's delegate, with no concurrency count, no queue depth and no
+/// per-client figure anywhere in the asset layer, while `HandleTransferRequest`
+/// (10192-10221) sends every `SimInventoryItem` request through
+/// `Util.FireAndForget` onto the process-wide pool. Ferroan's frame thread does no
+/// I/O (D39), so an admitted read leaves the frame as a job and the region's
+/// transfer worker answers it, and this is the per-circuit half of the row's two
+/// bounds: one viewer is one circuit's login scene, the count is kept per agent,
+/// and a viewer that opens eight notecards at once holds its own whole allowance
+/// and none of another's. The slot is taken before the job is queued and freed
+/// when the answer lands, so a viewer at the bound hears nothing at all — which
+/// is the pin's own answer to a read it has not served yet. Charged on the
+/// refusal, under the route `transfer`.
+pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
+/// Bytes of transfer answer one viewer's feed still carries
+/// (`transfer.bytes`, Q939). The pin has no figure: `SendAsset`
+/// (`LLClientView.cs` 3726-3808 at Pin10) chunks the whole of `AssetInf.Data` at
+/// 600 bytes a packet with no total in sight, and the only ceiling on what it
+/// will carry is the asset service's own document, which `AssetClient` caps at
+/// 16 MiB (`crates/ferroan-region/src/remote_asset.rs` 45) — so one viewer could
+/// ask for sixteen megabytes eight times over and the region would send all of
+/// it, paced by `ThrottleRates.Asset` (10500 B/s) and never dropped by it.
+/// Ferroan measures an answer's size before it is chunked, where the figure is
+/// first known, against what that viewer's feed still holds, and a viewer past
+/// it is told nothing: the pin has no partial answer to fall back on either,
+/// since `TransferInfo` and its `TransferPacket`s are cut together. The figure
+/// is bytes **outstanding** and not bytes spent — `AvatarPackets` charges a
+/// chunk as it queues it and gives it back as the circuit takes it
+/// (`crates/ferroan-scene/src/avatars.rs` 1065-1190) — so it dies with the seat
+/// rather than with the tally, and a relogin starts from zero with nothing to
+/// clear. A session total would be a different and wrong bound: the circuit
+/// drains the feed, so the total never comes down and the 129th read of an
+/// ordinary session is refused forever. Charged on the refusal, under the route
+/// `transfer`.
+pub const TRANSFER_BYTES: &str = "transfer.bytes";
+/// The asset-transfer jobs one region's queue holds and its transfer worker has
+/// not taken yet (`region.transfer-jobs`, Q939). The pin queues nothing: every
+/// admitted read runs on the process-wide thread pool
+/// (`Util.FireAndForget` 10203-10207) or on the asset connector's own delegate
+/// thread, and neither has a depth. Ferroan's frame posts the read and keeps
+/// serving, so the queue is bounded here and a full one refuses the read the
+/// silence the pin's refusals keep — no `TransferInfo`, no `TransferPacket`, no
+/// `TransferAbort` — and reports here. The worker's inbox frees a slot as it
+/// takes the job. A closed queue, no worker holding the receiver, is not this
+/// bound: the frame logs its own line and the read is refused the same way. The
+/// worker is the region's one transfer task
+/// (`crates/ferroan-region/src/asset_transfer_drive.rs`).
+pub const REGION_TRANSFER_JOBS: &str = "region.transfer-jobs";
 pub const MAPIMAGE_POST_BODY: &str = "mapimage.post-body";
 pub const MAPIMAGE_DATA_BYTES: &str = "mapimage.data-bytes";
 pub const MAPIMAGE_IMAGE_SIZE: &str = "mapimage.image-size";
@@ -263,6 +314,34 @@ pub const UDP_LAND_REPLY_HOLD: &str = "udp.land-reply-hold";
 /// a set waits, reported when the tail is held and once per episode rather than
 /// again on every frame it stays held (Q884).
 pub const UDP_MAP_HOLD: &str = "udp.map-hold";
+/// The member rows one circuit holds while the task outbox has no room for the
+/// rest of a (366)'s blocks (`State::held_members`, admitted by
+/// `State::take_member_blocks`). A member list leaves as blocks of 25 and the
+/// pin loses none of them however long it is: `HandleGroupMembersRequest` reads
+/// `members.Count` once (`LLClientView.cs` 11950), writes that number into every
+/// block's `GroupData.MemberCount` (11967) and walks the whole list with
+/// `while (indx < memberCount)` (11952), and each packet it builds goes to
+/// `LLUDPClient.EnqueueOutgoing`, which appends to an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156, 513-528). A
+/// refusal of the tail would therefore contradict the count the head advertises,
+/// so the tail waits here and leaves as `State::drain_task` empties the outbox —
+/// the hold-and-resume `udp.avatar-hold` and `udp.map-hold` give — and the
+/// outbox's own bound is not moved: `udp.task-outbox` still refuses a message
+/// that would push past its 1,024 queued datagrams, and a block that does not
+/// fit waits here instead of being dropped.
+///
+/// The bound is over the **sum across lists** and not over one list, and a lone
+/// list is admitted whatever its length: `groups.store-rows` bounds one read at
+/// 100,000 rows, so a count of this circuit's on a single list would refuse a
+/// list the pin answers, the refusal Q824 took back off the service's notice
+/// path. What the sum bounds is the number of answers a circuit can hold at
+/// once, which `client.group-requests` does not — that counts bridges in flight
+/// and releases the slot when the bridge answers, before the blocks it answered
+/// with have left. The observed value is the rows held when a block waits,
+/// reported once per episode rather than again on every pass the tail stays
+/// held, and the rows a refused list would have added when the sum is what
+/// refused it; both are soft, a delay and a refusal respectively.
+pub const UDP_GROUP_MEMBER_HOLD: &str = "udp.group-member-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
@@ -1067,6 +1146,15 @@ pub const CAP_JSON_BYTES: &str = "region.cap-json-bytes";
 /// over-deep body rather than the depth that body reached.
 pub const CAP_JSON_DEPTH: &str = "region.cap-json-depth";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
+/// The serialised document one `SimulatorFeatures` GET answers
+/// (`MAX_REPLY_BYTES`, `crates/ferroan-region/src/simulator_features.rs`), 2
+/// MiB and charged under the route `SimulatorFeatures` (Q918). The pin bounds
+/// nothing on that path and the feature map itself carries no bound, which is
+/// the pin's shape (D235); what this bounds is the copy one request serialises,
+/// and only region code grows it. `region.experience-llsd` and
+/// `region.object-media-llsd` are the same guard on the two other caps that
+/// answer a whole LLSD document.
+pub const REGION_SIMULATOR_FEATURES_BYTES: &str = "region.simulator-features-bytes";
 /// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
 /// filled at connect by `OnNewClient` (113-116) and read by the permission
 /// cache's consumers (Q644). The pin caps nothing and never removes an agent
@@ -1371,21 +1459,27 @@ pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Inventory operations the frame has admitted and the region has not answered
-/// yet (`region.inventory-op-jobs`, Q854). One job is one viewer
-/// `MoveInventoryItem` packet, and a place is taken when the frame admits it
-/// and freed when the frame applies that job's last delivery — or by the
-/// worker, where the job's read-backs found no row and post no completion —
-/// so the count holds jobs the worker has already taken and moved as well as
-/// the ones still sitting in the frame's channel. A packet carries up to 255
-/// blocks, because the template gives `InventoryData` a one-byte count, and the
-/// worker makes the one `MoveItems` call and every `GetItem` read-back for all
-/// of them, so this bounds packets in flight and not items. C# runs
-/// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to completion on
-/// the packet's own handler thread, so the bound is a Ferroan one like
-/// `region.response-jobs` is: the frame thread does no I/O (D39). A full bound
-/// refuses the packet before any service call — nothing moves and the mover
-/// hears nothing. The pin has no queue to fill; a move the inventory service
-/// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
+/// yet (`region.inventory-op-jobs`, Q854, extended by Q855, Q911, Q912 and
+/// Q929). One job is one viewer packet of whichever of the eight kinds `OpJob`
+/// carries — `MoveInventoryItem` (Q854), the three removals (Q855),
+/// `CreateInventoryItem` and the four folder packets (Q911), the three edits
+/// (Q912) and the two gesture toggles (Q929) — and a place is taken when the
+/// frame admits it and freed when the frame applies that job's last delivery,
+/// or by the worker where the job answers nothing and so has no delivery to
+/// wait for: a removal, a folder operation, a gesture toggle, a create the
+/// service refused, and a move whose read-backs found no row. The count
+/// therefore holds jobs the worker has already taken as well as the ones still
+/// sitting in the frame's channel. A
+/// move packet carries up to 255 blocks, because the template gives
+/// `InventoryData` a one-byte count, and the worker makes the one `MoveItems`
+/// call and every `GetItem` read-back for all of them, so this bounds packets in
+/// flight and not items. C# runs `Scene.MoveInventoryItem`
+/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
+/// thread, so the bound is a Ferroan one like `region.response-jobs` is: the
+/// frame thread does no I/O (D39). A full bound refuses the packet before any
+/// service call — nothing moves, nothing is stored and the viewer hears nothing.
+/// The pin has no queue to fill; a move the inventory service refuses still
+/// answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
 pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// Task moves one seated circuit has deferred while an earlier move of its is
 /// still out (`region.task-move-queued`, Q915). The pin's per-circuit `JobEngine`
@@ -1410,11 +1504,67 @@ pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// and a replaced or removed generation's queue is dropped at the moment the seat
 /// changes rather than left for the drain to discard.
 pub const REGION_TASK_MOVE_QUEUED: &str = "region.task-move-queued";
+/// Purges one region runs beside its ordered inventory worker
+/// (`region.inventory-purges`, Q911 finding 6). `PurgeInventoryDescendents`
+/// (285) is the one inventory packet the pin does not run to completion on the
+/// packet's own thread: `Scene.HandlePurgeInventoryDescendents`
+/// (`Scene.PacketHandlers.cs` 703-718) raises `PurgeFolderAsync` on the thread
+/// pool behind a `FireAndForget` (709-712) and returns, so a purge is ordered
+/// against nothing that follows it. Ferroan's region runs every admitted
+/// inventory job through one worker to keep two writes of one agent to one
+/// folder in order, and a purge that joined that queue held every later write of
+/// every viewer in the region for the length of one `PurgeFolder` call. Four
+/// places per region, hard: a purge that finds them all taken is dropped with
+/// this readout and the viewer is told nothing, which is what the pin's own
+/// fire-and-forget tells them. The place in `region.inventory-op-jobs` goes back
+/// when the purge gets one of these, because from that line the purge is no
+/// longer a job waiting on the ordered worker. The pin has no ceiling to compare
+/// with — its thread pool is unbounded — so 4 is a Ferroan bound and not a
+/// ported one, and it is the count of purges in flight and not of folders.
+pub const REGION_INVENTORY_PURGES: &str = "region.inventory-purges";
+/// UTF-16 code units one `CreateInventoryCategory` folder name may carry
+/// (`region.inventory-category-folder-name`, Q911 finding 8). The cut itself is
+/// the pin's and not a Ferroan one: `BunchOfCaps.CreateInventoryCategory` tests
+/// `folderName.Length > 63` at 1245 and takes `Substring(0, 63)` at 1246, 63
+/// being the length `InventoryFolderBase.Name` keeps. What the pin does not do is
+/// say so — its one debug line (1276-1277) belongs to the six body refusals and
+/// the two read failures, and a name it shortened is none of those — so an
+/// operator reading a region's diagnostics cannot see that a folder was saved
+/// under a different name than the viewer typed. This reports the cut, and only a
+/// cut: a name of exactly 63 units takes 1245's false branch and reports nothing.
+/// The observed value is the count the viewer's name carried rather than the
+/// bound, because that is the number the request put here, and the action is
+/// `Truncate`: the name's prefix survives and its tail is cut, which is what
+/// `Substring(0, 63)` does. The count is in UTF-16 code units and not in
+/// characters, because `.Length` at 1245 counts units and an astral character
+/// therefore costs two of them. The bound is the pin's, so unlike most of this
+/// catalog it refuses nothing: the folder is still added, under the shortened
+/// name.
+pub const REGION_INVENTORY_CATEGORY_FOLDER_NAME: &str = "region.inventory-category-folder-name";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object
 /// asset the frame thread cannot fetch (D39).
 pub const REGION_SCRIPT_REZ_JOBS: &str = "region.script-rez-jobs";
+/// New-script jobs the frame's queue holds (`region.rez-new-script-jobs`,
+/// Q897). One job is one `RezScript` (304) packet that has been decoded and is
+/// waiting for the region's worker to ask the frame for the gate and the write
+/// and then fetch the default script asset the frame thread cannot fetch (D39).
+/// Every packet takes a slot, the viewer's "New Script" included: the fork
+/// between it and `RezScriptFromAgentInventory` is on the frame thread in
+/// `Scene::apply_rez_new_script`, after the worker has taken the job, so a
+/// packet naming an item spends a slot of this bound here and is answered as
+/// stopped without the gate running. The pin runs the whole act to completion on the packet's own
+/// handler thread (`Scene.RezScript`, `Scene.Inventory.cs` 2575-2585) and caps
+/// nothing, so the bound is a Ferroan one and its shape is
+/// `region.inventory-rez-jobs`: sixteen jobs, the same figure the two
+/// inventory queues beside it carry. A full bound refuses the packet before
+/// the gate runs — nothing is put into the object's Contents and the viewer is
+/// told nothing, which is what the pin answers when its `OnRezScript` is null
+/// (`LLClientView.cs` 10654-10655). The item cap is not this id's: the row the
+/// add lands is charged to `object.task-items` under the route `rez-script`.
+/// Charged on the queue's own saturation, under the route `rez new script`.
+pub const REGION_REZ_NEW_SCRIPT_JOBS: &str = "region.rez-new-script-jobs";
 /// Bytes one script rez's inventory item name may carry
 /// (`region.script-rez-item-bytes`, Q450d): the engine's own ceiling on one
 /// LSL string, `ferroan_scripting::MAX_STRING_LEN`.
@@ -2668,6 +2818,51 @@ pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
 /// `message` in an `ImprovedInstantMessage` the region writes to a viewer
 /// (`im.viewer-message-bytes`).
 pub const IM_VIEWER_MESSAGE_BYTES: &str = "im.viewer-message-bytes";
+/// Private-message packets one recipient may have under way in a region
+/// (`im.viewer-under-way`, Q943). `InstantMessageModule.OnInstantMessage`
+/// (`InstantMessageModule.cs` 141-190 at Pin10 `7dbaf74dd6`) hands every admitted
+/// dialog to `MessageTransferModule.SendInstantMessage` on the caller's own
+/// thread and bounds nothing (`MessageTransferModule.cs` 140-184 at the same pin),
+/// so on the pin one sender's flood is only what `LLUDPServer`'s own read loop
+/// lets through. A Ferroan region queues a post on one worker per region and the
+/// frame's request channel refuses nothing while its loop lives, so this is the
+/// only count between that flood and the requests it names: the slot is keyed on
+/// `MessageBlock.ToAgentID`, the recipient, and not on the sender, so what it
+/// counts is how much one recipient's feed can be given, and a flood aimed at one
+/// recipient spends that recipient's window and no other's. Eight is the count
+/// `region.group-chat-posts` gives a group chat session's lines in flight. A ninth
+/// is refused with this readout, the packet is dropped and no task starts, and the
+/// sender is owed no answer for it. The `BusyAutoResponse` the pin writes for a
+/// message it could not deliver belongs to `deliver`'s answer for a recipient who
+/// is not here, and not to a refusal.
+pub const IM_VIEWER_UNDER_WAY: &str = "im.viewer-under-way";
+/// Recipients a region holds a private-message place budget for at once
+/// (`im.viewers-tracked`, Q943 — the id keeps the word viewers and is not renamed,
+/// and the key below is the recipient). The key of that budget is
+/// `MessageBlock.ToAgentID`, an id from outside, so a region that kept one entry
+/// per id it had ever seen would hold an unbounded map for the lifetime of the
+/// process, and the per-recipient bound above bounds the depth of each entry and
+/// not the count of them. A recipient past the bound is refused the way a
+/// recipient past `im.viewer-under-way` is refused: `accept` returns `None`, the
+/// packet is dropped and none is queued, while the post is still answered
+/// `Applied`. The map empties itself as recipients' last packets land, so the
+/// bound is on concurrency and not on how many recipients a region has served.
+pub const IM_VIEWERS_TRACKED: &str = "im.viewers-tracked";
+/// Accepted private-message deliveries one region may hold before a post is
+/// refused (`im.delivery-queue`, Q943). At the pin the handler is raised on the
+/// sending client's own packet worker — `LLClientView.cs` 555 builds
+/// `AsyncInUDP-{m_agentId}` and 8546 marks `ImprovedInstantMessage` async, so
+/// 786 queues it — that worker runs one action at a time (`JobEngine.cs` 71,
+/// 225, 246) and its queue is bounded at 5000 per client (`JobEngine.cs` 66,
+/// 187), dropping the job past that behind one log line (205-215). Ferroan's
+/// region has one worker for every circuit and not one per client, so this queue
+/// carries the whole region's deliveries and is bounded far below the pin's
+/// per-client 5000. A post past the bound is refused with this readout, the
+/// packet is dropped, and the post is still answered `Applied`, for the reason
+/// `im.viewer-under-way` gives. The pin drops past its own bound too, and the
+/// two bounds are reached in order: a packet with no place for its recipient is
+/// refused before it can reach this queue.
+pub const IM_DELIVERY_QUEUE: &str = "im.delivery-queue";
 
 /// Floats one body-create descriptor carries that must be usable.
 pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";

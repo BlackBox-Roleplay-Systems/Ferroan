@@ -1,0 +1,1545 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "generated_by": "cargo xtask private-message generate",
+  "rig": "in-process: the pin\u0027s InstantMessageModule and MessageTransferModule over one bare FixtureScene per case, both driven through their real Initialise, AddRegion and RegionLoaded, so the pin itself set InstantMessageModule.m_TransferModule from the scene\u0027s IMessageTransferModule registration and itself subscribed OnClientConnect (110-113) to the sender\u0027s LLClientView through EventManager.TriggerOnNewClient; the datagram is the pin\u0027s own LLClientView.SendInstantMessage (1167-1256) over a real LLUDPServer, LLUDPClient and loopback socket, read back and decoded with the pin\u0027s own Packet.BuildPacket; the message the pin\u0027s HandlerImprovedInstantMessage (9126-9149) built is captured from the view\u0027s OnInstantMessage event before the module is subscribed to it, and the rig then writes one field, \u0060timestamp\u0060, onto it before raising that event; the grid path\u0027s presence service is a recording proxy that answers GetAgents with no agents and holds the worker until the oracle has drained the sockets, so a case that expects silence is measured after the pin has decided rather than before it; nothing in this file re-implements a branch of the pin",
+  "packet_shape": {
+    "id": 254,
+    "need_validate_ids": true,
+    "class_reliable": true,
+    "class_zerocoded": true,
+    "written_header_hex": "400000000000ffff00fe",
+    "estate_block_member": false
+  },
+  "viewer_name_override_present": false,
+  "cases": [
+    {
+      "name": "message-from-agent",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "The ordinary private message. MessageTransferModule.SendInstantMessage (140-184) finds the recipient\u0027s root presence at 155-173, delivers to its ControllingClient and reports success, so InstantMessageModule\u0027s callback returns at 168-169 and the sender gets nothing back.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "a7267811f67a0093d5ca34c1377d02c751cd3c506890a2ed6495e2861a948618",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "message-from-agent-child",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "The same message with the recipient logged in only as a child agent: the loop at 155-173 leaves achildsp set and finds no root, so the delivery happens at the child branch at 174-180 instead. The bytes are the same shape, which is the point \u2014 the wire carries no root-or-child flag.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "child",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "a7267811f67a0093d5ca34c1377d02c751cd3c506890a2ed6495e2861a948618",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "start-typing",
+      "dialog": 41,
+      "delivered_to": "recipient",
+      "note": "Dialog 41. The pin\u0027s switch breaks on StartTyping (InstantMessageModule.cs 149) and the message is delivered like any other; it is the recipient\u0027s viewer that reads it as a typing indicator rather than text.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 41,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 41,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100293333333333333333333333333333333300f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "6dde98a0168cd1e29aac7ff8418fa092b5b132db40b3fca503fc4c2b4b1f531c",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 41,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "stop-typing",
+      "dialog": 42,
+      "delivered_to": "recipient",
+      "note": "Dialog 42, the same route: InstantMessageModule.cs 150 breaks on StopTyping and the recipient\u0027s presence delivers it.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 42,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 42,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a041002a3333333333333333333333333333333300f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "27ae98712079dec86bbc4b21c1c09b045f343932f366ea49eb2a792accce826b",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 42,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "busy-auto-response",
+      "dialog": 20,
+      "delivered_to": "recipient",
+      "note": "Dialog 20, delivered like MessageFromAgent because InstantMessageModule.cs 151 breaks on it. This is also the dialog the pin\u0027s own failure reply at 181-187 carries, so the case fixes that reply\u0027s shape from the receiving side: a BusyAutoResponse is an ordinary deliverable message, not a control one.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 20,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 20,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100143333333333333333333333333333333300f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "ac4a5afa7c63260a29a7cc962b1e1245495a8cac848a70a235a359837b9a0939",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 20,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "message-from-object",
+      "dialog": 19,
+      "delivered_to": "recipient",
+      "note": "Dialog 19, delivered because InstantMessageModule.cs 152 breaks on it. It is the one dialog besides MessageFromAgent that InstantMessageMuteCheck.IsMutedByRecipient looks at, and with no IMuteListService registered on the fixture scene that check answers false \u2014 a region with no mute list service mutes nothing \u2014 so the message reaches the recipient.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 19,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 19,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100133333333333333333333333333333333300f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "7cbaba81800b65e2fc1b47fd72811ab8d22977b50fcd7e78b34ee267308fd8a7",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 19,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "to-oneself",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "The recipient is the sender: the presence lookup at 155-173 finds the sender\u0027s own presence and SendInstantMessage puts the message back on the sender\u0027s socket, so there is one wire rather than two and the fixture reads one datagram off it. imSessionID is from ^ to at LLClientView.cs 1196-1200, which for equal ids is UUID.Zero whether or not that branch is taken.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "11111111-1111-1111-1111-111111111111",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "11111111-1111-1111-1111-111111111111",
+        "recipient_is_sender": true
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "11111111-1111-1111-1111-111111111111",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000001111111111111111111111111111111107000000444444444444444444444444444444440000c142004000430000a04100000000000000000000000000000000000000f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "b9b729de42afaea3f2d756b53fbda9863400a8f6ea3f8e201a650d0899f8fd5e",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "11111111-1111-1111-1111-111111111111",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "00000000-0000-0000-0000-000000000000",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "recipient-not-here",
+      "dialog": 0,
+      "delivered_to": "sender",
+      "note": "No presence for the recipient, so the loop at 155-180 finds nothing and SendGridInstantMessageViaXMLRPC (455-464) takes the message to the grid path, where the presence rig answers no agents; HandleUndeliverableMessage (186-205) finds no OnUndeliveredMessage handler and calls result(false), and InstantMessageModule\u0027s callback (166-189) answers with the BusyAutoResponse at 181-187. The reply is addressed by im.fromAgentID and im.toAgentID unchanged, so it claims to run from the sender to the recipient who was not there and it is the sender\u0027s own client that carries it; its agent_id and to_agent_id record both halves. Its four timestamp bytes are stamped from the wall clock by the eight-argument GridInstantMessage constructor (105-112), so its hex and digest are not recorded.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "absent",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 1,
+      "recipient_packet": null,
+      "sender_reply": {
+        "hex": null,
+        "sha256": null,
+        "length": 184,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 0,
+          "region_id": "00000000-0000-0000-0000-000000000000",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "offline": 0,
+          "dialog": 20,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": null,
+          "from_agent_name": "System",
+          "message": "Unable to send instant message. User is not logged in.",
+          "binary_bucket": ""
+        },
+        "bytes_omitted": "the four timestamp bytes are stamped from Util.UnixTimeSinceEpoch by the pin (GridInstantMessage.cs 101-102 for the handler\u0027s message, 105-112 for the reply, InstantMessageModule.cs 162-163 for a zero one), so they differ on every run; the length, the header and the other thirteen fields are recorded and the hex and digest are not",
+        "timestamp_nonzero": true
+      }
+    },
+    {
+      "name": "recipient-not-here-typing",
+      "dialog": 41,
+      "delivered_to": "none",
+      "note": "The same undeliverable grid path with dialog 41, which reaches the same result(false) \u2014 and then InstantMessageModule.cs 171-179 returns for StartTyping before it builds anything, so the pin answers nothing at all and the sender\u0027s socket stays quiet. grid_lookup_calls is 1 here: the silence is the dialog\u0027s doing, not the path\u0027s.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 41,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "absent",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 41,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 1,
+      "recipient_packet": null,
+      "sender_reply": null
+    },
+    {
+      "name": "dialog-not-handled",
+      "dialog": 4,
+      "delivered_to": "none",
+      "note": "Dialog 4 is outside the five InstantMessageModule.cs 146-156 breaks on, so the switch\u0027s default returns at 154-155 before the message ever reaches MessageTransferModule: no delivery, no grid lookup and no reply. The pin names no constant for 4 in this row, so the case carries the number and the fixture records it as one.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 4,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 4,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": null,
+      "sender_reply": null
+    },
+    {
+      "name": "nil-recipient",
+      "dialog": 0,
+      "delivered_to": "none",
+      "note": "ToAgentID is UUID.Zero while the real recipient is seated and logged in, so the drop is the nil id\u0027s doing and not the absence\u0027s: MessageTransferModule\u0027s SendInstantMessage returns at 142-144 on the IsZero guard before the presence loop, with no callback at all, so InstantMessageModule\u0027s reply branch at 166-189 never runs and neither socket carries anything.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "00000000-0000-0000-0000-000000000000",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "00000000-0000-0000-0000-000000000000",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": null,
+      "sender_reply": null
+    },
+    {
+      "name": "offline-byte-set",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "The viewer set MessageBlock.Offline to 2, a non-zero byte in the wire\u0027s U8 slot that the pin\u0027s own offline storage never writes \u2014 GroupsModule.cs 1195 stores (byte)1 and GroupsMessagingModule.cs 499 compares against 1 \u2014 sent here so the case witnesses the normalisation at GridInstantMessage.cs 88-91 mapping any non-zero byte to 1 rather than copying one: handler_message.offline is 1 from an input of 2. InstantMessageModule.cs 158-159 then clears it to 0 because the message came from a client rather than from the grid, so the wire carries 0 and the recipient is told nothing about the sender\u0027s offline flag.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 2,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 1,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f153650c546573742053656e646572000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "a7267811f67a0093d5ca34c1377d02c751cd3c506890a2ed6495e2861a948618",
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "timestamp-zero",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "The module stamps a zero timestamp at InstantMessageModule.cs 162-163. The pin\u0027s handler cannot produce one \u2014 it always passes addTimestamp true at LLClientView.cs 9146, GridInstantMessage.cs 101-102 stamps from Util.UnixTimeSinceEpoch and the viewer\u0027s own MessageBlock.Timestamp is never read \u2014 so the rig zeroes the field the handler stamped, which is the only way onto this branch. The stamped value is wall clock, so the delivered datagram\u0027s hex and digest are not recorded.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 0,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": null,
+        "sha256": null,
+        "length": 150,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": null,
+          "from_agent_name": "Test Sender",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": "the four timestamp bytes are stamped from Util.UnixTimeSinceEpoch by the pin (GridInstantMessage.cs 101-102 for the handler\u0027s message, 105-112 for the reply, InstantMessageModule.cs 162-163 for a zero one), so they differ on every run; the length, the header and the other thirteen fields are recorded and the hex and digest are not",
+        "timestamp_nonzero": true
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "name-length-limit",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "A 300-character FromAgentName. LLClientView.cs 1206 cuts it with Util.osUTF8Getbytes at 255 bytes including the NUL (Util.cs 2974\u002B), so 254 characters reach the wire under a length byte of 255 and the recipient reads back 254 of the 300. The input is not a packet the wire could have carried \u2014 MessageBlock.FromAgentName is a Variable 1 field, so a viewer\u0027s own name is capped at 254 characters and this cut would never fire on one \u2014 and the case hands the handler the long array directly, which is the only way onto this branch.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 301,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f15365ff4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "e4a814c7e21157c129de936093f7d71aed61a1fff4bf599b8758b23438b5b013",
+        "length": 393,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "message-length-limit",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "A 1200-character message, which the wire can carry because MessageBlock.Message is a Variable 2 field. LLClientView.cs 1211 cuts it at 1024 bytes including the NUL, so 1023 characters reach the wire, and the two length bytes at 1219-1220 carry 1024 little-endian, which is 00 04.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 1201
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f153650c546573742053656e6465720000044d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d000400deadbeef00000000",
+        "sha256": "3cbfb2d746f8b1c43a062052d150c5e97656142526bf415c9169b897ac6f5bc8",
+        "length": 1162,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "empty-name",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "An empty FromAgentName reaches the wire as a zero-length Variable 1 field: osUTF8Getbytes returns 0, so LLClientView.cs 1207-1209 writes a single 0 length byte and skips the field, and Util.FieldToString answers String.Empty for a zero-length array at Util.cs 1683.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "",
+        "message": "hello there",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 0,
+        "message_bytes": 12
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "hello there",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f15365000c0068656c6c6f207468657265000400deadbeef00000000",
+        "sha256": "e7a9d8c21720552a85e85f89187cc6a843058aedc5994f1039168cb6201e73eb",
+        "length": 138,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "",
+          "message": "hello there",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "empty-message",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "An empty message takes the len == 0 branch at LLClientView.cs 1212-1216, which writes two zero bytes where a length would go, so the recipient\u0027s viewer reads an empty message rather than a truncated one.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Test Sender",
+        "message": "",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 12,
+        "message_bytes": 0
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Test Sender",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f153650c546573742053656e6465720000000400deadbeef00000000",
+        "sha256": "a138a5f246e3f27c26e66f66b0a348780cc3b493ef6f631a8cfbef9fe4384095",
+        "length": 138,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Test Sender",
+          "message": "",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    },
+    {
+      "name": "claimed-name-is-sent",
+      "dialog": 0,
+      "delivered_to": "recipient",
+      "note": "A FromAgentName that is neither viewer\u0027s real name. InstantMessageModule\u0027s OnViewerInstantMessage, which would overwrite im.fromAgentName with the client\u0027s first and last name, is commented out at 134-140, so the name the sender claimed on the wire is the name the recipient receives. viewer_name_override_present in the document header records whether that comment is still there, and this case\u0027s assertion is what fails if it is not.",
+      "input": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "55555555-5555-5555-5555-555555555555",
+        "from_group": false,
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "offline": 0,
+        "dialog": 0,
+        "id": "00000000-0000-0000-0000-000000000000",
+        "timestamp_on_the_wire": 987654321,
+        "from_agent_name": "Impersonator Claimed",
+        "message": "the name above is not the sender\u0027s",
+        "binary_bucket": "deadbeef",
+        "from_agent_name_bytes": 21,
+        "message_bytes": 35
+      },
+      "seated": {
+        "sender": true,
+        "recipient": "root",
+        "recipient_agent": "22222222-2222-2222-2222-222222222222",
+        "recipient_is_sender": false
+      },
+      "handler_message": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "from_agent_name": "Impersonator Claimed",
+        "to_agent_id": "22222222-2222-2222-2222-222222222222",
+        "dialog": 0,
+        "from_group": false,
+        "message": "the name above is not the sender\u0027s",
+        "im_session_id": "00000000-0000-0000-0000-000000000000",
+        "offline": 0,
+        "position": {
+          "x": 96.5,
+          "y": 128.25,
+          "z": 20
+        },
+        "binary_bucket": "deadbeef",
+        "parent_estate_id": 7,
+        "region_id": "44444444-4444-4444-4444-444444444444",
+        "timestamp_nonzero": true,
+        "timestamp_carried_from_input": false,
+        "timestamp_source": "Util.UnixTimeSinceEpoch"
+      },
+      "timestamp_injected": 1700000000,
+      "grid_lookup_calls": 0,
+      "recipient_packet": {
+        "hex": "400000000100ffff00fe1111111111111111111111111111111100000000000000000000000000000000002222222222222222222222222222222207000000444444444444444444444444444444440000c142004000430000a04100003333333333333333333333333333333300f1536515496d706572736f6e61746f7220436c61696d6564002300746865206e616d652061626f7665206973206e6f74207468652073656e6465722773000400deadbeef00000000",
+        "sha256": "f6c456e5666e42d49e47d759307e2d17611561f18e8de0f579a27c1dbb72166c",
+        "length": 182,
+        "header": {
+          "sequence": 1,
+          "id": 254,
+          "reliable": true,
+          "zerocoded": false
+        },
+        "fields": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "session_id": "00000000-0000-0000-0000-000000000000",
+          "from_group": false,
+          "to_agent_id": "22222222-2222-2222-2222-222222222222",
+          "parent_estate_id": 7,
+          "region_id": "44444444-4444-4444-4444-444444444444",
+          "position": {
+            "x": 96.5,
+            "y": 128.25,
+            "z": 20
+          },
+          "offline": 0,
+          "dialog": 0,
+          "id": "33333333-3333-3333-3333-333333333333",
+          "timestamp": 1700000000,
+          "from_agent_name": "Impersonator Claimed",
+          "message": "the name above is not the sender\u0027s",
+          "binary_bucket": "deadbeef"
+        },
+        "bytes_omitted": null
+      },
+      "sender_reply": null
+    }
+  ]
+}
