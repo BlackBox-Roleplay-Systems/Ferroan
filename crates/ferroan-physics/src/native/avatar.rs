@@ -1131,8 +1131,26 @@ pub struct SceneCharacterState {
     /// `rec.MovedVelocity`: how far the last step really moved it, plus the
     /// gravity it gained after the move.
     pub linear_velocity: [f32; 3],
-    /// `rec.StepVelocity`: the velocity the last step asked for.
+    /// `rec.StepVelocity`: the velocity the last step asked for. This is the
+    /// solved one — the pin's own comment on the field calls it "the velocity the
+    /// avatar moved with in its last step" (`JoltPhysicsBackend.cs` 5579 at
+    /// Pin10) and the avatar recordings carry it as `ax`/`ay`/`az` — so it is
+    /// what the step ended up wanting to move at after gravity, the ground's
+    /// velocity, the jump, the pushes and the carry were applied to the command.
+    /// [`Self::desired_velocity`] is the command those were applied to.
     pub asked_velocity: [f32; 3],
+    /// `rec.DesiredVelocity` (5565 at Pin10), the command the last push set
+    /// before any of that. The pin stores it in `SetCharacterMovement` (3935)
+    /// and reads it at the top of `StepCharacter` (4108); what arrives is
+    /// `JoltCharacter.DesiredVelocity()` (`JoltCharacter.cs` 254-265), the held
+    /// target scaled by the walk, run or fly factor, which `PushMovement`
+    /// (239-248) sends. Ferroan's frame computes the same product over the same
+    /// intent, flying flag and tuning factors and `set_character_movement`
+    /// stores it on the entry, so this is the held command and not a solved
+    /// velocity. The two differ exactly where the step changed the command: a
+    /// fall adds gravity to [`Self::asked_velocity`] alone, and a push adds the
+    /// push's own velocity to it alone.
+    pub desired_velocity: [f32; 3],
     /// The ground body's scene handle, 0 when there is none.
     pub ground: u32,
     /// The ground body is the region terrain. The scene's only body on the
@@ -1158,6 +1176,37 @@ pub struct SceneCharacterState {
     pub placed: bool,
     /// `rec.UserData`, the descriptor's user data.
     pub user_data: u32,
+}
+
+/// One character's readout for one physics step that is **not** the last of its
+/// heartbeat (Q909's second FIX).
+///
+/// Neither server used to write a line for the steps in between. The pin
+/// requests the character buffer on the last backend step of a heartbeat only —
+/// `SimulateSubsteps` (`JoltScene.cs` 3288 at Pin10) passes `_charBuf` when
+/// `k == n - 1` and `Span<CharacterState>.Empty` for every step before it — and
+/// drains once at 3300, so a heartbeat that ran four steps reported one of them
+/// while `_stepCount` (incremented once per heartbeat at `k == 0`, 3293) said
+/// the region had stepped. Ferroan advanced the whole count in one
+/// [`RegionScene::advance`] call and drained once after it, for the same result.
+/// This is the readout the steps in between get: the same
+/// [`SceneCharacterState`] the drain reads, taken between two steps rather than
+/// after the last one.
+///
+/// The pose it carries is **raw**, and so is the pin's: `KeepInRegion` runs in
+/// `ApplyCharacterState` (`JoltCharacter.cs` 187-212), which the last step's
+/// report reaches and a mid-step read does not, and on the Ferroan side the clamp
+/// is inside [`RegionScene::drain_characters`], which is the last step's read.
+/// The split is symmetric — mid-step lines raw, the last line clamped — and a
+/// reader comparing the two servers' `pos=` across a heartbeat has to know it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepRecord {
+    /// Which step of the heartbeat this is, 0-based. The last step of a
+    /// heartbeat is absent and its readout rides
+    /// [`crate::CharacterAnswer::states`], which the drain takes.
+    pub step: i32,
+    /// The readout, the same `character_states_locked` read the drain takes.
+    pub state: SceneCharacterState,
 }
 
 /// The size probe's read-out (Q151): what `SetCharacterShape` (3867-3902) and
@@ -2625,12 +2674,21 @@ impl RegionScene {
     /// The drain's readout (4079) for every character, in step order.
     pub(crate) fn character_states(&self) -> Result<Vec<SceneCharacterState>, NativeError> {
         let _guard = system_lock();
-        self.character_states_locked()
+        Ok(self.character_states_locked())
     }
 
     /// [`Self::character_states`] with the lock already held, so a caller that
     /// clamps what it read can hold one lock across both.
-    fn character_states_locked(&self) -> Result<Vec<SceneCharacterState>, NativeError> {
+    ///
+    /// Infallible, and it never was not: the read is a getter per field of a
+    /// controller this scene made and holds, with no value from outside and no
+    /// refusal path, so the `Result` it returned could only ever be `Ok`.
+    /// [`Self::capture_step_record`] reads it between two steps of a recording
+    /// heartbeat, where a dropped step would leave a hole in the record Q909's
+    /// second FIX asks to close; taking the `Result` off the shared read makes
+    /// "no step is lost to a read that cannot fail" a fact of the types and not
+    /// a comment beside one.
+    fn character_states_locked(&self) -> Vec<SceneCharacterState> {
         let mut out = Vec::with_capacity(self.characters.len());
         for entry in &self.characters {
             // SAFETY:
@@ -2659,6 +2717,7 @@ impl RegionScene {
                     position: arr3(position),
                     linear_velocity: entry.moved_velocity,
                     asked_velocity: entry.step_velocity,
+                    desired_velocity: entry.desired,
                     ground: self.handles.get(&ground).copied().unwrap_or(0),
                     // The pin reports false with no ground record (4091-4092:
                     // `groundRec != null && …`); an airborne character's ground
@@ -2683,7 +2742,49 @@ impl RegionScene {
                 });
             }
         }
-        Ok(out)
+        out
+    }
+
+    /// Whether [`Self::advance`] captures each step it runs, one readout per
+    /// character per step, into [`Self::step_records`] (Q909's second FIX).
+    ///
+    /// The dispatch sets this before every advance and sets it `false` on every
+    /// heartbeat that carries no character job, so the flag never outlives the
+    /// heartbeat that asked for it and a region nobody reads the record for pays
+    /// no capture. It is the scene's own field and not an argument of `advance`
+    /// because the pin's equivalent is one too: `m_stepLog`, read once at
+    /// `Initialise` (`JoltScene.cs` 432-436 at Pin10) and read inside
+    /// `SimulateSubsteps`' step loop at every step it runs.
+    pub(crate) fn set_step_record(&mut self, record: bool) {
+        self.step_record = record;
+    }
+
+    /// The record's captured steps, in step order, and the buffer left empty.
+    ///
+    /// The thread takes them after the advance that filled them and before it
+    /// drains the last step's states, which is the order the two halves of one
+    /// heartbeat's record are written in. [`Self::advance`] empties the buffer
+    /// at its top as well, so an advance that failed — and whose heartbeat
+    /// therefore answered a refusal and took nothing — leaves nothing behind for
+    /// the next one to pick up and number its own steps after.
+    pub(crate) fn take_step_records(&mut self) -> Vec<StepRecord> {
+        std::mem::take(&mut self.step_records)
+    }
+
+    /// One step's readout for every character, into [`Self::step_records`].
+    ///
+    /// Runs between two steps of an advance that was told to record: after the
+    /// step's own `Update2` and before the next one's controllers, which is the
+    /// instant the pin's `TryGetCharacterState` (`JoltPhysicsBackend.cs` 4053 at
+    /// Pin10) reads from inside `SimulateSubsteps`' loop, and why the two
+    /// servers' mid-step lines carry the same quantities. The lock is taken here
+    /// and not passed in: `update` released it when it returned, and the scene's
+    /// reads take it one at a time because it is not reentrant.
+    pub(crate) fn capture_step_record(&mut self, step: i32) {
+        let _guard = system_lock();
+        for state in self.character_states_locked() {
+            self.step_records.push(StepRecord { step, state });
+        }
     }
 
     /// The Step phase 1 (5131-5147): step every controller, sync its marker
@@ -3790,7 +3891,7 @@ impl RegionScene {
     /// Returns the clamped states, in step order.
     pub(crate) fn drain_characters(&mut self) -> Result<Vec<SceneCharacterState>, NativeError> {
         let _guard = system_lock();
-        let mut states = self.character_states_locked()?;
+        let mut states = self.character_states_locked();
         for (index, state) in states.iter_mut().enumerate() {
             let Some(entry) = self.characters.get(index) else {
                 continue;

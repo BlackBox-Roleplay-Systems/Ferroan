@@ -294,12 +294,32 @@ pub fn alert_text(packet: &IncomingPacket) -> Option<String> {
 }
 
 pub fn teleport_to(agent: Agent, region_handle: u64, position: Vec3) -> TeleportLocationRequest {
+    teleport_to_looking_at(agent, region_handle, position, Vec3::X)
+}
+
+/// The same request with an explicit look direction.
+///
+/// `look_at` is the direction the region turns the walker onto once it lands:
+/// the pin's `EntityTransferModule.TeleportAgentWithinRegion` 701-776 zeroes the
+/// velocity, sends `TeleportStart` and `TeleportLocal` with `lookAt.Z = 0`, then
+/// calls `sp.RotateToLookAt(lookAt)`; Ferroan's `local_teleport` carries the
+/// request's look direction through the same shape. [`teleport_to`] keeps
+/// `Vec3::X` because every caller that predates this - the script-teleport
+/// scenario's own request, the harness's seed and culling paths - wants the
+/// region's default facing; the wall approach passes the arrival's own horizontal
+/// facing so the walker lands looking down the walk line it is about to walk.
+pub fn teleport_to_looking_at(
+    agent: Agent,
+    region_handle: u64,
+    position: Vec3,
+    look_at: Vec3,
+) -> TeleportLocationRequest {
     let mut message = TeleportLocationRequest::default();
     message.agent_data.agent_id = agent.agent_id;
     message.agent_data.session_id = agent.session_id;
     message.info.region_handle = region_handle;
     message.info.position = position;
-    message.info.look_at = Vec3::X;
+    message.info.look_at = look_at;
     message
 }
 

@@ -532,3 +532,328 @@ index 0000000000..71a9623fab
 +        m_log.LogInformation("[SERVICE PROBE]: presence and griduser handlers registered");
 +    }
 +}
+diff --git a/Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
+index 7cf9d7b..8e28e74 100644
+--- a/Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
++++ b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
+@@ -174,6 +174,12 @@ namespace OpenSim.Region.PhysicsModules.Jolt
+             PushMovement();
+             if (_constantForce != Vector3.Zero)
+                 PushConstantForce();
++            // Q909 (row P3.15j): the spawn half of the per-step physics record, after the push above so the
++            // velocity written is the one the controller was actually given and not an intent it has not
++            // taken yet. `desc.StepHeight` is read off the descriptor this character was created with and
++            // not restated from a constant, which is the witness neither server logged when Q153d ran the
++            // course. Silent when the record is off.
++            _module.StepLogSpawn(LocalID, _position, desc.StepHeight, DesiredVelocity());
+         }
+ 
+         // The scene's per-step character drain hands back the CharacterVirtual's post-ExtendedUpdate state.
+diff --git a/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.PhysicsStepLog.cs b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.PhysicsStepLog.cs
+new file mode 100644
+index 0000000..4ca8a1c
+--- /dev/null
++++ b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.PhysicsStepLog.cs
+@@ -0,0 +1,239 @@
++/*
++ * Copyright (c) 2026 Ferroan contributors
++ * SPDX-License-Identifier: MIT
++ *
++ * New file added by tools/capture/tranquillity-capture.patch.
++ * Applied only to a local Tranquillity build. Not part of upstream.
++ */
++
++using Microsoft.Extensions.Logging;
++using Nini.Config;
++using OpenMetaverse;
++using OpenSim.Region.PhysicsModules.Jolt.Backend;
++using SVector3 = System.Numerics.Vector3;
++
++namespace OpenSim.Region.PhysicsModules.Jolt;
++
++/// <summary>
++/// Q909 (row P3.15j): the C# half of the per-step physics record.
++///
++/// Q153d ran the avatar course against both servers and found nine red pairings
++/// whose recordings could not say why. The reason is that neither server wrote
++/// what the physics character was commanded, what it did with the command, or
++/// what it was standing on, step by step - so a difference in the end pose had no
++/// cause attached to it. This file is the C# side of that record; the Ferroan side
++/// is a diagnostic in <c>crates/ferroan-scene/src/frame/character.rs</c> behind the
++/// same ini key, and the two write the same line shape so a reader can hold the
++/// two logs side by side.
++///
++/// It is a diagnostic and not a behaviour. Every value written here is one the
++/// region had already computed for its own use, read after the code that uses it
++/// has run, and nothing reads any of them back. The switch is
++/// <c>[Startup] PhysicsStepLog</c>, which the live harness writes into both
++/// regions' ini for the physics course and into no other run's, so the record
++/// exists on exactly the runs that compare the two servers.
++/// </summary>
++/// <remarks>
++/// The line's fields, in the order both servers write them:
++///
++/// <list type="bullet">
++/// <item><c>step=</c> this region's own count of backend physics steps run, from
++/// <c>JoltScene.m_stepLogSteps</c>: one per <c>backend.Step</c>, on both paths that
++/// steps, and not one per heartbeat. The last step of a heartbeat carries the drain's
++/// line and the steps before it carry the lines <c>StepLogMidSteps</c> reads, so a
++/// heartbeat that ran four steps writes four lines and not one. Neither server's
++/// count starts at the other's, so a reader pairs the two logs by the order of the
++/// lines within a run and not by equality of the numbers.</item>
++/// <item><c>id=</c> the character's local id, which is the descriptor's
++/// <c>UserData</c> and the same number the query hits carry.</item>
++/// <item><c>pos=</c> on a drain line, the pose the viewer is told about:
++/// <c>JoltCharacter.Position</c> after <c>ApplyCharacterState</c> ran
++/// <c>KeepInRegion</c>, and not the drained <c>CharacterState.Position</c>, because
++/// the clamped one is what the wire carries. On a mid-step line it is
++/// <c>CharacterState.Position</c> raw, because <c>KeepInRegion</c> runs inside the
++/// drain and a read between two steps never reaches it. The other server writes its
++/// clamped pose on the lines its drain writes and its raw pose on the ones it
++/// captures between steps, so the two split the same way.</item>
++/// <item><c>moved=</c> <c>CharacterState.LinearVelocity</c>: the velocity the
++/// character really moved at, with the gravity it gained after the move.</item>
++/// <item><c>want=</c> <c>JoltCharacter.DesiredVelocity()</c>: the velocity the
++/// controller is being driven at, which is what <c>PushMovement</c> sent. It is the
++/// held command and not the solved velocity, and the other server writes the same
++/// quantity: the command its frame computed and its worker stored on the character
++/// entry, and not the velocity its step ended up wanting once gravity, the
++/// ground's velocity, the jump, the pushes and the carry had been applied to it.
++/// The two differ exactly where the step changed the command - a fall adds gravity
++/// to the solved one alone, a push adds the push's velocity to it alone. A first
++/// Ferroan measurement logged the solved one in its own <c>want</c> column and
++/// reported -0.1090 m/s of vertical <c>want</c> on a forward-only walk, which is
++/// what made the two servers' <c>want</c> columns unreadable against each other.</item>
++/// <item><c>sup=</c>, <c>slide=</c>, <c>terr=</c> the support class the two servers
++/// share: <c>IsSupported</c>, <c>IsSliding</c> and <c>GroundIsTerrain</c>.</item>
++/// <item><c>normal=</c> <c>CharacterState.GroundNormal</c>, unnormalised as the
++/// backend hands it back.</item>
++/// </list>
++///
++/// The one field this line does not carry is a ground-state enum: the managed
++/// <c>CharacterState</c> has none, and inventing one here would be a second reading
++/// of the same fact rather than the fact. The other server writes its own as a
++/// trailing <c>ground=</c>, last on both sides, so the two lines carry the same
++/// fields through <c>normal=</c> in the same order and not byte for byte.
++/// </remarks>
++public sealed partial class JoltScene
++{
++    /// <summary>
++    /// The key the record sits behind. <c>[Startup]</c> is the one section both
++    /// servers already read by name - this module reads <c>physics</c> and
++    /// <c>meshing</c> out of it at <c>Initialise</c>, and
++    /// <c>Scene.cs</c> 1159 reads <c>UpdateTempCleaningEveryNSeconds</c> out of it -
++    /// so the key belongs here rather than in a section of its own. Only the exact
++    /// value <c>true</c> turns the record on; anything else leaves it off and says
++    /// so once.
++    /// </summary>
++    internal const string StepLogKey = "PhysicsStepLog";
++
++    /// <summary>
++    /// True when this region's ini asked for the record. Set once at
++    /// <c>Initialise</c>, before the region steps, and read on the step thread from
++    /// then on: the thread start is the happens-before edge, and a config lookup per
++    /// line would put a lock in the record's own path. False until then, so nothing
++    /// is written before the switch has been read.
++    /// </summary>
++    private bool m_stepLog;
++
++    /// <summary>
++    /// This region's count of backend physics steps run, which is the number the
++    /// record's <c>step=</c> carries (Q909's second FIX). One per
++    /// <c>backend.Step</c> on both paths that step - <c>StepOnce</c> and the loop
++    /// inside <c>SimulateSubsteps</c> - and not one per heartbeat, which is what
++    /// <c>_stepCount</c> is and what this record wrote before. The difference is
++    /// the substep count, and it is the whole of what the FIX found missing: a
++    /// region at 45 Hz on an 11 Hz frame runs four steps per heartbeat and wrote
++    /// one line per heartbeat, so its records sat 87 ms apart while the same log
++    /// claimed 45 Hz.
++    ///
++    /// Counted only while the record is on, which for a region that asked for it
++    /// is every step from the first: <c>m_stepLog</c> is read once at
++    /// <c>Initialise</c> and never changes. <c>_stepCount</c> itself is left alone,
++    /// because the diagnostics and <c>IsRegionLoading</c> read it as a count of
++    /// heartbeats. Written on the step thread and read by that thread's own lines
++    /// and by the spawn line's, exactly as <c>_stepCount</c> is read.
++    /// </summary>
++    private long m_stepLogSteps;
++
++    /// <summary>
++    /// Whether <c>[Startup] PhysicsStepLog</c> asks for the record. The reader, and
++    /// the only one: a near-miss value is a warning and a false, not a refusal, so a
++    /// typo'd switch is a typo the operator can see rather than one that leaves a
++    /// measurement empty for want of a line.
++    /// </summary>
++    internal static bool StepLogEnabled(IConfigSource source)
++    {
++        IConfig startup = source?.Configs["Startup"];
++        if (startup == null)
++            return false;
++        string value = startup.GetString(StepLogKey, string.Empty);
++        if (string.IsNullOrWhiteSpace(value))
++            return false;
++        string trimmed = value.Trim();
++        if (trimmed == "true")
++            return true;
++        m_log.LogWarning($"{LogHeader} [Startup] {StepLogKey} is \"{trimmed}\", which is not \"true\"; the per-step physics record stays off");
++        return false;
++    }
++
++    /// <summary>
++    /// One physics step of one avatar, as <c>ReportStep</c>'s character drain writes
++    /// it. Called after <c>ApplyCharacterState</c> so every number on the line is
++    /// the one this frame just took, and silent - like the spawn line below - when
++    /// the record is off or the drain carried a state for a character the scene no
++    /// longer knows, which is what the other server does with the same state.
++    ///
++    /// The drain runs once per heartbeat and carries the last step's state, so this
++    /// is one line per heartbeat and not one per step; the steps before it are
++    /// <c>StepLogMidSteps</c>'s.
++    /// </summary>
++    private void StepLogCharacter(in CharacterState cs, JoltCharacter avatar)
++    {
++        if (avatar == null)
++            return;
++        StepLogLine(in cs, avatar, new SVector3(avatar.Position.X, avatar.Position.Y, avatar.Position.Z));
++    }
++
++    /// <summary>
++    /// The steps of one heartbeat before its last one, as the record writes them
++    /// (Q909's second FIX). Called from inside <c>SimulateSubsteps</c>' loop, after
++    /// each <c>backend.Step</c> that is not the heartbeat's last and before the next
++    /// one's controllers, which is the instant the backend still holds that step's
++    /// pose. The pin asks for the character buffer on the last step only
++    /// (<c>JoltScene.cs</c> 3288 at Pin10, drained once at 3300), so without this a
++    /// substepping region reported a fraction of the steps it ran and the fraction
++    /// depended on the frame rate.
++    ///
++    /// Each avatar is read through <c>TryGetCharacterState</c>, the same read the
++    /// drain's own <c>CharacterState</c> comes from (<c>JoltPhysicsBackend.cs</c>
++    /// 4053 at Pin10), so a mid-step line and a drain line carry the same fields
++    /// from the same place and differ only in whose pose <c>pos=</c> is. A
++    /// character the backend no longer knows is skipped, as the drain skips a state
++    /// for a character this scene no longer knows.
++    /// </summary>
++    private void StepLogMidSteps(IPhysicsBackend backend)
++    {
++        // The list is taken under its own lock and the lock is released before the
++        // first backend call, so the record never holds _avatars across the gate
++        // TryGetCharacterState takes. TraceCharFrame reads the backend the same way.
++        List<JoltCharacter> avs;
++        lock (_avatars) avs = new List<JoltCharacter>(_avatars.Values);
++        foreach (JoltCharacter a in avs)
++        {
++            if (a == null)
++                continue;
++            if (backend.TryGetCharacterState(a.CharacterHandle, out CharacterState cs))
++                StepLogLine(in cs, a, cs.Position);
++        }
++    }
++
++    /// <summary>
++    /// The line itself, in the order both servers write it. <c>pos</c> is the pose
++    /// the line reports: the avatar's own, clamped, on a drain line, and the
++    /// backend's, raw, on a mid-step line - see the <c>pos=</c> bullet above.
++    /// </summary>
++    private void StepLogLine(in CharacterState cs, JoltCharacter avatar, SVector3 pos)
++    {
++        if (!m_stepLog || avatar == null)
++            return;
++        Vector3 want = avatar.DesiredVelocity();
++        SVector3 moved = cs.LinearVelocity;
++        SVector3 normal = cs.GroundNormal;
++        m_log.LogInformation(
++            $"[PHYSICS STEP] csharp step={m_stepLogSteps} id={cs.UserData} " +
++            $"pos={pos.X:0.0000} {pos.Y:0.0000} {pos.Z:0.0000} " +
++            $"moved={moved.X:0.0000} {moved.Y:0.0000} {moved.Z:0.0000} " +
++            $"want={want.X:0.0000} {want.Y:0.0000} {want.Z:0.0000} " +
++            $"sup={cs.IsSupported} slide={cs.IsSliding} terr={cs.GroundIsTerrain} " +
++            $"normal={normal.X:0.000000} {normal.Y:0.000000} {normal.Z:0.000000}");
++    }
++
++    /// <summary>
++    /// One avatar's spawn, as <c>JoltCharacter</c>'s constructor writes it once the
++    /// descriptor exists and the initial intent has been pushed.
++    ///
++    /// This is the witness Q153d's finding 5 could not get from either side:
++    /// <c>docs/found/Q153d.md</c> 74 records that neither server logged the step
++    /// height its character was given, and that finding's two accounts of a rise -
++    /// a controller that refused it and an input that ran out - could not be told
++    /// apart for want of it. <c>stepHeight</c> is read off the descriptor this
++    /// character was actually created with and not restated from a constant, so the
++    /// line says what the character was given.
++    /// </summary>
++    internal void StepLogSpawn(uint localId, Vector3 centre, float stepHeight, Vector3 want)
++    {
++        if (!m_stepLog)
++            return;
++        m_log.LogInformation(
++            $"[PHYSICS STEP] csharp spawn step={m_stepLogSteps} id={localId} " +
++            $"centre={centre.X:0.0000} {centre.Y:0.0000} {centre.Z:0.0000} " +
++            $"step_height={stepHeight:0.0000} " +
++            $"want={want.X:0.0000} {want.Y:0.0000} {want.Z:0.0000}");
++    }
++}
+\ No newline at end of file
+diff --git a/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+index a02c308..5e23138 100644
+--- a/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
++++ b/Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+@@ -432,6 +432,10 @@ namespace OpenSim.Region.PhysicsModules.Jolt
+                     }
+ 
+                     m_testCommands = TestCommandsEnabled(source);
++                    // Q909 (row P3.15j): the per-step physics record, off unless this region's own ini asks
++                    // for it. Read here and not per step: the character drain reads this flag on the step
++                    // thread, and a config lookup per line would put a lock in the record's own path.
++                    m_stepLog = StepLogEnabled(source);
+                     if (m_testCommands)
+                     {
+                         // The test commands live in their own assembly, which is not shipped with the region server.
+@@ -3029,6 +3033,8 @@ namespace OpenSim.Region.PhysicsModules.Jolt
+             // object drifting. Sleeping bodies aren't reported, so idle prims cost nothing.
+             StepResult r = backend.Step(timeStep, _bodyBuf, _charBuf, _contactBuf);
+             _stepCount++;
++            if (m_stepLog)
++                m_stepLogSteps++;   // Q909's second FIX: the record counts backend steps, and this path runs one
+             var timing = new HeartbeatTiming();
+             timing.Add(in r);
+             ReportStep(backend, in r, timeStep, r.ContactCount, r.ContactBufferOverflowed, r.PhysicsMilliseconds, mergeSubsteps: false, in timing);
+@@ -3212,6 +3218,11 @@ namespace OpenSim.Region.PhysicsModules.Jolt
+                 lock (_avatars)
+                     _avatars.TryGetValue(cs.Character.Value, out a);
+                 a?.ApplyCharacterState(in cs);
++                // Q909 (row P3.15j): the per-step half of the physics record, after the drain wrote the pose
++                // it reports, so the line carries the state this frame actually took. Silent when the record
++                // is off, and when the drain carried a state for a character this scene no longer knows,
++                // which is what the other server does with the same state.
++                StepLogCharacter(in cs, a);
+             }
+ 
+             FlushBorderPins();
+@@ -3247,6 +3258,9 @@ namespace OpenSim.Region.PhysicsModules.Jolt
+         // does not fit) and the last step reports it, unless the body woke again. Contacts from every step of the
+         // heartbeat are drained into one buffer and dispatched once, a touching pair counted once (see
+         // DispatchContacts). Each step takes and releases the job pool's gate and _simLock itself, as one step does.
++        // With [Startup] PhysicsStepLog on, the record reads each earlier step's characters through
++        // TryGetCharacterState and writes a line for it, so the record covers every step of the heartbeat and the
++        // drain covers the last one (Q909's second FIX).
+         private float SimulateSubsteps(float timeStep)
+         {
+             JoltPrim[] arrivals = ArrivalsSoFar();
+@@ -3291,6 +3305,15 @@ namespace OpenSim.Region.PhysicsModules.Jolt
+                     _contactBuf.AsSpan(contactCount));
+                 if (k == 0)
+                     _stepCount++;   // counts heartbeats, as on the single-step path
++                if (m_stepLog)
++                {
++                    m_stepLogSteps++;
++                    // Q909's second FIX: the drain below carries the last step's characters only, so the steps
++                    // before it are read here, while the backend still holds their pose and before the next
++                    // step's controllers run.
++                    if (!last)
++                        StepLogMidSteps(backend);
++                }
+                 contactCount += r.ContactCount;
+                 contactsOverflowed |= r.ContactBufferOverflowed;
+                 physicsMs += r.PhysicsMilliseconds;
