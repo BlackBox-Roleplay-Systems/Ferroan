@@ -2593,17 +2593,29 @@ async fn stage_workers(
                 );
             }
         }
-        // All four install before logins are enabled, as the parcel and give
+        // All six install before logins are enabled, as the parcel and give
         // sinks do; the hub itself is built beside the drives above, so
         // the estate handler's attach shares it (Q663). The landmark source
         // joined the same call in Q482e: `ServerTeleport::Landmark` reads the
         // destination region through it before the circuit reduces the
-        // landmark's position (`EntityTransferModule.cs` 1652, 1660).
+        // landmark's position (`EntityTransferModule.cs` 1652, 1660). Q916's
+        // two viewer reads joined it last: a `TeleportLandmarkRequest` (65)
+        // reads its landmark asset through the first and a
+        // `RegionHandleRequest` (309) through the second, and neither reaches
+        // the frame, because the pin runs both from `LLClientView`'s own packet
+        // handler (`LLClientView.cs` 10717 and `ServiceThrottleModule.cs` 125
+        // at Pin10 `7dbaf74dd6`).
         circuit.install_server_teleport(
             teleport_hub.clone(),
             Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
             Arc::new(ferroan_region::grid::GridNameSource::new(&config)),
             Arc::new(ferroan_region::grid::GridLandmarkSource::new(&config)),
+            Arc::new(ferroan_region::viewer_reads::GridLandmarkAssetSource::new(
+                &config,
+            )),
+            Arc::new(ferroan_region::viewer_reads::GridRegionHandleSource::new(
+                &config,
+            )),
         );
         let sink_hub = teleport_hub.clone();
         let installed = frame

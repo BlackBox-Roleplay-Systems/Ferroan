@@ -277,6 +277,26 @@ pub const UDP_AVATAR_HOLD: &str = "udp.avatar-hold";
 /// queued there (546-580). The observed value is the datagrams the bucket and
 /// the window hold when the message waits (Q884).
 pub const UDP_LAND_ADMISSION: &str = "udp.land-admission";
+/// The region-handle replies one circuit holds while the land bucket has no
+/// room for them (`State::teleport_region_handle_resolved`,
+/// `State::held_land`, `State::take_held_land`). A viewer asks for the handle of
+/// a region before it shows or uses a landmark, and the pin writes that reply on
+/// the Land category (`LLClientView.SendRegionHandle`, `LLClientView.cs` 3833 at
+/// Pin10 `7dbaf74dd6`) and queues it there (`LLUDPClient.EnqueueOutgoing`,
+/// `LLUDPClient.cs` 520), so it waits behind the bucket's ack gate and LAND
+/// budget like every other Land message. `pending_land` is that queue and
+/// [udp.land-admission](udp.land-admission.md) bounds what may join it; a reply
+/// refused there would be lost for good, because the viewer's landmark list
+/// waits on it and no later acknowledgement brings it back, so it waits in here
+/// instead and leaves when the bucket resumes. The bound is the depth of the
+/// seat's own queue (`server_teleport::SERVER_TELEPORT_QUEUE`), which is the
+/// most replies a circuit can be holding at once, and both of this id's reports
+/// carry it as the configured value. What the observed value is depends on
+/// which of the two fired: 1 while a reply waits, reported when the hold is
+/// taken and once per episode rather than again on every reply the stall holds,
+/// and the cap plus one, `LAND_HOLD_REFUSED_DEPTH`, when the full hold refuses
+/// one — the figure [udp.land-reply-hold](udp.land-reply-hold.md) records (Q916).
+pub const UDP_LAND_REPLY_HOLD: &str = "udp.land-reply-hold";
 /// The map replies one circuit holds while the land bucket has no room for the
 /// rest of that request's set (`State::drain_map_blocks`, `State::held_map`).
 /// One request's reply set and never a queue of sets: the pass takes another
@@ -342,6 +362,24 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The text one `CreateGroupReply` (340) message field carries (Q759, row
+/// P5.24c). `LLClientView.SendCreateGroupReply` (4469-4481 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the message through the
+/// one-argument `Utils.StringToBytes` overload, which has no cap of its own, and
+/// the field is `Variable 1` in the template, so the pin writes a one-byte
+/// length over text that can be longer and the reader takes the rest of the
+/// packet for the next field — the shape `client.profile-text-bytes` records for
+/// the (42) and the (184), which TB354 captured. Five call sites feed it in
+/// `GroupsModule.CreateGroup` (968-1022): four are its own literals or one of
+/// them with the configured `LevelGroupCreate` appended (974, 987, 999 and
+/// 1013), all far under the width, and the fifth (1019) is the groups service's
+/// own refusal reason, which on a remote connector is text from the grid.
+/// Ferroan cuts the field to the width the template gives — 254 text bytes and
+/// the NUL, on a character boundary — and reports the cut, the same decision
+/// `client.profile-text-bytes` records for the same library behaviour. The
+/// configured count is the bound and the observed count is the text's length in
+/// bytes before the cut.
+pub const CLIENT_GROUP_REPLY_BYTES: &str = "client.group-reply-bytes";
 /// The two string fields one (59) notice block carries
 /// (`client.group-notice-text-bytes`, Q767). `GroupNoticesListReply`'s `Data`
 /// block is `Variable 2` over both strings, and the pin writes each through
@@ -432,6 +470,28 @@ pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";
 /// need no bound. The configured count is the bound and the observed count is
 /// the text's length in bytes before the cut.
 pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
+/// The one email the (400) `UserInfoReply` carries
+/// (`client.user-info-email-bytes`, Q921). `SendUserInfoReply` writes it through
+/// the one-argument `Utils.StringToBytes` (`LLClientView.cs` 4463 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which caps nothing, over a
+/// `Variable 2` template field, so the array the pin allocates is as long as the
+/// text the profile service answered and the count it writes cannot hold it past
+/// 65535. Ferroan narrows the array to that width before allocating it and
+/// reports the narrowing. The configured count is the bound and the observed
+/// count is the text's length in bytes before the cut.
+pub const CLIENT_USER_INFO_EMAIL_BYTES: &str = "client.user-info-email-bytes";
+/// The one description the (44) `ClassifiedInfoReply` carries
+/// (`client.classified-desc-bytes`, Q921). `SendClassifiedInfoReply` writes it
+/// through the one-argument `Utils.StringToBytes` (`LLClientView.cs` 4333 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which caps nothing, over a
+/// `Variable 2` template field, so the array the pin allocates is as long as the
+/// description the profile service answered and the count it writes cannot hold
+/// it past 65535. The packet's other three texts are `Variable 1` and are
+/// bounded under [`CLIENT_PROFILE_TEXT_BYTES`] instead; this id is the one field
+/// of the (44) whose width is not 255. Ferroan narrows the array to 65535 before
+/// allocating it and reports the narrowing. The configured count is the bound and
+/// the observed count is the text's length in bytes before the cut.
+pub const CLIENT_CLASSIFIED_DESC_BYTES: &str = "client.classified-desc-bytes";
 /// The bridges one circuit has running for the viewer's (169)
 /// (`client.avatar-properties`, Q885, row P5.47d). `LLClientView.cs` 8542
 /// registers `PacketType.AvatarPropertiesRequest` async
@@ -583,6 +643,30 @@ pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name
 /// loop's drain, so the seat queue's bound does not bound a drained read
 /// either.
 pub const CLIENT_SERVER_TELEPORT_LANDMARK_READS: &str = "client.server-teleport-landmark-reads";
+/// A `TeleportLandmarkRequest` dropped for an agent whose circuit already runs
+/// its sixteen landmark asset reads in flight (Q916). The same argument as
+/// [`CLIENT_SERVER_TELEPORT_LANDMARK_READS`] one step earlier along the pin's
+/// path: `HandleTeleportLandmarkRequest` runs `c.m_assetService.Get(lmid)`
+/// synchronously on the viewer's own packet thread (`LLClientView.cs` 10717 at
+/// Pin10 `7dbaf74dd6`) and only then invokes the module whose destination read
+/// the sibling bound covers (10754), so the two reads are sequential per viewer
+/// and each needs its own count. Ferroan bounds both because its circuit loop
+/// must not block on HTTP (D6) and its seat queue's bound does not bound a read
+/// drained out of it. A dropped request is silent, where the pin's own null
+/// asset leg is not: the pin answers a grid outage with
+/// `SendTeleportFailed("Could not find the landmark asset data")` (10730) and
+/// Ferroan drops the request.
+pub const CLIENT_SERVER_TELEPORT_ASSET_READS: &str = "client.server-teleport-landmark-asset-reads";
+/// A `RegionHandleRequest` dropped for an agent whose circuit already runs its
+/// sixteen region-handle reads in flight (Q916). The pin has the same shape and
+/// no count: `ServiceThrottleModule.OnRegionHandleRequest` queues the row read
+/// on its processor job engine (`ServiceThrottleModule.cs` 110-131 at Pin10
+/// `7dbaf74dd6`) rather than running it on the packet thread, so its bound is
+/// that engine's worker count and a request past it waits. Ferroan counts the
+/// reads its own task holds instead, the four teleport siblings' shape, and
+/// answers a request past the cap with the silence the pin answers a missing row
+/// with: no packet, and the viewer's own landmark list times out.
+pub const CLIENT_REGION_HANDLE_READS: &str = "client.region-handle-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -657,6 +741,22 @@ pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
 pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
 /// The member bodies and paths one IAR save's report retains.
 pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
+/// The redirects one asset GET may follow (`ASSET_REDIRECTS` in
+/// `crates/ferroan-region/src/remote_asset.rs`). `WebUtil`'s shared handler sets
+/// `AllowAutoRedirect = true` and `MaxAutomaticRedirections = 10` (`WebUtil.cs`
+/// 213-214 at Pin10 `7dbaf74dd6`), and that is the handler the asset
+/// requester's client runs on (1592), so a configured asset service that answers
+/// a redirect is followed there with the GET — and the redirect is a deployment
+/// the pin supports, not an error: `AssetServerConnector.cs` 69 reads the
+/// configured `RedirectURL` and `AssetServerGetHandler.cs` 152-160 sends it as a
+/// 302 at 158 when the asset is held on another asset server. Ferroan runs the
+/// same ceiling on the landmark door's client
+/// (`GridLandmarkAssetSource::new`); a chain past it is refused, reported here
+/// and answered with the door's own transport failure, which the circuit tells
+/// the viewer as the pin's connector null is told (`LLClientView.cs` 10719 into
+/// 10730). The configured count is the ceiling and the observed count is the hop
+/// the ceiling refused (Q916).
+pub const ASSET_REDIRECT_HOPS: &str = "asset.redirect-hops";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -1220,6 +1320,32 @@ pub const GROUPS_FIND_QUERY_BYTES: &str = "groups.find-query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
+/// The durable group creates one region's store runs at once, shared by every
+/// circuit (Q759 FIX 7, row P5.24c). `GroupsService.CreateGroup` stores the group
+/// row and then its three roles and its founder's membership as six separate
+/// statements with no transaction around them (`GroupsService.cs` 197-212 at
+/// Pin10 `7dbaf74dd6`; the pin's `SQLiteGroupsData` has none either), so a create
+/// whose circuit has gone away is waited out across the write and not cancelled
+/// inside it: dropping it between two statements leaves the name taken with no
+/// founder in it and every later create of that name refused as a duplicate.
+/// Every circuit gets its own worker and its own in-flight count
+/// (`spawn_group_requests`, bounded per circuit by `client.group-requests`), so
+/// waiting one out per departed circuit retains one worker and one admitted
+/// request each with no aggregate figure over them. The shared place is that
+/// figure: a driver takes one before the write begins and gives it back when the
+/// write returns, so a worker is retained only while its driver holds one and at
+/// most `MAX_CREATE_WRITE_SLOTS` workers can be retained for the whole region.
+/// Everything in front of the place — the duplicate-name read, the level gate and
+/// the wait for the place itself — is cancelled with the driver, so a circuit that
+/// leaves during any of them writes nothing and retains nothing. The pin bounds
+/// none of this path: its `JobEngine` runs one job per client (`JobEngine.cs` 71,
+/// 75-81) over a 5000-job collection whose overflow is dropped with a warning
+/// (182-215), and its SQLite store serialises writers itself, so this is Ferroan's
+/// own bound under AGENTS.md section 6. A create past the figure **waits and is
+/// not refused** — the pin admits every create its gates allow, and refusing one
+/// here would refuse what the reference accepts — so the kind is soft and the
+/// action a delay: the configured figure and the places held when the wait began.
+pub const GROUPS_CREATE_WRITE_SLOTS: &str = "groups.create-write-slots";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
@@ -1708,6 +1834,17 @@ pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
 /// lossy copy on the frame thread. A body past it is answered the empty text the
 /// pin's null-asset branch posts, and reports here.
 pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
+/// The landmark asset's bytes one viewer landmark read may run to before the
+/// circuit parses it (Q916). The same ceiling as [`REGION_LANDMARK_TEXT_BYTES`]
+/// at a second door and for the same reason: `asset.remote-body` (16 MiB)
+/// bounds the body before the read answers, and this is the ceiling on the work
+/// the read's own task then does with it. The pin caps nothing on either route,
+/// and its viewer route parses inside `HandleTeleportLandmarkRequest` on the
+/// packet thread (`LLClientView.cs` 10739-10745 at Pin10
+/// `7dbaf74dd6`), so a body past it is Ferroan's own refusal and is answered
+/// with the pin's own unreadable-asset sentence. A body past it reports here and
+/// the script route's reports under its own id.
+pub const REGION_LANDMARK_ASSET_TEXT_BYTES: &str = "region.landmark-asset-text-bytes";
 /// The account lookups one region's queue holds and the region's account worker
 /// has not taken yet (Q484b). The pin blocks on its connector inside the script
 /// engine's own body, so it queues nothing; Ferroan's frame thread does no I/O
@@ -4165,6 +4302,74 @@ pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";
 /// shape. The configured count is the bound and the observed count is the entry
 /// the insert would have added.
 pub const REGION_PROFILE_CACHE: &str = "region.profile-cache";
+
+/// Viewers one cached avatar may hold in `ClientsWaitingProps`
+/// (`region.avatar-profile-waiters`, Q921).
+/// `UserProfileModule.RequestAvatarProperties` (1685-1701) adds the asking
+/// client to the entry's `HashSet<IClientAPI>` and refuses a client the set
+/// already holds (1689-1690), so the set grows by one per *distinct* viewer that
+/// asks about an avatar no worker has answered yet, and `ProcessRequest` (165-167)
+/// empties it when the answer lands. Nothing caps it: the entry lives
+/// `PROFILECACHEEXPIRE` from its last `AddOrUpdate`, the pin's cache has no entry
+/// cap either, and a viewer that asks about an absent avatar and never comes back
+/// leaves its id there for five minutes. Ferroan bounds the list at eight
+/// (`MAX_PROFILE_WAITERS` in `crates/ferroan-region/src/profiles.rs`) and refuses
+/// the ninth with a readout: that viewer's (169) sends nothing, exactly as 1690
+/// sends nothing for a viewer already waiting, and its next ask re-enters the
+/// path rather than finding its id in a list it can never drain. The configured
+/// count is the bound and the observed count is the list length the ninth ask
+/// would have made. The eight is a region's own worth of profile pages: the
+/// avatars one region holds are bounded by its agent capacity, a viewer that
+/// finds its id already in the list is refused as 1690 refuses it, and the cost
+/// of the cap is a repeat ask and not a missing page.
+pub const REGION_AVATAR_PROFILE_WAITERS: &str = "region.avatar-profile-waiters";
+
+/// Resident profile fetches one region may have in flight
+/// (`region.avatar-profile-fetches`, Q921).
+/// The pin runs **one** worker per region: `RequestAvatarProperties` (1706-1745)
+/// pushes an `AsyncPropsRequest` onto a `ConcurrentStack` and raises
+/// `ProcessLocalRequests` or `ProcessHGRequests` only while its `Monitor.TryEnter`
+/// and running flag leave it the one raiser (82-110, 1712-1726), and the worker
+/// drains the whole stack before it clears the flag. So at most one
+/// `avatar_properties_request` is outstanding per region at the pin, however many
+/// viewers ask. Ferroan has no queue and no worker of its own: the fetch is the
+/// `SceneAnswer::wait` future the circuit's own spawned task drives
+/// (`circuit_avatar_properties.rs` 137-162), bounded at four per circuit by
+/// `client.avatar-properties` and at nothing per region by that alone. This is
+/// the region's half of the pin's one, `MAX_PROFILE_FETCHES` in
+/// `crates/ferroan-region/src/avatar_properties.rs`, and a (169) that finds it
+/// full is refused before its id joins a waiting list — it answers nothing, the
+/// viewer hears no (171), and the next ask re-enters the path. The configured
+/// count is the bound and the observed count is the in-flight number the refused
+/// ask would have made. Eight is two circuits' worth of the client's own four,
+/// which is the most a region's arrival burst asks for at once; the pin's figure
+/// is one and a region that asks it for more is a divergence recorded in
+/// `docs/found/Q921.md`.
+pub const REGION_AVATAR_PROFILE_FETCHES: &str = "region.avatar-profile-fetches";
+
+/// Distinct classified ids one region may hold in the classifieds books
+/// (`region.classified-interest`, Q921).
+/// `UserProfileModule` carries a pair of dictionaries for the classified ads
+/// (`UserProfileModule.cs` 57-58 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`,
+/// commented 54-56): `m_classifiedCache`, a classified id to the avatar it was
+/// listed for, and `m_classifiedInterest`, a classified id to how many times
+/// that avatar's classifieds list has been read since. The classifieds-list
+/// handler writes both — `ClassifiedsRequest`, registered at 433 as the generic
+/// `avatarclassifiedsrequest` handler and answering with the (42), at 533-542
+/// from a cached list and 585-594 from a service answer — and the (43) drains
+/// one id at 614-628: the interest comes down one and the id leaves both
+/// dictionaries at zero. Nothing else removes an id and nothing caps either
+/// dictionary, so an id a viewer was shown and never clicked stays for the life
+/// of the region. Ferroan caps the pair at 1024, the profile cache's own entry
+/// cap (`MAX_CLASSIFIED_IDS` in `crates/ferroan-region/src/profiles.rs`), and
+/// the thousand-and-first id is not tracked: a (43) for it finds no book entry,
+/// so 611's `target` stays the asker and the reply is the asker's own
+/// classified, or none — which is the pin's own answer for an id the books never
+/// saw, and not a wrong record. The configured count is the bound and the
+/// observed count is the book length the note would have made. A region holding
+/// more distinct classified ids than avatars is holding ids nobody asked about
+/// twice, so the cache's figure is the honest one for the pair.
+pub const REGION_CLASSIFIED_INTEREST: &str = "region.classified-interest";
 
 /// The largest one profile service reply Ferroan reads
 /// (`region.profile-reply-bytes`, Q860, row P5.107).

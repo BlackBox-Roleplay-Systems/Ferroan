@@ -35,7 +35,12 @@
 // SPDX-License-Identifier: MIT
 
 //! `Vector3d.TryParse`, the grammar `UserProfileModule` reads a pick's
-//! `GlobalPos` column with (Q860, row P5.107).
+//! `GlobalPos` column with (Q860, row P5.107), and — from Q921 — the
+//! `Vector3.TryParse` beside it, which the classifieds column is read with and
+//! whose components are `Single` and not `double`
+//! ([`parse_global_pos_single`]). The scan, the guards and every refusal are the
+//! two routes' in common and are measured to be so; only the component's width
+//! differs, and the two are one function below.
 //!
 //! `PickInfoRequest` parses the stored position twice
 //! (`UserProfileModule.cs` 1040 on the cache hit and 1068 on the service
@@ -90,6 +95,72 @@ const MIN_LENGTH: usize = 7;
 /// `x<1,2,3>y<4,5,6>z` gives the same three, because only the first `<` and the
 /// first `>` are looked for.
 pub fn parse_global_pos(text: &str) -> Option<[f64; 3]> {
+    scan(text, en_us_double)
+}
+
+/// `Vector3.TryParse` beside it, Q921: the **same scan and the same refusals**,
+/// with each component parsed as a `Single` and widened to a `Double`.
+///
+/// The pin reads a classified's `GlobalPos` column twice over on the (43) route
+/// and the two reads are not the same parse. `ClassifiedInfoRequest`
+/// (`UserProfileModule.cs` 638 on the cache hit and 681 on the service answer at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) guards its send with
+/// `Vector3.TryParse`, whose components are `Single`, and
+/// `LLClientView.SendClassifiedInfoReply` then widens the whole thing with
+/// `PosGlobal = new Vector3d(globalPos)` (4338). [`parse_global_pos`] is the
+/// other route — `Vector3d.TryParse`, which `PickInfoRequest` uses at 1040 and
+/// 1068 — and the two part company on the component and agree on everything
+/// around it.
+///
+/// The agreement is measured, not assumed. Both overloads were run against
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 (`OpenMetaverse.Types` 1.2.0.0) on .NET
+/// 10.0.15 over sixty-one inputs, and on **every one** of them they answer the
+/// same way: the scan shapes `<1,2,3>extra`, `<<<1,2,3>>>`,
+/// `x<1,2,3>y<4,5,6>z`, `< 1 , 2 , 3 >`, `<+5,-2,0>`, `<-1,-2,-3>` and
+/// `<1,000,0>` both take, and `<0,0>`, `<0,0,0,0>`, `<1,2,3`, `1,2,3>`, `<>`,
+/// `<,,,,,>`, `<1;2;3>`, `not a position`, the empty text, a text of three
+/// spaces, `<1_0,0>`, `<0x1p3,0,0>`, `<1d,0,0>`, `<1f,0,0>`, `<1e,0,0>`,
+/// `<-,0,0>`, `<.,0,0>`, `<1.2.3,0,0>`, `<1e5x,0,0>`, every spelling of the
+/// infinity word, `<１,2,3>` and `<١,2,3>` both refuse. So one scan serves both
+/// and only [`en_us_single`] differs from [`en_us_double`].
+///
+/// Where they differ is the component, in four measured ways, each of which
+/// changes the bits the (44) carries:
+///
+/// * a decimal that `f64` holds exactly is not held by `f32` and comes back
+///   widened — `<0.1,0,0>` is `3fb99999a0000000` here and `3fb999999999999a` on
+///   the (184) route;
+/// * past 2^24 the integers stop being distinct — `<16777217,0,0>` is
+///   `4170000000000000`, which is 16777216, and `<123456789,0,0>` is
+///   `419d6f3460000000`;
+/// * an exponent that overflows a `Single` becomes an infinity where the `Double`
+///   route keeps the number — `<1e40,0,0>` and `<3.5e38,0,0>` are both
+///   `7ff0000000000000`, while `<3.4028235e38,0,0>` is `f32::MAX` widened,
+///   `47efffffe0000000`;
+/// * an exponent that underflows a `Single` becomes zero — `<1e-46,0,0>` is
+///   `0000000000000000` where the (184) route keeps `366244ce242c5561`, and
+///   `<1e-45,0,0>` is the smallest subnormal `36a0000000000000`.
+///
+/// The NaN word is the one row where they **agree**, and it agrees on .NET's
+/// negative quiet NaN: all five spellings carry `fff8000000000000` through both
+/// routes, so [`DOTNET_NAN_BITS`] serves both and [`en_us_single`] returns the
+/// `Double` bits directly rather than widening a `Single` NaN and leaving Rust's
+/// own NaN sign to the cast.
+///
+/// `-0.0` also agrees (`8000000000000000` on both routes), and so does every
+/// exact value: `<1.5,2.5,3.5>`, `<256.0,0.5,0.25>` and `<16777216,0,0>` are
+/// identical through both.
+pub fn parse_global_pos_single(text: &str) -> Option<[f64; 3]> {
+    scan(text, en_us_single)
+}
+
+/// The scan both routes share: the pin's five guards in the pin's order, and one
+/// component parse between each pair of separators.
+///
+/// `parse` is [`en_us_double`] for the (184) and [`en_us_single`] for the (43),
+/// and nothing else about the two routes differs — which is the measurement
+/// [`parse_global_pos_single`] records rather than a guess.
+fn scan<T>(text: &str, parse: fn(&[u16]) -> Option<T>) -> Option<[T; 3]> {
     // The pin indexes `ReadOnlySpan<char>`, which is UTF-16 code units, and its
     // five guards are arithmetic on that length, so the scan runs over the units
     // and each component is turned back into text for the parse.
@@ -127,7 +198,7 @@ pub fn parse_global_pos(text: &str) -> Option<[f64; 3]> {
     if stop > length - 5 {
         return None;
     }
-    let x = en_us_double(&units[start..stop])?;
+    let x = parse(&units[start..stop])?;
 
     start = stop + 1;
     stop = start + 1;
@@ -140,7 +211,7 @@ pub fn parse_global_pos(text: &str) -> Option<[f64; 3]> {
     if stop > length - 3 {
         return None;
     }
-    let y = en_us_double(&units[start..stop])?;
+    let y = parse(&units[start..stop])?;
 
     start = stop + 1;
     stop = start + 1;
@@ -153,8 +224,36 @@ pub fn parse_global_pos(text: &str) -> Option<[f64; 3]> {
     if stop >= length {
         return None;
     }
-    let z = en_us_double(&units[start..stop])?;
+    let z = parse(&units[start..stop])?;
     Some([x, y, z])
+}
+
+/// `float.TryParse(part, NumberStyles.Float, Utils.EnUsCulture)`, widened to the
+/// `double` `SendClassifiedInfoReply`'s `new Vector3d(globalPos)` (4338) makes of
+/// it. Q921.
+///
+/// Every guard [`en_us_double`] carries is the same here, because the measurement
+/// [`parse_global_pos_single`] records shows the two overloads refusing the same
+/// sixty-one inputs' worth of shapes: the infinity words, the type suffixes, the
+/// group and underscore separators, the hex literal, the lone sign and point,
+/// the two Unicode digits, and the white [`trim_white`] removes. What differs is
+/// the width, and Rust's `f32` parser already carries the two ends of it — an
+/// exponent past the width answers `inf` and one below it answers `0`, which is
+/// what .NET answers too, so neither needs a guard of its own.
+fn en_us_single(units: &[u16]) -> Option<f64> {
+    let text = String::from_utf16(units).ok()?;
+    let trimmed = trim_white(&text);
+    if is_infinity_word(trimmed) {
+        return None;
+    }
+    if is_nan_word(trimmed) {
+        // .NET's `Single.NaN` is the negative quiet NaN, `0xffc00000`, and
+        // widening it gives the same word [`DOTNET_NAN_BITS`] already holds. The
+        // bits are written here and not produced by a cast, so the answer does
+        // not depend on how Rust widens a NaN.
+        return Some(f64::from_bits(DOTNET_NAN_BITS));
+    }
+    Some(trimmed.parse::<f32>().ok()? as f64)
 }
 
 /// `double.TryParse(part, NumberStyles.Float, Utils.EnUsCulture)`.
@@ -420,6 +519,160 @@ mod tests {
         assert_eq!(x, f64::NEG_INFINITY);
         let [x, ..] = parse_global_pos("<1e400,0,0>").expect("the pin takes this one");
         assert_eq!(x, f64::INFINITY);
+    }
+
+    /// One route's answer as the words the packet would carry, `"-"` for a
+    /// refusal — the form the sixty-one-input run recorded on
+    /// [`parse_global_pos_single`] is written in.
+    fn words(parsed: Option<[f64; 3]>) -> String {
+        match parsed {
+            None => "-".to_owned(),
+            Some([x, y, z]) => format!("{} {} {}", bits(x), bits(y), bits(z)),
+        }
+    }
+
+    /// One route's first component alone, which is all nine divergent rows below
+    /// turn on.
+    fn first(parsed: Option<[f64; 3]>) -> String {
+        parsed.map_or_else(|| "-".to_owned(), |[x, ..]| bits(x))
+    }
+
+    /// The scan, the guards and every exact value are the two routes' in common.
+    /// These rows are of the pinned library's own run recorded on
+    /// [`parse_global_pos_single`]: `Vector3.TryParse` and `Vector3d.TryParse`
+    /// were both called on each and answered the same, so one scan serves both
+    /// and the agreement is witnessed rather than assumed.
+    #[test]
+    fn the_two_routes_agree_on_the_scan_and_on_every_exact_value() {
+        for text in [
+            "<1,2,3>extra",
+            "x<1,2,3>y<4,5,6>z",
+            "< 1 , 2 , 3 >",
+            "<+5,-2,0>",
+            "<-1,-2,-3>",
+            "<1,000,0>",
+            "<1.,0,0>",
+            "<.5,0,0>",
+            // the digit sits before the bracket, so the scan skips it
+            "١<1,2,3>",
+            "<1.5,2.5,3.5>",
+            "<256.0,0.5,0.25>",
+            "<16777216,0,0>",
+            "<3.4028234663852886e38,0,0>",
+            "<-0,0,0>",
+        ] {
+            assert_eq!(
+                words(parse_global_pos(text)),
+                words(parse_global_pos_single(text)),
+                "{text:?}: the library answers these two the same and the port does not"
+            );
+            assert_ne!(words(parse_global_pos(text)), "-");
+        }
+        // The NaN word is the one row where the width could have mattered and did
+        // not: all five spellings carry .NET's negative quiet NaN through both.
+        for text in [
+            "<nan,0,0>",
+            "<NaN,0,0>",
+            "<NAN,0,0>",
+            "<-NaN,0,0>",
+            "<+NaN,0,0>",
+        ] {
+            assert_eq!(
+                words(parse_global_pos(text)),
+                words(parse_global_pos_single(text)),
+                "{text:?}"
+            );
+            assert_eq!(
+                first(parse_global_pos_single(text)),
+                format!("{:016x}", DOTNET_NAN_BITS),
+                "{text:?}: the single route lost .NET's NaN sign"
+            );
+        }
+    }
+
+    /// The shapes both routes refuse. Every one is a row of the same run, and the
+    /// pair of assertions is the point: a shape the (184) route takes and the (43)
+    /// route refuses would mean the two overloads do not share a scan.
+    #[test]
+    fn the_two_routes_refuse_the_same_shapes() {
+        for text in [
+            "<<<1,2,3>>>",
+            "<0,0>",
+            "<0,0,0,0>",
+            "not a position",
+            "",
+            "   ",
+            "<1,2,3",
+            "1,2,3>",
+            "<>",
+            "<,,,,,>",
+            "<1;2;3>",
+            "<1_0,0>",
+            "<0x1p3,0,0>",
+            "<1d,0,0>",
+            "<1f,0,0>",
+            "<,0,0>",
+            "< ,0,0>",
+            "<-,0,0>",
+            "<.,0,0>",
+            "<1e,0,0>",
+            "<1.2.3,0,0>",
+            "<1e5x,0,0>",
+            "<inf,0,0>",
+            "<INF,0,0>",
+            "<Infinity,0,0>",
+            "<+Infinity,0,0>",
+            "<-Infinity,0,0>",
+            "<１,2,3>",
+            "<١,2,3>",
+        ] {
+            assert!(
+                parse_global_pos_single(text).is_none(),
+                "{text:?}: the (43) route took what the library refused"
+            );
+            assert!(
+                parse_global_pos(text).is_none(),
+                "{text:?}: the two routes disagree on a refusal"
+            );
+        }
+    }
+
+    /// The nine rows where the component's width decides the bits, each pair the
+    /// pinned library's own answer and not either Rust parser's. The (43) packet
+    /// carries the left column and the (184) carries the right, so a parser that
+    /// served both would put one of them wrong on every row.
+    #[test]
+    fn the_single_route_widens_a_float_and_not_a_double() {
+        // text, `Vector3.TryParse` widened, `Vector3d.TryParse`
+        let cases: &[(&str, &str, &str)] = &[
+            // a decimal `f64` holds exactly and `f32` does not
+            ("<0.1,0,0>", "3fb99999a0000000", "3fb999999999999a"),
+            ("<0.3,0,0>", "3fd3333340000000", "3fd3333333333333"),
+            // past 2^24 the integers stop being distinct
+            ("<16777217,0,0>", "4170000000000000", "4170000010000000"),
+            ("<123456789,0,0>", "419d6f3460000000", "419d6f3454000000"),
+            // an exponent past a `Single` is an infinity, not a number
+            ("<1e40,0,0>", "7ff0000000000000", "483d6329f1c35ca5"),
+            ("<3.5e38,0,0>", "7ff0000000000000", "47f074f8c4d3cd7b"),
+            // and `f32::MAX` is what the largest exact decimal comes back as
+            ("<3.4028235e38,0,0>", "47efffffe0000000", "47efffffe54daff8"),
+            // an exponent below a `Single` is zero, and the smallest subnormal
+            // survives one row above it
+            ("<1e-46,0,0>", "0000000000000000", "366244ce242c5561"),
+            ("<1e-45,0,0>", "36a0000000000000", "3696d601ad376ab9"),
+        ];
+        for (text, single, double) in cases {
+            assert_eq!(
+                &first(parse_global_pos_single(text)),
+                single,
+                "{text}: the (43) route"
+            );
+            assert_eq!(
+                &first(parse_global_pos(text)),
+                double,
+                "{text}: the (184) route"
+            );
+        }
     }
 
     /// `&str` cannot carry an unpaired surrogate, so the pin's one input the
