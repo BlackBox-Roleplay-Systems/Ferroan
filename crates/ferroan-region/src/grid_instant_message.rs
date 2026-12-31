@@ -64,20 +64,21 @@
 //!
 //! The delivery is not here. `processXMLRPCGridInstantMessage` 402-411 raises
 //! `EventManager.OnIncomingInstantMessage` and sends nothing itself; what the
-//! recipient hears is the subscription `InstantMessageModule.RegionLoaded` 96
-//! makes, which [`crate::incoming_message`] holds and this handler raises on. The
-//! post that subscription makes is `frame.send_instant_message_inbound`, and this
-//! handler runs on the HTTP server's task, so it is fire-and-forget and the frame
-//! never waits on the network.
+//! recipient hears is the subscriptions `InstantMessageModule.RegionLoaded` 96
+//! makes and the two grid arms' `AddRegion` methods make, which
+//! [`crate::incoming_message`] and [`crate::grid_arms`] hold and this handler
+//! raises on. The post each of them makes is `frame.send_instant_message_inbound`,
+//! and this handler runs on the HTTP server's task, so it is fire-and-forget and
+//! the frame never waits on the network.
 //!
 //! Fire-and-forget on an unbounded channel is how the post gets saturated, and
 //! this handler makes a second unbounded post of its own: the presence read at
 //! 402-411 is `TerrainFrame::presence_rows`, which posts the same way as
 //! `send_instant_message_inbound`. Both count against `im.grid-inflight`, one
-//! counter the handler and its text subscription share — and one *request* holds
+//! counter the handler and its subscriptions share — and one *request* holds
 //! one slot, not one per round trip. The read takes the `FramePermit` and carries
 //! it into `Request::PresenceRows`, the frame answers with the rows and the slot
-//! together as a `PresenceRead`, and the subscription hands that same slot to the
+//! together as a `PresenceRead`, and a subscription hands that same slot to the
 //! post, which carries it to the frame and drops it where the packet is applied.
 //! Giving the place back when the read answered left a window in which another
 //! request took it and the delivery that search had earned had none, so the sender
@@ -193,10 +194,10 @@ pub struct Handler {
     registered: bool,
     /// `im.grid-inflight`: the frame round trips this handler has outstanding.
     /// The presence read at 402-411 takes a slot and gives it back when the
-    /// frame answers, and the text subscription's delivery post takes one and
-    /// gives it back where the frame applies the packet, so the two share this
-    /// counter and it counts work the frame has not done rather than requests
-    /// the HTTP server has accepted.
+    /// frame answers, and a subscription's delivery post takes one and gives it
+    /// back where the frame applies the packet, so the two share this counter
+    /// and it counts work the frame has not done rather than requests the HTTP
+    /// server has accepted.
     admission: Arc<Admission>,
 }
 
