@@ -257,8 +257,17 @@ pub struct MaterialsCaps {
 /// `await` inside the fetch loop can be dropped at any point, and a future that
 /// is dropped never runs the code after the loop which writes the remainder back.
 /// The guard holds the whole take for the flight and puts it back when the pass
-/// ends without settling, so an interrupted read leaves every id it took with a
+/// ends without settling, so an interrupted read leaves the ids it took with a
 /// path into the next one instead of losing them.
+///
+/// The put-back is bounded by [`MAX_TRACKED_MATERIAL_IDS`] like every other leg
+/// of the queue, and a take can be longer than the bound: the debt fills it on
+/// its own, and the admissions named since the last read are folded on top of it
+/// in [`MaterialsCaps::resolve_pending`] rather than replacing any of it. The
+/// ids past the bound are counted and reported under
+/// [`ferroan_diag::MATERIALS_TRACKED_IDS`] and not dropped in silence, because a
+/// readout is what tells the region the figure was reached rather than the ids
+/// quietly failing to come back.
 ///
 /// Putting a whole take back is lossless in the other direction as well. An id
 /// the store came to hold while the pass was in flight is dropped by the next
@@ -289,14 +298,31 @@ impl Drop for Carry<'_> {
             .outstanding
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        let mut lost = 0usize;
         for entry in self.held.drain(..) {
             if guard.len() >= MAX_TRACKED_MATERIAL_IDS {
-                break;
+                // Counted and not broken out of: every id past the bound is one
+                // the region will not see again, and the figure belongs in the
+                // same readout the write-back's own cut reports. The queue is
+                // empty at this point whatever the pass took, because the take
+                // drained it and one pass runs at a time, so the bound is what
+                // cuts here and nothing else.
+                lost += 1;
+                continue;
             }
             if guard.iter().any(|(held, _)| *held == entry.0) {
                 continue;
             }
             guard.push(entry);
+        }
+        if lost > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::MATERIALS_TRACKED_IDS,
+                ferroan_diag::Kind::Hard,
+                MAX_TRACKED_MATERIAL_IDS as u64,
+                (guard.len() + lost) as u64,
+                "RenderMaterials",
+            );
         }
     }
 }
@@ -2970,6 +2996,59 @@ mod tests {
         assert!(
             store.lock().unwrap().is_empty(),
             "the dropped pass resolved nothing, so the store holds nothing"
+        );
+    }
+
+    /// A put-back that cannot place every id reports the ones it could not place
+    /// (Q923's fourth finding, the self-review's fourth point).
+    ///
+    /// [`Carry`] restores the whole take, and a take can be longer than the bound
+    /// it restores into: the debt fills [`MAX_TRACKED_MATERIAL_IDS`] on its own and
+    /// the admissions named since the last read are folded on top of it rather than
+    /// replacing any of it. An interrupted pass is the one path that reaches the
+    /// restore with the queue still empty, because the take drained it and one pass
+    /// runs at a time, so the bound is what cuts — and the ids past it were dropped
+    /// without a readout, which is the defect the guard answers one level down.
+    /// They are counted now and reported under the same limit id the write-back's
+    /// own cut reports.
+    ///
+    /// The guard is built here and not driven through
+    /// [`MaterialsCaps::resolve_pending`] because the over-long take needs ids in
+    /// the frame's admission queue, and the door that puts one there is
+    /// `pub(crate)` to `ferroan-scene`. So this witnesses the restore and its
+    /// readout and not the reachability of the figure; a region reaches it as a
+    /// full debt plus admissions, which is the shape built below.
+    #[tokio::test]
+    async fn a_put_back_past_the_bound_reports_what_it_could_not_place() {
+        let _turn = startup_bound_turn().await;
+        // The admission queue's own bound. `MAX_PENDING_MATERIAL_IDS` is
+        // `pub(crate)` to `ferroan-scene`, so the figure is written here with its
+        // source named rather than imported, and the two legs together are the
+        // longest a take can be.
+        const ADMITTED: usize = 256;
+        let held: Vec<(Uuid, u8)> = (0..MAX_TRACKED_MATERIAL_IDS + ADMITTED)
+            .map(|index| (Uuid::from_u128(index as u128 + 1), 0))
+            .collect();
+        let outstanding: Mutex<Vec<(Uuid, u8)>> = Mutex::new(Vec::new());
+        let before = ferroan_diag::metrics();
+        let carry = Carry {
+            outstanding: &outstanding,
+            held,
+            settled: false,
+        };
+        drop(carry);
+        let after = ferroan_diag::metrics();
+        let placed = outstanding.lock().unwrap().len();
+        assert_eq!(
+            placed, MAX_TRACKED_MATERIAL_IDS,
+            "the put-back placed {placed} ids and the carrying bound is \
+             {MAX_TRACKED_MATERIAL_IDS}"
+        );
+        assert_eq!(
+            hit_count(&after, ferroan_diag::MATERIALS_TRACKED_IDS, "drop"),
+            hit_count(&before, ferroan_diag::MATERIALS_TRACKED_IDS, "drop") + 1,
+            "a put-back that could not place the {ADMITTED} ids past the bound \
+             reported nothing"
         );
     }
 
