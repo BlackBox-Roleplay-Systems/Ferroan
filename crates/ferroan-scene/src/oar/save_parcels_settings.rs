@@ -101,8 +101,14 @@
 //! parser filled in. [`Parcel::environment`] — the parcel's own field —
 //! holds the text, so [`land_data_body`] re-encodes through
 //! [`crate::ViewerEnvironment::from_osd_string`], and text it cannot parse is left
-//! out, which is the pin's `try { } catch { }` at 252–260 where a throw inside the
-//! guard silently omits the element.
+//! out. The pin leaves it out for the same reason and not the one the `try { }
+//! catch { }` at 254–259 suggests: `FromOSDString` (`ViewerEnvironment.cs`
+//! 513–526) catches its own parse errors and returns null, so the reader at
+//! `LandDataSerializer.cs` 113–117 stores null and the `Environment != null`
+//! guard at 252 skips the whole block. The `catch` is unreachable, because
+//! `ToOSDString` (528–540) catches its own errors and returns `String.Empty`
+//! rather than throwing, so an environment that failed to *encode* is written as
+//! an empty `<Environment />` and not omitted.
 //!
 //! Neither body bounds itself. The pin caps nothing: `Serialize` returns the whole
 //! `StringWriter` whatever it spans. A body's size is bounded where the archive
@@ -505,9 +511,13 @@ pub fn land_data_body(parcel: &SaveParcel, options: &SaveOarOptions) -> String {
 /// The parcel's `<Environment>` text, or `None` for the element the pin leaves
 /// out.
 ///
-/// `LandDataSerializer.cs` 252–260 guards on a non-null `Environment` and then
-/// wraps the write in `try { } catch { }`, so an environment that cannot be
-/// encoded produces no element rather than a failed save. Ferroan's parcel holds
+/// `LandDataSerializer.cs` 252–260 guards on a non-null `Environment`, and that
+/// guard is what leaves the element out: `FromOSDString` (`ViewerEnvironment.cs`
+/// 513–526) catches its own parse errors and returns null, so the pin's reader at
+/// 113–117 stores null and the guard at 252 skips the write. The `try { }
+/// catch { }` at 254–259 is unreachable — `ToOSDString` (528–540) returns
+/// `String.Empty` rather than throwing — so an environment the pin could not
+/// *encode* is written as an empty element and not dropped. Ferroan's parcel holds
 /// the text and not the parsed value, so the parse is this side's: text
 /// [`crate::ViewerEnvironment::from_osd_string`] cannot read is left out here,
 /// which is the same answer the pin's guard reaches.
@@ -989,13 +999,16 @@ mod tests {
     }
 
     /// A parcel whose stored environment text the parser cannot read writes no
-    /// `<Environment>` element. That is the answer the pin reaches twice over at
-    /// `LandDataSerializer.cs` 252–260: its `Environment != null` guard, which
-    /// the recorded `no-land` file above witnesses, and the `try { } catch { }`
-    /// inside it, which no recorded file can reach because a `LandData`
-    /// carrying an unencodable environment is not one the oracle builds. Ferroan's
-    /// parcel holds the text and not the parsed value, so the parse is this
-    /// side's and the text is the oracle's own `UnreadableEnvironment`
+    /// `<Environment>` element. The pin reaches that answer once and not twice:
+    /// its `Environment != null` guard at `LandDataSerializer.cs` 252, which the
+    /// recorded `no-land` file above witnesses, the null having come from
+    /// `FromOSDString` (`ViewerEnvironment.cs` 513–526) catching its own parse
+    /// errors. The `try { } catch { }` at 254–259 is unreachable for every input
+    /// and not merely for the ones the oracle builds, because `ToOSDString`
+    /// (528–540) catches its own errors and returns `String.Empty` rather than
+    /// throwing, so an unencodable environment would be written as an empty
+    /// element. Ferroan's parcel holds the text and not the parsed value, so the
+    /// parse is this side's and the text is the oracle's own `UnreadableEnvironment`
     /// constant — the one its `bad-environment` load case puts in a member.
     ///
     /// The first assertion is what keeps this from passing vacuously: a text the

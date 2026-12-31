@@ -2125,7 +2125,8 @@ impl Out {
 /// every codepoint the two archive writers reach: `&`, `<` and `>` as entities,
 /// the control ranges `0x00`–`0x08`, `0x0B`, `0x0C`, `0x0E`–`0x1F` plus U+FFFE
 /// and U+FFFF as `&#xNN;`, and quotes, the tab, the line feed, the carriage
-/// return, DEL, U+0085, U+00AD, U+2028, U+FEFF and every other character raw.
+/// return, DEL, U+0085, U+00AD, U+2028, U+2029, U+FEFF and every other
+/// character raw.
 ///
 /// `crate::oar::save_parcels_settings` writes the `settings/` and `landdata/`
 /// members through the same rule, so a parcel name carrying markup or a
