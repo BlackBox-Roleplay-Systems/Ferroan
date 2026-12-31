@@ -167,6 +167,19 @@ const NO_REASON_GIVEN: &str = "the region refused and gave no reason";
 /// An alert that carried no text.
 const NO_ALERT_TEXT: &str = "the region sent an alert with no text in it";
 
+/// A landing that is not a place.
+///
+/// The position comes off the wire, and a non-finite one makes [`LANDING_TOLERANCE`]'s
+/// comparison false however far the walker is -- `f32::NAN > 5.0` is false -- so a read
+/// that went straight to the comparison would answer a teleport the region never made,
+/// which is the same fault as the one this round's first finding was: a row recording
+/// PASS for something it did not look at. The walk refuses a non-finite place wherever
+/// it measures one, `tools/bot/src/scenario.rs` 1772 before the hop's landing height
+/// and `fill_known` at `tools/bot/src/scenario/first_hour.rs` 699 before a reported
+/// prim's place enters the set; this is the third, and the only one of the three that
+/// decides a verdict rather than dropping a sample.
+const NO_LANDING: &str = "the region landed the walker at a place that is not a finite point";
+
 /// Why the map step had no region handle to teleport to.
 ///
 /// A grid-mode harness always carries the neighbour and with it the home region's
@@ -574,7 +587,14 @@ fn teleport_read(packet: &IncomingPacket, arrived: Where, who: Uuid, at: Vec3) -
                 Read::Wrong("the region landed an avatar this step did not ask for".to_string())
             }
             Ok(local) => {
-                let off = horizontal_gap(local.info.position, at);
+                // The place is measured and not merely read, and a place that is not
+                // finite cannot be measured: every comparison against it is false, so
+                // the guard goes in front of the tolerance and not inside it.
+                let landed = local.info.position;
+                if !landed.is_finite() {
+                    return Read::Wrong(NO_LANDING.to_string());
+                }
+                let off = horizontal_gap(landed, at);
                 if off > LANDING_TOLERANCE {
                     Read::Wrong(format!(
                         "the region landed the walker {off:.1} m from the place this step asked for"
@@ -949,6 +969,46 @@ mod tests {
             teleport_read(&near, Where::Owner, walker(), AWAY),
             Read::Answer
         ));
+    }
+
+    #[test]
+    fn a_landing_that_is_not_a_place_is_a_wrong_answer() {
+        // A non-finite position makes every comparison against it false, including
+        // `off > LANDING_TOLERANCE`, so a read that went straight to the comparison
+        // would answer a teleport the region never made. Each shape is refused with
+        // the same note, and the circuit still reads as it does everywhere else: on
+        // the other circuit a packet is traffic whatever it carries.
+        for landed in [
+            Vec3::new(f32::NAN, 140.0, 24.0),
+            Vec3::new(140.0, f32::INFINITY, 24.0),
+            Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, 24.0),
+        ] {
+            let packet = packet_of(TeleportLocal::ID, &landing(walker(), landed));
+            let read = teleport_read(&packet, Where::Owner, walker(), AWAY);
+            assert!(
+                matches!(read, Read::Wrong(_)),
+                "the landing {landed:?} answered the map step"
+            );
+            // `Read` carries no `Clone`, so the note is taken once and read once.
+            assert_eq!(
+                wrong_of(read),
+                NO_LANDING,
+                "the note does not say what was wrong with the landing"
+            );
+            assert!(matches!(
+                teleport_read(&packet, Where::Chat, walker(), AWAY),
+                Read::Other
+            ));
+        }
+        // The height alone is refused too, and the height is the one axis the measure
+        // leaves out: a guard inside `horizontal_gap` would not see it, which is why
+        // the check is on the place and not on the gap.
+        let raised = landing(walker(), AWAY + Vec3::new(0.0, 0.0, f32::NAN));
+        let packet = packet_of(TeleportLocal::ID, &raised);
+        assert_eq!(
+            wrong_of(teleport_read(&packet, Where::Owner, walker(), AWAY)),
+            NO_LANDING
+        );
     }
 
     #[test]
