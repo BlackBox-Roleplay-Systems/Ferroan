@@ -4,7 +4,7 @@
 four fields a viewer packet reads do not: `AvatarAppearance.m_wearables` and
 `m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs` 259–275 and
 291–294 at Pin10 `7dbaf74dd6`). The copy constructor takes `copyWearables`, and
-all four of the pin's doors that reach it pass `true` — the bot create from the
+every door of the pin's that reaches it passes `true` — the bot create from the
 owner (`BotManager.cs` 507–514), the two save-appearance doors (1610), the outfit
 save (1638) and the create from an outfit (494–505) — so every look a saved
 outfit, a cloned bot or a changed outfit produces carries the outfit it was
