@@ -23870,7 +23870,7 @@ mod materials_pending_tests {
 
     /// How many times `materials.pending-admissions` has been reported as a
     /// drop, read out of the `ferroan_diag::metrics()` text. The form is
-    /// `hit_count`'s at `crates/ferroan-region/src/materials.rs` 1422, which
+    /// `hit_count`'s at `crates/ferroan-region/src/materials.rs` 1477, which
     /// names one bound and one action and reads no other; the action is `drop`
     /// and not `refuse` because the bound reports through `drop_bound`: the
     /// admission stands and the id is the one that is lost.
@@ -24029,7 +24029,7 @@ mod materials_pending_tests {
         );
 
         // The region's carrying bound, `ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS`
-        // at 967 of that crate's `materials.rs`, which is what `resolve_pending`
+        // at 993 of that crate's `materials.rs`, which is what `resolve_pending`
         // passes. The two crates do not share the figure and cannot: the scene is
         // the lower layer.
         const WALK_LIMIT: usize = 1024;
