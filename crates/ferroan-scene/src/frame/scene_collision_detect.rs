@@ -149,6 +149,42 @@ const AVATAR_BITS: i32 = 0x21;
 /// named here, where the mask that tests it is.
 pub(super) const COLLISION_NPC_BIT: i32 = 0x20;
 
+/// The most collider ids one collision event's list may name (Q928), reported
+/// under `physics.collider-list` and refused at the door
+/// [`TerrainFrame::collision_events`](super::TerrainFrame::collision_events)
+/// before [`Self::create_collider_args`] runs.
+///
+/// The pin caps nothing here. `CreateColliderArgs`
+/// (`SceneObjectPart.cs` 2903-2933 at Pin10 `7dbaf74dd6`) walks every id it is
+/// handed, and the list behind it grows without a ceiling —
+/// `AddCollider` (`PhysicsActor.cs` 137-155 at Pin9 `41f18f983b`) reaches
+/// `m_objCollisionList` through `GetValueRefOrAddDefault` and nothing removes
+/// an entry — so this is Ferroan's own bound and it is set at the contact
+/// ring's own ceiling, `MaxContactConstraints * 2` = 32,768, which is the most
+/// ids one struck part's delivered set can name: a set holds at most one entry
+/// per admitted contact report and `ActorSets::dispatch` admits no more reports
+/// than the resolved contact buffer (`physics.contacts`).
+///
+/// **It is not `ferroan_physics::TOP_COLLIDER_CAP`.** That 25 caps a different
+/// list: `JoltScene.GetTopColliders`'s scored view for the viewer
+/// (`JoltScene.cs` 3866-3877 at Pin10), the `CollisionFrameTracker.TopColliders
+/// (scored, 25)` the "top colliders" readout carries. It has never bounded a
+/// delivery's collider set, and this row's comments said it did until the
+/// review of the row caught it; [docs/found/Q928.md](../../../../docs/found/Q928.md)
+/// records the correction.
+///
+/// Nor is it `script.object-post-detect`'s 64 records, which is a cap on the
+/// *output* and applied after the destination's filter has dropped colliders:
+/// a list of 100 that filters to 10 answers a valid post at the pin and must
+/// keep answering it here. The bound the review asked for is the one on the
+/// input, and the reason it is charged at the door rather than here is that
+/// the array is reserved to the list's full length and walked twice — once for
+/// the struck part and once for its root — so a list past the cap would be
+/// spent in full and then refused at the script thread with no readout of its
+/// own. [`TerrainError::LinkMessageText`](crate::TerrainError::LinkMessageText)
+/// is the same shape one door over.
+pub(super) const COLLIDER_LIST_CAP: usize = 32_768;
+
 impl Scene {
     /// `CreateDetObject(SceneObjectPart obj)` (`SceneObjectPart.cs` 2848-2862
     /// at Pin10 `7dbaf74dd6`): one struck part as a detected object.
@@ -257,15 +293,20 @@ impl Scene {
     /// `!IsChildAgent` test is [`Scene::presence_is_child`], the pin's own flag
     /// and not the wider `presence_is_root`.
     ///
-    /// The list is the caller's and is bounded where it comes from — a
-    /// physics delivery carries at most `ferroan_physics::collision::TOP_COLLIDER_CAP`
-    /// colliders — and the post's own bound is `script.object-post-detect`,
-    /// which [`ferroan_scripting::ScriptThread::post_object_collision`]
-    /// refuses a longer array under. No new bound is owed here, so no new
-    /// limit id is. The two run in that order and not the other: 25 colliders
-    /// cannot reach a 64-record cap, so the capacity the walk below reserves is
-    /// inside a bound this row already charges, and a cap of its own here would
-    /// be a third bound with no id to report under.
+    /// The list is the caller's, and the bound on it is
+    /// [`COLLIDER_LIST_CAP`], charged once at the door
+    /// [`TerrainFrame::collision_events`](super::TerrainFrame::collision_events)
+    /// and not here: this walk is the second of the two the caller runs on one
+    /// list, and a second refusal would report the same hit twice for one
+    /// event. Nothing reaches this method but that door and this row's tests,
+    /// so the reservation below is always inside the cap.
+    ///
+    /// The post's own bound is a different one and not a substitute for it:
+    /// `script.object-post-detect` counts the **records**
+    /// [`Self::filtered_colliders`] returns, after the destination's filter has
+    /// dropped colliders, so a list past 64 ids can still answer a valid post
+    /// and must. [`ferroan_scripting::ScriptThread::post_object_collision`]
+    /// refuses a longer array under that id.
     pub(super) fn create_collider_args(
         &self,
         dest: &ObjectPart,
@@ -610,11 +651,13 @@ impl Scene {
     /// The agent whose character seat carries one local id, the resolution the
     /// pin's `Scene.GetScenePresence(uint localId)` gives a collider id
     /// (`SceneObjectPart.cs` 2919 at Pin10 `7dbaf74dd6`). The frame's seats
-    /// live in [`Scene::characters`], keyed by agent, so this walks them; a
-    /// delivery's collider set is at most
-    /// `ferroan_physics::collision::TOP_COLLIDER_CAP` ids and the seat map is
-    /// bounded by the region's viewer count, so the walk is inside the two
-    /// bounds the region already charges and no new one is owed.
+    /// live in [`Scene::characters`], keyed by agent, so this walks them: the
+    /// seat map is bounded by the region's viewer count and the ids walked
+    /// against it by [`COLLIDER_LIST_CAP`], charged at the door, so the walk is
+    /// inside two bounds the region already charges and no third one is owed.
+    /// The pin's own read is a dictionary lookup and this is not; a delivery
+    /// whose ids resolve no part pays one seat scan per id, and the cap is what
+    /// keeps that bounded.
     fn avatar_for_local_id(&self, local_id: u32) -> Option<Uuid> {
         self.characters
             .iter()

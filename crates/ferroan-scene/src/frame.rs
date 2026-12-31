@@ -77,9 +77,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
-    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES,
-    REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    PHYSICS_COLLIDER_LIST, PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS,
+    REGION_APPEARANCE_SAVES, REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
@@ -10098,12 +10098,22 @@ impl TerrainFrame {
     /// refused post is lost. `colliders` is the local-id list the caller keeps
     /// between frames — the pin's `startedColliders`, `endedColliders` and
     /// `m_lastColliders` — in the order it was built, with terrain's 0 already
-    /// removed or not as the caller leaves it (2908 skips it). The list is the
-    /// caller's bound to charge: a physics delivery carries at most
-    /// `ferroan_physics::collision::TOP_COLLIDER_CAP` of them, and an array
-    /// the walk builds past `script.object-post-detect` is refused by
-    /// [`ferroan_scripting::ScriptThread::post_object_collision`] and logged
-    /// here, which costs the walk and no post.
+    /// removed or not as the caller leaves it (2908 skips it).
+    ///
+    /// A list longer than `COLLIDER_LIST_CAP`, the contact ring's own ceiling
+    /// in `scene_collision_detect`, is refused here with
+    /// [`TerrainError::ColliderList`] and reported on `physics.collider-list`,
+    /// before anything is built. The pin caps no list,
+    /// so the bound is Ferroan's and it is the contact ring's own ceiling: one
+    /// struck part's delivered set names at most one id per admitted contact
+    /// report and the dispatcher admits no more than the resolved contact
+    /// buffer, so no physics delivery can reach it and refusing above it costs
+    /// no event. It is charged at the door and not inside the walk because the
+    /// walk runs twice on one list — once for the struck part and once for its
+    /// root — and reserves the array to the list's full length, while the only
+    /// cap the path has downstream, `script.object-post-detect`, refuses at the
+    /// script thread once every record has been built. `post_link_message`'s
+    /// text bound is the same shape one door over.
     ///
     /// Nothing calls it yet: the row that does is Q932, which keeps
     /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
@@ -10118,6 +10128,19 @@ impl TerrainFrame {
         prim: u32,
         colliders: Vec<u32>,
     ) -> Result<(), TerrainError> {
+        let configured =
+            u64::try_from(scene_collision_detect::COLLIDER_LIST_CAP).unwrap_or(u64::MAX);
+        let observed = u64::try_from(colliders.len()).unwrap_or(u64::MAX);
+        if observed > configured {
+            refuse(
+                PHYSICS_COLLIDER_LIST,
+                Kind::Hard,
+                configured,
+                observed,
+                "collision-events",
+            );
+            return Err(TerrainError::ColliderList);
+        }
         self.push(Inbound::CollisionEvents {
             event,
             prim,

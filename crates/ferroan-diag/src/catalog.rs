@@ -1997,6 +1997,25 @@ pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 /// silence and is not counted here: nobody is left to read them and no overflow
 /// happened.
 pub const PHYSICS_COLLISION_DELIVERIES: &str = "physics.collision-deliveries";
+/// The distinct collider ids one collision event's list may name
+/// (`physics.collider-list`, Q928): the input
+/// `SceneObjectPart.CreateColliderArgs` (`SceneObjectPart.cs` 2903-2933 at
+/// Pin10 `7dbaf74dd6`) walks to build the detect array. The pin caps no list —
+/// `AddCollider` (`PhysicsActor.cs` 137-155 at Pin9
+/// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`) reaches a dictionary through
+/// `GetValueRefOrAddDefault` and nothing removes an entry — so this is
+/// Ferroan's own bound, and it is set at the contact ring's own ceiling,
+/// `MaxContactConstraints * 2` = 32,768, which is the most ids one struck
+/// part's delivered set can name: a set holds at most one entry per admitted
+/// contact report and the dispatcher admits no more than the resolved contact
+/// buffer ([`PHYSICS_CONTACTS`]). `TerrainFrame::collision_events` refuses a
+/// longer list before the array is reserved, on the same reasoning as
+/// `post_link_message`'s text bound: the only cap the path has downstream,
+/// `script.object-post-detect` at 64 records, refuses at the script thread,
+/// after the frame has reserved the array, walked the list and built a record
+/// per survivor twice — once for the struck part and once for its root. The
+/// configured value is the cap and the observed value is the list's length.
+pub const PHYSICS_COLLIDER_LIST: &str = "physics.collider-list";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";

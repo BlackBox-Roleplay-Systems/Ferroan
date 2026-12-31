@@ -1082,3 +1082,72 @@ fn a_scripted_collider_carries_the_scripted_bit_and_a_physical_root_an_active_on
         "the record carries the collider's own name"
     );
 }
+
+// ── The collider list's bound ────────────────────────────────────────────────
+
+/// `n` distinct local ids the rig's store resolves none of, which is the shape
+/// a delivery's list has once the parts it named have left, and the shape the
+/// bound counts: ids, not records.
+fn cd_colliders(n: usize) -> Vec<u32> {
+    (1_000u32..).take(n).collect()
+}
+
+/// The cap the door charges, named here rather than spelled so a change to it
+/// moves both cases below and reddens neither for the wrong reason.
+const CD_CAP: usize = crate::frame::scene_collision_detect::COLLIDER_LIST_CAP;
+
+/// A collider list one id past [`CD_CAP`] is refused at the door with the
+/// frame's own typed error and reported once on `physics.collider-list`.
+///
+/// The bound is Ferroan's and not the pin's — `CreateColliderArgs`
+/// (`SceneObjectPart.cs` 2903-2933 at Pin10 `7dbaf74dd6`) walks every id it is
+/// handed and `AddCollider` (`PhysicsActor.cs` 137-155 at Pin9
+/// `41f18f983b`) grows the list without a ceiling — so what this case holds is
+/// that the refusal is the door's, that it carries an error the caller can
+/// match, and that it leaves one readout and not two: the walk downstream runs
+/// twice on one list and `script.object-post-detect` would report again at the
+/// script thread if the list reached it.
+///
+/// The mutation this reddens is the check itself. Lift `observed > configured`
+/// in `TerrainFrame::collision_events` and the call answers `Ok`, the
+/// `expect_err` below panics, and the counter does not move.
+#[test]
+fn a_collider_list_past_the_cap_is_refused_at_the_door_and_reported() {
+    let _lock = crate::parcels::limits_lock();
+    let frame = cd_frame();
+    let (_root, child, _box_id, _crate_id) = cd_ids(&frame);
+    let before = crate::parcels::limit_hits(ferroan_diag::PHYSICS_COLLIDER_LIST, "refuse");
+
+    let error = frame
+        .collision_events(ObjectEvent::CollisionStart, child, cd_colliders(CD_CAP + 1))
+        .expect_err("a list one id past the cap is refused at the door");
+    assert!(
+        matches!(error, TerrainError::ColliderList),
+        "the refusal is the door's own typed variant, got {error:?}"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::PHYSICS_COLLIDER_LIST, "refuse") - before,
+        1,
+        "the over-long list reported the refusal on its own id, once and not once per walk"
+    );
+}
+
+/// The control: a list **at** the cap is inside the bound, is accepted and
+/// reports nothing. Without it the case above would pass on a door that
+/// refused every list, which is the mutation a cap of zero would make.
+#[test]
+fn a_collider_list_at_the_cap_is_accepted_and_reports_nothing() {
+    let _lock = crate::parcels::limits_lock();
+    let frame = cd_frame();
+    let (_root, child, _box_id, _crate_id) = cd_ids(&frame);
+    let before = crate::parcels::limit_hits(ferroan_diag::PHYSICS_COLLIDER_LIST, "refuse");
+
+    frame
+        .collision_events(ObjectEvent::CollisionStart, child, cd_colliders(CD_CAP))
+        .expect("a list at the cap is inside the bound");
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::PHYSICS_COLLIDER_LIST, "refuse"),
+        before,
+        "a list at the cap reported nothing"
+    );
+}
