@@ -1655,8 +1655,9 @@ mod tests {
 
     /// A ninth request past the depth is refused and reported, and the eight the
     /// circuit already has out keep their places. The worker's scene answer never
-    /// resolves, so the place it holds is held for the whole probe and the queue
-    /// behind it fills to its own bound.
+    /// resolves, so the place it holds is held for the whole probe and the eight
+    /// behind it fill **this row's** bound and not the queue's, which Q920 widened
+    /// to the three rows' caps added and which the eight here never fill.
     #[tokio::test]
     // The ninth request's refusal moves the process-global
     // `client.profile-requests` counter that every bound test in the crate reads,
@@ -1688,17 +1689,18 @@ mod tests {
         // the queue and would follow it anywhere.
         assert_eq!(MAX_PROFILE_REQUESTS, 8, "the limits row's bound");
         assert_eq!(MAX_GENERIC_REQUESTS, 8, "the sibling row's bound");
+        assert_eq!(MAX_AVATAR_PICKERS, 4, "Q920's row on the same queue");
         assert_eq!(
-            ASYNC_QUEUE, 16,
-            "the one queue holds both rows' caps, and this row's eight of them"
+            ASYNC_QUEUE, 20,
+            "the one queue holds all three rows' caps, and this row's eight of them"
         );
 
         let before = limit_hits(ferroan_diag::CLIENT_PROFILE_REQUESTS, "drop");
         state
             .request_profile("avatarpicksrequest".to_owned(), Vec::new())
             .unwrap();
-        // The worker takes the first and holds it, so the seven behind it fill the
-        // queue's own bound and the ninth meets it.
+        // The worker takes the first and holds it, so the seven behind it fill
+        // this row's own bound and the ninth meets it.
         let took_one = || started.load(Ordering::Acquire) > 0;
         assert!(
             within(Duration::from_secs(5), took_one).await,

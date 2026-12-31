@@ -141,6 +141,22 @@ if (args.Length == 1 && args[0] == "userinfo")
     }
 }
 
+// Q920: the datagrams the pinned `LLClientView.SendAvatarPickerReply` writes for
+// a viewer's (26), taken off the Task outbox the three-argument `SendUDPPacket`
+// queues them in.
+if (args.Length == 1 && args[0] == "picker")
+{
+    try
+    {
+        return PickerCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
 if (args.Length == 1 && args[0] == "dump")
 {
     string dumpBackend = Environment.GetEnvironmentVariable("FERROAN_PROFILES_BACKEND") ?? "";
@@ -219,7 +235,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile|userinfo, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile|userinfo|picker, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 
