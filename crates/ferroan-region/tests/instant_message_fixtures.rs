@@ -29,6 +29,7 @@ use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, Incoming, MessageTransfer,
     RemoteCaller, SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
 };
+use ferroan_region::instant_message_door::finds_a_client;
 use ferroan_region::offline_message::{
     DIALOG_MESSAGE_FROM_AGENT, OFFLINE_MODULE, OfflineMessages, Store,
 };
@@ -662,21 +663,26 @@ fn first_byte(text: &str) -> u8 {
 
 /// Whether `FindClient` 158-167 would have found the sender: a presence in the
 /// module's scenes holding their id and not a child's. The seat list is the case's
-/// own, and this is the rule the pin walks it by — `presence != null &&
-/// !presence.IsChildAgent`, with `IsDeleted` never read.
+/// own, and the rule is [`finds_a_client`]'s and is not restated here — the
+/// delivery thread calls the same function over the one seat row a frame answers,
+/// so the two cannot drift, and a case that seated the sender as a child reads the
+/// same refusal the port gives it.
 ///
-/// The rule is restated here and not run, because a running frame per case is a
-/// frame this kind does not need: [`crate::instant_message_door`]'s
-/// `store_undelivered` is the code that asks the frame, and
-/// `tests/offline_message.rs` is the test that puts a real sender on a real region
-/// and reads the notice off its feed. What this line records is what the store was
-/// sent and what the sender was told, and the seat decides only whether the second
-/// happened at all.
+/// What is not run here is the *walk*, because a running frame per case is a
+/// frame this kind does not need. `tests/offline_message.rs` is the test that puts
+/// a real sender on a real region, and its module doc records under "What this
+/// test cannot witness" why the notice's arrival cannot be read off one: the
+/// region's only dialog-0 producer is the bot door, and an NPC it created holds no
+/// viewer feed. What this line records is what the store was sent and what the
+/// sender was told, and the seat decides only whether the second happened at all.
 fn seated(scenes: &Value, sender: Uuid) -> bool {
-    scenes_of(scenes)
-        .iter()
-        .flatten()
-        .any(|agent: &SceneAgent| agent.agent == sender && !agent.child)
+    finds_a_client(
+        scenes_of(scenes)
+            .iter()
+            .flatten()
+            .map(|agent: &SceneAgent| (agent.agent, agent.child)),
+        sender,
+    )
 }
 
 /// One offline case, read back from the port.

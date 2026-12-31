@@ -57,6 +57,23 @@
 //! own, and dialog 19 still sends it nothing. A third arm that told every stored
 //! sender about the store's answer puts a packet on that feed and fails here.
 //!
+//! The **sender's seat**, and with it 229's `FindClient` 158-167, cannot be
+//! witnessed here either, and for the same reason rather than a worse one. That
+//! walk answers a client for a presence holding the sender's id and **not** a
+//! child's, and `ferroan_region::instant_message_door::finds_a_client` is the
+//! port's copy of it: the delivery thread calls it over the one seat row a frame
+//! answers, and `tests/instant_message_fixtures.rs` reads the same function over
+//! the recording's scene list rather than restating it, so the rule cannot drift
+//! between the two. Its child and absent rows are not reachable from a running
+//! region. A dialog-0 message has one producer, the bot door, and that door's own
+//! gate — `bot_door_gate` and then the record and presence reads in
+//! `SendInstantMessageForBot` — refuses a sender holding no bot record or no
+//! presence, so nothing is raised for one; and a sender who could be a child or
+//! gone never carries dialog 0, `llInstantMessage` being dialog 19 and refused at
+//! 227 before the walk runs. The three answers are witnessed by the unit test
+//! beside `crate::instant_message_door` and by the fixture's `off-child-sender`
+//! and `off-sender-absent` lines.
+//!
 //! The store's own two refusals — a `RESULT` of `NULL` or `false` — are recorded
 //! the same way and are not repeated over a socket here; the fixture test runs
 //! all seventeen cases.

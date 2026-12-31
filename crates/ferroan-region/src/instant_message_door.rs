@@ -112,6 +112,7 @@ use ferroan_scene::instant_message::{
     DoorError, InstantMessageDoor, OutboundMessage, viewer_message,
 };
 use ferroan_scene::{TerrainError, TerrainFrame};
+use uuid::Uuid;
 
 use crate::offline_message::{DIALOG_MESSAGE_FROM_AGENT, OfflineMessages, Store};
 
@@ -344,6 +345,31 @@ fn deliver_one(
     }
 }
 
+/// The pin's `FindClient` (`OfflineIMRegionModule.cs` 158-167), over the seat
+/// rows either side of the port holds for it: whether any row holds the sender
+/// and is **not** a child agent, which is the question the pin answers by walking
+/// `m_SceneList` for `presence != null && !presence.IsChildAgent` and returning
+/// that presence's `ControllingClient`, or null at 166.
+///
+/// `IsChildAgent` (`ScenePresence.cs` 1001) is the pin's one flag and
+/// `Seat::child` carries it; `IsDeleted` is read by neither side and is not
+/// read here. A frame holds one presence per agent, so its single row is the
+/// whole walk, and [`TerrainFrame::seated`] answers `Some` for a child exactly as
+/// it does for a root — `Request::Seat`
+/// (`crates/ferroan-scene/src/frame.rs` 16313-16321) builds the seat from
+/// `Body::child_agent` — so the flag is the test and not the `Some`.
+///
+/// The rows are passed rather than a seat because two callers ask this and they
+/// hold different shapes: the delivery thread has one `Seat`, and
+/// `tests/instant_message_fixtures.rs` has the recording's own per-case scene
+/// list. Both read this function and neither restates it, so the rule the pin
+/// walks cannot drift between the port and the fixture that checks it.
+pub fn finds_a_client(seats: impl IntoIterator<Item = (Uuid, bool)>, sender: Uuid) -> bool {
+    seats
+        .into_iter()
+        .any(|(agent, child)| agent == sender && !child)
+}
+
 /// The pin's third arm (Q869): `HandleUndeliverableMessage`
 /// (`MessageTransferModule.cs` 186-205) raising `OnUndeliveredMessage`, which
 /// `OfflineIMRegionModule.RegionLoaded` 109 subscribed to
@@ -353,14 +379,17 @@ fn deliver_one(
 /// lookup answered no user region; a Ferroan region has no grid knowledge either,
 /// so "no presence here" is the same question and the same arm.
 ///
-/// Two of the pin's answers are not carried. `HandleUndeliverableMessage` 196-199
+/// One of the pin's answers is not carried. `HandleUndeliverableMessage` 196-199
 /// takes its callback answer from the dialog — `result(true)` for
 /// `MessageFromAgent` 0 and `result(false)` for every other one — and that
 /// callback belongs to the outbound send, whose `MessageResultNotification` is
 /// Q868's open arm; the door's sink has already answered `Ok` by the time the
-/// delivery thread runs. And 229's `FindClient` 158-167 walks the module's scenes
-/// for a **non-child** presence holding the sender's id, which on a frame that
-/// holds one presence per agent is [`TerrainFrame::seated`] and nothing more.
+/// delivery thread runs.
+///
+/// 229's `FindClient` is carried, by [`finds_a_client`], and the trap in carrying
+/// it is worth naming where it was: [`TerrainFrame::seated`] answers `Some` for a
+/// child exactly as it does for a root, so the `Some` is not the pin's test, and
+/// a sender who is a child here took the notice until the flag was read.
 fn store_undelivered(
     frame: &TerrainFrame,
     message: &OutboundMessage,
@@ -420,22 +449,32 @@ fn store_undelivered(
     let sender = frame
         .seated(message.from_agent_id)
         .and_then(|pending| pending.blocking_wait());
-    match sender {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            tracing::debug!(
-                "ferroan-region: offline message: {} holds no presence here, so the sender is \
-                 not told",
-                message.from_agent_id
-            );
-            return;
-        }
+    let seat = match sender {
+        Ok(seat) => seat,
         Err(error) => {
             tracing::warn!(
                 "ferroan-region: offline message: the sender's seat could not be read: {error}"
             );
             return;
         }
+    };
+    // 158-167 answers a client for a non-child presence and for nothing else, so
+    // a child and an absent sender are one refusal here: the pin returns at
+    // 230-231 on a null either way and says nothing, and the log names the two
+    // together because the region's readout cannot tell them apart any better
+    // than the pin does. `seated` was keyed on the sender, so the row it answers
+    // is that id's and the walk over `m_SceneList` is over the one row.
+    if !finds_a_client(
+        seat.into_iter()
+            .map(|found| (message.from_agent_id, found.child)),
+        message.from_agent_id,
+    ) {
+        tracing::debug!(
+            "ferroan-region: offline message: {} holds no non-child presence here, so the \
+             sender is not told",
+            message.from_agent_id
+        );
+        return;
     }
     let notice = offline.notice(message, answer.0, &answer.1);
     let packet = viewer_message(&notice);
@@ -452,11 +491,14 @@ mod tests {
     // Unit tests: the sink's own two answers, which the running region cannot
     // reach — a queue fills only under a burst the frame's own loop would have
     // drained, and a closed route only after the shutdown the region does not
-    // run in a test. `the_running_region_delivers_a_scripts_message` in
+    // run in a test — and [`finds_a_client`]'s three answers, whose child and
+    // absent rows the running region cannot seat at all, for the reason
+    // `tests/offline_message.rs` gives under "What this test cannot witness".
+    // `the_running_region_delivers_a_scripts_message` in
     // `tests/instant_message_door.rs` is the proof the row asks for.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{DoorSink, INSTANT_MESSAGE_QUEUE, Queued};
+    use super::{DoorSink, INSTANT_MESSAGE_QUEUE, Queued, finds_a_client};
     use ferroan_diag::SCRIPT_INSTANT_MESSAGE_QUEUE;
     use ferroan_scene::instant_message::{DoorError, InstantMessageDoor, OutboundMessage};
     use std::sync::mpsc::sync_channel;
@@ -530,5 +572,51 @@ mod tests {
         drop(rx);
         let sink = DoorSink { tx };
         assert_eq!(sink.send(&message()), Ok::<(), DoorError>(()));
+    }
+
+    /// [`finds_a_client`] over the three answers 158-167 gives, and over the two
+    /// the walk's order and its id test add.
+    ///
+    /// The child row is the one this port used to read as a client, because
+    /// `TerrainFrame::seated` answers `Some` for a child carrying `Seat::child`
+    /// and the `Some` was taken for the whole of the pin's test.
+    /// The row cannot be seated in a running region — the region's one
+    /// dialog-0 producer is the bot door, and an NPC it created holds no viewer
+    /// feed for a notice to be read off, which `tests/offline_message.rs` records
+    /// under "What this test cannot witness" — so this is where the rule is
+    /// witnessed, and the fixture test reads the same function rather than
+    /// restating it.
+    #[test]
+    fn the_notice_reaches_a_sender_holding_a_root_and_no_one_else() {
+        let sender = Uuid::from_u128(0x869_1001);
+        let other = Uuid::from_u128(0x869_1002);
+        // 160-163: a presence holding the sender's id and not a child's.
+        assert!(
+            finds_a_client([(sender, false)], sender),
+            "a root presence answers the pin's client"
+        );
+        // `IsChildAgent` is the flag and the `Some` is not: `Request::Seat`
+        // builds a child's seat the same way a root's.
+        assert!(
+            !finds_a_client([(sender, true)], sender),
+            "a child presence is no client, and the notice is withheld"
+        );
+        // 166: no presence at all answers null.
+        assert!(
+            !finds_a_client(std::iter::empty(), sender),
+            "an absent sender is no client"
+        );
+        // 160: a presence holding another agent's id is not the sender's.
+        assert!(
+            !finds_a_client([(other, false)], sender),
+            "another agent's root is not the sender's client"
+        );
+        // The walk is over `m_SceneList` and takes the first match, so a root in
+        // a later row still answers: one frame holds one row and the fixture's
+        // recording holds one per seated agent.
+        assert!(
+            finds_a_client([(other, true), (sender, false)], sender),
+            "the walk answers a root behind a child"
+        );
     }
 }
