@@ -230,7 +230,8 @@ async fn fetch_asset(assets: &AssetClient, id: Uuid) -> Option<TransferAsset> {
 mod tests {
     use super::*;
     use axum::response::IntoResponse;
-    use ferroan_scene::asset_transfer::TransferClaim;
+    use ferroan_scene::asset_transfer::uuid_at;
+    use ferroan_scene::asset_transfer::{PARAMS_ITEM, PARAMS_REQUEST, PARAMS_TASK, TransferClaim};
     use ferroan_scene::notecard::ASSET_TYPE_NOTECARD;
     use ferroan_scene::terse::ViewerFeed;
     use ferroan_scene::{AvatarLook, AvatarPacket, DeleteRights, ViewerLink};
@@ -369,6 +370,15 @@ mod tests {
     struct Recorded {
         inventory: Mutex<Vec<String>>,
         assets: Mutex<Vec<String>>,
+        /// Every request either route took, in the order they were taken.
+        ///
+        /// The two vectors above answer *what* was asked and each on its own
+        /// thread, so neither can say which read came first. This one can, and the
+        /// source-3 row below needs it: the asset read is posted only on the item
+        /// answer's arrival (`scene_asset_transfer.rs` 862), so the order is the
+        /// whole of the difference between a region that ran the gate and a region
+        /// that fetched the asset without it.
+        order: Mutex<Vec<String>>,
     }
 
     impl Recorded {
@@ -379,6 +389,12 @@ mod tests {
         /// The asset paths asked for, in order.
         fn paths(&self) -> Vec<String> {
             self.assets.lock().unwrap().clone()
+        }
+        /// Both routes' requests, interleaved in the order they arrived. An
+        /// inventory entry names the method the body asked for and an asset entry
+        /// names the id the path carried.
+        fn order(&self) -> Vec<String> {
+            self.order.lock().unwrap().clone()
         }
     }
 
@@ -393,6 +409,32 @@ mod tests {
         data: Vec<u8>,
     }
 
+    /// The item the mock's `/xinventory` route answers with, in the seven columns
+    /// a `GETITEM` reply carries and [`fetch_item`] copies: the id the request
+    /// named, the asset id 1379-1386 compares the packet's own against, the asset
+    /// type that picks the view gate's arm, and the four permission columns the
+    /// gate reads for a row that is not a library's.
+    #[derive(Clone)]
+    struct ServedItem {
+        id: Uuid,
+        asset_id: Uuid,
+        asset_type: i32,
+        owner: Uuid,
+        current_permissions: u32,
+        group_id: Uuid,
+        group_permissions: u32,
+    }
+
+    /// What a row that compares against the recording rather than against a figure
+    /// this file chose carries: the item the inventory route answers with, on the
+    /// source-3 road only, and the asset the `/assets/{id}` route answers with.
+    /// Each is `None` on the rows above, which serve [`ITEM`] and [`ASSET`].
+    #[derive(Clone, Default)]
+    struct Served {
+        item: Option<ServedItem>,
+        asset: Option<ServedAsset>,
+    }
+
     /// Both services on one listener, answering with the defaults every row
     /// above runs on: [`AssetAnswer::Served`] is [`ASSET`], a notecard and
     /// [`asset_body`].
@@ -400,14 +442,14 @@ mod tests {
         mock_services_with(item, asset, None).await
     }
 
-    /// [`mock_services`] with the asset it serves replaced. `served` is `None`
-    /// for every row above and carries the recording's own id, type and bytes
-    /// for the row at the foot of this file, which compares the answer against
+    /// [`mock_services`] with the rows it serves replaced. `served` is `None`
+    /// for every row above and carries the recording's own ids, types and bytes
+    /// for the two rows at the foot of this file, which compare the answer against
     /// the recording rather than against a body this file chose.
     async fn mock_services_with(
         item: ItemAnswer,
         asset: AssetAnswer,
-        served: Option<ServedAsset>,
+        served: Option<Served>,
     ) -> (String, Arc<Recorded>) {
         let recorded = Arc::new(Recorded::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -415,18 +457,37 @@ mod tests {
 
         let inventory = {
             let recorded = Arc::clone(&recorded);
+            let served_item = served.as_ref().and_then(|served| served.item.clone());
             axum::routing::post(move |request: axum::extract::Request| {
                 let recorded = Arc::clone(&recorded);
+                let served_item = served_item.clone();
                 async move {
                     let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
                         .await
                         .unwrap();
                     let body = String::from_utf8_lossy(&bytes).into_owned();
                     recorded.inventory.lock().unwrap().push(body.clone());
-                    if body.contains("METHOD=GETITEM") && body.contains(&ITEM.to_string()) {
+                    recorded
+                        .order
+                        .lock()
+                        .unwrap()
+                        .push(method_of(&body).to_owned());
+                    // The id the body named, when it is one this service holds:
+                    // [`ITEM`] on the rows above and the recording's own on the
+                    // source-3 row. An id neither holds is the `else` below.
+                    let named = served_item
+                        .as_ref()
+                        .is_some_and(|row| body.contains(&row.id.to_string()));
+                    if body.contains("METHOD=GETITEM")
+                        && (named || body.contains(&ITEM.to_string()))
+                    {
                         match item {
                             ItemAnswer::Served => {
-                                (axum::http::StatusCode::OK, item_row()).into_response()
+                                let row = served_item
+                                    .as_ref()
+                                    .filter(|_| named)
+                                    .map_or_else(item_row, item_row_named);
+                                (axum::http::StatusCode::OK, row).into_response()
                             }
                             ItemAnswer::Refused => {
                                 (axum::http::StatusCode::OK, server_response(false)).into_response()
@@ -449,7 +510,7 @@ mod tests {
 
         let assets = {
             let recorded = Arc::clone(&recorded);
-            let served = served.map(Arc::new);
+            let served = served.and_then(|served| served.asset).map(Arc::new);
             axum::routing::get(
                 move |axum::extract::Path(id): axum::extract::Path<String>| {
                     let recorded = Arc::clone(&recorded);
@@ -460,6 +521,7 @@ mod tests {
                             .lock()
                             .unwrap()
                             .push(format!("/assets/{id}"));
+                        recorded.order.lock().unwrap().push(format!("asset {id}"));
                         match asset {
                             AssetAnswer::Served => asset_reply(false, served.as_deref()),
                             AssetAnswer::NilData => asset_reply(true, served.as_deref()),
@@ -502,20 +564,48 @@ mod tests {
         )
     }
 
-    /// One `GETITEM` answer's `item` map. Every field the worker reads carries a
-    /// value no other field could be confused with; the rest of the map is left
-    /// out, because [`fetch_item`] copies six columns and nothing else.
+    /// One `GETITEM` answer's `item` map, for [`ITEM`] and the columns above.
+    /// Every field the worker reads carries a value no other field could be
+    /// confused with; the rest of the map is left out, because [`fetch_item`]
+    /// copies six columns and nothing else.
     fn item_row() -> String {
+        item_row_named(&ServedItem {
+            id: ITEM,
+            asset_id: ITEM_ASSET,
+            asset_type: ITEM_TYPE,
+            owner: ITEM_OWNER,
+            current_permissions: ITEM_CURRENT,
+            group_id: ITEM_GROUP,
+            group_permissions: ITEM_GROUP_PERMISSIONS,
+        })
+    }
+
+    /// [`item_row`] for a row this file did not choose: the recorded case's own
+    /// item, whose seven columns come off the recording and not off a constant
+    /// here. The group mask is zero on that row for the reason
+    /// `asset_transfer_replay.rs` 612-617 gives for the same case: the recording
+    /// names no group column on the viewer's own item and the item's group is nil,
+    /// so 1491's group turn is off and no branch reads the mask.
+    fn item_row_named(row: &ServedItem) -> String {
         format!(
-            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{asset}</AssetID><AssetType>{asset_type}</AssetType><CurrentPermissions>{current}</CurrentPermissions><GroupID>{group}</GroupID><GroupPermissions>{group_permissions}</GroupPermissions><ID>{id}</ID><Name>the card</Name><Owner>{owner}</Owner></item></ServerResponse>"#,
-            asset = ITEM_ASSET,
-            asset_type = ITEM_TYPE,
-            current = ITEM_CURRENT,
-            group = ITEM_GROUP,
-            group_permissions = ITEM_GROUP_PERMISSIONS,
-            id = ITEM,
-            owner = ITEM_OWNER,
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{asset}</AssetID><AssetType>{asset_type}</AssetType><CurrentPermissions>{current}</CurrentPermissions><GroupID>{group}</GroupID><GroupPermissions>{group_permissions}</GroupPermissions><ID>{id}</ID><Name>{name}</Name><Owner>{owner}</Owner></item></ServerResponse>"#,
+            asset = row.asset_id,
+            asset_type = row.asset_type,
+            current = row.current_permissions,
+            group = row.group_id,
+            group_permissions = row.group_permissions,
+            id = row.id,
+            name = ITEM_NAME,
+            owner = row.owner,
         )
+    }
+
+    /// The `METHOD=` token a request body opens with, which is what the order log
+    /// names an inventory read by. [`InventoryClient::get_item`] posts
+    /// `METHOD=GETITEM&ID=…&PRINCIPAL=…` (`inventory.rs` 218) and nothing else
+    /// reaches this route, so the token is the whole of the label.
+    fn method_of(body: &str) -> &str {
+        body.split('&').next().unwrap_or(body)
     }
 
     /// The card asset's body: the bytes a notecard's asset carries, which
@@ -1015,10 +1105,10 @@ mod tests {
     /// this row holds.
     const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
-    /// The recording's own structs, narrowed to the one case this row drives.
+    /// The recording's own structs, narrowed to the two rows this file drives.
     /// [`asset_transfer_replay.rs`](../../ferroan-scene/src/frame/tests/asset_transfer_replay.rs)
-    /// reads the same file with wider structs for its fifteen cases; these carry
-    /// the six fields one source-2 answer needs and nothing else.
+    /// reads the same file with wider structs for all fifteen cases; these carry
+    /// what a source-2 answer and a source-3 answer each need and nothing else.
     #[derive(serde::Deserialize)]
     struct XferFixture {
         revision: String,
@@ -1041,6 +1131,22 @@ mod tests {
         /// stored and on the estate covenant's, which names a `Texture` and a nil
         /// id and so carries an asset the recording does not describe.
         asset: Option<XferAsset>,
+        /// The one item of the viewer's own inventory the world holds, `None` on
+        /// the cases that read an asset directly and never ask for an item.
+        agent_item: Option<XferAgentItem>,
+    }
+
+    /// The recorded item's own columns. The oracle's scene serves it through the
+    /// pin's inventory service, so these are the figures `GetItem` (1345) brought
+    /// back and not ones the recording's author chose.
+    #[derive(serde::Deserialize)]
+    struct XferAgentItem {
+        item_id: String,
+        asset_id: String,
+        asset_type: i32,
+        owner: String,
+        current_permissions: u32,
+        group_id: String,
     }
 
     #[derive(serde::Deserialize)]
@@ -1063,6 +1169,13 @@ mod tests {
         source_type: Option<i32>,
         /// The whole ninety-six-byte parameter block.
         params: Option<String>,
+        /// The three ids 10225-10227 reads out of that block, at offsets 48, 64
+        /// and 80: the task, the item and the asset the viewer named. A request
+        /// step carries all three and the abort step carries neither, so they are
+        /// optional like the rest.
+        task_id: Option<String>,
+        item_id: Option<String>,
+        request_id: Option<String>,
         /// OpenMetaverse's own `ToBytes()` pushed through the pin's `ZeroEncode`
         /// (LLUDPServer.cs 711-750), so decoding it is the viewer's side of the
         /// recording and not a transcription of it.
@@ -1281,16 +1394,6 @@ mod tests {
             .asset
             .as_ref()
             .expect("the case's world holds an asset");
-        let recorded_header = step
-            .sent
-            .iter()
-            .find(|sent| sent.kind == "transfer_info")
-            .expect("the recording's answer opens with a (154)");
-        assert_eq!(
-            recorded_header.message, 154,
-            "the recording's header is a (154), the message number its own wire id `ffff009a` \
-             reads as"
-        );
         let recorded_chunks: Vec<&XferSent> = step
             .sent
             .iter()
@@ -1309,10 +1412,16 @@ mod tests {
             asset.bytes,
             "the chunks' payloads are the whole asset and not a piece of it"
         );
-        let served = ServedAsset {
-            id: uuid(&asset.asset_id),
-            type_code: asset.asset_type,
-            data: body,
+        // Source 2 reads one service, so this row serves the asset only: the
+        // item column stays `None` and the inventory route is never called, which
+        // the row's own read assertions below check.
+        let served = Served {
+            item: None,
+            asset: Some(ServedAsset {
+                id: uuid(&asset.asset_id),
+                type_code: asset.asset_type,
+                data: body,
+            }),
         };
 
         let (base, recorded) =
@@ -1343,6 +1452,63 @@ mod tests {
             .expect("the frame admits a request from an attached viewer");
 
         let answer = transfer_answer(&feed).await;
+        assert_recorded_answer(
+            &answer,
+            step,
+            "the header's parameters are the asset id and its type the pin wrote at 3747 and 3749",
+        );
+
+        // The two reads the region made, and the one it did not.
+        assert_eq!(
+            recorded.paths(),
+            [format!("/assets/{}", asset.asset_id)],
+            "the worker asked the asset service for the id `MakeAssetRequest` picked (13306)"
+        );
+        assert_eq!(
+            recorded.bodies(),
+            Vec::<String>::new(),
+            "source 2 runs no gate at 10198, so the inventory service is served and never asked"
+        );
+        assert_eq!(
+            recorded.order(),
+            [format!("asset {}", asset.asset_id)],
+            "one read and no other: source 2 runs no gate at 10198, so no item job is \
+             ever posted"
+        );
+    }
+
+    /// What the running region delivered, against what the pin's own outbox held
+    /// for the same request: the one (154) header field by field, then every
+    /// (17) chunk in the pin's order.
+    ///
+    /// Both recorded rows at the foot of this file drive it, because the answer
+    /// has the same shape on either road and what separates them is the two
+    /// reads, which each row asserts for itself. `params_note` names the one
+    /// figure the two roads fill differently: source `Asset` writes the asset it
+    /// fetched and its type at 3747 and 3749, and source `SimInventoryItem`
+    /// copies the viewer's own block, which 13353-13362 leaves alone for that
+    /// source.
+    fn assert_recorded_answer(answer: &[AvatarPacket], step: &XferStep, params_note: &str) {
+        let recorded_header = step
+            .sent
+            .iter()
+            .find(|sent| sent.kind == "transfer_info")
+            .expect("the recording's answer opens with a (154)");
+        assert_eq!(
+            recorded_header.message, 154,
+            "the recording's header is a (154), the message number its own wire id `ffff009a` \
+             reads as"
+        );
+        let recorded_chunks: Vec<&XferSent> = step
+            .sent
+            .iter()
+            .filter(|sent| sent.kind == "transfer_packet")
+            .collect();
+        assert!(
+            !recorded_chunks.is_empty(),
+            "the answer carries chunks to compare"
+        );
+
         let headers: Vec<&ferroan_protocol::msgs::TransferInfo> = answer
             .iter()
             .filter_map(|packet| match packet {
@@ -1358,10 +1524,6 @@ mod tests {
             })
             .collect();
 
-        // The header, field by field. `params` is the one figure 3747 and 3749
-        // write and the one a wrong source arm gets wrong: source 2 names the
-        // asset it fetched and its type, and source 3 copies the viewer's own
-        // block instead.
         assert_eq!(
             headers.len(),
             1,
@@ -1397,7 +1559,8 @@ mod tests {
                 .params
                 .as_deref()
                 .expect("a parameter block"),
-            "the header's parameters are the asset id and its type the pin wrote at 3747 and 3749"
+            "{}",
+            params_note,
         );
 
         // The chunks, in order and whole.
@@ -1446,17 +1609,270 @@ mod tests {
                 "chunk {index} carries the pin's own bytes and not a re-cut of them"
             );
         }
+    }
 
-        // The two reads the region made, and the one it did not.
+    /// A recorded viewer request for an item in the viewer's own inventory, into a
+    /// running local region, and the pin's own answer back out of it.
+    ///
+    /// This is the row the review asked for, and the second of the two recorded
+    /// ones. The row above drives source `Asset` (2), which runs no gate at 10198
+    /// and reads one service; this drives source `SimInventoryItem` (3) with a
+    /// **nil** task id, the road 10315-10327 takes, and it is the only row in this
+    /// file that reaches the worker's inventory read *through the frame*. The
+    /// twelve rows above post a [`TransferJob::Item`] to the inbox by hand and the
+    /// scene's replay tests answer one from a rig, so neither can see the line at
+    /// 158 that hands a fetched job to `frame.transfer_fetched`: discard the
+    /// answer of every item job and a viewer opening a notecard never receives its
+    /// contents while every other row in this file still passes, the source-2 row
+    /// having never posted an item job.
+    ///
+    /// The frame runs the gate because a region started by
+    /// [`TerrainFrame::start_without_map`] is in `PermissionMode::Enforce`
+    /// (`scene_open.rs` 522), which is 10200's answer when no permissions module
+    /// is subscribed and the mode `StaffPermissions::read` defaults to. The item
+    /// the mock serves is the recording's own and holds the asset id 1379-1386
+    /// compares the packet's against, so the gate admits and 10330 posts the
+    /// second job for the asset the item named.
+    ///
+    /// The two reads are asserted in the order they were taken, because the order
+    /// is the whole of the difference between this road and the one above: the
+    /// asset read is posted only on the item answer's arrival, so an asset read
+    /// with no item read before it is a region that skipped the gate.
+    #[tokio::test]
+    async fn a_running_region_serves_a_recorded_inventory_item_with_the_pins_own_answer() {
+        let fixture: XferFixture =
+            serde_json::from_str(include_str!("../../../fixtures/xfer/observations.json"))
+                .expect("the xfer fixture parses");
+        assert_eq!(
+            fixture.revision, PIN10,
+            "the recording is from the pin docs/REFERENCES.md names"
+        );
+        let case = fixture
+            .transfer_cases
+            .iter()
+            .find(|case| case.name == "transfer_agent_item")
+            .expect("the recording carries transfer_agent_item");
+        assert_eq!(
+            case.steps.len(),
+            1,
+            "the case is one request and its own answer"
+        );
+        let step = &case.steps[0];
+        assert_eq!(step.op, "transfer_request");
+
+        // The request off the wire and not off the setup block, so the figures
+        // below are the ones a viewer sent and not the ones this file wrote into a
+        // struct.
+        let wire = step
+            .request
+            .as_deref()
+            .expect("a request step carries its datagram");
+        let packet =
+            ferroan_protocol::parse_packet(&hex(wire)).expect("the recorded datagram parses");
+        assert_eq!(
+            packet.id,
+            ferroan_protocol::MsgId::Low(153),
+            "the recording's request is a `TransferRequest`"
+        );
+        let request = packet
+            .decode::<ferroan_protocol::msgs::TransferRequest>()
+            .expect("the body is a (153)")
+            .transfer_info;
+        assert_eq!(request.transfer_id, uuid(&case.setup.transfer_id));
+        assert_eq!(request.channel_type, case.setup.channel_type);
+        assert_eq!(
+            request.source_type,
+            step.source_type.expect("a request step carries its source")
+        );
+        let params = request.params.clone();
+        assert_eq!(
+            params,
+            hex(step
+                .params
+                .as_deref()
+                .expect("a request step carries its block")),
+            "the ninety-six bytes the step carries and the ones the packet decodes to are one \
+             block"
+        );
+
+        // The three ids 10225-10227 reads out of that block, against the step's
+        // own three figures and against the offsets the frame reads them at. The
+        // task id being zero is what sends the case down 10315 and not down the
+        // prim road at 10237, where the item would be read out of a part instead.
+        assert_eq!(
+            params.len(),
+            96,
+            "the block is the frame's own ninety-six bytes"
+        );
+        let task_id = uuid(
+            step.task_id
+                .as_deref()
+                .expect("a request step names its task id"),
+        );
+        assert_eq!(
+            uuid_at(&params, PARAMS_TASK),
+            task_id,
+            "offset 48 is the task id"
+        );
+        assert!(task_id.is_nil(), "a nil task id is what takes 10315's road");
+        assert_eq!(
+            uuid_at(&params, PARAMS_ITEM),
+            uuid(
+                step.item_id
+                    .as_deref()
+                    .expect("a request step names its item id")
+            ),
+            "offset 64 is the item the viewer named"
+        );
+        assert_eq!(
+            uuid_at(&params, PARAMS_REQUEST),
+            uuid(
+                step.request_id
+                    .as_deref()
+                    .expect("a request step names its request id")
+            ),
+            "offset 80 is the asset the viewer named"
+        );
+
+        // The item and the asset the world holds, each the recording's own.
+        let item = case
+            .setup
+            .agent_item
+            .as_ref()
+            .expect("the case's world holds an item of the viewer's own");
+        let asset = case
+            .setup
+            .asset
+            .as_ref()
+            .expect("the case's world holds an asset");
+        let served_item = ServedItem {
+            id: uuid(&item.item_id),
+            asset_id: uuid(&item.asset_id),
+            asset_type: item.asset_type,
+            owner: uuid(&item.owner),
+            current_permissions: item.current_permissions,
+            group_id: uuid(&item.group_id),
+            // The recording names no group column on the viewer's own item and the
+            // item's group is nil, so no branch reads this mask: the same reading
+            // `asset_transfer_replay.rs` 612-617 takes for the same case.
+            group_permissions: 0,
+        };
+        assert_eq!(served_item.id, uuid_at(&params, PARAMS_ITEM));
+        assert_eq!(
+            served_item.asset_id,
+            uuid_at(&params, PARAMS_REQUEST),
+            "the item holds the asset the request named, which is what 1379-1386 \
+             compares and what makes the gate admit"
+        );
+        assert_eq!(
+            served_item.asset_type, ASSET_TYPE_NOTECARD,
+            "a notecard, so the gate takes 1370's arm and reads `CanViewNotecard`"
+        );
+        assert_eq!(served_item.owner, uuid(&case.setup.agent));
+
+        // The asset's bytes are the recording's chunks concatenated, and the
+        // answer's header names this id and this type.
+        let recorded_chunks: Vec<&XferSent> = step
+            .sent
+            .iter()
+            .filter(|sent| sent.kind == "transfer_packet")
+            .collect();
+        assert_eq!(
+            recorded_chunks.len(),
+            2,
+            "the recording cut 900 bytes at `MaxTransferBytesPerPacket` into 600 and 300"
+        );
+        let body: Vec<u8> = recorded_chunks
+            .iter()
+            .flat_map(|chunk| hex(chunk.data.as_deref().expect("a chunk carries its payload")))
+            .collect();
+        assert_eq!(
+            body.len(),
+            asset.bytes,
+            "the chunks' payloads are the whole asset and not a piece of it"
+        );
+        let served = Served {
+            item: Some(served_item),
+            asset: Some(ServedAsset {
+                id: uuid(&asset.asset_id),
+                type_code: asset.asset_type,
+                data: body,
+            }),
+        };
+
+        let (base, recorded) =
+            mock_services_with(ItemAnswer::Served, AssetAnswer::Served, Some(served)).await;
+        let (assets, inventory) = clients(&base);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let agent = uuid(&case.setup.agent);
+        let feed = attach(&frame, agent).await;
+        let inbox = frame
+            .transfer_inbox()
+            .expect("the frame hands the region's worker its inbox");
+        let _worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            inventory,
+            Library::absent(),
+        );
+
+        frame
+            .transfer_request(
+                agent,
+                request.transfer_id,
+                request.channel_type,
+                request.source_type,
+                request.params.clone(),
+            )
+            .expect("the frame admits a request from an attached viewer");
+
+        let answer = transfer_answer(&feed).await;
+        assert_recorded_answer(
+            &answer,
+            step,
+            "the header's parameters are the viewer's own block copied back, which \
+             13353-13362 leaves alone for `SimInventoryItem`",
+        );
+
+        // The two reads the region made, in the order it made them.
+        let bodies = recorded.bodies();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "the worker read the item once, at 1345, and the library fallback at \
+             1349-1352 ran on nothing because that read answered"
+        );
+        assert_eq!(
+            method_of(&bodies[0]),
+            "METHOD=GETITEM",
+            "the read is the pin's own `GetItem` and not another verb of the same service"
+        );
+        assert!(
+            bodies[0].contains(&item.item_id),
+            "the body named the item the packet asked for: {}",
+            bodies[0]
+        );
+        assert!(
+            bodies[0].contains(&case.setup.agent),
+            "and asked it under the viewer the packet arrived from: {}",
+            bodies[0]
+        );
         assert_eq!(
             recorded.paths(),
             [format!("/assets/{}", asset.asset_id)],
-            "the worker asked the asset service for the id `MakeAssetRequest` picked (13306)"
+            "the worker then asked the asset service for the id the item's own row \
+             named (13306-13307)"
         );
         assert_eq!(
-            recorded.bodies(),
-            Vec::<String>::new(),
-            "source 2 runs no gate at 10198, so the inventory service is served and never asked"
+            recorded.order(),
+            vec![
+                "METHOD=GETITEM".to_owned(),
+                format!("asset {}", asset.asset_id)
+            ],
+            "the item first and the asset after it: the asset job is posted on the \
+             item answer's arrival, so an asset read with no item read before it is \
+             a region that skipped the gate"
         );
     }
 }
