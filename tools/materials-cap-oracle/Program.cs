@@ -114,6 +114,7 @@ public static class Program
             ["encodings"] = EncodingRows(faces),
             ["casts"] = CastRows(),
             ["zipped_element"] = ZippedElementRows(),
+            ["legacy"] = LegacyRows(faces),
         };
 
         string text = document.ToJsonString(Json) + "\n";
@@ -131,7 +132,8 @@ public static class Program
                 + $"{document["handler_status"]!.AsArray().Count} handler statuses, "
                 + $"{document["zip"]!.AsArray().Count} zip rows, "
                 + $"{document["casts"]!.AsArray().Count} cast rows, "
-                + $"{document["zipped_element"]!.AsArray().Count} zipped elements, digest {digest}");
+                + $"{document["zipped_element"]!.AsArray().Count} zipped elements, "
+                + $"{document["legacy"]!.AsArray().Count} legacy rows, digest {digest}");
             return 0;
         }
 
@@ -856,6 +858,242 @@ public static class Program
 
     static bool Agreement(OSDMap osd, OSDMap fromAsset) =>
         Keys.All(key => Try(osd, key) == Try(fromAsset, key));
+
+    // ---------------------------------------------------------- legacy attribute
+
+    /// <summary>
+    /// <c>GetLegacyStoredMaterialsInPart</c> (269-334), the half of the module's
+    /// first fill that reads the materials out of a part's own
+    /// <c>OpenSim</c>/<c>Materials</c> dictionary attribute instead of fetching an
+    /// asset. <c>GetStoredMaterialsInPart</c> runs it at 348, before the first
+    /// face at 352, so an id the attribute carries is in the collection by the
+    /// time 386 asks about it and 392 never fetches that asset.
+    /// </summary>
+    /// <remarks>
+    /// The method reads nothing but <c>part.DynAttrs</c>, the module's two public
+    /// dictionaries (61-62) and the private <c>materialslock</c> (59), so it runs
+    /// on a part built by the no-argument constructor (<c>SceneObjectPart.cs</c>
+    /// 457, whose own comment calls it "region restore db code") with no scene
+    /// attached, as the rest of this oracle does. Each row builds a fresh module,
+    /// so the dictionaries start empty and one row's adoption cannot reach the
+    /// next. <c>m_Materials</c> is a <c>Dictionary</c> whose enumeration order no
+    /// two runs agree on, as the <c>held-get-two</c> row says, so every row sorts
+    /// its ids; the order the walk adopted them in is not observable from outside.
+    /// <para>
+    /// No writer of the attribute exists anywhere in the pinned tree — the only
+    /// readers are 282 and <c>UuidGatherer.cs</c> 719 — so the shape these rows
+    /// build is the shape the older module wrote and the shape an archive or a
+    /// database column can still carry today. <c>OSDID.AsUUID()</c> at 310 lives
+    /// in <c>UtopiaSkye.OpenMetaverse.StructuredData</c>, a package and not
+    /// source in this tree, so which spellings of <c>ID</c> it accepts is measured
+    /// here rather than read. The measurement is the port's expectation source:
+    /// <c>legacy_entry_id</c> takes its answer from <c>Llsd::as_uuid</c>, which
+    /// agrees with it for a uuid, for a string, for an integer and for a map, and
+    /// differs on one spelling — a 16-byte binary, where the pin answers
+    /// <c>UUID.Zero</c> and <c>as_uuid</c> reads the bytes. That difference is
+    /// recorded against <c>as_uuid</c> itself and not restated here. What the port
+    /// does not follow at all is the nil: 311-323 adopt an element whose id names
+    /// no uuid under <c>UUID.Zero</c>, and Ferroan skips it
+    /// (<c>docs/found/Q923.md</c>).
+    /// </para>
+    /// <para>
+    /// <c>store_removed</c> is the row's witness of 287-288: the pin takes the
+    /// store out of the part's attribute and marks it changed, which is why its
+    /// next start finds nothing to migrate. Ferroan reads the same attribute and
+    /// adopts the same pairs but cannot write the part back, so the attribute
+    /// stays; adoption is idempotent for that reason, 311-312 skipping an id the
+    /// collection already holds.
+    /// </para>
+    /// </remarks>
+    static JsonArray LegacyRows(List<(string Name, FaceMaterial Face)> faces)
+    {
+        OSDMap plainMap = (OSDMap)faces[0].Face.toOSD();
+        UUID plain = faces[0].Face.ID;
+        var rows = new JsonArray();
+
+        rows.Add(Legacy("no-dyn-attrs", null, null,
+            "271-272: a part with no DynAttrs returns false before the attribute is read."));
+        rows.Add(Legacy("no-store", new DAMap(), null,
+            "280: ContainsStore is false, so nothing is read, nothing is removed and partchanged stays false."));
+        rows.Add(Legacy("namespace-is-not-a-map", NamespaceNotAMap(), null,
+            "280 reaches ContainsStore, which casts the namespace to OSDMap and throws; that throw sits outside the try at 306, so it escapes 348 and the part contributes nothing."));
+        rows.Add(Legacy("store-without-materials", AttributeStore(new OSDMap()), null,
+            "282-288: the store exists and holds no Materials key, so OSMaterials stays null, RemoveStore runs, partchanged is true, and 291 returns it."));
+        rows.Add(Legacy("materials-is-a-map", AttributeStore(new OSDMap { ["Materials"] = new OSDMap() }), null,
+            "291: an OSDMap is not an OSDArray, so the walk is skipped and the store is still removed."));
+        rows.Add(Legacy("one-plain-element", Attribute(Element(OSD.FromUUID(plain), plainMap)), null,
+            "306-323: one element adopts one material at a refcount of 0, and the map the module holds is the one the asset path decodes from the same document."));
+        rows.Add(Legacy("id-is-a-string", Attribute(Element(OSD.FromString(plain.ToString()), plainMap)), null,
+            "310 over an ID spelled as a string: it is the canonical form UUID.ToString() writes, AsUUID parses it, and the element adopts the id the asset path holds for the same face."));
+        rows.Add(Legacy("id-is-bytes", Attribute(Element(OSD.FromBinary(plain.GetBytes()), plainMap)), null,
+            "310 over an ID spelled as an LLSD binary, the spelling ZippedBody writes for the POST cap: AsUUID answers the nil uuid for it rather than reading the sixteen bytes, so the element adopts under UUID.Zero and the material the bytes name is not in the store under its own id."));
+        rows.Add(Legacy("id-is-an-integer", Attribute(Element(OSD.FromInteger(7), plainMap)), null,
+            "310 over an ID that names no uuid: AsUUID answers the nil uuid and does not throw, so 311-323 adopt the element under UUID.Zero and the count is 1 and not 0. The catch at 326 is not what this row measures."));
+        rows.Add(Legacy("id-is-a-map", Attribute(Element(new OSDMap(), plainMap)), null,
+            "310 over an ID spelled as a map: the nil uuid again, and 311-323 adopt the element under it, so the count is 1 and the id is not the one the face names."));
+        rows.Add(Legacy("id-absent", Attribute(Element(null, plainMap)), null,
+            "303: TryGetValue(\"ID\") is false, so the element is skipped and the material is not read."));
+        rows.Add(Legacy("material-absent", Attribute(Element(OSD.FromUUID(plain), null)), null,
+            "303: TryGetValue(\"Material\") is false, so the element is skipped."));
+        rows.Add(Legacy("material-is-a-string", Attribute(Element(OSD.FromUUID(plain), OSD.FromString("seven"))), null,
+            "304: OSDMaterial is OSDMap is false, so the element is skipped."));
+        rows.Add(Legacy("element-is-not-a-map", Attribute(OSD.FromInteger(7)), null,
+            "301: elemOsd is OSDMap matMap is false, so the element is skipped."));
+        rows.Add(Legacy("noop-material", Attribute(
+            Element(OSD.FromUUID(plain), new OSDMap { ["DiffuseAlphaMode"] = OSD.FromInteger(1) }), null), null,
+            "316-319: alpha mode 1 with neither map is the no-op, the copy constructor's own test, so the element is skipped, 322 never runs and the count is 0."));
+        rows.Add(Legacy("empty-material-map", Attribute(Element(OSD.FromUUID(plain), new OSDMap())), null,
+            "316-319 over an empty material map: DiffuseAlphaMode copies as 0, the no-op test asks for 1, so the test is false and the element adopts at a refcount of 0. An empty map is not a no-op here, which is the figure Ferroan's is_noop has to answer the same way."));
+        rows.Add(Legacy("repeated-id", Attribute(
+            Element(OSD.FromUUID(plain), plainMap),
+            Element(OSD.FromUUID(plain), plainMap)), null,
+            "311-312: the second element finds the id the first one just stored and continues, so the refcount stays at 0 rather than rising as 388 would raise it."));
+        rows.Add(Legacy("already-held", Attribute(Element(OSD.FromUUID(plain), plainMap)),
+            module =>
+            {
+                FaceMaterial held = Stored(faces[0].Face);
+                module.m_Materials[held.ID] = held;
+                module.m_MaterialsRefCount[held.ID] = 7;
+            },
+            "311-312 over an id the collection already holds: the element is skipped and neither the stored material nor the count of 7 is touched."));
+        rows.Add(Legacy("bad-element-first", Attribute(
+            Element(OSD.FromInteger(7), plainMap),
+            Element(OSD.FromUUID(plain), plainMap)), null,
+            "310 over an integer id adopts under the nil uuid and 311-323's ContainsKey test does not stop the walk, so the element after it adopts its own id and the row holds [nil, the real one]. The catch at 326 is not what keeps the walk going here, because AsUUID does not throw; this row is the measurement that says so."));
+        {
+            var many = new OSDArray();
+            for (int index = 1; index <= 70; index++)
+                many.Add(Element(OSD.FromUUID(LegacyId(index)), plainMap));
+            rows.Add(Legacy("seventy-elements", AttributeStore(new OSDMap { ["Materials"] = many }), null,
+                "299: the pin's foreach walks all seventy and stores all seventy, which is the count Ferroan's MAX_LEGACY_ENTRIES_PER_PART cuts at and the figure that cut is measured against."));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// One row: a fresh module, a part carrying <paramref name="attrs"/>, the
+    /// method invoked once through reflection and whatever the call left behind.
+    /// A throw the pin's own code raises is recorded as its type and not let
+    /// through, because 280's cast is outside the <c>try</c> at 306 and the row
+    /// that measures it has to say so.
+    /// </summary>
+    static JsonObject Legacy(string name, DAMap attrs, Action<MaterialsModule> seed, string note)
+    {
+        var module = new MaterialsModule();
+        seed?.Invoke(module);
+        var part = new SceneObjectPart { DynAttrs = attrs };
+
+        string threw = null;
+        bool? partchanged = null;
+        try
+        {
+            partchanged = (bool)LegacyAdopt.Invoke(module, new object[] { part });
+        }
+        catch (TargetInvocationException error) when (error.InnerException is not null)
+        {
+            threw = error.InnerException.GetType().Name;
+        }
+
+        // 268 answers ContainsStore by casting the namespace to OSDMap, so a
+        // part whose `OpenSim` value is not a map throws here too and the row
+        // cannot say whether the store went: it records null, which means
+        // "not measured" and covers a part with no DynAttrs at all. The throw
+        // the *module* raises is `threw` above and is the measurement.
+        bool? removed = null;
+        if (attrs is not null)
+        {
+            try
+            {
+                removed = !attrs.ContainsStore("OpenSim", "Materials");
+            }
+            catch (InvalidCastException)
+            {
+                removed = null;
+            }
+        }
+        var ids = new JsonArray();
+        var refcounts = new JsonArray();
+        var materials = new JsonArray();
+        foreach (KeyValuePair<UUID, FaceMaterial> pair in
+                 module.m_Materials.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+        {
+            ids.Add(pair.Key.ToString());
+            refcounts.Add(
+                module.m_MaterialsRefCount.TryGetValue(pair.Key, out int count) ? count : -1);
+            materials.Add(Text(pair.Value.toOSD()));
+        }
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["note"] = note,
+            ["partchanged"] = partchanged.HasValue
+                ? JsonValue.Create(partchanged.Value)
+                : null,
+            ["threw"] = threw,
+            ["store_removed"] = removed,
+            ["count"] = ids.Count,
+            ["ids"] = ids,
+            ["refcounts"] = refcounts,
+            ["materials"] = materials,
+        };
+    }
+
+    /// <summary>
+    /// <c>GetLegacyStoredMaterialsInPart</c> (269), private and reached by
+    /// reflection as <c>OnRegisterCaps</c> is.
+    /// </summary>
+    static readonly MethodInfo LegacyAdopt =
+        typeof(MaterialsModule).GetMethod(
+            "GetLegacyStoredMaterialsInPart", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new InvalidOperationException(
+            "MaterialsModule has no GetLegacyStoredMaterialsInPart");
+
+    /// <summary>A <c>DAMap</c> whose <c>OpenSim</c> namespace holds the store.</summary>
+    static DAMap AttributeStore(OSDMap store)
+    {
+        var attrs = new DAMap();
+        attrs.SetStore("OpenSim", "Materials", store);
+        return attrs;
+    }
+
+    /// <summary>A <c>DAMap</c> whose store holds an array of elements.</summary>
+    static DAMap Attribute(params OSD[] elements)
+    {
+        var array = new OSDArray();
+        foreach (OSD element in elements)
+            array.Add(element);
+        return AttributeStore(new OSDMap { ["Materials"] = array });
+    }
+
+    /// <summary>One element of the array: 303-304's two keys, each optional.</summary>
+    static OSDMap Element(OSD id, OSD material)
+    {
+        var map = new OSDMap();
+        if (id is not null)
+            map["ID"] = id;
+        if (material is not null)
+            map["Material"] = material;
+        return map;
+    }
+
+    /// <summary>A namespace that is not a map, for the cast 280 makes.</summary>
+    static DAMap NamespaceNotAMap()
+    {
+        var attrs = new DAMap();
+        attrs.TopLevelMap["OpenSim"] = OSD.FromInteger(1);
+        return attrs;
+    }
+
+    /// <summary>A distinct id per index, for the row that counts the walk.</summary>
+    static UUID LegacyId(int index)
+    {
+        var bytes = new byte[16];
+        bytes[15] = (byte)((index >> 8) & 0xFF);
+        bytes[14] = (byte)(index & 0xFF);
+        return new UUID(bytes, 0);
+    }
 
     // ----------------------------------------------------------------- harness
 

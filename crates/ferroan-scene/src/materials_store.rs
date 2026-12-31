@@ -92,12 +92,14 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use ferroan_llsd::{Llsd, Map};
+use ferroan_types::TextureEntry;
 use uuid::Uuid;
 
 use crate::materials::{
     EMPTY_MATERIALS_RESPONSE, FaceMaterial, ZippedError, encode_reply, parse_request,
     z_compress_osd, z_decompress_to_osd,
 };
+use crate::payloads::DynAttrs;
 
 /// `[Materials] MaxMaterialsPerTransaction`, default 50 (58, read at 78).
 ///
@@ -360,7 +362,9 @@ impl MaterialsStore {
     /// at **0** and not 1 (323), and `m_changed` is not stamped (321-323), so a
     /// migrated material is not written back and is eligible for the next
     /// backup's delete queue. An id the store already holds is skipped (311-312),
-    /// as is a no-op material (315-319).
+    /// as is a no-op material (315-319), and as is a nil id — which
+    /// [`legacy_entries`] never hands over, and which the pin would have adopted
+    /// under when 310's `AsUUID()` answered `UUID.Zero` for it.
     ///
     /// `documents` is one decoded element's `Material` map per entry, in the
     /// order the array held them; the parse of the array itself and the
@@ -607,6 +611,152 @@ pub fn request_ids_within_bound(count: usize) -> bool {
         "RenderMaterials",
     );
     false
+}
+
+/// The material ids one part's texture entry names, in the order
+/// `GetStoredMaterialsInPart` reads them: the default face at 355-358 and then
+/// every face the entry holds at 361-364 (Pin10 `7dbaf74dd6`).
+///
+/// A face the wire left out is null at the pin and `None` here, and contributes
+/// nothing. A face that holds one *does* inherit the default's id on the wire —
+/// [`TextureEntry::face_view`] answers through the same `source` the pin's
+/// property getters do — so an entry naming one material on its default names it
+/// once per face it holds and not once, and the caller's dedup is what makes that
+/// one id.
+///
+/// The nil id is dropped here rather than left to the caller: 378 refuses it
+/// (`if (id.IsZero()) return false;`) and neither reader of this has a use for
+/// it. Duplicates are kept, because the two readers bound them differently — the
+/// startup fill dedups across the whole walk with its own `seen` set and an
+/// admission note dedups against the queue it is adding to — and a helper that
+/// guessed for both would have to know which it was serving.
+pub fn texture_material_ids(entry: &TextureEntry) -> Vec<Uuid> {
+    let mut ids = Vec::with_capacity(ferroan_types::MAX_FACES + 1);
+    if let Some(view) = entry.default_view() {
+        if !view.material_id.is_nil() {
+            ids.push(view.material_id);
+        }
+    }
+    for index in 0..ferroan_types::MAX_FACES {
+        if let Some(view) = entry.face_view(index) {
+            if !view.material_id.is_nil() {
+                ids.push(view.material_id);
+            }
+        }
+    }
+    ids
+}
+
+/// How many elements of one part's `OpenSim`/`Materials` array Ferroan reads
+/// (Q923).
+///
+/// A Ferroan bound and not a port. The pin's `foreach (OSD elemOsd in matsArr)`
+/// (299 at Pin10 `7dbaf74dd6`) walks whatever the attribute holds, and the
+/// attribute is a `DynAttrs` document that came out of a database column or an
+/// OAR member, so its length is outside input and nothing in the pin bounds it.
+/// Every element is a dictionary lookup and a decode under the `materialslock`,
+/// and a part carrying a thousand of them would hold that lock a thousand times
+/// before the face walk at 352 begins. The count stops the read, not the walk:
+/// the elements past it are not adopted and not written anywhere, so the next
+/// start reads the same attribute and reaches the same cut.
+pub const MAX_LEGACY_ENTRIES_PER_PART: usize = 64;
+
+/// The `{ID, Material}` pairs one part's `DynAttrs` carries in its
+/// `OpenSim`/`Materials` store — the read half of `GetLegacyStoredMaterialsInPart`
+/// (269-334 at Pin10 `7dbaf74dd6`), which [`MaterialsStore::adopt_legacy`] then
+/// decodes.
+///
+/// Three levels, and the shape is the one `dyn_attrs_from_llsd`
+/// (`crates/ferroan-scene/src/payloads.rs` 315-326) retains: the namespace map,
+/// then the store map, then the array. `ContainsStore` (280) and `GetStore`
+/// (282) reach it the same way `RecordMaterialsUuids` does
+/// (`crates/ferroan-scene/src/oar/save_assets.rs` 970-978), and a value of the
+/// wrong shape at any level is a missing key here rather than the pin's throw,
+/// so the part contributes nothing.
+///
+/// Each element is the pin's 301-304 pair of tests and nothing else: a map that
+/// holds an `ID` and a `Material` whose value is itself a map. Whether the `ID`
+/// names a uuid, and whether the material is worth keeping, are decided further
+/// on — 310-319 is [`MaterialsStore::adopt_legacy`]'s — so this answers the
+/// pairs and leaves both to it.
+///
+/// A part carrying no `OpenSim`/`Materials` store answers an empty vector, as
+/// does one whose array holds nothing worth reading, so a caller needs no test
+/// of its own before adopting.
+///
+/// **The destructive half is not here.** 287-288 remove the store and mark the
+/// part changed, and a Ferroan part reached from the region's fill is a snapshot
+/// this crate cannot write back, so the attribute stays in the row. What that
+/// costs is recorded in `docs/found/Q923.md`: the pin's next start finds no
+/// attribute to migrate, and a save written after the load no longer carries it.
+pub fn legacy_entries(dyn_attrs: Option<&DynAttrs>) -> Vec<(Uuid, Map)> {
+    let mut entries = Vec::new();
+    let Some(dyn_attrs) = dyn_attrs else {
+        return entries;
+    };
+    let Some(namespace) = dyn_attrs.namespaces.get("OpenSim") else {
+        return entries;
+    };
+    let Llsd::Map(store) = namespace else {
+        return entries;
+    };
+    let Some(Llsd::Array(materials)) = store.get("Materials") else {
+        return entries;
+    };
+    let named = materials.len();
+    if named > MAX_LEGACY_ENTRIES_PER_PART {
+        ferroan_diag::drop_bound(
+            ferroan_diag::MATERIALS_LEGACY_ENTRIES,
+            ferroan_diag::Kind::Hard,
+            MAX_LEGACY_ENTRIES_PER_PART as u64,
+            named as u64,
+            "RenderMaterials",
+        );
+    }
+    for element in materials.iter().take(MAX_LEGACY_ENTRIES_PER_PART) {
+        let Llsd::Map(entry) = element else {
+            continue;
+        };
+        // 303-304's two tests and 310's id, in the pin's order. An id that names
+        // no uuid is skipped here and not adopted under the nil `AsUUID()`
+        // answers for it; [`legacy_entry_id`] carries the measurement and the
+        // decision.
+        let Some(id) = legacy_entry_id(entry.get("ID")) else {
+            continue;
+        };
+        let Some(Llsd::Map(material)) = entry.get("Material") else {
+            continue;
+        };
+        entries.push((id, material.clone()));
+    }
+    entries
+}
+
+/// `OSDID.AsUUID()` (310) over the element's `ID`.
+///
+/// [`Llsd::as_uuid`] is this crate's one answer to that call — [`FaceMaterial::from_osd_map`]
+/// gives it the same two uuid fields of a face document — so the spelling set is
+/// not restated here and the two cannot drift apart.
+///
+/// **What the measurement says and the port does not follow is the nil.** 310
+/// lives in `UtopiaSkye.OpenMetaverse.StructuredData`, a package and not source
+/// in the pinned tree, so the recording measures it rather than reads it: over an
+/// integer, over a map and over a 16-byte binary `AsUUID()` answers `UUID.Zero`
+/// and **does not throw**, so 311-323 adopt the element under that nil and the
+/// store holds a material whose id is the nil uuid — which the whole-store reply
+/// then carries as a row, and which a second bad element silently replaces. The
+/// `try`/`catch` at 306-329 is therefore not what keeps that walk going; it is
+/// what runs when the face map itself fails to copy.
+///
+/// Ferroan skips such an element instead, and `docs/found/Q923.md` records the
+/// decision: a nil row is a material no viewer can use and no asset service can
+/// answer, the pin's own `RemoveMaterial` would later ask the service to delete
+/// the nil asset, and two bad elements colliding on one key is not a behaviour
+/// anyone depends on. AGENTS.md §1 reproduces a reference bug only where viewers
+/// or other servers depend on it.
+fn legacy_entry_id(value: Option<&Llsd>) -> Option<Uuid> {
+    let id = value?.as_uuid();
+    (!id.is_nil()).then_some(id)
 }
 
 /// What one backup decided to write and to delete.
@@ -880,6 +1030,448 @@ mod tests {
         store.adopt_legacy(&mut skipped);
         assert_eq!(skipped.len(), 0, "the caller's list is drained");
         assert_eq!(store.len(), 1);
+    }
+
+    // ------------------------------------------------ the recording's legacy group
+
+    /// The recording's `legacy` group, read from `fixtures/materials-cap/cases.json`
+    /// and not retyped. Every id, refcount and face document the tests below
+    /// compare against is the pin's own, measured at Pin10 `7dbaf74dd6` by
+    /// `tools/materials-cap-oracle`'s `LegacyRows` and written by
+    /// `cargo xtask materials-cap generate`.
+    fn legacy_row(name: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/materials-cap/cases.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let document: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let rows = document
+            .get("legacy")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let row = rows
+            .into_iter()
+            .find(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(name));
+        assert!(
+            row.is_some(),
+            "the recording holds no `legacy` row named {name}"
+        );
+        row.unwrap_or_default()
+    }
+
+    /// The ids the pin's own dictionaries held after one row, in the order the
+    /// recording sorted them.
+    fn legacy_ids(name: &str) -> Vec<Uuid> {
+        let row = legacy_row(name);
+        row.get("ids")
+            .and_then(serde_json::Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().and_then(|text| Uuid::parse_str(text).ok()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The refcounts beside them, in the same order.
+    fn legacy_refcounts(name: &str) -> Vec<i32> {
+        let row = legacy_row(name);
+        row.get("refcounts")
+            .and_then(serde_json::Value::as_array)
+            .map(|counts| {
+                counts
+                    .iter()
+                    .filter_map(|count| count.as_i64())
+                    .map(|count| count as i32)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The face document the pin stored for one row, parsed out of the LLSD XML
+    /// the recording wrote into its `materials` array.
+    fn legacy_face(name: &str) -> Map {
+        let row = legacy_row(name);
+        let text = row
+            .get("materials")
+            .and_then(|materials| materials.as_array()?.first())
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let parsed = ferroan_llsd::from_xml(text.as_bytes());
+        assert!(
+            parsed.is_ok(),
+            "the recorded face did not parse as the LLSD XML the recording wrote"
+        );
+        let face = parsed.unwrap_or_default();
+        let map = face.as_map().cloned().unwrap_or_default();
+        assert!(!map.is_empty(), "the recorded face is not a map");
+        map
+    }
+
+    /// One `{ID, Material}` element as 301-304 tests it. `None` leaves the key
+    /// out, which is what the recording's `id-absent` and `material-absent` rows
+    /// carry.
+    fn legacy_element(id: Option<Llsd>, material: Option<Llsd>) -> Llsd {
+        let mut map = Map::new();
+        if let Some(id) = id {
+            map.insert("ID".to_owned(), id);
+        }
+        if let Some(material) = material {
+            map.insert("Material".to_owned(), material);
+        }
+        Llsd::Map(map)
+    }
+
+    /// A part's `OpenSim`/`Materials` attribute holding one array, the shape
+    /// 280-291 walks and `dyn_attrs_from_llsd` retains.
+    fn legacy_attribute(materials: Llsd) -> DynAttrs {
+        let mut stores = Map::new();
+        stores.insert("Materials".to_owned(), materials);
+        let mut namespaces = Map::new();
+        namespaces.insert("OpenSim".to_owned(), Llsd::Map(stores));
+        DynAttrs { namespaces }
+    }
+
+    /// The ids a store holds, read back through the whole-store reply 762-770
+    /// builds. That reply sorts, which is Ferroan's order and not the pin's, and
+    /// the recording sorts by the same ids written the same way, so the two
+    /// orders are the one order.
+    fn held(store: &MaterialsStore) -> Vec<Uuid> {
+        let reply = store.reply_array(None);
+        reply
+            .as_array()
+            .iter()
+            .map(|row| row.get("ID").as_uuid())
+            .collect()
+    }
+
+    /// One recording row's attribute, built to the shape `LegacyRows` built it.
+    ///
+    /// The face is the recording's own — the LLSD XML its `materials` array holds
+    /// — and the ids are the ones its `ids` array holds, so a row whose spelling
+    /// of `ID` changed in the oracle changes what this builds too.
+    fn legacy_document(name: &str) -> Option<DynAttrs> {
+        let plain = *legacy_ids("one-plain-element")
+            .first()
+            .unwrap_or(&Uuid::nil());
+        let face = legacy_face("one-plain-element");
+        let face = || Llsd::Map(face.clone());
+        let one = |id: Llsd| Llsd::Array(vec![legacy_element(Some(id), Some(face()))]);
+        match name {
+            "no-dyn-attrs" => None,
+            "no-store" => Some(DynAttrs {
+                namespaces: Map::new(),
+            }),
+            // The store exists and holds no `Materials` key, and the one row
+            // that holds a `Materials` which is a map rather than an array
+            // reads the same here: 291's test and this one's both answer an
+            // empty walk, and the destructive 287-288 is the part this crate
+            // cannot do.
+            "store-without-materials" | "materials-is-a-map" => {
+                Some(legacy_attribute(Llsd::Map(Map::new())))
+            }
+            // 280 casts the namespace to an `OSDMap` and throws outside the
+            // `try` at 306. `dyn_attrs_from_llsd` retains maps only, so the
+            // namespace is gone before the walk and the part contributes nothing
+            // here as the throw makes it contribute nothing there.
+            "namespace-is-not-a-map" => crate::payloads::dyn_attrs_from_llsd(Llsd::Map({
+                let mut namespaces = Map::new();
+                namespaces.insert("OpenSim".to_owned(), Llsd::Integer(7));
+                namespaces
+            }))
+            .ok(),
+            "one-plain-element" => Some(legacy_attribute(one(Llsd::Uuid(plain)))),
+            "id-is-a-string" => Some(legacy_attribute(one(Llsd::String(plain.to_string())))),
+            "id-is-bytes" => Some(legacy_attribute(one(Llsd::Binary(
+                plain.as_bytes().to_vec(),
+            )))),
+            "id-is-an-integer" => Some(legacy_attribute(Llsd::Array(vec![legacy_element(
+                Some(Llsd::Integer(7)),
+                Some(face()),
+            )]))),
+            "id-is-a-map" => Some(legacy_attribute(Llsd::Array(vec![legacy_element(
+                Some(Llsd::Map(Map::new())),
+                Some(face()),
+            )]))),
+            "id-absent" => Some(legacy_attribute(Llsd::Array(vec![legacy_element(
+                None,
+                Some(face()),
+            )]))),
+            "material-absent" => Some(legacy_attribute(Llsd::Array(vec![legacy_element(
+                Some(Llsd::Uuid(plain)),
+                None,
+            )]))),
+            "material-is-a-string" => Some(legacy_attribute(Llsd::Array(vec![legacy_element(
+                Some(Llsd::Uuid(plain)),
+                Some(Llsd::String("seven".to_owned())),
+            )]))),
+            "element-is-not-a-map" => Some(legacy_attribute(Llsd::Array(vec![Llsd::Integer(7)]))),
+            "noop-material" => Some(legacy_attribute(Llsd::Array(vec![legacy_element(
+                Some(Llsd::Uuid(plain)),
+                Some(Llsd::Map({
+                    let mut map = Map::new();
+                    map.insert("DiffuseAlphaMode".to_owned(), Llsd::Integer(1));
+                    map
+                })),
+            )]))),
+            "empty-material-map" => Some(legacy_attribute(Llsd::Array(vec![legacy_element(
+                Some(Llsd::Uuid(plain)),
+                Some(Llsd::Map(Map::new())),
+            )]))),
+            "repeated-id" => Some(legacy_attribute(Llsd::Array(vec![
+                legacy_element(Some(Llsd::Uuid(plain)), Some(face())),
+                legacy_element(Some(Llsd::Uuid(plain)), Some(face())),
+            ]))),
+            "already-held" => Some(legacy_attribute(one(Llsd::Uuid(plain)))),
+            "bad-element-first" => Some(legacy_attribute(Llsd::Array(vec![
+                legacy_element(Some(Llsd::Integer(7)), Some(face())),
+                legacy_element(Some(Llsd::Uuid(plain)), Some(face())),
+            ]))),
+            "seventy-elements" => {
+                let recorded = legacy_ids("seventy-elements");
+                Some(legacy_attribute(Llsd::Array(
+                    recorded
+                        .iter()
+                        .map(|id| legacy_element(Some(Llsd::Uuid(*id)), Some(face())))
+                        .collect(),
+                )))
+            }
+            other => {
+                assert!(
+                    false,
+                    "the recording gained a `legacy` row named {other} and this \
+                     file builds no document for it"
+                );
+                None
+            }
+        }
+    }
+
+    /// Q923 FIX 3's witness on the store: a restored part's own attribute is read
+    /// and the material it names reaches the store at the figures the recording
+    /// measured.
+    ///
+    /// The document is the recording's `one-plain-element` row and the face is
+    /// the LLSD XML the pin wrote into that row's `materials` array, so neither
+    /// the id nor the face is retyped here. `GetStoredMaterialsInPart` runs 348
+    /// before the first face at 352, which is what puts the attribute's material
+    /// in the collection before 386 asks about it and keeps 392 from fetching an
+    /// asset the store already holds.
+    #[test]
+    fn a_restored_part_attribute_reaches_the_store_at_the_recorded_figures() {
+        let want = legacy_ids("one-plain-element");
+        assert_eq!(
+            want.len(),
+            1,
+            "the recording's row is not the one element this test reads"
+        );
+        let face = legacy_face("one-plain-element");
+        let attribute = legacy_attribute(Llsd::Array(vec![legacy_element(
+            Some(Llsd::Uuid(want[0])),
+            Some(Llsd::Map(face.clone())),
+        )]));
+
+        let mut entries = legacy_entries(Some(&attribute));
+        assert_eq!(
+            entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            want,
+            "301-310 read a different id out of the element the recording built"
+        );
+
+        let mut store = MaterialsStore::new();
+        store.adopt_legacy(&mut entries);
+        assert_eq!(held(&store), want, "320-323 stored a different material");
+        assert_eq!(
+            legacy_refcounts("one-plain-element"),
+            vec![0],
+            "the recording's own refcount is not the zero this test compares against"
+        );
+        assert_eq!(
+            store.refcount(want[0]),
+            0,
+            "323 starts a migrated material's count at zero, and 321-323 leaves \
+             it out of the next backup's write queue"
+        );
+        let recorded_normal = face.get("NormMap").map_or(Uuid::nil(), Llsd::as_uuid);
+        assert_eq!(
+            store.get(want[0]).map(|face| face.normal_map_id),
+            Some(recorded_normal),
+            "the adopted face is not the document the recording holds"
+        );
+
+        // 287-288 take the store out of the part and mark it changed, which is
+        // why the pin's next start finds nothing to migrate. A Ferroan part
+        // reached from the region's fill is a snapshot this crate cannot write
+        // back, so the attribute stays and the next start reads it again;
+        // adoption is idempotent for that reason, 311-312 skipping an id the
+        // collection already holds.
+        let retained = attribute
+            .namespaces
+            .get("OpenSim")
+            .and_then(Llsd::as_map)
+            .is_some_and(|stores| stores.contains_key("Materials"));
+        assert!(
+            retained,
+            "the walk removed the attribute, and a part this crate holds is a \
+             snapshot it cannot write back"
+        );
+    }
+
+    /// Every row of the recording's `legacy` group whose answer the two sides
+    /// give alike, driven end to end and compared with the recording.
+    ///
+    /// The documents are built to the shapes `LegacyRows` built and the figures
+    /// are read from `fixtures/materials-cap/cases.json` — the ids, the
+    /// refcounts and the face document. Nothing here is retyped from the reading
+    /// of 269-334, which is what the figures would otherwise have to be.
+    #[test]
+    fn the_legacy_rows_the_two_sides_answer_alike() {
+        for name in [
+            "no-dyn-attrs",
+            "no-store",
+            "namespace-is-not-a-map",
+            "store-without-materials",
+            "materials-is-a-map",
+            "id-is-a-string",
+            "id-absent",
+            "material-absent",
+            "material-is-a-string",
+            "element-is-not-a-map",
+            "noop-material",
+            "empty-material-map",
+            "repeated-id",
+        ] {
+            let recorded = legacy_ids(name);
+            let mut entries = legacy_entries(legacy_document(name).as_ref());
+            let mut store = MaterialsStore::new();
+            store.adopt_legacy(&mut entries);
+            let ferroan = held(&store);
+            assert_eq!(
+                ferroan,
+                recorded,
+                "the row {name}: the pin held {} and Ferroan holds {}",
+                recorded.len(),
+                ferroan.len()
+            );
+            let counts: Vec<i32> = ferroan.iter().map(|id| store.refcount(*id)).collect();
+            assert_eq!(
+                counts,
+                legacy_refcounts(name),
+                "the row {name}: 323's refcount is not the figure the recording \
+                 measured, and 388 raises the count where 323 does not"
+            );
+        }
+    }
+
+    /// The rows where 310's `AsUUID()` answers the nil uuid and the pin adopts
+    /// the element under it, and the one row where Ferroan's own [`Llsd::as_uuid`]
+    /// reads a binary the pin refuses.
+    ///
+    /// Both figures are measured: the pin's by the recording's dictionaries and
+    /// Ferroan's by its store. The assertion is that the two are *not* alike in
+    /// the way [`legacy_entry_id`] documents, so a row that starts to agree fails
+    /// here and says the recorded divergence can be dropped.
+    #[test]
+    fn the_legacy_rows_where_an_id_names_no_uuid() {
+        for name in ["id-is-an-integer", "id-is-a-map", "bad-element-first"] {
+            let recorded = legacy_ids(name);
+            let mut entries = legacy_entries(legacy_document(name).as_ref());
+            let mut store = MaterialsStore::new();
+            store.adopt_legacy(&mut entries);
+            let ferroan = held(&store);
+            assert!(
+                recorded.contains(&Uuid::nil()),
+                "{name}: the recording no longer measures an element adopted \
+                 under the nil uuid, so the divergence `legacy_entry_id` records \
+                 is gone and this row belongs in the test above"
+            );
+            assert!(
+                !ferroan.contains(&Uuid::nil()),
+                "{name}: Ferroan adopted the nil uuid, which is the pin's \
+                 behaviour and not the recorded decision"
+            );
+            assert!(
+                ferroan.len() < recorded.len(),
+                "{name}: Ferroan held {} ids and the pin {}, so the two sides \
+                 stopped differing in the direction this test describes",
+                ferroan.len(),
+                recorded.len()
+            );
+        }
+
+        // `id-is-bytes` is the divergence in the other direction. The pin answers
+        // the nil uuid for a binary — `id-is-bytes` records it — and Ferroan's
+        // `as_uuid` reads the sixteen bytes, so Ferroan holds the material under
+        // its own id and the pin holds it under none. `ferroan-llsd` records that
+        // difference against `as_uuid` itself, and
+        // [`FaceMaterial::from_osd_map`] gives the same call the same two uuid
+        // fields of a face document, so the spelling set is one and not two.
+        let recorded = legacy_ids("id-is-bytes");
+        let plain = legacy_ids("one-plain-element");
+        let mut entries = legacy_entries(legacy_document("id-is-bytes").as_ref());
+        let mut store = MaterialsStore::new();
+        store.adopt_legacy(&mut entries);
+        assert_eq!(
+            recorded,
+            vec![Uuid::nil()],
+            "the recording's `id-is-bytes` row no longer measures what this test \
+             says it measures"
+        );
+        assert_eq!(
+            held(&store),
+            plain,
+            "Ferroan no longer reads a binary id, so this row's divergence is \
+             gone and it belongs in the test above"
+        );
+    }
+
+    /// `seventy-elements`: 299's `foreach` walks all seventy and 320-323 stores
+    /// all seventy, and Ferroan's [`MAX_LEGACY_ENTRIES_PER_PART`] cuts the read at
+    /// 64 and says so once.
+    ///
+    /// The cut takes the array's first 64 elements and the recording sorts by id,
+    /// so the sixty-four Ferroan holds are the sixty-four the pin stored first —
+    /// which is also what makes the figure comparable at all: the pin's own
+    /// enumeration order is a dictionary's and no two runs agree on it.
+    #[test]
+    fn the_legacy_walk_cuts_the_seventy_the_pin_walks() {
+        let recorded = legacy_ids("seventy-elements");
+        assert_eq!(
+            recorded.len(),
+            70,
+            "the recording's row is not the seventy elements it was built to be"
+        );
+        let before = ferroan_diag::metrics();
+        let mut entries = legacy_entries(legacy_document("seventy-elements").as_ref());
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            entries.len(),
+            MAX_LEGACY_ENTRIES_PER_PART,
+            "the walk took {} elements and the bound is {}",
+            entries.len(),
+            MAX_LEGACY_ENTRIES_PER_PART
+        );
+        assert!(
+            !before.contains(ferroan_diag::MATERIALS_LEGACY_ENTRIES)
+                && after.contains(ferroan_diag::MATERIALS_LEGACY_ENTRIES),
+            "the cut was taken and not reported, so a region carrying a thousand \
+             of them reads the same sixty-four forever and nobody hears it"
+        );
+
+        let mut store = MaterialsStore::new();
+        store.adopt_legacy(&mut entries);
+        assert_eq!(store.len(), MAX_LEGACY_ENTRIES_PER_PART);
+        assert_eq!(
+            held(&store),
+            recorded[..MAX_LEGACY_ENTRIES_PER_PART].to_vec(),
+            "the sixty-four adopted are not the sixty-four the pin stored first"
+        );
+        assert!(
+            !held(&store).contains(&recorded[MAX_LEGACY_ENTRIES_PER_PART]),
+            "element {} was adopted past the bound",
+            MAX_LEGACY_ENTRIES_PER_PART
+        );
     }
 
     #[test]

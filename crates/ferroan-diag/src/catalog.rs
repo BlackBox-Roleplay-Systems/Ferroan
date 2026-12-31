@@ -3786,6 +3786,22 @@ pub const MATERIALS_REQUEST_IDS: &str = "materials.request-ids";
 /// walk named.
 pub const MATERIALS_STARTUP_ASSETS: &str = "materials.startup-assets";
 
+/// The most `{ID, Material}` elements one part's `OpenSim`/`Materials`
+/// dictionary attribute contributes to the store (Q923): `GetLegacyStoredMaterialsInPart`
+/// (269-334 at Pin10 `7dbaf74dd6`) walks `foreach (OSD elemOsd in matsArr)` with
+/// no count, and the attribute is a `DynAttrs` document that came out of a
+/// database column or an OAR member, so its length is outside input and nothing
+/// in the pin bounds it. Every element is a dictionary lookup and a
+/// `FaceMaterial` decode under the `materialslock`, and it runs before the face
+/// walk at 352, so a part carrying a thousand of them would hold that lock a
+/// thousand times before the first face is read. The bound is per part, and a
+/// hit stops the read and not the walk: the elements past it are not adopted and
+/// not written anywhere, so the next start reaches the same cut. The configured
+/// value is the cap and the observed value is the length of the array the
+/// attribute held, which says whether one part carried more than the cap or the
+/// cap is simply too small for the region's archives.
+pub const MATERIALS_LEGACY_ENTRIES: &str = "materials.legacy-entries";
+
 /// The most material ids the parts admitted since the last drain may leave for
 /// the capability to resolve (Q923): the depth of `StoredScene`'s pending queue
 /// (`crates/ferroan-scene/src/stored_scene.rs`).
