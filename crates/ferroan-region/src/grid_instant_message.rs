@@ -467,15 +467,17 @@ impl Handler {
                 return refusal();
             }
             if !triggered.taken {
-                // One line, with the dialog number, because dialogs the three
-                // subscriptions built here refuse are dialogs other modules at
-                // the pin take and this tree does not load: the nonlocal kick 250
-                // (`GodsModule.cs` 332-346), the calling card 211
+                // One line, with the dialog number, because a dialog the three
+                // subscriptions built here refuse is either one another module at
+                // the pin takes and this tree does not load — the nonlocal kick
+                // 250 (`GodsModule.cs` 332-346), the calling card 211
                 // (`CallingCardModule.cs` 297-307), the group invitation and the
-                // group notice of the XmlRpcGroups module, and the two inventory
-                // offers 4 and 9 whose row `docs/found/Q907.md` names. The pin's
-                // answer stands — presence decided it — and this is the only record
-                // that a message arrived for a module that is not here.
+                // group notice of the XmlRpcGroups module — or one of the two
+                // inventory offers 4 and 9, whose arm is subscribed here and
+                // whose copy-reading cases the row `docs/found/Q907.md` names
+                // owns. The pin's answer stands — presence decided it — and this
+                // is the only record that a message arrived for a module that is
+                // not here, or for a case of one that is.
                 tracing::warn!(
                     target: TARGET,
                     dialog = message.dialog,
