@@ -4608,41 +4608,6 @@ pub(crate) enum Request {
         slot: crate::inventory_ops::MoveSlot,
         generation: Uuid,
     },
-    /// One admitted `RemoveTaskInventory` (287, Q938) finished its service half:
-    /// the copy is with the inventory service in the remover's Trash folder and
-    /// its `UpdateCreateInventoryItem` is queued. The frame runs the pin's
-    /// `Scene.RemoveTaskInventory` 1931-1943 here — the re-check of the row, the
-    /// removal that takes it out of the part whether or not it could be copied,
-    /// and 1943's `SendPropertiesToClient` — over the row as the completion finds
-    /// it, so no decision rides this post, frees the job's place in
-    /// [`INVENTORY_OP_JOBS`], and then gives the viewer's deferred operations
-    /// their turn, because the pin's per-circuit `JobEngine` (`JobEngine.cs` 75)
-    /// ran this handler to 1943 before the next queued packet's handler looked the
-    /// row up at 1912. `actor` names the viewer whose queue that drain re-runs and
-    /// `generation` the circuit whose queue it is, as in
-    /// [`Self::MoveTaskItemDone`]: the queue is shared with 288's drags, so a
-    /// completion drains both kinds and neither circuit's.
-    RemoveTaskItemDone {
-        actor: Uuid,
-        local_id: u32,
-        item_id: Uuid,
-        slot: crate::inventory_ops::MoveSlot,
-        generation: Uuid,
-    },
-    /// One admitted `RemoveTaskInventory` (287, Q938) whose service half ended
-    /// with no answer: the Trash folder the pin reads at 1916 was missing — 1922's
-    /// `destFolder.ID` throws on it — or the add at 2067 threw and 847 rethrew.
-    /// Both leave the row in the part and the viewer told nothing, and the frame
-    /// frees the job's place in [`INVENTORY_OP_JOBS`] and drains the viewer's
-    /// deferred queue exactly as [`Self::RemoveTaskItemDone`] does — the next
-    /// delete gets its turn against the row left where it was — but runs no
-    /// removal, there being no completion's answer to re-read at 1931.
-    /// `generation` names the circuit whose queue the drain re-runs.
-    RemoveTaskItemThrew {
-        actor: Uuid,
-        slot: crate::inventory_ops::MoveSlot,
-        generation: Uuid,
-    },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
     /// refusals, and `ScenePresence.MoveToTarget` (3229–3306) — the extent
@@ -5203,6 +5168,41 @@ pub(crate) enum Request {
         point: i32,
         item: Uuid,
         reply: oneshot::Sender<bool>,
+    },
+    /// One admitted `RemoveTaskInventory` (287, Q938) finished its service half:
+    /// the copy is with the inventory service in the remover's Trash folder and
+    /// its `UpdateCreateInventoryItem` is queued. The frame runs the pin's
+    /// `Scene.RemoveTaskInventory` 1931-1943 here — the re-check of the row, the
+    /// removal that takes it out of the part whether or not it could be copied,
+    /// and 1943's `SendPropertiesToClient` — over the row as the completion finds
+    /// it, so no decision rides this post, frees the job's place in
+    /// [`INVENTORY_OP_JOBS`], and then gives the viewer's deferred operations
+    /// their turn, because the pin's per-circuit `JobEngine` (`JobEngine.cs` 75)
+    /// ran this handler to 1943 before the next queued packet's handler looked the
+    /// row up at 1912. `actor` names the viewer whose queue that drain re-runs and
+    /// `generation` the circuit whose queue it is, as in
+    /// [`Self::MoveTaskItemDone`]: the queue is shared with 288's drags, so a
+    /// completion drains both kinds and neither circuit's.
+    RemoveTaskItemDone {
+        actor: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+        generation: Uuid,
+    },
+    /// One admitted `RemoveTaskInventory` (287, Q938) whose service half ended
+    /// with no answer: the Trash folder the pin reads at 1916 was missing — 1922's
+    /// `destFolder.ID` throws on it — or the add at 2067 threw and 847 rethrew.
+    /// Both leave the row in the part and the viewer told nothing, and the frame
+    /// frees the job's place in [`INVENTORY_OP_JOBS`] and drains the viewer's
+    /// deferred queue exactly as [`Self::RemoveTaskItemDone`] does — the next
+    /// delete gets its turn against the row left where it was — but runs no
+    /// removal, there being no completion's answer to re-read at 1931.
+    /// `generation` names the circuit whose queue the drain re-runs.
+    RemoveTaskItemThrew {
+        actor: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+        generation: Uuid,
     },
     /// The array the region's stats reporter last published, for the
     /// scene-call replay test (Q459). Test-only: the publish closure writes
@@ -15724,39 +15724,6 @@ fn answer(
             drop(slot);
             scene.drain_queued_task_moves(actor, generation);
         }
-        // Q938's task delete whose service half is done: the copy is in the
-        // remover's Trash and its reply is queued, so the frame runs 1931-1943 —
-        // the re-check, the removal that takes the row out of the part whether or
-        // not it could be copied, and the properties reply — frees the place and
-        // gives the viewer's deferred operations their turn against the row as the
-        // removal left it, as the pin's serialized circuit would. The drain is
-        // Q915's and shared, because the two handlers share one queue.
-        Request::RemoveTaskItemDone {
-            actor,
-            local_id,
-            item_id,
-            slot,
-            generation,
-        } => {
-            scene.apply_remove_task_item_done(local_id, item_id);
-            drop(slot);
-            scene.drain_queued_task_moves(actor, generation);
-        }
-        // Q938's task delete whose service half ended with no answer: the pin
-        // throws at 1922 on a missing Trash folder and rethrows at 847 on a failed
-        // add, and either way the handler ends with no reply, no 1931 removal and
-        // the row in the part. Free the place and give the viewer's deferred
-        // operations their turn against the row left where it was, tied to the
-        // circuit's generation so a stale completion leaves a replacement's queue
-        // alone, as Q915's review required of the move.
-        Request::RemoveTaskItemThrew {
-            actor,
-            slot,
-            generation,
-        } => {
-            drop(slot);
-            scene.drain_queued_task_moves(actor, generation);
-        }
         Request::MoveToTarget {
             agent,
             pos,
@@ -16431,6 +16398,39 @@ fn answer(
             // owner (Q571e1). The worn group is not touched: neither row has
             // one.
             let _ = reply.send(scene.remove_stored_attachment(agent, point, item));
+        }
+        // Q938's task delete whose service half is done: the copy is in the
+        // remover's Trash and its reply is queued, so the frame runs 1931-1943 —
+        // the re-check, the removal that takes the row out of the part whether or
+        // not it could be copied, and the properties reply — frees the place and
+        // gives the viewer's deferred operations their turn against the row as the
+        // removal left it, as the pin's serialized circuit would. The drain is
+        // Q915's and shared, because the two handlers share one queue.
+        Request::RemoveTaskItemDone {
+            actor,
+            local_id,
+            item_id,
+            slot,
+            generation,
+        } => {
+            scene.apply_remove_task_item_done(local_id, item_id);
+            drop(slot);
+            scene.drain_queued_task_moves(actor, generation);
+        }
+        // Q938's task delete whose service half ended with no answer: the pin
+        // throws at 1922 on a missing Trash folder and rethrows at 847 on a failed
+        // add, and either way the handler ends with no reply, no 1931 removal and
+        // the row in the part. Free the place and give the viewer's deferred
+        // operations their turn against the row left where it was, tied to the
+        // circuit's generation so a stale completion leaves a replacement's queue
+        // alone, as Q915's review required of the move.
+        Request::RemoveTaskItemThrew {
+            actor,
+            slot,
+            generation,
+        } => {
+            drop(slot);
+            scene.drain_queued_task_moves(actor, generation);
         }
         #[cfg(test)]
         Request::ReportedStats { values, reply } => {
