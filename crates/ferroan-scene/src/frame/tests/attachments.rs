@@ -173,6 +173,7 @@ fn seat_named_viewer(scene: &mut Scene, agent: Uuid, first: &str, last: &str) {
         seeds_sent: Arc::new(AtomicBool::new(true)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: first.to_owned(),
             last_name: last.to_owned(),
             title: String::new(),

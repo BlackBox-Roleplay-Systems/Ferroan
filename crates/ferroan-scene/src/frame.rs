@@ -608,7 +608,10 @@ mod scene_script_state;
 // arm and the two viewer packets' sends. The inventory form, its two helpers
 // and the deferred tail are Q571h's, and they live in `scene_attachment_save`
 // below.
-mod scene_detach;
+// Q899 widened from private: `crate::outfit` builds the appearance's
+// attachment half from the stored rows through the presence's own model,
+// so the clear rule has one implementation.
+pub(crate) mod scene_detach;
 // Q571h's (P2.13f1) own module, not a Q795 move and the row's own ask: the
 // three ways a worn attachment leaves an avatar — `DeRezAttachments` 546,
 // `DeleteAttachmentsFromScene` 576 and `DetachSingleAttachmentToInv` 916 —
@@ -20422,6 +20425,9 @@ impl Scene {
         let local_id = self.local_ids.allocate();
         avatar.npc = Some(NpcSeat {
             look: Arc::new(AvatarLook {
+                // `NPCModule.cs` 211's `new AvatarAppearance(appearance, true)`
+                // copies the two legs beside the four fields as well (Q899).
+                outfit: input.appearance.outfit.clone(),
                 first_name: input.first_name.clone(),
                 last_name: input.last_name.clone(),
                 title: String::new(),
@@ -20546,7 +20552,10 @@ impl Scene {
         // `npc.Appearance = new AvatarAppearance(appearance, true)`
         // (137–139): the look's appearance fields are replaced as a whole — a
         // viewer already holding the old `Arc` keeps the old bytes — while the
-        // name and the title the presence carries beside them stay.
+        // name and the title the presence carries beside them stay. The `true`
+        // is the pin's `copyWearables`, and the copy it makes carries the two
+        // legs beside the four fields (259–275 and 291–294, Q899), so the
+        // outfit is replaced with them and not carried over.
         if let Some(avatar) = self.presences.get_mut(&agent)
             && let Some(seat) = avatar.npc.as_mut()
         {
@@ -20555,6 +20564,7 @@ impl Scene {
             look.texture = appearance.texture.clone();
             look.height = appearance.height;
             look.hover = appearance.hover;
+            look.outfit = appearance.outfit.clone();
             seat.look = Arc::new(look);
         }
         // `RezAttachments(npc)` (142–143), gated as above.
@@ -22511,6 +22521,13 @@ impl Scene {
         // here, and neither are the clamped X and Y (D171).
         let (_size, height) = apply_size(input.size);
         viewer.link.look = Arc::new(AvatarLook {
+            // Carried, not changed: the pin's viewer-side `SetAppearance` has
+            // no `SetWearable` caller (`LLClientView.cs` — the three callers of
+            // `SetWearable` are the remote-admin plugin, `ChildAgentDataUpdate`
+            // and the avatar service), so an `AgentSetAppearance` packet moves
+            // the size, the visual parameters and the texture and leaves what
+            // the avatar wears as it was (Q899).
+            outfit: current.outfit.clone(),
             first_name: current.first_name.clone(),
             last_name: current.last_name.clone(),
             title: current.title.clone(),
@@ -44673,6 +44690,7 @@ mod tests {
     /// fixture's rows carry the heights the pin ran.
     fn look_of_height(first_name: &str, height: f32) -> Arc<AvatarLook> {
         Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: first_name.to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -51411,6 +51429,7 @@ mod tests {
 
     fn look_of(first_name: &str) -> Arc<AvatarLook> {
         Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: first_name.to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -55779,6 +55798,7 @@ mod tests {
             group_title: "- NPC -".to_owned(),
             group_id: Uuid::from_u128(62801),
             appearance: crate::npc::NpcAppearance {
+                outfit: Default::default(),
                 visual_params: vec![9, 8, 7],
                 texture: vec![6, 5],
                 height: 1.85,
@@ -55789,6 +55809,7 @@ mod tests {
 
     fn small_appearance() -> crate::npc::NpcAppearance {
         crate::npc::NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![7, 7],
             texture: vec![8],
             height: 1.9,
@@ -56799,6 +56820,7 @@ mod tests {
             &mut scene,
             npc,
             &crate::npc::NpcAppearance {
+                outfit: Default::default(),
                 visual_params: vec![0; 1024 * 1024 + 1],
                 texture: Vec::new(),
                 height: 1.9,
@@ -57317,6 +57339,7 @@ mod tests {
         let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
         let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
         let appearance = crate::npc::NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![9, 8, 7],
             texture: vec![6, 5],
             height: 1.85,
@@ -57883,6 +57906,7 @@ mod tests {
         open_viewer(scene, agent, true);
         seat_viewer_root(scene, agent, [128.0, 128.0, 25.0]);
         let look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Owner".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -57917,6 +57941,7 @@ mod tests {
     /// A marked appearance for the outfit store, the fixture's tag as the bytes.
     fn marked(marker: u8) -> crate::npc::NpcAppearance {
         crate::npc::NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![marker],
             texture: Vec::new(),
             height: 1.8,
@@ -58256,6 +58281,7 @@ mod tests {
             assert!(flag(s, "save_reason_null"), "{s}: save_reason_null");
             // The owner's own look changes after the save.
             scene.viewers.get_mut(&owner).unwrap().link.look = Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -64525,6 +64551,7 @@ mod tests {
                 group_title: "- NPC -".to_owned(),
                 group_id: Uuid::from_u128(63015),
                 appearance: crate::npc::NpcAppearance {
+                    outfit: Default::default(),
                     visual_params: vec![9, 8, 7],
                     texture: vec![6, 5],
                     height: 1.85,
@@ -64648,6 +64675,7 @@ mod tests {
                 group_title: "- NPC -".to_owned(),
                 group_id: Uuid::from_u128(63018),
                 appearance: crate::npc::NpcAppearance {
+                    outfit: Default::default(),
                     visual_params: vec![9, 8, 7],
                     texture: vec![6, 5],
                     height: 1.85,
@@ -95867,6 +95895,7 @@ mod tests {
         // The root starts on the default bake so `SetTextureEntries` has a valid
         // entry to convert; the placeholder look would not parse.
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -95946,6 +95975,7 @@ mod tests {
         let (root_feed, _root_open) = open_viewer(&mut scene, root, true);
         let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -96065,6 +96095,7 @@ mod tests {
         let (_root_feed, _root_open) = open_viewer(&mut scene, root, true);
         let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -96118,6 +96149,7 @@ mod tests {
         let other = Uuid::from_u128(80);
         seated_root(&mut scene, root, other);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -96182,6 +96214,7 @@ mod tests {
         let (_root_feed, _) = open_viewer(&mut scene, root, true);
         let (watcher_feed, _) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -96315,6 +96348,7 @@ mod tests {
         broken.truncate(broken.len() / 2);
         assert!(ferroan_types::TextureEntry::from_bytes(&broken).is_err());
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -96371,6 +96405,7 @@ mod tests {
         let watcher = Uuid::from_u128(70);
         let (_root_feed, watcher_feed) = seated_root(&mut scene, root, watcher);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -96538,6 +96573,7 @@ mod tests {
         let other = Uuid::from_u128(74);
         seated_root(&mut scene, root, other);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -96651,6 +96687,7 @@ mod tests {
         let (_child_feed, _child_open) = open_viewer(&mut scene, child, true);
         let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&child).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Child".to_owned(),
             last_name: "Agent".to_owned(),
             title: String::new(),

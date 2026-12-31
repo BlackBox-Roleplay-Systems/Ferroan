@@ -529,6 +529,7 @@ fn attach_look(frame: &TerrainFrame, agent: Uuid, look: Arc<AvatarLook>, god: bo
 /// height and its five visual parameters.
 fn stand_look() -> Arc<AvatarLook> {
     Arc::new(AvatarLook {
+        outfit: Default::default(),
         first_name: "Standing".to_owned(),
         last_name: "Resident".to_owned(),
         title: String::new(),

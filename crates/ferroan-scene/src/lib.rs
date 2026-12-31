@@ -85,6 +85,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod animation;
+pub mod appearance_data;
 pub mod arrival;
 pub mod attachment_save;
 pub mod attachments;
@@ -172,6 +173,10 @@ mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+// Q899's own module: the wearable layers and the attachment records an
+// appearance carries beside the four fields the viewer packets read, and the
+// record type the presence's live attachment model keeps.
+pub mod outfit;
 pub mod owner_names;
 pub mod parcel_media;
 pub mod parcels;
@@ -242,6 +247,7 @@ pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
+pub use appearance_data::{AppearanceDataError, Stored};
 pub use arrival::{IncomingCreate, IncomingCreateOutcome};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use buy::{
@@ -369,6 +375,7 @@ pub use objects::{
     ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, omv_uuid_parsed,
     open_objects,
 };
+pub use outfit::{AttachmentRecord, Outfit, wearable_layers, worn_attachments};
 pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
     ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle, media_face_wire,

@@ -88,6 +88,7 @@ use uuid::Uuid;
 
 use crate::animation::Anim;
 use crate::coarse::CoarseLocations;
+use crate::outfit::Outfit;
 
 /// Waiting avatar packets per viewer. C# writes them to the outbox with no
 /// bound; Ferroan refuses the next one past this (`region.avatar-packets`).
@@ -110,6 +111,12 @@ pub struct AvatarLook {
     pub height: f32,
     /// `AvatarPreferencesHoverZ`.
     pub hover: f32,
+    /// `AvatarAppearance.m_wearables` and `m_attachments` (Q899,
+    /// `AvatarAppearance.cs` 259–275 and 291–294): the wearable item and asset
+    /// ids and the attachment records the pin's wide copy carries beside the
+    /// seven fields above. [`Outfit::default`] is the empty pair, which is what
+    /// a look built without an arrival read carries.
+    pub outfit: Outfit,
 }
 
 /// One avatar as `CreateAvatarUpdateBlock` reads it when the packet is

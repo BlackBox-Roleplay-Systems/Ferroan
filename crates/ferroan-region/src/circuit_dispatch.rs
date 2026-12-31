@@ -1075,13 +1075,16 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
-        let (mut avatar, stored_attachments) = ferroan_region::avatar::load(
+        let read = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,
             &agent.first_name,
             &agent.last_name,
         )
         .await;
+        let mut avatar = read.wire;
+        let stored_attachments = read.attachments;
+        let worn = read.wearables;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
         let mut arrival = config.arrival(arrival_centre);
@@ -1132,6 +1135,24 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // no level.
         let god_level = staff.god_level(expect.agent_id).await;
         let god = staff.god_controller(expect.agent_id, god_level);
+        // Q899: the two halves of `AvatarAppearance` the `getavatar` read
+        // answers beside the look's four fields. The wearable layers are
+        // `ToAvatarAppearance`'s own (280–441), read through the avatar
+        // service's port of the method. The attachment records are the same
+        // `_ap_` rows the post below drains into the presence, replayed through
+        // the presence's own model so the clear rule has one implementation and
+        // the two agree at this moment; a wear or a take-off after the arrival
+        // moves the presence's model and not this copy, which is the divergence
+        // docs/found/Q899.md names. A failed read answers no rows (Q571g), so
+        // the copy is empty and the presence is the one that remembers it never
+        // read them.
+        let outfit = ferroan_scene::Outfit {
+            wearables: ferroan_scene::wearable_layers(&worn),
+            attachments: stored_attachments
+                .as_deref()
+                .map(ferroan_scene::worn_attachments)
+                .unwrap_or_default(),
+        };
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             let feed = frame.new_feed();
@@ -1141,6 +1162,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 circuit_open: Arc::clone(&circuit_open),
                 teleport_flags: Arc::clone(&agent.teleport_flags_cell),
                 look: Arc::new(ferroan_scene::AvatarLook {
+                    outfit,
                     first_name: avatar.first_name.clone(),
                     last_name: avatar.last_name.clone(),
                     title: avatar.title.clone(),

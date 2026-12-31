@@ -1202,6 +1202,7 @@ fn an_npcs_words_reach_a_listen_and_one_past_the_text_bound_reaches_none() {
             group_title: "- NPC -".to_owned(),
             group_id: Uuid::from_u128(LISTENS_NPC_GROUP),
             appearance: crate::npc::NpcAppearance {
+                outfit: Default::default(),
                 visual_params: vec![9, 8, 7],
                 texture: vec![6, 5],
                 height: 1.85,

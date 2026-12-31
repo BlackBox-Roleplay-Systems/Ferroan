@@ -380,6 +380,7 @@ fn telehub_frame(rig: &Rig, groups: Vec<ObjectGroup>) -> (TerrainFrame, Arc<View
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 circuit_open: Arc::new(AtomicBool::new(true)),
                 look: Arc::new(AvatarLook {
+                    outfit: Default::default(),
                     // `SceneHelpers.GenerateAgentData`'s two names, as the other
                     // frame replays give their viewer.
                     first_name: "telehub".to_owned(),

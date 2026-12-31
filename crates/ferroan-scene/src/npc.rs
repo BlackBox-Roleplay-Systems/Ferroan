@@ -189,6 +189,8 @@ use chrono::{Datelike, Timelike};
 use ferroan_diag::{Kind, NPC_CAP};
 use uuid::Uuid;
 
+use crate::outfit::Outfit;
+
 /// `NPCModule.cs` 48: the field initial, and the `GetInt` default at 74.
 pub const DEFAULT_MAX_NPCS_PER_SCENE: i32 = 40;
 
@@ -341,9 +343,10 @@ impl NpcModule {
 /// The door route an appearance-change refusal reports under.
 pub(crate) const SET_APPEARANCE_ROUTE: &str = "npc.set-appearance";
 
-/// The visual-parameter and baked-texture bytes one NPC appearance may carry
-/// in total, the bound [`appearance_within_bound`] charges before any of it is
-/// kept (Q628, `region.npc-appearance-bytes`).
+/// The visual-parameter and baked-texture bytes and the two legs' id bytes
+/// (Q899) one NPC appearance may carry in total, the bound
+/// [`appearance_within_bound`] charges before any of it is kept (Q628,
+/// `region.npc-appearance-bytes`).
 pub(crate) const APPEARANCE_BYTES: u64 = 1024 * 1024;
 
 /// The bytes one NPC name or group title may carry at the create door (Q628,
@@ -355,8 +358,10 @@ pub(crate) const NAME_BYTES: usize = 255;
 /// `ScenePresence.Appearance` (`LLClientView.cs` 7524,
 /// `ScenePresence.cs` 4571–4600). The pin copies the whole `AvatarAppearance`
 /// (`new AvatarAppearance(appearance, true)`, `NPCModule.cs` 137–139,
-/// 204–212); Ferroan's stand-in carries the four appearance fields the packets
-/// read, with the name and the title the presence carries beside them.
+/// 204–212); Ferroan's stand-in carries those four appearance fields the
+/// packets read, the two legs the pin's wide copy rides beside them
+/// ([`Outfit`], Q899), and the name and the title the presence carries beside
+/// those.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NpcAppearance {
     /// `AvatarAppearance.VisualParams`, as the look's parameter bytes.
@@ -367,6 +372,11 @@ pub struct NpcAppearance {
     pub height: f32,
     /// `AvatarAppearance.AvatarPreferencesHoverZ`, the look's hover.
     pub hover: f32,
+    /// `AvatarAppearance.m_wearables` and `m_attachments` (Q899,
+    /// `AvatarAppearance.cs` 259–275 and 291–294): the two legs of the pin's
+    /// wide copy that the four fields above do not reach. The empty pair is
+    /// what an appearance built before an arrival read carried them.
+    pub outfit: Outfit,
 }
 
 /// The door input of the frame's create: one `NPCModule.CreateNPC` call
@@ -506,15 +516,17 @@ pub trait NpcAttachments: Send + Sync {
 }
 
 /// Charge the appearance bound before any of `appearance` is kept: the total
-/// of the visual-parameter and texture bytes against
-/// [`APPEARANCE_BYTES`], reporting `region.npc-appearance-bytes` under
-/// `route` and answering false past it. The pin's module reads no cap; the
-/// bound is Ferroan's (Q628, `docs/LIMITS.md`).
+/// of the visual-parameter and texture bytes and the two legs' id bytes
+/// ([`Outfit::bytes`], Q899) against [`APPEARANCE_BYTES`], reporting
+/// `region.npc-appearance-bytes` under `route` and answering false past it.
+/// The pin's module reads no cap; the bound is Ferroan's (Q628,
+/// `docs/LIMITS.md`).
 pub(crate) fn appearance_within_bound(appearance: &NpcAppearance, route: &str) -> bool {
     // The lengths are added as u64; each alone already fits it.
     let total = u64::try_from(appearance.visual_params.len())
         .unwrap_or(u64::MAX)
-        .saturating_add(u64::try_from(appearance.texture.len()).unwrap_or(u64::MAX));
+        .saturating_add(u64::try_from(appearance.texture.len()).unwrap_or(u64::MAX))
+        .saturating_add(appearance.outfit.bytes());
     if total > APPEARANCE_BYTES {
         ferroan_diag::refuse(
             ferroan_diag::NPC_APPEARANCE_BYTES,

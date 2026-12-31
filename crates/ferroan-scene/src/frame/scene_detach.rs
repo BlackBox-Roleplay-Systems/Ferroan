@@ -32,34 +32,10 @@ use std::collections::BTreeMap;
 
 use super::attachment_changes::AttachmentChange;
 use super::*;
-
-/// One `AvatarAttachment` (`Source/OpenSim.Framework/AvatarAttachment.cs`
-/// 33–51 at Pin10 `7dbaf74dd6`): the point, the item and the asset. The
-/// pin's copy constructor (39–44) carries all three and `GetAttachments`
-/// (568–580) copies every entry into a new list, so the model hands out
-/// copies and not references; the asset is the baked id the inventory form
-/// rewrites (`UpdateKnownItem` 1096) and the ground form drops with the
-/// record, and it is carried here because [`AppearanceAttachments::set_attachment`]'s
-/// already-attached refusal (661–665) reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct AttachmentRecord {
-    /// The point the record was appended or replaced at: the stripped point
-    /// on an append (678–679) and the point as given on a replace (683),
-    /// which carries no `0x80` bit, so both are the map's key.
-    pub(super) point: i32,
-    /// `AvatarAttachment.ItemID`, the inventory item the attachment is.
-    pub(super) item: Uuid,
-    /// `AvatarAttachment.AssetID`, the baked asset id. Zero on a record the
-    /// service's stored row produced, which is why the refusal at 661 tests
-    /// it and not the record alone.
-    pub(super) asset: Uuid,
-}
-
-impl AttachmentRecord {
-    fn new(point: i32, item: Uuid, asset: Uuid) -> Self {
-        Self { point, item, asset }
-    }
-}
+// Q899 moved the record out of this module: the appearance a look carries and
+// this model are the pin's one `AvatarAttachment`, and one Rust type keeps
+// them that way.
+use crate::outfit::AttachmentRecord;
 
 /// `AvatarAppearance.m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs`
 /// 562–774 at Pin10): the worn attachments, by point, each point a list in
@@ -77,7 +53,7 @@ impl AttachmentRecord {
 /// structural here and the methods take `&mut self` instead, the way
 /// [`super::inbound::AttachmentList`] does for the presence-side list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct AppearanceAttachments {
+pub(crate) struct AppearanceAttachments {
     points: BTreeMap<i32, Vec<AttachmentRecord>>,
 }
 
@@ -92,7 +68,7 @@ impl AppearanceAttachments {
     /// drained (Q571e). The ground detach still reads the model through
     /// [`Self::detach_attachment`] alone, and P2.13c's attach form and the
     /// region's `attachments show` walk over it are owed (docs/found/Q571d.md).
-    pub(super) fn get_attachments(&self) -> Vec<AttachmentRecord> {
+    pub(crate) fn get_attachments(&self) -> Vec<AttachmentRecord> {
         self.points.values().flatten().copied().collect()
     }
 
@@ -181,7 +157,7 @@ impl AppearanceAttachments {
     /// dropped as the pin's reader drops them; a repeated replay lands the
     /// same model, because each key's clear lifts the pass before it before
     /// its own appends land again.
-    pub(super) fn load(&mut self, rows: &[crate::attachments::StoredAttachment]) {
+    pub(crate) fn load(&mut self, rows: &[crate::attachments::StoredAttachment]) {
         for row in rows {
             match row.item {
                 None => {

@@ -153,6 +153,7 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         seeds_sent: Arc::new(AtomicBool::new(true)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Dee".to_owned(),
             last_name: "Cross".to_owned(),
             title: String::new(),

@@ -144,10 +144,16 @@ pub struct StoredAppearance {
     /// half (`IAvatarService.cs` 397–413), in the order the reply's keys read:
     /// each key whose suffix parses contributes its clear row (`item: None`,
     /// 406) and then one row per id that parses within the value (410–411).
-    /// Q571e carries them to the presence the arrival builds; the look above
-    /// carries none, as at the pin where the two lists are separate
-    /// (`ScenePresence.cs` 300).
+    /// Q571e carries them to the presence the arrival builds.
     pub attachments: Vec<ferroan_scene::attachments::StoredAttachment>,
+    /// The wearable layers the same method reads off the reply
+    /// (`IAvatarService.cs` 280–441), one layer per wearable type in the type's
+    /// own order: the thirteen legacy slots through `AvatarWearable.Wear`, then
+    /// the `Wearable <type>:<index>` rows sorted by (type, index) and added,
+    /// then the four defaults it fills where a layer is still empty (Q899). The
+    /// empty list is the pin's null and a failed read, not a resident who wears
+    /// nothing — that answer carries the four default layers.
+    pub wearables: Vec<Vec<ferroan_scene::outfit::AppearanceItem>>,
 }
 
 impl AvatarWire {

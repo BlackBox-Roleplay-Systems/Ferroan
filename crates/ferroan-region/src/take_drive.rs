@@ -2082,6 +2082,7 @@ mod tests {
                     seeds_sent: Arc::new(AtomicBool::new(false)),
                     circuit_open: Arc::new(AtomicBool::new(true)),
                     look: Arc::new(AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Trash".into(),
                         last_name: "Proof".into(),
                         title: String::new(),
@@ -2502,6 +2503,7 @@ mod tests {
                     seeds_sent: Arc::new(AtomicBool::new(false)),
                     circuit_open: Arc::new(AtomicBool::new(true)),
                     look: Arc::new(AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Wear".into(),
                         last_name: "Proof".into(),
                         title: String::new(),

@@ -1288,15 +1288,23 @@ pub(super) struct Avatar {
     /// `ScenePresence.Appearance`'s attachment half — `AvatarAppearance
     /// .m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs`
     /// 566–773 at Pin10 `7dbaf74dd6`), the item/asset records this presence
-    /// wears by point (Q571d). It is the half the pin's `AvatarAppearance`
-    /// carries beside the look, and Ferroan's look (`AvatarLook`, which the
-    /// viewer link holds) carries no attachment: the two lists are separate
-    /// at the pin too, `m_attachments` on the appearance and `m_attachments`
-    /// on the presence (ScenePresence.cs 300), and this field is the first.
-    /// P2.13c's attach form and the login replay are its writers; the login replay
-    /// has landed, the stored `_ap_` rows an arriving avatar carries draining into
-    /// the presence the frame builds on arrival (Q571e), and the lift is the ground
-    /// detach's `DetachAttachment` (`AttachmentsModule.cs` 859).
+    /// wears by point (Q571d), and the live one: P2.13c's attach form and the
+    /// login replay write it, the stored `_ap_` rows an arriving avatar carries
+    /// drain into it (Q571e), and the lift is the ground detach's
+    /// `DetachAttachment` (`AttachmentsModule.cs` 859).
+    ///
+    /// The look this presence's seat holds carries the same half as a snapshot,
+    /// `AvatarLook.outfit.attachments` (Q899), and the two are not kept in step:
+    /// the pin has one dictionary on one appearance and Ferroan has the model
+    /// here plus the copy the look was built with, so a wear or a take-off after
+    /// the arrival moves this field and not the snapshot. What the snapshot is
+    /// for is the door that reads a look rather than a presence — the outfit save
+    /// and the two bot doors — and for those the pin's own source is the
+    /// appearance the look was copied from, so a viewer's save stores the state
+    /// the arrival read. [`crate::outfit::worn_attachments`] builds the snapshot
+    /// from these same rows through this model's `load`, so the clear rule has
+    /// one implementation. Q899b is the row that rezzes an NPC's records and
+    /// keeps the two together.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
     /// Whether this presence's stored `_ap_` rows were never read (Q571g). The

@@ -834,6 +834,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Rez".into(),
                 last_name: "Resident".into(),
                 title: String::new(),

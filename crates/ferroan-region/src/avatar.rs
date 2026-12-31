@@ -40,6 +40,7 @@
 use ferroan_client::{AvatarWire, StoredAppearance};
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::attachments::StoredAttachment;
+use ferroan_scene::outfit::AppearanceItem;
 use uuid::Uuid;
 
 use crate::grid::{GridError, service_fields, service_form};
@@ -54,46 +55,71 @@ pub enum AvatarError {
     InvalidAppearance,
 }
 
+/// What one `getavatar` read answers (Q899). The three halves are separate
+/// because they answer differently: a failed read and the pin's null both leave
+/// the constructor appearance and say the rows are *unknown*, while a reply that
+/// read and carries nothing says the resident wears nothing.
+#[derive(Debug)]
+pub struct Arrival {
+    /// The wire the arrival builds its look from.
+    pub wire: AvatarWire,
+    /// The stored `_ap_` rows (`IAvatarService.ToAvatarAppearance` 397–413).
+    /// Q571e posts them to the frame between the viewer's attach and its
+    /// arrival, so the caller hands them on. The `None` is not an empty list
+    /// (Q571g): the presence remembers it never read the rows, so the next
+    /// appearance save leaves the resident's stored rows alone instead of
+    /// replacing them with a list nobody read (`AvatarService.SetAvatar` deletes
+    /// every row the written appearance does not carry, `AvatarService.cs` 112
+    /// at Pin10 `7dbaf74dd6`).
+    pub attachments: Option<Vec<StoredAttachment>>,
+    /// The wearable layers the same method reads (280–441), one layer per
+    /// wearable type. Empty is the failed read and the pin's null; a reply that
+    /// read and carries no rows answers the four default layers the method
+    /// fills where a layer is still empty, which is not the same answer.
+    pub wearables: Vec<Vec<AppearanceItem>>,
+}
+
 /// Fetch when `AvatarServerURI` is set. An empty URI is the constructor appearance.
 /// The caller assigns the region local ID after attaching to the frame and before sending.
 ///
 /// The answer carries the wire beside the stored `_ap_` rows
-/// (`IAvatarService.ToAvatarAppearance` 397–413), which the wire does not: the
-/// look the viewer packets carry has no attachment half, as at the pin where
-/// the appearance and the presence keep separate lists (`ScenePresence.cs`
-/// 300). Q571e posts the rows to the frame between the viewer's attach and its
-/// arrival, so the caller hands them on.
+/// (`IAvatarService.ToAvatarAppearance` 397–413) and the wearable layers it
+/// reads off the same reply (280–441, Q899). The look the viewer packets carry
+/// has no attachment half, as at the pin where the appearance and the presence
+/// keep separate lists (`ScenePresence.cs` 300).
 ///
-/// The rows are `Option` and the `None` is not an empty list (Q571g). A failed
-/// fetch keeps the constructor appearance, as C# keeps the appearance a null row
-/// leaves, but it did not answer that the resident wears nothing: it failed. An
-/// empty vector is the different answer — the service replied and the reply
-/// carries no rows, which is what an empty URI and a null result both say — and
-/// the frame wears it and saves it. A `None` reaches the frame the same way and
-/// the presence remembers it never read the rows, so the next appearance save
-/// leaves the resident's stored rows alone instead of replacing them with a list
-/// nobody read (`AvatarService.SetAvatar` deletes every row the written
-/// appearance does not carry, `AvatarService.cs` 112 at Pin10 `7dbaf74dd6`).
-pub async fn load(
-    uri: &str,
-    agent_id: Uuid,
-    first_name: &str,
-    last_name: &str,
-) -> (AvatarWire, Option<Vec<StoredAttachment>>) {
+/// A failed fetch keeps the constructor appearance, as C# keeps the appearance a
+/// null row leaves, but it did not answer that the resident wears nothing: it
+/// failed. An empty vector is the different answer — the service replied and the
+/// reply carries no rows, which is what an empty URI and a null result both say
+/// — and the frame wears it and saves it.
+pub async fn load(uri: &str, agent_id: Uuid, first_name: &str, last_name: &str) -> Arrival {
     let mut wire = AvatarWire::standing(agent_id, 0, first_name, last_name);
     if uri.is_empty() {
         // No service is configured, so the constructor appearance is the whole
         // answer and there are no rows to have missed.
-        return (wire, Some(Vec::new()));
+        return Arrival {
+            wire,
+            attachments: Some(Vec::new()),
+            wearables: Vec::new(),
+        };
     }
     match fetch(uri, agent_id).await {
         Ok(stored) => {
             wire.apply_stored(&stored);
-            (wire, Some(stored.attachments))
+            Arrival {
+                wire,
+                attachments: Some(stored.attachments),
+                wearables: stored.wearables,
+            }
         }
         Err(error) => {
             tracing::error!("ferroan-region: avatar getavatar: {error}");
-            (wire, None)
+            Arrival {
+                wire,
+                attachments: None,
+                wearables: Vec::new(),
+            }
         }
     }
 }
@@ -143,7 +169,63 @@ fn stored_from_map(data: &FieldMap) -> Result<StoredAppearance, AvatarError> {
         visual_params,
         height,
         attachments: parse_attachments(data),
+        wearables: parse_wearables(data)?,
     })
+}
+
+/// `ToAvatarAppearance`'s wearable read (`IAvatarService.cs` 280–441), the half
+/// of the stored appearance beside the two fields and the `_ap_` rows above:
+/// `ClearWearables` (280) drops the constructor's six defaults, the thirteen
+/// legacy `<Key>Item`/`<Key>Asset` slots go through `AvatarWearable.Wear`, which
+/// clears the layer it writes (296–352), then every `Wearable <type>:<index>`
+/// row is collected, sorted by (type, index) — a row store owes no order at all
+/// and several wearables of one type layer in index order (376–379) — and added
+/// (418–428), and the four defaults the method fills where a layer is still
+/// empty land last (429–441).
+///
+/// Ferroan reads it through the avatar service's own port of the method,
+/// [`ferroan_services::avatar::AvatarData::to_appearance`], which already carries
+/// `ClearWearables`, the `Wear`-and-`Add` distinction and the bounds, and takes
+/// the appearance's `wearables` and nothing else: the `_ap_` half is read beside
+/// it and not through it, because the frame replays those rows' clears through
+/// the presence's live model (Q571e, `parse_attachments` above) and
+/// `AvatarAppearance`'s attachment map carries no clear.
+///
+/// What bounds it is `avatar.rows`: the method's `Array.Resize` (421) is
+/// unbounded, so a reply carrying `Wearable 2000000000:0` would ask for two
+/// billion layers, and the service that wrote the row refuses the same key past
+/// 4,096 before it answers. The pin bounds neither. A row the method cannot read
+/// answers its `catch`'s null (452–457), which this reads as
+/// [`AvatarError::InvalidAppearance`] and [`load`] keeps the constructor
+/// appearance over, as the connector does.
+fn parse_wearables(data: &FieldMap) -> Result<Vec<Vec<AppearanceItem>>, AvatarError> {
+    let fields = data
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), field_text(value)?)))
+        .collect::<Result<Vec<(String, String)>, AvatarError>>()?;
+    // `avatar_type` is outside `Data` (the comment above) and the method reads
+    // none of it, so the field the service's own type carries is unused here.
+    let info = ferroan_services::avatar::AvatarData {
+        avatar_type: 0,
+        fields,
+    };
+    match info.to_appearance() {
+        Ok(Some(appearance)) => Ok(appearance
+            .wearables
+            .iter()
+            .map(|layer| layer.items().to_vec())
+            .collect()),
+        // The pin's null: nothing was read, which is not the same as layers
+        // read and found empty. A bound the service's own reader reports lands
+        // here too, and the log names it.
+        Ok(None) => Err(AvatarError::InvalidAppearance),
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the avatar reply's wearable rows were refused: {error}"
+            );
+            Err(AvatarError::InvalidAppearance)
+        }
+    }
 }
 
 /// `ToAvatarAppearance`'s attachment read (397–413), the half of the stored
@@ -271,6 +353,7 @@ fn parse_height(text: &str) -> Result<f32, AvatarError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_services::avatar::DEFAULT_ITEMS;
 
     /// The agent the login-read cases fetch for.
     const AGENT: Uuid = Uuid::from_u128(0x5711_0000_0000_4000_8000_0000_0000_0001);
@@ -502,7 +585,8 @@ mod tests {
     /// A stub `/avatar` endpoint answering every `getavatar` with `reply`, so a
     /// case can drive the login read's failure and tell it apart from the two
     /// answers that are not one.
-    async fn spawn_avatar_stub(reply: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+    async fn spawn_avatar_stub(reply: &str) -> (String, tokio::task::JoinHandle<()>) {
+        let reply = reply.to_owned();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = socket.local_addr().unwrap().port();
         let app = axum::Router::new().route(
@@ -537,11 +621,18 @@ mod tests {
     async fn a_failed_login_read_answers_no_rows_rather_than_empty_ones() {
         let (uri, stub) = spawn_avatar_stub(NO_RECORD).await;
 
-        let (wire, rows) = load(&uri, AGENT, "Wearer", "One").await;
+        let read = load(&uri, AGENT, "Wearer", "One").await;
         stub.abort();
 
-        assert!(rows.is_none(), "the read failed, so nothing was read");
-        assert_eq!(wire.agent_id, AGENT, "the login is not refused on it");
+        assert!(
+            read.attachments.is_none(),
+            "the read failed, so nothing was read"
+        );
+        assert_eq!(read.wire.agent_id, AGENT, "the login is not refused on it");
+        assert!(
+            read.wearables.is_empty(),
+            "and neither half of the outfit is a read that answered"
+        );
     }
 
     /// A record that reads and carries no `_ap_` key is the other answer: the
@@ -551,10 +642,69 @@ mod tests {
     async fn a_read_that_answers_no_rows_is_an_empty_list() {
         let (uri, stub) = spawn_avatar_stub(NO_ROWS).await;
 
-        let (_wire, rows) = load(&uri, AGENT, "Wearer", "One").await;
+        let read = load(&uri, AGENT, "Wearer", "One").await;
         stub.abort();
 
-        assert_eq!(rows.as_deref(), Some(&[][..]));
+        assert_eq!(read.attachments.as_deref(), Some(&[][..]));
+    }
+
+    /// The wearable half of the same read (Q899): a reply that carries
+    /// `Wearable <type>:<index>` rows answers those layers through `Add`, and
+    /// `ClearWearables` (280) has emptied the constructor's six defaults without
+    /// shortening the array, so the answer is still fifteen layers and
+    /// `Array.Resize` (421) grows it only past the last type the rows name. The
+    /// four defaults the method fills where a layer is still empty (429–441)
+    /// reach the first four slots and no further. The element names carry the
+    /// `XmlConvert.EncodeLocalName` escaping the service's reply is written
+    /// with, as `appearance_save.rs`'s `STORED_XML` records.
+    #[tokio::test]
+    async fn a_reply_that_wears_rows_answers_the_layers_and_the_defaults_below() {
+        let xml = concat!(
+            "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+            "<Wearable_x0020_0_x003a_0>11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222</Wearable_x0020_0_x003a_0>",
+            "<Wearable_x0020_2_x003a_0>33333333-3333-3333-3333-333333333333:44444444-4444-4444-4444-444444444444</Wearable_x0020_2_x003a_0>",
+            "</result></ServerResponse>"
+        );
+        let (uri, stub) = spawn_avatar_stub(xml).await;
+
+        let read = load(&uri, AGENT, "Wearer", "One").await;
+        stub.abort();
+
+        assert_eq!(
+            read.wearables.len(),
+            15,
+            "the clear empties the layers and the resize never shortens them"
+        );
+        assert_eq!(
+            read.wearables[0],
+            vec![AppearanceItem {
+                item: stored_item("11111111-1111-1111-1111-111111111111"),
+                asset: stored_item("22222222-2222-2222-2222-222222222222"),
+            }],
+            "the row's own item, through `Add` and not `Wear`, so the body \
+             default is gone"
+        );
+        assert_eq!(
+            read.wearables[1],
+            vec![DEFAULT_ITEMS[1]],
+            "a layer the rows leave empty takes the default the method fills"
+        );
+        assert_eq!(
+            read.wearables[2],
+            vec![AppearanceItem {
+                item: stored_item("33333333-3333-3333-3333-333333333333"),
+                asset: stored_item("44444444-4444-4444-4444-444444444444"),
+            }]
+        );
+        assert_eq!(
+            read.wearables[3],
+            vec![DEFAULT_ITEMS[3]],
+            "the fourth slot is the last the defaults reach"
+        );
+        assert!(
+            read.wearables[4..].iter().all(Vec::is_empty),
+            "and past the fourth slot the defaults do not reach"
+        );
     }
 
     /// No service configured is a third answer and not a failure: the
@@ -563,8 +713,12 @@ mod tests {
     /// over a stored row.
     #[tokio::test]
     async fn an_empty_uri_answers_the_constructor_appearance_and_no_rows() {
-        let (_wire, rows) = load("", AGENT, "Wearer", "One").await;
+        let read = load("", AGENT, "Wearer", "One").await;
 
-        assert_eq!(rows.as_deref(), Some(&[][..]));
+        assert_eq!(read.attachments.as_deref(), Some(&[][..]));
+        assert!(
+            read.wearables.is_empty(),
+            "no service was called, so no layer was read"
+        );
     }
 }

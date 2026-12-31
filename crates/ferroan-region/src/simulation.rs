@@ -5958,6 +5958,7 @@ mod tests {
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 circuit_open: Arc::new(AtomicBool::new(true)),
                 look: Arc::new(ferroan_scene::AvatarLook {
+                    outfit: Default::default(),
                     first_name: "Test".to_string(),
                     last_name: "User".to_string(),
                     title: String::new(),
@@ -6242,6 +6243,7 @@ mod tests {
             seeds_sent: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: std::sync::Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Watch".to_string(),
                 last_name: "User".to_string(),
                 title: String::new(),
@@ -6799,6 +6801,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Watch".to_string(),
                 last_name: "User".to_string(),
                 title: String::new(),
@@ -6961,6 +6964,7 @@ mod tests {
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 circuit_open: Arc::new(AtomicBool::new(true)),
                 look: Arc::new(ferroan_scene::AvatarLook {
+                    outfit: Default::default(),
                     first_name: "Watch".to_string(),
                     last_name: "User".to_string(),
                     title: String::new(),

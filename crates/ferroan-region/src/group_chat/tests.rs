@@ -4548,6 +4548,7 @@ async fn attached(frame: &ferroan_scene::TerrainFrame, agent: Uuid) -> Arc<Viewe
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Chat".to_owned(),
             last_name: "Member".to_owned(),
             title: String::new(),

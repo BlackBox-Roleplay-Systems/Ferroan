@@ -1662,6 +1662,7 @@ fn look(agent: Uuid) -> Arc<AvatarLook> {
 /// file shares.
 fn avatar_look(first: &str, last: &str) -> Arc<AvatarLook> {
     Arc::new(AvatarLook {
+        outfit: Default::default(),
         first_name: first.to_owned(),
         last_name: last.to_owned(),
         title: String::new(),

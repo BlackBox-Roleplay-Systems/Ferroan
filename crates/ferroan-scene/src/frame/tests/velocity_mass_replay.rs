@@ -1547,6 +1547,7 @@ fn velocity_mass_worn_viewer(groups: Vec<ObjectGroup>) -> (TerrainFrame, Arc<Vie
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 circuit_open: Arc::new(AtomicBool::new(true)),
                 look: Arc::new(AvatarLook {
+                    outfit: Default::default(),
                     first_name: "Wearer".to_owned(),
                     last_name: "Mass".to_owned(),
                     title: String::new(),

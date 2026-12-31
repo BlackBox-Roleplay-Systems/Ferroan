@@ -11521,6 +11521,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -11642,6 +11643,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -12002,6 +12004,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -17355,6 +17358,7 @@ mod tests {
             seeds_sent: Arc::clone(&seeds),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Terse".into(),
                 last_name: "Resident".into(),
                 title: String::new(),
@@ -17450,6 +17454,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Edit".into(),
                 last_name: "Resident".into(),
                 title: String::new(),
@@ -17624,6 +17629,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Dynamic".into(),
                 last_name: "Texture".into(),
                 title: String::new(),
@@ -24195,6 +24201,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Terrain".to_owned(),
                 last_name: "Commit".to_owned(),
                 title: String::new(),
@@ -24326,6 +24333,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -24409,6 +24417,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -24541,6 +24550,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -24687,6 +24697,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -24771,6 +24782,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -24933,6 +24945,7 @@ mod tests {
                         seeds_sent: Arc::new(true.into()),
                         circuit_open: Arc::new(true.into()),
                         look: Arc::new(ferroan_scene::AvatarLook {
+                            outfit: Default::default(),
                             first_name: "Test".into(),
                             last_name: "User".into(),
                             title: String::new(),
@@ -25135,6 +25148,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -25300,6 +25314,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -25499,6 +25514,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -26510,6 +26526,7 @@ mod tests {
             draw_distance: 255.0,
         };
         let look = Arc::new(ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Test".into(),
             last_name: "User".into(),
             title: String::new(),
@@ -26889,6 +26906,7 @@ mod tests {
         let feed = frame.new_feed();
         let agent = Uuid::from_u128(90);
         let look = Arc::new(ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Chat".to_string(),
             last_name: "Bot".to_string(),
             title: String::new(),
@@ -27001,6 +27019,7 @@ mod tests {
         let feed = frame.new_feed();
         let agent = Uuid::from_u128(62918);
         let look = Arc::new(ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Sitter".to_string(),
             last_name: "Npc".to_string(),
             title: String::new(),
@@ -27054,6 +27073,7 @@ mod tests {
             ferroan_scene::terse::AvatarBoard::default(),
         ));
         let look = ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Seated".to_string(),
             last_name: "Resident".to_string(),
             title: String::new(),
@@ -27157,6 +27177,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -27998,6 +28019,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "First".to_owned(),
                 last_name: "Last".to_owned(),
                 title: String::new(),
@@ -28891,6 +28913,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             seeds_sent: Arc::new(true.into()),
             circuit_open: Arc::new(true.into()),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Test".into(),
                 last_name: "User".into(),
                 title: String::new(),
@@ -30027,6 +30050,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                         seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                         circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                         look: Arc::new(ferroan_scene::AvatarLook {
+                            outfit: Default::default(),
                             first_name: "Sound".to_owned(),
                             last_name: "Resident".to_owned(),
                             title: String::new(),
@@ -30176,6 +30200,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Sound".to_owned(),
                         last_name: "Gated".to_owned(),
                         title: String::new(),
@@ -30265,6 +30290,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Sound".to_owned(),
                         last_name: "Trigger".to_owned(),
                         title: String::new(),
@@ -30387,6 +30413,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Region".to_owned(),
                         last_name: "Info".to_owned(),
                         title: String::new(),

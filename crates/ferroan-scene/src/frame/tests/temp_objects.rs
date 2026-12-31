@@ -222,6 +222,7 @@ fn seat_npc(scene: &mut Scene, npc: Uuid, seat: Uuid) {
         group_title: "- NPC -".to_owned(),
         group_id: Uuid::nil(),
         appearance: crate::npc::NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![9, 8, 7],
             texture: vec![6, 5],
             height: 1.85,

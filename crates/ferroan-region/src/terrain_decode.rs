@@ -170,6 +170,7 @@ mod tests {
             seeds_sent: Arc::new(true.into()),
             circuit_open: Arc::new(true.into()),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Test".into(),
                 last_name: "User".into(),
                 title: String::new(),

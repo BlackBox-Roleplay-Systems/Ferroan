@@ -2588,6 +2588,7 @@ fn the_saved_look_bound_refuses_the_save_past_it_and_reports_it() {
         let avatar = scene.presences.get_mut(&bot).unwrap();
         let seat = avatar.npc.as_mut().unwrap();
         seat.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Probe".to_owned(),
             last_name: "Bot".to_owned(),
             title: String::new(),

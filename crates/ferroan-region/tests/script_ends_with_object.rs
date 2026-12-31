@@ -385,6 +385,7 @@ fn seat(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 circuit_open: Arc::new(AtomicBool::new(true)),
                 look: Arc::new(AvatarLook {
+                    outfit: Default::default(),
                     first_name: "End".into(),
                     last_name: "Proof".into(),
                     title: String::new(),
