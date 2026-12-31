@@ -217,9 +217,18 @@ pub struct GridSendSettings {
     /// `RegionInfo.ScopeID`, which 1326's account read needs. The region lookup
     /// at 553 passes `UUID.Zero` and not this.
     pub scope_id: Uuid,
-    /// `[Messaging] MessageKey`. Empty under the hypergrid selection, where
-    /// `MessageTransferModule.Initialise` 82 does not run; the connector's own
-    /// key belongs to Q37e's forward.
+    /// `[Messaging] MessageKey`, filled whatever `[Messaging]
+    /// MessageTransferModule` names, because both selections read this same key
+    /// and both write it: the plain module at `MessageTransferModule.Initialise`
+    /// 82 and out at 704-705, and under the hypergrid selection
+    /// `HGInstantMessageService` at 129 and out through
+    /// `InstantMessageServiceConnector.ConvertGridInstantMessageToXMLRPC`
+    /// 110-111. The plain module's gate at 77-79 does return before its read, so
+    /// the key is *not* the module's under that selection — it is the service's,
+    /// read off the same section. All three write it only when it is not empty,
+    /// which is what [`crate::instant_message::xmlrpc_fields`] does, so an unset
+    /// key adds no member on either side and the fill in `startup.rs` needs no
+    /// selection of its own.
     pub message_key: String,
     /// `[Messaging] MessageTransferModule` names `HGMessageTransferModule`.
     /// False is the plain module, which never asks whether the recipient is a
