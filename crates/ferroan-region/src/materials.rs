@@ -114,7 +114,9 @@ use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget}
 use ferroan_config::Config;
 use ferroan_llsd::Llsd;
 use ferroan_scene::materials::parse_request;
-use ferroan_scene::materials_store::{DecodedAsset, MaterialsStore, request_ids_within_bound};
+use ferroan_scene::materials_store::{
+    DecodedAsset, MaterialRef, MaterialsStore, request_ids_within_bound,
+};
 
 use crate::config::RegionConfigError;
 use crate::service_door::{Now, region_clock};
@@ -414,7 +416,7 @@ impl MaterialsCaps {
         // [`MAX_TRACKED_MATERIAL_ATTEMPTS`] per id — with one fetch's latency on
         // top of the last id a pass starts.
         let _pass = self.resolve.lock().await;
-        let admitted = self
+        let admitted: Vec<MaterialRef> = self
             .frame
             .as_ref()
             .map_or_else(Vec::new, |frame| frame.pending_material_ids());
@@ -422,6 +424,12 @@ impl MaterialsCaps {
         // and `decode_asset` on an id the store already holds raises its refcount
         // rather than skipping it. The take is guarded, so a pass cancelled at
         // the fetch loop's await puts it back instead of losing it.
+        //
+        // `walked` is what the scene walk read back, kept beside the carry because
+        // the carry is `(id, attempts)` and a reference's material has nowhere to
+        // ride in it. The attempts of an id a part carried itself are zero either
+        // way — 322 stores it without a fetch, so there is no miss to retry.
+        let mut walked: Vec<MaterialRef> = Vec::new();
         let taken: Vec<(Uuid, u8)> = {
             let mut guard = self
                 .outstanding
@@ -444,21 +452,53 @@ impl MaterialsCaps {
                 // the two are held together and it is acyclic: the frame thread
                 // takes the store's queue and the store's cut, never this one, so
                 // no path holds both in the other order.
-                let Some(walked) = self
+                let Some(next) = self
                     .frame
                     .as_ref()
                     .and_then(|frame| frame.next_material_ids(MAX_TRACKED_MATERIAL_IDS))
                 else {
                     return;
                 };
-                if walked.is_empty() {
+                if next.is_empty() {
                     return;
                 }
-                drained.extend(walked.into_iter().map(|id| (id, 0)));
+                walked.extend(next);
+                drained.extend(walked.iter().map(|reference| (reference.id, 0)));
             }
-            drained.extend(admitted.into_iter().map(|id| (id, 0)));
+            drained.extend(admitted.iter().map(|reference| (reference.id, 0)));
             drained
         };
+        // Q923's first finding. 348 reads the part's own `OpenSim`/`Materials`
+        // attribute before 352 reads its faces, and 322's `m_Materials[id] = fmat`
+        // puts the material in the collection there, so an id the attribute carried
+        // is **adopted** and never fetched: by the time a face asks, 386 finds it
+        // held. The adoption runs before the already-held filter below, which is
+        // what makes that filter drop those ids without a request, and before the
+        // fetch loop's time bound, which is what keeps a region carrying many
+        // embedded materials from being cut by a bound meant for fetches.
+        //
+        // Both sources are folded into one list: the references the admissions left
+        // and the ones the walk read back out of the scene. An id in both is stored
+        // once, because 311-312 skips an id the collection already holds and the
+        // two references for it are one material read twice.
+        //
+        // The count `adopt_embedded` answers is what the store took and not the
+        // length of this list, and it is not checked here: an id the collection
+        // already holds is 311-312's own answer rather than a defect, so a read
+        // path has nothing to do with the figure either way.
+        let embedded: Vec<MaterialRef> = admitted
+            .iter()
+            .chain(walked.iter())
+            .filter(|reference| reference.embedded.is_some())
+            .cloned()
+            .collect();
+        if !embedded.is_empty() {
+            let mut store = self
+                .store
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            store.adopt_embedded(&embedded);
+        }
         let mut carry = Carry {
             outstanding: &self.outstanding,
             held: taken,
@@ -2635,6 +2675,93 @@ mod tests {
              times, so a region whose references are all missing walks on every \
              read for the life of the region",
             after - before_the_quiet_reads
+        );
+    }
+
+    /// Q923's first finding through the walk a cut leaves: a read adopts the
+    /// material a part's own attribute carries, with no request made for it, while
+    /// the bare id beside it is fetched and missed.
+    ///
+    /// `the_startup_fill_adopts_what_a_part_attribute_carries` witnesses the same
+    /// attribute on the start's side. This is the other door. The collection bound
+    /// cut the scene at one reference, the mark is what the cut left, and the read
+    /// walks the scene back from it — so the walk is the only route these two ids
+    /// have to the store on this pass. 348 runs before 352, which is why the walk
+    /// reads the attribute first and hands the reference back **with** the material:
+    /// the part's texture names the same id, and a face naming an id the collection
+    /// already holds finds it held at 386 and raises a refcount instead of
+    /// fetching. `resolve_pending` adopts what the walk carried before the
+    /// already-held filter, which is what makes that filter drop the id without
+    /// asking for an asset the part brought with it.
+    ///
+    /// The service holds nothing, so a material in the store cannot have come from
+    /// the asset leg, and the request count is what separates the two references:
+    /// one, for the bare id, and not two.
+    #[tokio::test]
+    async fn the_walk_adopts_what_a_part_attribute_carries() {
+        let _turn = startup_bound_turn().await;
+        let Some((legacy, face)) = recorded_legacy_element() else {
+            unreachable!("the recording holds no `one-plain-element` legacy row to read");
+        };
+        let bare = Uuid::from_bytes([0x9a; 16]);
+        // Two parts in one group, the first naming a material its attribute does
+        // not carry and the second carrying the one its texture names. Local ids in
+        // the order the group holds them, because the walk sorts the runtime layer
+        // by local id and the cursor is a position in that order.
+        let mut first = part_naming(bare);
+        first.uuid = Uuid::from_u128(u128::from(1u32) + 0x5730_0000_0000_0000);
+        first.local_id = 1;
+        let mut second = part_with_legacy_attribute(legacy, legacy, face);
+        second.uuid = Uuid::from_u128(u128::from(2u32) + 0x5730_0000_0000_0000);
+        second.local_id = 2;
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first, second],
+                }]),
+                None,
+            )
+            .expect("the frame admits the stored groups"),
+        );
+        // The cursor the collection bound would have left had it stopped after the
+        // first reference: the last id it took, and the walk starts after it.
+        frame.note_material_cut(bare);
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let (assets, _release, _arrived, requests) = gated_asset_client(Vec::new(), false).await;
+        let caps = MaterialsCaps::with_source(
+            Arc::clone(&store),
+            Some(Arc::clone(&frame)),
+            Some(assets),
+            Vec::new(),
+            still_clock(),
+        );
+
+        caps.resolve_pending().await;
+
+        let asked = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            asked, 1,
+            "the read asked the asset service {asked} times, where the part brought \
+             its own material and only the bare id beside it needed a get"
+        );
+        assert!(
+            store.lock().unwrap().get(legacy).is_some(),
+            "the material the part's own attribute carried is not in the store after \
+             a read that walked from the cursor, so the walk read the attribute on \
+             one side and dropped its material on the other"
+        );
+        assert!(
+            store.lock().unwrap().get(bare).is_none(),
+            "a service that holds nothing stored the bare id"
+        );
+        assert_eq!(
+            frame.materials_cut(),
+            None,
+            "the walk went all the way round a scene of two references without \
+             reaching its limit and left the mark set, so the next read walks again"
         );
     }
 

@@ -162,6 +162,97 @@ pub enum DecodedAsset {
     Stored(FaceMaterial),
 }
 
+/// One material reference a part leaves for the capability's read path
+/// (Q923's first finding).
+///
+/// The id and, when the part carried it, the material itself. The pin holds no
+/// queue between an admission and the collection: `GetStoredMaterialsInPart`
+/// (339-372) reads the part's own `OpenSim`/`Materials` attribute at 348 and
+/// stores what it finds with `m_Materials[id] = fmat` at 322, and only then
+/// walks the faces at 352-364, where 386 finds an id the collection already holds
+/// and 392 fetches one it does not. Ferroan admits on the frame thread and reads
+/// the asset service on the region's tokio side, so the reference waits on the
+/// store's queue, and this is what waits: an id alone would send the read path to
+/// fetch an asset the part already brought with it, and a region with no asset
+/// service would lose the material outright.
+///
+/// Fixed size, which is the reason the queue carries this and not the attribute.
+/// The `Material` element is an LLSD map of no bounded length; [`FaceMaterial`]
+/// is what it is parsed into — eighteen scalars and three uuids — so the queue's
+/// depth bounds the bytes it holds as well as the ids it holds, and the unbounded
+/// half stays on the frame thread that read the part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialRef {
+    /// The `osmaterial` asset id the part names, never nil: both readers drop a
+    /// nil id, [`legacy_entry_id`] over 310's `AsUUID()` and the texture reader
+    /// over 378's.
+    pub id: Uuid,
+    /// The material the part carried itself, or `None` when an asset get is the
+    /// only path to it.
+    pub embedded: Option<FaceMaterial>,
+}
+
+impl MaterialRef {
+    /// One id and no material, the shape an asset get is the only path to.
+    pub fn named(id: Uuid) -> Self {
+        Self { id, embedded: None }
+    }
+
+    /// One id and the material the part carried itself.
+    pub fn carried(id: Uuid, material: FaceMaterial) -> Self {
+        Self {
+            id,
+            embedded: Some(material),
+        }
+    }
+
+    /// Fold one reference into a list that already holds references, keeping the
+    /// order, and attaching a material to a held reference that carries none
+    /// (Q923's first finding).
+    ///
+    /// Two rules, and they are not the same rule. **The first reference to an id
+    /// owns its slot**: the list is keyed by id, as the store's queue is, so the
+    /// order the references arrived in is the order the pin would have read them
+    /// and a later reference does not move an earlier one. **A material attaches
+    /// only to a slot that is still bare**: 348 runs before 352, so a part's own
+    /// `OpenSim`/`Materials` attribute is the first thing that can store an id and
+    /// a face naming the same id after it finds the id held at 386 and raises a
+    /// refcount instead of fetching; a bare slot is one the pin would have tried
+    /// to fill from an asset, and the material the part brought is a better answer
+    /// than a get that 393-397 may not answer.
+    ///
+    /// What this does **not** do is replace a material a held reference already
+    /// carries. Every assignment into `m_Materials` in the pin is guarded by a
+    /// `ContainsKey` test that skips — 311-312 over the attribute, 386-390 over a
+    /// face, 685-692 over the PUT and 841-848 over `AddNewMaterial` — so 322 is
+    /// reached only when the collection does not hold the id, and the collection
+    /// ends with the **first** material stored for it and not the last. A part
+    /// rezzed over an id the region already holds therefore keeps what the faces
+    /// render; a replacement would change it under a live refcount and without
+    /// stamping `m_changed`, so the new value would never be written back either.
+    /// [`MaterialsStore::adopt_embedded`] applies the same skip to the store.
+    pub fn fold(
+        refs: &mut Vec<MaterialRef>,
+        seen: &mut HashMap<Uuid, usize>,
+        reference: MaterialRef,
+    ) {
+        let MaterialRef { id, embedded } = reference;
+        match seen.get(&id) {
+            None => {
+                seen.insert(id, refs.len());
+                refs.push(MaterialRef { id, embedded });
+            }
+            Some(at) => {
+                // 311's skip on the material side: a slot that already carries a
+                // material keeps it, and a bare one takes this reference's.
+                if refs[*at].embedded.is_none() {
+                    refs[*at].embedded = embedded;
+                }
+            }
+        }
+    }
+}
+
 /// The region's legacy materials: `m_Materials`, `m_MaterialsRefCount`,
 /// `m_changed`, `delayedDelete` (55-66) and the GET cache (746-748).
 ///
@@ -383,6 +474,59 @@ impl MaterialsStore {
             self.materials.insert(id, face);
             self.refcounts.insert(id, 0);
         }
+    }
+
+    /// `m_Materials[id] = fmat` (322) over the entries an **admitted** part
+    /// carried itself (Q923's first finding).
+    ///
+    /// The same assignment and the same skip [`Self::adopt_legacy`] ports, and
+    /// there is no difference between them. 311-312's `ContainsKey` test guards
+    /// 322, and so does every other assignment into the collection in the module
+    /// (386-390 over a face, 685-692 over the PUT, 841-848 over `AddNewMaterial`),
+    /// so the collection ends with the **first** material stored for an id and not
+    /// the last. The two callers differ in where their entries come from — a
+    /// decoded `DynAttrs` element for the migration, a folded [`MaterialRef`] for
+    /// a part rezzed after the start — and not in what the collection ends with.
+    ///
+    /// The skip is what makes an admission safe over an id the region is already
+    /// using. A part rezzed whose own attribute names an id an earlier part's face
+    /// fetched leaves the fetched material in place: 386-390 raised its refcount
+    /// and 311-312 lets this one skip, so the faces keep rendering what they were
+    /// pointed at. Replacing it instead would change what they render under a live
+    /// count, and 322's path stamps no `m_changed`, so the replacement would never
+    /// be written back either and the store would diverge from the asset table for
+    /// the life of the region.
+    ///
+    /// The refcount follows 323 and not 392's: an embedded material starts at
+    /// **0** and is not stamped into `m_changed`, so it is not written back, as in
+    /// the migration.
+    ///
+    /// Answers how many entries the store now holds an embedded material for,
+    /// which is less than `entries.len()` when an id is nil, the face is the pin's
+    /// no-op (315-319), or the store already held the id (311-312).
+    pub fn adopt_embedded(&mut self, entries: &[MaterialRef]) -> usize {
+        let mut stored = 0usize;
+        for entry in entries {
+            let Some(face) = entry.embedded.as_ref() else {
+                continue;
+            };
+            if entry.id.is_nil() || face.is_noop() {
+                continue;
+            }
+            // 311-312, tested on `m_Materials` and not on the refcount dict,
+            // which is the dict the pin tests. The two are written and removed
+            // together — 322-323, 426-427, 845-846 and 152-153 — so the test
+            // cannot disagree with one over the other.
+            if self.materials.contains_key(&entry.id) {
+                continue;
+            }
+            let mut face = face.clone();
+            face.id = entry.id;
+            self.materials.insert(entry.id, face);
+            self.refcounts.insert(entry.id, 0);
+            stored += 1;
+        }
+        stored
     }
 
     /// `RenderMaterialsGetCap`'s inner loop (762-770) and `RenderMaterialsPostCap`'s
@@ -1034,6 +1178,73 @@ mod tests {
         store.adopt_legacy(&mut skipped);
         assert_eq!(skipped.len(), 0, "the caller's list is drained");
         assert_eq!(store.len(), 1);
+    }
+
+    /// Q923's first finding on the store's side: an admitted part's own material
+    /// goes in at 322 and an id the collection already holds is skipped at
+    /// 311-312, so the material a fetched asset put there is the one that stays.
+    ///
+    /// The two callers of the adoption meet in the case where a face named an id
+    /// whose asset the region fetched and a later part carries that same id in its
+    /// own `OpenSim`/`Materials` attribute. 386-390 raised the fetched material's
+    /// refcount when the face named it, 311 lets the attribute skip, and the faces
+    /// keep rendering what they were pointed at. A replacement would change what
+    /// they render under a live count, and 322's path stamps no `m_changed`, so the
+    /// replacement would never be written back either and the store would diverge
+    /// from the asset table for the life of the region.
+    #[test]
+    fn an_embedded_material_never_replaces_one_the_store_holds() {
+        let mut store = MaterialsStore::new();
+        // A fetched asset, at 426-427's refcount one.
+        let mut fetched = material([7; 16]);
+        let id = store.add_new(&mut fetched, 0.0);
+        assert_eq!(store.refcount(id), 1);
+
+        let carried = MaterialRef::carried(id, material([8; 16]));
+        assert_eq!(
+            store.adopt_embedded(&[carried]),
+            0,
+            "311-312 skips an id the collection already holds"
+        );
+        assert_eq!(store.len(), 1);
+        assert_eq!(
+            store.refcount(id),
+            1,
+            "the count 386-390 raised was touched, so the next backup would put a \
+             material the faces are using in the delete queue"
+        );
+        assert_eq!(
+            store.get(id).map(|face| face.normal_map_id),
+            Some(Uuid::from_bytes([7; 16])),
+            "the material the faces were pointed at was replaced by an admitted \
+             part's own attribute"
+        );
+
+        // Two references for one id in one call: the first stores and the second
+        // skips, which is 311-312 inside the loop and not a property of the queue
+        // that folds references before they arrive. And 321-323 stamps no
+        // `m_changed`, so a backup writes neither.
+        let mut fresh = MaterialsStore::new();
+        let other = Uuid::from_bytes([9; 16]);
+        let first = MaterialRef::carried(other, material([1; 16]));
+        let second = MaterialRef::carried(other, material([2; 16]));
+        assert_eq!(fresh.adopt_embedded(&[first, second]), 1);
+        assert_eq!(fresh.refcount(other), 0, "323 starts the count at zero");
+        assert_eq!(
+            fresh.get(other).map(|face| face.normal_map_id),
+            Some(Uuid::from_bytes([1; 16])),
+            "the second reference replaced the first"
+        );
+        assert!(
+            fresh.backup(false, 0.0).to_write.is_empty(),
+            "321-323 stamps no `m_changed`, so nothing is pending a write"
+        );
+
+        // 315-319 and the nil id: a no-op material and a reference carrying none
+        // are both skipped, and the answer counts what the store took.
+        let plain = MaterialRef::carried(Uuid::from_bytes([10; 16]), FaceMaterial::default());
+        assert_eq!(fresh.adopt_embedded(&[plain, MaterialRef::named(other)]), 0);
+        assert_eq!(fresh.len(), 1);
     }
 
     // ------------------------------------------------ the recording's legacy group
