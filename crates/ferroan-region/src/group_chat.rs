@@ -775,9 +775,19 @@ pub trait GridSender: Send + Sync {
 #[derive(Debug, Default)]
 pub struct TransferSender {
     /// The sender itself, held for the region's life as `RegionLoaded` 169-172
-    /// holds the module it asks for, and not built per forward: Q331's core keeps
-    /// a region cache and a set of regions that answered `success == "TRUE"`, and
-    /// both outlive one message.
+    /// holds the module it asks for, and not built per forward.
+    ///
+    /// What the hold carries is the allocation and no state. [`GridSender`] fills
+    /// an empty scene list, an empty region table and an empty success set on
+    /// every forward, because the region has no region table to fill them from
+    /// until the outbound send Q868's row owns lands, and a snapshot left over
+    /// from the previous forward would be this fan-out's answer to a different
+    /// line. So nothing survives between forwards, and the pin's long-lived
+    /// module does keep its region cache and its `success == "TRUE"` set across
+    /// messages: that is a divergence, and the one this row cannot close is the
+    /// transport, not the cache. Whoever installs a real region table fills these
+    /// per forward and reads [`Self::lost`] as the count of what the empty one
+    /// costs.
     transfer: Mutex<MessageTransfer>,
     lost: AtomicU64,
 }
