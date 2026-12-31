@@ -4376,19 +4376,6 @@ pub(crate) enum Request {
     InventoryPlacement {
         notice: crate::placement::PlacementNotice,
     },
-    /// The 676-679 read of one item owner's seat — `GetScenePresence(item.Owner)`,
-    /// its `IsActive` and its `ControllingClient` — answered **before** the
-    /// caller makes 680's parent read, which is the pin's order in
-    /// `ChangePlacement` (674-688). `None` is 677's gate closed, no presence or
-    /// one that is not active, and a caller holding a `None` makes no 680 read
-    /// and posts no trio, as the pin's `return` says. The answer is the seat's
-    /// own feed, `Arc`-cloned off `viewers`, so a later attach of the same agent
-    /// replaces the entry without moving the value in the caller's hands. This
-    /// does not take an inbound slot.
-    PlacementSeat {
-        owner: Uuid,
-        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
-    },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
     /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
     /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
@@ -5013,6 +5000,19 @@ pub(crate) enum Request {
     #[cfg(test)]
     PhysicsPose {
         reply: oneshot::Sender<Pose>,
+    },
+    /// The 676-679 read of one item owner's seat — `GetScenePresence(item.Owner)`,
+    /// its `IsActive` and its `ControllingClient` — answered **before** the
+    /// caller makes 680's parent read, which is the pin's order in
+    /// `ChangePlacement` (674-688). `None` is 677's gate closed, no presence or
+    /// one that is not active, and a caller holding a `None` makes no 680 read
+    /// and posts no trio, as the pin's `return` says. The answer is the seat's
+    /// own feed, `Arc`-cloned off `viewers`, so a later attach of the same agent
+    /// replaces the entry without moving the value in the caller's hands. This
+    /// does not take an inbound slot.
+    PlacementSeat {
+        owner: Uuid,
+        reply: oneshot::Sender<Option<Arc<ViewerFeed>>>,
     },
     Places {
         agents: Vec<Uuid>,
@@ -15451,17 +15451,6 @@ fn answer(
         Request::InventoryPlacement { notice } => {
             scene.deliver_placement(notice);
         }
-        // Q941's seat read: `viewers` is this thread's state (D39) and the
-        // worker cannot read it, so 676-679 answer through here and the caller
-        // carries the `Arc` off until 681-686 are written on it.
-        Request::PlacementSeat { owner, reply } => {
-            let _ = reply.send(
-                scene
-                    .viewers
-                    .get(&owner)
-                    .map(|viewer| Arc::clone(&viewer.link.feed)),
-            );
-        }
         Request::Invulnerable {
             agent,
             invulnerable,
@@ -15988,6 +15977,17 @@ fn answer(
         #[cfg(test)]
         Request::PhysicsPose { reply } => {
             let _ = reply.send(physics_pose);
+        }
+        // Q941's seat read: `viewers` is this thread's state (D39) and the
+        // worker cannot read it, so 676-679 answer through here and the caller
+        // carries the `Arc` off until 681-686 are written on it.
+        Request::PlacementSeat { owner, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&owner)
+                    .map(|viewer| Arc::clone(&viewer.link.feed)),
+            );
         }
         Request::Places { agents, reply } => {
             let mut found = HashMap::new();
