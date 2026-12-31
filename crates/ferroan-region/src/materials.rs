@@ -2424,8 +2424,8 @@ mod tests {
     /// `"Materials"`, then the array. `dyn_attrs_from_llsd` is `pub(crate)` to
     /// `ferroan-scene` and this crate cannot reach the parser through it, so the
     /// shape is spelled out here; `ferroan-scene`'s own two helpers route through
-    /// the parser and `oar/save_assets.rs` 2360-2384 spells the same four levels
-    /// out, which is the in-repo statement of it. A three-level form was here
+    /// the parser, and `oar/save_assets.rs` 939-994's `record_materials_uuids` is
+    /// the production statement of the same four levels. A three-level form was here
     /// until Q923's fix round, and it agreed with a reader that was one level
     /// short of the pin, so neither side could see the other's mistake.
     fn part_with_legacy_attribute(
