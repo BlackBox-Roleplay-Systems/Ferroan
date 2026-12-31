@@ -1446,10 +1446,10 @@ fn the_parser_refuses_a_malformed_lane_marker() {
 }
 
 // The argument list a lane marker's `args` spelling names, in the scene
-// alphabet's three lane letters. Panicking on any other letter is the point: the
-// lane's wire parses text, key and integer and nothing else, so a spelling
-// carrying a float or a list is a test-authoring error and not a marker to
-// compare.
+// alphabet's six lane letters. Panicking on any other letter is the point: the
+// lane's wire parses text, key, integer, float, vector and rotation and nothing
+// else, so a spelling carrying a list is a test-authoring error and not a marker
+// to compare.
 fn lane_args(spelling: &str) -> Vec<SceneArg> {
     spelling
         .chars()
@@ -1457,6 +1457,9 @@ fn lane_args(spelling: &str) -> Vec<SceneArg> {
             's' => SceneArg::Text,
             'k' => SceneArg::Key,
             'i' => SceneArg::Int,
+            'f' => SceneArg::Float,
+            'v' => SceneArg::Vector,
+            'r' => SceneArg::Rotation,
             other => panic!("`{other}` is not a lane argument"),
         })
         .collect()
@@ -1561,8 +1564,6 @@ fn the_lane_grammar_refuses_what_the_scene_grammar_admits() {
         ("the `iw` table", base.replace("{tables}", "iw").replace("{args}", "s")),
         ("the `bot` table", base.replace("{tables}", "bot").replace("{args}", "s")),
         ("a list argument", base.replace("{tables}", "ll").replace("{args}", "sl")),
-        ("a float argument", base.replace("{tables}", "ll").replace("{args}", "sf")),
-        ("a vector argument", base.replace("{tables}", "ll").replace("{args}", "sv")),
         (
             "a float answer",
             "// ferroan-binding id=37000 name=EMAIL args=s result=float lsl=Email tables=ll lane=async"
@@ -1587,13 +1588,18 @@ fn the_lane_grammar_refuses_what_the_scene_grammar_admits() {
             "the refusal for {what} does not name the lane kind: {error}"
         );
     }
-    // The bounds each one is over, admitted: both tables, text key and integer,
-    // and void int text and key.
+    // The bounds each one is over, admitted: both tables, the six kinds the
+    // lane's wire carries — text, key, integer, and since Q474 and Q450f float,
+    // vector and rotation — and void int text and key. The argument kinds are
+    // admitted at both ends of the range and refused past it: `sl` above is the
+    // one kind `LaneArg` does not hold.
     let admitted = [
         "// ferroan-binding id=37000 name=EMAIL args=s result=void lsl=Email tables=ll lane=async",
         "// ferroan-binding id=37001 name=TARGETED_EMAIL args=kis result=int lsl=TargetedEmail tables=ll,llcompat lane=service",
         "// ferroan-binding id=37002 name=TARGETED_EMAIL4 args=ssss result=text lsl=TargetedEmail tables=ll,llcompat lane=service",
         "// ferroan-binding id=37003 name=KEYED args=k result=key lsl=Keyed tables=llcompat lane=async",
+        "// ferroan-binding id=45000 name=REZ_OBJECT args=svvri result=void lsl=RezObject tables=ll,llcompat lane=async",
+        "// ferroan-binding id=45001 name=REZ_AT_ROOT args=svvri result=void lsl=RezAtRoot tables=ll,llcompat lane=async",
     ];
     for line in admitted {
         bindings_gen::parse_marker_line(line, 1).unwrap_or_else(|error| {

@@ -2696,6 +2696,12 @@ mod tests {
                 LaneArg::String(bytes) | LaneArg::Key(bytes) => bytes.clone(),
                 LaneArg::Int(value) => value.to_le_bytes().to_vec(),
                 LaneArg::Float(value) => value.to_le_bytes().to_vec(),
+                // Q450f widens the wire by two kinds no call this test replays
+                // carries: the stand-in's script asks for a key, an integer and
+                // a float alone.
+                LaneArg::Vector(_) | LaneArg::Rotation(_) => {
+                    unreachable!("the replayed call's wire carries text, an integer or a float")
+                }
             })
             .unwrap_or_default()
     }

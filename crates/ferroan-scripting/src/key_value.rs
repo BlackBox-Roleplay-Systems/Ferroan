@@ -330,6 +330,12 @@ fn text_of<'a>(arg: &'a LaneArg, function: &str) -> Result<&'a [u8], LaneFault> 
             function,
             "carries a float where a string is declared",
         )),
+        // Q450f widens the wire by two kinds no declared signature here can
+        // carry: the key-value calls ask for text and keys alone.
+        LaneArg::Vector(_) | LaneArg::Rotation(_) => Err(fault(
+            function,
+            "carries a vector or a rotation where a string is declared",
+        )),
     }
 }
 

@@ -486,8 +486,11 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
 
 // The shape a lane marker's own keys admit (Q370): the tables the generated
 // registration can derive an LSL name for, the argument kinds the lane's wire
-// carries (`LaneArg` is text, key and integer and nothing else) and the answer
-// kinds the lane can push back (`LaneAnswer` is void, string, key and integer).
+// carries — which is every kind `LaneArg` holds, widened twice since Q370
+// wrote this guard (Q474 added the float for the hand-registered `llDamage`,
+// Q450f the vector and the rotation the two rez calls carry) and still short
+// of a list — and the answer kinds the lane can push back (`LaneAnswer` is
+// void, string, key and integer).
 fn validate_lane(marker: &Marker, line: usize) -> Result<(), String> {
     let MarkerKind::Lane { args, result, .. } = &marker.kind else {
         return Ok(());
@@ -501,9 +504,12 @@ fn validate_lane(marker: &Marker, line: usize) -> Result<(), String> {
         }
     }
     for arg in args {
-        if !matches!(arg, SceneArg::Text | SceneArg::Int | SceneArg::Key) {
+        if !matches!(
+            arg,
+            SceneArg::Text | SceneArg::Int | SceneArg::Key | SceneArg::Float | SceneArg::Vector | SceneArg::Rotation
+        ) {
             return Err(format!(
-                "line {line}: a lane marker's `args` carries an argument the lane's wire does not; the lane parses text, key and integer and nothing else"
+                "line {line}: a lane marker's `args` carries an argument the lane's wire does not; the lane parses text, key, integer, float, vector and rotation and nothing else, and a list is not among them"
             ));
         }
     }
