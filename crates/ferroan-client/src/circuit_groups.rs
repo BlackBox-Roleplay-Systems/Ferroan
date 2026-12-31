@@ -572,8 +572,10 @@ mod tests {
             // Neither the 389's `GroupData` block nor the
             // `AgentGroupDataUpdate` event carries a title, so no row built here
             // has one to record and the (389) comparison below is unchanged by
-            // the field's arrival. The (173) does, and
-            // `circuit_avatar_properties`'s own tests build rows with one.
+            // the field's arrival. The (173) does: `circuit_avatar_properties`'s
+            // `the_avatar_groups_reply_event_is_the_recorded_event` and
+            // `the_avatar_groups_reply_leaves_as_the_event_when_the_viewers_queue_is_open`
+            // build rows with one.
             group_title: String::new(),
         }
     }
