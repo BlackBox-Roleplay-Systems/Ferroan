@@ -1904,6 +1904,13 @@ pub struct HopReturn {
     /// The attachments worn at departure, which the `Complete` arm lands
     /// after the pose is stored (`AttachmentsModule.cs` 347–397).
     pub attachments: Vec<CrossAttachment>,
+    /// The active group a **crossing** carried, restored onto the presence the
+    /// same way `CopyFrom` restores it (`ScenePresence.cs` 5462–5479): `Some`
+    /// only when the departing region wrote `ActiveGroupID` under the
+    /// `ActiveGroupTitle != null` gate and the agent is a member of it. `None`
+    /// on a teleport, which copies with `isCrossUpdate` false and so carries no
+    /// group at all (Q762).
+    pub active_group: Option<Uuid>,
 }
 
 /// Shipped `[Startup] FrameTime`. The scene constructor's 0.0908 applies only
@@ -2554,6 +2561,23 @@ pub struct Seat {
     pub child: bool,
     pub actor: bool,
     pub camera: [f32; 3],
+    /// `ScenePresence.IsInTransit` and `IsInLocalTransit` (1120, 1137), the two
+    /// words `BunchOfCaps.GroupMemberData` reads together at 2188-2189 to refuse
+    /// a member list for an agent crossing out of a region whose
+    /// `RegionLocY` is zero (Q762). A fresh presence carries `(false, true)`:
+    /// the constructor sets `IsInLocalTransit` at 1206 and `m_inTransit` has no
+    /// initialiser.
+    pub transit: bool,
+    pub local_transit: bool,
+    /// `LLClientView.m_activeGroupID` (418), the session's cached active group,
+    /// which the cap reads at `BunchOfCaps.cs` 2210 as
+    /// `sp.ControllingClient.ActiveGroupId` when the request names no group
+    /// (Q762). The pin reaches it through the presence's controlling client and
+    /// Ferroan's frame holds no client, so the word rides on the presence record
+    /// and [`TerrainFrame::set_active_group`] writes it. `Uuid::nil()` for a
+    /// fresh session, as the field's missing initialiser gives, and zero is what
+    /// the cap's fallback breaks on.
+    pub active_group: Uuid,
 }
 
 /// One presence as the remote admin's agent list reads it (Q693, P5.76): the
@@ -5468,7 +5492,8 @@ pub(crate) enum Request {
     ScriptThreadHandle {
         reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
     },
-    /// The stored pose and the child and actor flags.
+    /// The stored pose, the child and actor flags, the two crossing words and
+    /// the session's cached active group.
     Seat {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
@@ -12267,12 +12292,47 @@ impl TerrainFrame {
     /// packet (Q511c). A missing avatar is left alone, as the always-run is.
     /// One inbound slot, no answer.
     ///
-    /// A movement update carries the same word. The circuit posts this behind
-    /// any update it is still holding, so the region's transition is the later
-    /// of the two and a viewer that stops moving leaves the flag neither stale
-    /// nor wrongly cleared.
-    pub fn set_in_transit(&self, agent: Uuid, transit: bool) -> Result<(), TerrainError> {
-        self.push(Inbound::InTransit { agent, transit })
+    /// A movement update carries `transit` and not `local_transit`, the wire
+    /// packet having no field for the second; the region's transition is the
+    /// only writer of it. The circuit posts this behind any update it is still
+    /// holding, so the region's transition is the later of the two and a viewer
+    /// that stops moving leaves the flag neither stale nor wrongly cleared.
+    pub fn set_in_transit(
+        &self,
+        agent: Uuid,
+        transit: bool,
+        local_transit: bool,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::InTransit {
+            agent,
+            transit,
+            local_transit,
+        })
+    }
+
+    /// The session's cached active group for one avatar (Q762). The pin writes
+    /// this word inside `LLClientView.SendAgentDataUpdate` (3164-3168), on its
+    /// way out and only when the update is for that client, so the region posts
+    /// it when it builds a (386) for the agent and when it answers a (368) —
+    /// both of which end in `SendDataUpdate`'s `GetAgentActiveMembership` read
+    /// (`GroupsModule.cs` 1658-1672), whose null answer is `UUID.Zero` and is
+    /// cached as such. A missing avatar is left alone, as the pin's
+    /// `agentid.Equals(m_agentId)` test leaves another agent's cache alone. One
+    /// inbound slot, no answer.
+    ///
+    /// The cap's zero-id fallback (`BunchOfCaps.cs` 2208-2213) reads it back
+    /// through [`Seat::active_group`] and makes no service call for it, so this
+    /// is the only reader of the word the frame stores.
+    ///
+    /// Two more writers reach the same word and neither comes through here
+    /// (Q762). The arrival posts the constructor's `RefreshGroupMembership`
+    /// result (`ScenePresence.cs` 1253) through this door, after the `Arrive`
+    /// that builds the presence. The crossing carries its group on
+    /// [`HopReturn::active_group`] and the `Complete` arm writes it beside the
+    /// pose, because `CopyFrom` (5462-5479) does and because a post could be
+    /// refused by a full inbound queue between the two.
+    pub fn set_active_group(&self, agent: Uuid, group: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ActiveGroup { agent, group })
     }
 
     /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
@@ -14771,6 +14831,22 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(hop.look_at), &mut avatar.pose);
+            // The crossing's group restore (`ScenePresence.cs` 5462–5479). The
+            // gate is the title's presence, and the membership test behind it is
+            // the departing region's own: `IsGroupMember` (421) reads that
+            // region's `m_groupPowers`, which the caller resolved from the group
+            // service before it put the word on the wire, so a `Some` here is a
+            // group this agent is a member of and lands without a further test.
+            // `None` leaves whatever the presence already holds, because a
+            // teleport copies with `isCrossUpdate` false and 5462 never runs.
+            // This is the second of the two writers of the session cache the
+            // `GroupMemberData` cap's zero-id fallback reads; the first is the
+            // arrival's initialize (`frame/inbound.rs`, `Avatar::new`), which
+            // this overwrites only when a crossing actually carried a group
+            // (Q762).
+            if let Some(group) = hop.active_group {
+                avatar.active_group = group;
+            }
             hold_for_arrival(avatar);
             // A teleport sets CrossingFlags to 0, so this is not the
             // border-crossing child pass (ScenePresence.cs 2573–2584).
@@ -15451,6 +15527,9 @@ fn answer(
                 child: avatar.body.child_agent(),
                 actor: avatar.body.has_actor(),
                 camera: avatar.body.view().camera_center,
+                transit: avatar.in_transit,
+                local_transit: avatar.in_local_transit,
+                active_group: avatar.active_group,
             });
             let feed = scene
                 .viewers
@@ -16696,6 +16775,9 @@ fn answer(
                 child: avatar.body.child_agent(),
                 actor: avatar.body.has_actor(),
                 camera: avatar.body.view().camera_center,
+                transit: avatar.in_transit,
+                local_transit: avatar.in_local_transit,
+                active_group: avatar.active_group,
             });
             let _ = reply.send(seat);
         }
@@ -51331,6 +51413,7 @@ mod tests {
                 animations: crate::animation::AnimationTransfer::default(),
             },
             attachments: Vec::new(),
+            active_group: None,
         }
     }
 
@@ -84447,6 +84530,7 @@ mod tests {
                     animations: crate::animation::AnimationTransfer::default(),
                 },
                 attachments: Vec::new(),
+                active_group: None,
             },
         );
         assert_eq!(stored.position, [20.0, 30.0, 40.0]);
@@ -84520,6 +84604,47 @@ mod tests {
         assert_eq!(home.position[0], parked[0]);
         assert_eq!(home.position[1], parked[1]);
         assert_eq!(home.velocity, [0.0, 0.0, 0.0]);
+    }
+
+    /// The crossing's group restore (`ScenePresence.cs` 5462–5479), the second
+    /// of the two writers of the session cache the `GroupMemberData` cap's
+    /// zero-id fallback reads back through [`Seat::active_group`]
+    /// (`BunchOfCaps.cs` 2208–2213). The first is the arrival's initialize, and
+    /// a fresh presence holds `UUID.Zero` until it lands (Q762).
+    ///
+    /// `None` — every teleport, which copies with `isCrossUpdate` false at
+    /// `EntityTransferModule.cs` 1168 and 1397 and so carries no group — leaves
+    /// the presence's own cached group where it is, because 5462's gate never
+    /// runs. That is what keeps an arrival's initialize alive across a hop the
+    /// pin did not cross.
+    #[test]
+    fn a_crossing_restores_the_cached_group_and_a_teleport_leaves_it_alone() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(762);
+        login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        reuse(&frame, agent);
+        frame.set_child(agent, true).unwrap();
+        let cached = |frame: &TerrainFrame| {
+            frame
+                .seated(agent)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the presence is seated")
+                .active_group
+        };
+        // The presence the arrival built holds zero until something writes it.
+        assert_eq!(cached(&frame), Uuid::nil());
+        let east = Uuid::from_u128(10);
+        let mut hop = standing_return([128.0, 128.0, 30.0]);
+        hop.active_group = Some(east);
+        let _ = complete(&frame, agent, hop);
+        assert_eq!(cached(&frame), east);
+        // A teleport carries no group, so the presence keeps East.
+        let _ = complete(&frame, agent, standing_return([128.0, 128.0, 31.0]));
+        assert_eq!(cached(&frame), east);
+        wait_frames(&frame, 2);
+        assert_eq!(cached(&frame), east);
     }
 
     /// QR29: the circuit reports the completion's position to GridUser and

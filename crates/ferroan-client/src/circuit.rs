@@ -101,9 +101,9 @@ use crate::world_map::{
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_AVATAR_HOLD, UDP_CIRCUIT_INBOX,
-    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_LAND_ADMISSION, UDP_MAP_HOLD, UDP_PENDING_LOGIN_BURST,
-    UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX,
-    UDP_UNACKED, UDP_WEARABLES_PENDING,
+    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_GROUP_MEMBER_HOLD, UDP_LAND_ADMISSION, UDP_MAP_HOLD,
+    UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX,
+    UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AbortXfer, AcceptFriendship, ActivateGestures, ActivateGroup, AgentAnimation,
@@ -116,30 +116,31 @@ use ferroan_protocol::msgs::{
     DisableSimulator, EconomyDataRequest, EjectUser, EstateCovenantRequest, EstateOwnerMessage,
     ForceObjectSelect, ForceScriptControlRelease, FreezeUser, GenericMessage, GetScriptRunning,
     GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
-    GroupActiveProposalsRequest, GroupNoticeRequest, GroupNoticesListReply,
-    GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
-    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
-    LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply, MapBlockRequest, MapNameRequest,
-    ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MoveTaskInventory, MultipleObjectUpdate,
-    ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink,
-    ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
-    RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
-    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
-    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
-    ViewerEffect, agent_group_data_update, avatar_interests_reply, avatar_properties_reply,
-    force_object_select, group_notices_list_reply, group_profile_reply, group_titles_reply,
+    GroupActiveProposalsRequest, GroupMembersReply, GroupMembersRequest, GroupNoticeRequest,
+    GroupNoticesListReply, GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest,
+    GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage,
+    KickUser, LayerData, LinkInventoryItem, LogoutReply, LogoutRequest, MapBlockReply,
+    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem,
+    MoveTaskInventory, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
+    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, PickDelete, RegionHandshakeReply, RemoveInventoryFolder,
+    RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
+    SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
+    UUIDNameRequest, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode, ViewerEffect,
+    agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
+    group_members_reply, group_notices_list_reply, group_profile_reply, group_titles_reply,
     logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
     uuid_group_name_reply,
 };
@@ -318,6 +319,19 @@ pub const MAX_NAME_REPLIES: usize = 1024;
 /// the last writer that could push past this bound on its own and it checks it
 /// too.
 const MAX_TASK_OUTBOX: usize = 1024;
+/// The member rows one circuit may hold across every (366) answer waiting for
+/// the task outbox (Q762, `udp.group-member-hold`). The figure is the store's
+/// own: `groups.store-rows` refuses a member read past 100,000 rows, so one list
+/// cannot exceed it and a cap of this circuit's on a **single** list would only
+/// refuse a list the pin answers — the refusal Q824 took back off the service's
+/// notice path, and the reason this module's `//!` carries no count of the
+/// service's. What the figure bounds is the sum across the lists a circuit holds
+/// at once, which is the number `client.group-requests` cannot: that id counts
+/// bridges in flight and `request_group` releases the slot when the bridge
+/// answers, before the blocks its answer became have left. A lone list is
+/// admitted whatever its length, so the bound is soft and the pin's own absence
+/// of one is what it stands in for.
+const MAX_MEMBER_HELD_ROWS: usize = 100_000;
 /// Group bridges one circuit may have in flight. C# runs the 386 handler on
 /// the client's async job queue, bounded at 5000 jobs per client and dropped
 /// past that (`JobEngine.cs` 66, 182–215). Every Ferroan bridge holds two
@@ -504,6 +518,16 @@ const GROUP_PROFILE_QUIET: Duration = Duration::from_millis(10_000);
 /// goes back seven seconds, so what is left of the window runs three seconds
 /// from the reply rather than ten from the request.
 const GROUP_PROFILE_REWIND: Duration = Duration::from_millis(7_000);
+/// The members one `GroupMembersReply` (367) carries, `LLClientView.cs`
+/// 11954-11956: `blockCount = memberCount - indx`, cut to 25 when it is longer.
+/// This is the pin's own number and not a bound of Ferroan's, so it carries no
+/// limit id — nothing is refused at it, the list is simply cut there and the
+/// cut walks to the end. The list's own bound is the store's, `groups.store-rows`
+/// at 100,000 rows per read, which is what makes the block count finite: at most
+/// 4,000 blocks one (366) can produce, and `docs/limits/groups.store-rows.md`
+/// already carries the readout for the read that would pass it. Q824's row
+/// records why no count of the service's sits on the member lists.
+const GROUP_MEMBERS_BLOCK: usize = 25;
 /// Home reads one circuit may have in flight (Q482c). The seat queue bounds
 /// queued commands, but a drained command leaves the queue while its read
 /// runs, so the concurrent-read count needs its own bound — the
@@ -783,7 +807,12 @@ pub enum SceneCall {
     /// `AgentUpdate` the circuit is still holding. Neither transition waits on a
     /// movement update: a viewer that stops moving sends none, and the script
     /// door reads the flag in the window between the two.
-    InTransit(bool),
+    ///
+    /// The second word is `ScenePresence.IsInLocalTransit`, which no packet
+    /// carries and the region's transfer module writes alone
+    /// (`EntityTransferModule.cs` 1006), and the `GroupMemberData` cap's guard
+    /// reads it beside the first (`BunchOfCaps.cs` 2188-2189, Q762).
+    InTransit(bool, bool),
     /// `AgentAnimation`: each block's id and `StartAnim`. One inbound slot,
     /// no answer. A refused post waits on the circuit, behind any animation
     /// post already waiting, and is posted again.
@@ -1417,6 +1446,14 @@ pub enum SceneCall {
     /// `SendGroupNameReply` (3595-3610), so one post answers the whole list
     /// and the circuit queues one 238 per entry.
     GroupNames(Vec<Uuid>),
+    /// `GroupMembersRequest` (366): the group the packet asks about (Q762).
+    /// `HandleGroupMembersRequest` (11941-11985) reads nothing from the packet
+    /// beyond `GroupData.GroupID` and passes it straight to
+    /// `IGroupsModule.GroupMembersRequest` (11948), so the reply echoes the
+    /// packet's `GroupID` and `RequestID`, which the circuit keeps. One post, one
+    /// answer carrying the whole member list; the blocks of 25 are the circuit's
+    /// (`LLClientView.cs` 11954-11956).
+    GroupMembers(Uuid),
     /// `GroupProfileRequest` (351): the group the packet asks about. The
     /// circuit reads the ten-second suppression before it posts, as the pin's
     /// handler does (11888-11889).
@@ -1473,6 +1510,16 @@ pub enum SceneCall {
     /// circuit between the two packets an activate answers with, where the pin
     /// runs it. One post, no answer worth sending.
     GroupTitle(String),
+    /// The group `LLClientView.SendAgentDataUpdate` (3164-3168) caches into
+    /// `m_activeGroupID` on its way out, posted by [`Self::send_agent_data_update`]
+    /// for the frame to store on the presence (Q762). The cap's zero-id fallback
+    /// reads that word back at `BunchOfCaps.cs` 2210 as
+    /// `sp.ControllingClient.ActiveGroupId` and makes no service call for it, and
+    /// the frame holds no client, so the circuit — which is the `LLClientView` —
+    /// posts the value it was handed and the region stores it. Not a packet of
+    /// its own, and posted beside [`Self::GroupTitle`] because the pin's two
+    /// writes ride the one send. One post, no answer worth sending.
+    ActiveGroup(Uuid),
     /// `AvatarPropertiesRequest` (169) for one avatar (Q885, row P5.47d):
     /// `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064) reads the
     /// packet's `AgentData.AvatarID` alone and raises
@@ -2149,6 +2196,47 @@ pub struct SceneGroupMembership {
     pub list_in_profile: bool,
 }
 
+/// One row of `GroupsModule.GroupMembersRequest`'s answer (828-845), the six
+/// fields `LLClientView.HandleGroupMembersRequest` (11975-11980) copies into one
+/// `GroupMembersReplyPacket.MemberData` block (Q762). `ListInProfile` and
+/// `AcceptNotices` are on `GroupMembersData` (`GroupData.cs` 107-108) and the
+/// block has no room for either, so they do not ride here.
+///
+/// `title` and `online_status` are `String` and not `Option<String>`: the pin
+/// writes `m.Title == null ? [] : Util.StringToBytes256(m.Title)` (11979) and
+/// `Util.StringToBytes256(m.OnlineStatus)` (11977), and the two spellings the
+/// service produces for a missing value — a null `Title` and the empty string —
+/// reach the same bytes, the empty array, which
+/// `fixtures/alert-bytes/str2bytes.txt` records for `Utils.StringToBytes` and
+/// which the oracle's `null-title-and-status` and `empty-title-and-status` cases
+/// record again for this packet. `online_status` really is null on the pin's own
+/// path: `GroupsService.GetGroupMembers` (302-380) writes `"Online"`, `"unknown"`
+/// or a date only inside `if (gridUsers.TryGetValue(...))` (359-371), so a member
+/// with no grid-user row keeps the struct's null (103). Ferroan's service folds
+/// that null to the empty text at its own boundary and the bytes agree.
+///
+/// `agent_id` is the uuid, not the service's text. The pin's row is a `UUID`
+/// (`GroupData.cs` 101) because both connectors narrow the stored principal
+/// through `ForeignImporter.ConvertGroupMembersData` (40-57), which calls
+/// `Util.ParseUniversalUserIdentifier` (`Util.cs` 3928-4009) and keeps only its
+/// uuid, before the region sees it. That narrowing never drops a row: a text it
+/// refuses answers `UUID.Zero` — 3965-3972 writes the nil and not the id the
+/// text's head carries — and the member still appears. The region does the same
+/// narrowing with `ferroan_region::groups::member_agent_id` and answers the nil
+/// for a row it refuses, so a member is never lost between the service and the
+/// packet and `GroupData.MemberCount` (11967) never over-counts the rows the
+/// blocks carry. `docs/found/Q762.md` records the text shape the two uuid rules
+/// of the store read differently.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupMember {
+    pub agent_id: Uuid,
+    pub contribution: i32,
+    pub online_status: String,
+    pub agent_powers: u64,
+    pub title: String,
+    pub is_owner: bool,
+}
+
 /// One row of `GroupsModule.GroupTitlesRequest`'s answer (804-826): the title
 /// of one role the requesting avatar holds in the group, and whether that role
 /// is the group's selected one. A non-member holds no role and so answers an
@@ -2314,6 +2402,14 @@ pub enum SceneReply {
     /// per id the request asked for, in the packet's own order, a group with no
     /// row answering `Unknown` as the pin's does.
     GroupNames(Vec<(Uuid, String)>),
+    /// `GroupsModule.GroupMembersRequest` (828-845) answered (Q762): the whole
+    /// member list of the group, in the service's own order, for the circuit to
+    /// cut into blocks of 25. An empty list answers an empty list and not
+    /// [`SceneReply::Missing`], because the pin's `while (indx < memberCount)`
+    /// (11952) sends no packet for it while a non-empty list always sends at
+    /// least one: the two are told apart by the list's length and not by the
+    /// answer's variant.
+    GroupMembers(Vec<SceneGroupMember>),
     /// `GroupsModule.GroupTitlesRequest` (804-826) answered: the titles the
     /// requesting avatar holds in the group, in the service's own order.
     GroupTitles(Vec<SceneGroupTitle>),
@@ -2518,9 +2614,9 @@ struct GroupUpdates {
     inflight: Arc<AtomicUsize>,
 }
 
-/// One circuit's group request bridges (Q758): the 368, 237, 375 and 351, on
-/// the same slot-and-task shape as [`GroupUpdates`] and counting against
-/// [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`].
+/// One circuit's group request bridges (Q758, and the 366 Q762 added): the 368,
+/// 237, 366, 375 and 351, on the same slot-and-task shape as [`GroupUpdates`]
+/// and counting against [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`].
 #[derive(Clone)]
 struct GroupRequests {
     tx: mpsc::Sender<GroupRequest>,
@@ -2536,6 +2632,18 @@ enum GroupRequest {
     Activate(SceneGroupUpdate),
     /// `UUIDGroupNameRequest` (237): one name per requested id, in order.
     Names(Vec<(Uuid, String)>),
+    /// `GroupMembersRequest` (366) (Q762): the ids the 367s echo and the whole
+    /// member list, which [`State::send_group_members`] cuts into blocks of 25.
+    /// The list rides the answer whole rather than already cut, because the pin
+    /// cuts it inside the handler that holds the total — `memberCount` (11950)
+    /// is read once, before the loop, and written into every block's
+    /// `GroupData.MemberCount` (11967) — and a cut that lost the total would
+    /// have to carry it beside every block anyway.
+    Members {
+        group: Uuid,
+        request_id: Uuid,
+        members: Vec<SceneGroupMember>,
+    },
     /// `GroupTitlesRequest` (375): the ids the 376 echoes and the title list.
     Titles {
         group: Uuid,
@@ -3262,6 +3370,49 @@ struct HeldMap {
     reported: bool,
 }
 
+/// One (366) answer the task outbox has not taken whole: the rows still waiting,
+/// the three ids every block echoes, the length `LLClientView.cs` 11950 read once
+/// and wrote into every block's `MemberCount` at 11967, and whether the hold has
+/// reported `udp.group-member-hold` already (Q762).
+///
+/// The rows are held unencoded and drained as the pass cuts them, so a list
+/// waiting behind a full outbox has spent no encoding for the blocks it has not
+/// earned yet and what the hold holds shrinks as the list leaves — the shape
+/// [`HeldMap`] follows, which holds a `VecDeque` of `MapBlockReply` and encodes
+/// each in [`State::admit_map_reply`]. Draining is also what makes
+/// [`MAX_MEMBER_HELD_ROWS`] count rows the circuit has not committed rather than
+/// rows it has: a list that has nearly gone stops holding the bound the next
+/// list needs.
+struct HeldMembers {
+    agent_id: Uuid,
+    group: Uuid,
+    request_id: Uuid,
+    total: i32,
+    rows: VecDeque<SceneGroupMember>,
+    /// Whether this list has reported the hold already. One episode and not a
+    /// new one per pass the tail stays held, the shape [`HeldMap::reported`] and
+    /// [`State::held_avatar`] follow.
+    reported: bool,
+}
+
+/// One block cut off the head member list: the datagrams it encoded to, and the
+/// rows it carries, which is what the hold drains once the outbox has taken it.
+struct MemberBlock {
+    payloads: Payloads,
+    rows: usize,
+}
+
+/// What [`State::cut_next_member_block`] found on the head list.
+enum MemberCut {
+    /// No list is held, or the head one has no rows left.
+    Empty,
+    /// The block, encoded, with the rows it carries.
+    Block(MemberBlock),
+    /// The block could not be encoded at all, so its rows are cut past with the
+    /// readout `encode_payload` already reported, and the rows are how many.
+    Lost(usize),
+}
+
 struct State {
     sequence: SequenceCounter,
     peer: Option<SocketAddr>,
@@ -3340,6 +3491,18 @@ struct State {
     /// for nothing; the tail waits here instead and leaves as the slots come
     /// back, in the order the worker wrote it.
     held_map: Option<HeldMap>,
+    /// The (366) answers the task outbox has not taken whole, oldest first, with
+    /// their rows unencoded (`udp.group-member-hold`, Q762).
+    ///
+    /// A member list leaves as blocks of 25 and the pin loses none of them
+    /// however long it is, because the count every block advertises is the whole
+    /// list's (`LLClientView.cs` 11950, 11967) and `EnqueueOutgoing` bounds
+    /// nothing (`LLUDPClient.cs` 156, 513-528). The outbox is bounded here, so
+    /// the tail waits instead of being dropped and leaves as
+    /// [`State::drain_task`] empties it, in the order the handler wrote it. The
+    /// queue's own bound is the sum of its rows and not its length:
+    /// [`MAX_MEMBER_HELD_ROWS`].
+    held_members: VecDeque<HeldMembers>,
     /// Unsent TeleportLocal replies in the Task FIFO.
     pending_teleports: usize,
     /// Accepted logins acquire their chat queue only once the viewer connects.
@@ -3371,8 +3534,40 @@ struct State {
     /// [`MAX_LANDMARK_READS`], on the same slot-and-task shape as
     /// [`Self::name_reads`].
     landmark_reads: Arc<AtomicUsize>,
-    /// Set before the source hop is spawned. Cleared when that task settles.
+    /// Ferroan's mark that this circuit is running a source hop: raised on the
+    /// viewer's request, cleared when that task settles. The pin keeps two
+    /// windows apart and this one covers the wider, `EntityTransferModule`
+    /// 894's transfer state machine, which is raised when the request is made
+    /// and reset in the `finally` at 918; the presence pair the
+    /// `GroupMemberData` cap reads is the narrower word and is published at the
+    /// pinned transition by [`Self::apply_hop`] instead (Q762).
     in_transit: bool,
+    /// `ScenePresence.IsInTransit` itself — the presence half of the pair, and
+    /// the only one of the two a forwarded `AgentUpdate` may carry. Raised here
+    /// and nowhere else but [`Self::apply_hop`], at the pinned transition
+    /// (`EntityTransferModule.cs` 1007) beside [`Self::in_local_transit`], and
+    /// cleared at the settle (1103) however the transfer ended.
+    ///
+    /// The frame writes the word an `AgentUpdate` carries onto the presence on
+    /// every update it forwards (`frame/inbound.rs`, `Body::apply`'s caller), so
+    /// sampling [`Self::in_transit`] here put the presence into
+    /// `IsInTransit && !IsInLocalTransit` — a pair the pin's movement path never
+    /// produces, because 795-815 returns on a destination-lookup miss without
+    /// touching either flag and 1006-1007 raises both together — and the
+    /// `GroupMemberData` cap's guard at `BunchOfCaps.cs` 2188-2189 then refused
+    /// a member request for as long as an offline destination's lookup was
+    /// pending (Q762).
+    presence_in_transit: bool,
+    /// `ScenePresence.IsInLocalTransit` for the hop this circuit is running,
+    /// sent by the region code with the start at the pinned transition
+    /// (`EntityTransferModule.cs` 1006, `reg` being the destination base region
+    /// `GetTeleportDestinationRegion` resolved at 793) and held so the settle
+    /// posts the same word the pin's settle leaves in place: the pin's settle
+    /// paths write `IsInTransit = false` and nothing else, so the local word
+    /// outlives the crossing here as it does there. `true` before any hop,
+    /// matching the presence's constructor (1206), where `IsInTransit` starts
+    /// `false`. Q762.
+    in_local_transit: bool,
     /// A far hop asked this circuit to stop without a viewer kick.
     leave: bool,
     /// Agent the in-flight hop belongs to. Failure packets use this id.
@@ -3443,17 +3638,33 @@ struct State {
     /// a refused `SetAlwaysRun`, so it is never applied with the old value, and
     /// its crossing word is read off this circuit when it posts and not when the
     /// packet arrived, so an update held across a hop never carries the word
-    /// from before it. An update that *arrived* during a hop never enters this
-    /// hold at all: [`Self::forward_agent_update`] drops it where the pin drops
-    /// it, at receipt (Q511c).
+    /// from before it. The word it carries is the presence's
+    /// ([`Self::presence_in_transit`]) and not the circuit's wider mark, because
+    /// the frame writes it onto the presence (Q762). An update that *arrived*
+    /// during a hop never enters this hold at all: [`Self::forward_agent_update`]
+    /// drops it where the pin drops it, at receipt (Q511c).
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
-    /// The latest crossing state the frame has not taken yet, raised when the
-    /// hop starts and cleared when it settles (Q511c). Only the newest is worth
-    /// keeping, as with [`Self::always_run`] and [`Self::pending_update`], and
+    /// The latest crossing state the frame has not taken yet, raised at the
+    /// pinned transition and cleared when the hop settles (Q511c, Q762). Only
+    /// the newest is worth keeping, as with [`Self::always_run`] and
+    /// [`Self::pending_update`], and
     /// it is posted behind any update the circuit is still holding, so the
-    /// region's own transition is the later of the two words; the held update
-    /// carries this same state when it drains, so the two cannot disagree.
-    pending_transit: Option<(Uuid, bool)>,
+    /// region's own transition is the later of the two; the held update carries
+    /// [`Self::presence_in_transit`] when it drains, so the two cannot disagree,
+    /// and not [`Self::in_local_transit`], which no packet carries (Q762).
+    pending_transit: Option<(Uuid, bool, bool)>,
+    /// The latest session active-group cache write the frame has not taken yet,
+    /// held beside the (387) it travels with (Q762).
+    /// `LLClientView.SendAgentDataUpdate` 3164-3168 writes `m_activeGroupID`
+    /// *before* it builds the packet, so the two cannot disagree in the pin.
+    /// Here the write is a post to a queue that can be full, and a one-shot post
+    /// that dropped its refusal left the viewer holding a group the
+    /// `GroupMemberData` cap's zero-id fallback at `BunchOfCaps.cs` 2210 would
+    /// never read back. Only the newest is worth keeping, as with
+    /// [`Self::always_run`] and [`Self::pending_update`]: a second (387) for the
+    /// same agent replaces the first, so what stands here is always the latest
+    /// group the frame has not taken.
+    pending_active_group: Option<(Uuid, Uuid)>,
     /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
     /// sends it once per bake and does not resend, so a refused post would
     /// lose the look until the next outfit change; only the newest is worth
@@ -3466,6 +3677,37 @@ struct State {
     return_wait: bool,
     /// This demotion already started a promotion. Cleared once the agent is root.
     return_started: bool,
+    /// The presence this circuit seated has had the session's cached active
+    /// group resolved, and so owes no initialize from this circuit again.
+    ///
+    /// The pin resolves that word in the presence constructor and nowhere else.
+    /// `ControllingClient.RefreshGroupMembership` runs at the tail of
+    /// `ScenePresence.cs` 1253, once per presence object, and `CopyFrom` writes
+    /// the transferred group over it afterward at 5466-5472 under the
+    /// `ActiveGroupTitle != null` gate at 5462 — the later of the two winning
+    /// where the gate runs at all. A teleport fills no title:
+    /// `DoTeleportInternal` copies with `isCrossUpdate` false at
+    /// `EntityTransferModule.cs` 1168 and 1397 against
+    /// `CrossAgentIntoNewRegionMain`'s `CopyTo(cAgent, true)` at 2032, so 5289
+    /// writes none of the three fields and 5462 never runs. A presence that
+    /// already exists therefore has neither write run again, and the crossing's
+    /// group is what the cap's zero-id fallback (`BunchOfCaps.cs` 2208-2213)
+    /// reads after a later teleport on the same circuit.
+    ///
+    /// Ferroan's frame seats the same way: `Request::Arrive` and
+    /// `Request::Complete` both take `presences.entry(agent).or_insert_with`, so
+    /// the record an initialize lands on is made once and every later arrival on
+    /// the circuit reuses it, and a presence is removed only where the agent
+    /// leaves and the circuit ends with it. Two writers set this, in the pin's
+    /// order of precedence: [`Self::finish_return`] when a crossing's restore
+    /// actually landed, and [`Self::send_arrival`] when it posts the initialize
+    /// itself. Both are needed, because a destination circuit whose crossing was
+    /// stored before its first arrival takes the restore's precedence, and one
+    /// that arrived as root first takes the initialize's once-only rule. A zero
+    /// group posts nothing and sets nothing: the presence the frame built already
+    /// holds zero, and a later arrival would post zero and change nothing either
+    /// (Q762).
+    active_group_resolved: bool,
     /// Scene parent plus this circuit's category buckets.
     throttle: ThrottleShare,
     throttle_clock: ThrottleClock,
@@ -3585,6 +3827,7 @@ impl State {
             pending_task: VecDeque::new(),
             held_avatar: None,
             held_map: None,
+            held_members: VecDeque::new(),
             pending_teleports: 0,
             pending_chat: None,
             chat: None,
@@ -3597,6 +3840,11 @@ impl State {
             landmark_source: None,
             landmark_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
+            // 1112's `m_inTransit` carries no initialiser, so a fresh presence
+            // starts at `false` and the pair the cap reads starts unraised
+            // here as it does there (Q762).
+            presence_in_transit: false,
+            in_local_transit: true,
             leave: false,
             hop_agent: Uuid::nil(),
             source_hop,
@@ -3615,10 +3863,12 @@ impl State {
             always_run: None,
             pending_update: None,
             pending_transit: None,
+            pending_active_group: None,
             pending_set_appearance: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
+            active_group_resolved: false,
             throttle,
             throttle_clock,
             feed,
@@ -3769,6 +4019,10 @@ impl State {
         self.take_wind();
         self.drain_wind(sock, peer).await?;
         self.take_avatar_packets()?;
+        // The member blocks the outbox has room for, ahead of the drain that
+        // empties it and behind the avatar feed, which keeps the priority this
+        // loop had before the hold existed (Q762).
+        self.take_member_blocks();
         self.release_wearables(now)?;
         self.drain_task(sock, peer).await?;
         if self.take_entity_updates()? {
@@ -5082,6 +5336,25 @@ impl State {
         reply.agent_data.group_name = string_to_bytes(&data.group_name, 255);
         reply.agent_data.active_group_id = data.active_group_id;
         reply.agent_data.group_powers = data.group_powers;
+        // `LLClientView.SendAgentDataUpdate` 3164-3168 writes the cache before it
+        // builds the packet, under `if (agentid.Equals(m_agentId))`, and every
+        // reply this circuit sends carries its own agent, so the guard is
+        // inherent and the write is not conditional on the packet going out
+        // (Q762). The frame holds no client to store the word on, so the post
+        // carries it there: the cap's zero-id fallback at `BunchOfCaps.cs` 2210
+        // reads it back and makes no service call for it, which is the whole
+        // point — a store read that changes between two 387s changes what the
+        // cap answers only once this circuit has sent another.
+        //
+        // The post is *held*, not fired and forgotten (Q762). The pin's write is
+        // a field assignment inside the same method as the packet build, so the
+        // viewer cannot hold a group the session does not; here the write crosses
+        // a queue that can be full, and a one-shot post that dropped its refusal
+        // left exactly that gap — the (387) went out carrying the new group while
+        // the cap's fallback kept reading the old one, and nothing ever retried.
+        // [`Self::forward_active_group`] keeps the latest value and
+        // [`Self::flush_motion`] posts it again on the next pass.
+        self.forward_active_group(expect.agent_id, data.active_group_id);
         if let Err(error) = self.enqueue_task(&reply)
             && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
@@ -7580,6 +7853,18 @@ impl State {
             if let Ok(request) = packet.decode::<ActivateGroup>() {
                 self.request_group_activate(expect, &request)?;
             }
+        } else if packet.id == GroupMembersRequest::ID {
+            // `HandleGroupMembersRequest` (LLClientView.cs 11941-11985): the
+            // module-null return is the region's, the packet's `GroupData.GroupID`
+            // is the only id the handler reads, and it tests **no permission of
+            // any kind** — no membership, no power, no god gate — so every viewer
+            // with a circuit may ask for any group's whole member list. That is
+            // the pin's behaviour and not an omission here; `docs/found/Q762.md`
+            // records it. Registered async at 8683, so the bridge runs off this
+            // loop and the reply's blocks of 25 are cut where the answer lands.
+            if let Ok(request) = packet.decode::<GroupMembersRequest>() {
+                self.request_group_members(expect, &request)?;
+            }
         } else if packet.id == GroupProfileRequest::ID {
             // `HandleGroupProfileRequest` (11881-11939): the ten-second rule is
             // this circuit's state and is read and written before the bridge is
@@ -8293,6 +8578,42 @@ impl State {
         let avatar = self.arrival.avatar.clone();
         let region_handle = self.arrival.region_handle;
         let position = self.login_position(expect.agent_id).await?;
+        // `ScenePresence.cs` 1253 runs `ControllingClient.RefreshGroupMembership`
+        // at the tail of the presence constructor, so the session's cached active
+        // group is resolved before the viewer can ask the `GroupMemberData` cap
+        // anything, and the cap's zero-id fallback at `BunchOfCaps.cs`
+        // 2208–2213 reads that group instead of the zero the fresh presence
+        // holds. `login_position` above has already awaited the `Arrive` that
+        // builds it, so this lands after it on the same inbound queue. Zero posts
+        // nothing: the presence already holds zero, and a zero post could land
+        // after a crossing's restore (`SceneCall::Complete`) and take a group the
+        // agent holds — the pin writes its zero at 13232–13237 only where the
+        // constructor runs first and no restore follows (Q762).
+        //
+        // A presence whose group is already resolved posts nothing either, and
+        // for the same reason one step further on. The initialize belongs to the
+        // presence's creation and runs once there: `ScenePresence.cs` 1253 in the
+        // constructor, then `CopyFrom`'s transferred group at 5466-5472 after it,
+        // the later of the two winning. [`Self::active_group_resolved`] records
+        // that one of the two has landed on the presence this circuit seated —
+        // [`Self::finish_return`] sets it for a crossing that carried a group,
+        // and this post sets it for the initialize itself — so re-posting the
+        // group this circuit sampled when it opened would overwrite the
+        // transferred group with a stale one and leave the cap's zero-id fallback
+        // (`BunchOfCaps.cs` 2210) answering a member list from it (Q762). A
+        // circuit whose crossing carried no group still owes the initialize,
+        // because the pin's gate at 5462 then never runs and the constructor's
+        // word is all the presence has. An arrival after an earlier one on the
+        // same circuit owes none, which is why the flag is not cleared here: a
+        // teleport runs neither write again, `DoTeleportInternal` copying with
+        // `isCrossUpdate` false at `EntityTransferModule.cs` 1168 and 1397 so
+        // that 5289 fills no title and 5462 never runs, and the presence the
+        // frame's `or_insert_with` already made keeps the word it holds.
+        let active_group = self.arrival.active_group;
+        if active_group != Uuid::nil() && !self.active_group_resolved {
+            self.active_group_resolved = true;
+            self.forward_active_group(expect.agent_id, active_group);
+        }
         let look_at = self.arrival.look_at;
         reply.data.position = position.into();
         self.send_message(sock, to, &reply, true).await?;
@@ -8518,15 +8839,41 @@ impl State {
 
     /// The region's own crossing state onto the frame, without waiting and
     /// without a viewer packet (Q511c). The pin raises `IsInTransit` inside
-    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
-    /// exit of that transfer, and neither is something the viewer sends, so the
-    /// frame cannot wait for its next movement update to hear it. Only the
-    /// latest value matters, so a refused post replaces any older one waiting.
-    fn forward_transit(&mut self, agent: Uuid, transit: bool) {
+    /// `EntityTransferModule.DoTeleportInternal` and clears it at every exit of
+    /// that transfer, and neither is something the viewer sends, so the frame
+    /// cannot wait for its next movement update to hear it. Only the latest
+    /// value matters, so a refused post replaces any older one waiting.
+    ///
+    /// `local_transit` rides the same post because the pin writes the two words
+    /// at the same statement (`EntityTransferModule.cs` 1006-1007) and the
+    /// `GroupMemberData` cap reads them together (Q762). The settle passes the
+    /// circuit's held word back rather than a fresh one: the pin's settle paths
+    /// write `IsInTransit = false` and leave `IsInLocalTransit` where the raise
+    /// put it.
+    fn forward_transit(&mut self, agent: Uuid, transit: bool, local_transit: bool) {
         if self.login_scene.is_none() {
             return;
         }
-        self.pending_transit = Some((agent, transit));
+        self.pending_transit = Some((agent, transit, local_transit));
+        self.flush_motion();
+    }
+
+    /// The session's active-group cache write onto the frame, without waiting and
+    /// without a viewer packet (Q762). [`Self::send_agent_data_update`] holds it
+    /// beside the (387) it travels with, because the pin writes
+    /// `m_activeGroupID` *before* it builds that packet
+    /// (`LLClientView.cs` 3164-3168) and a post the frame refuses must not leave
+    /// the viewer holding a group the cap's zero-id fallback at
+    /// `BunchOfCaps.cs` 2210 never reads back. Only the latest value matters, so
+    /// a refused post replaces any older one waiting, as with
+    /// [`Self::forward_transit`]; the packet itself is queued whatever this does,
+    /// because the pin's `OutPacket` at 3179 is unconditional and a held group
+    /// would hold the viewer's panel with it.
+    fn forward_active_group(&mut self, agent: Uuid, group: Uuid) {
+        if self.login_scene.is_none() {
+            return;
+        }
+        self.pending_active_group = Some((agent, group));
         self.flush_motion();
     }
 
@@ -8548,14 +8895,23 @@ impl State {
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
     /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
-    /// `SetAlwaysRun`, the waiting `AgentUpdate`, and last the waiting crossing
-    /// state. The update stays while the always-run is still refused, so it
-    /// never applies with the old speed. An animation post does not wait behind
-    /// that always-run: a stop has to land. Neither does the appearance, which
-    /// goes before it, nor the crossing state, which goes after the update. The
-    /// region's word is not a viewer's and must not wait on a packet, and an
-    /// update carrying a stale word must not land after the transition that
-    /// supersedes it, so the two ends of the order are the two that matter (Q511c).
+    /// `SetAlwaysRun`, the waiting `AgentUpdate`, the waiting active-group cache
+    /// write, and last the waiting crossing state. The update stays while the
+    /// always-run is still refused, so it never applies with the old speed. An
+    /// animation post does not wait behind that always-run: a stop has to land.
+    /// Neither does the appearance, which goes before it, nor the crossing state,
+    /// which goes after the update. The region's word is not a viewer's and must
+    /// not wait on a packet, and an update carrying a stale word must not land
+    /// after the transition that supersedes it, so the two ends of the order are
+    /// the two that matter (Q511c).
+    ///
+    /// The active-group write sits between the update and the crossing state
+    /// because it is the (386)/(387)'s own companion and not the region's word:
+    /// the pin writes it inside `SendAgentDataUpdate` (3166-3168) and the crossing
+    /// raise inside `DoTeleportInternal` (1006-1007), and neither order is the
+    /// pin's to give. It is retried here rather than dropped, so a full frame
+    /// queue delays the cache and cannot split it from the packet the viewer
+    /// already holds (Q762).
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -8598,13 +8954,33 @@ impl State {
             // `Body::apply` returns on the word the same way, so the movement
             // waits for the next update instead of landing behind the crossing it
             // belongs to (Q511c).
-            update.in_transit = self.in_transit;
+            //
+            // The word sampled is the **presence** word and not this circuit's
+            // wider mark, because the frame writes it onto the presence
+            // (`frame/inbound.rs`, `avatar.in_transit = update.in_transit`) and
+            // the two windows are not the pin's one word. `EntityTransferModule`
+            // raises the state machine at 894 when the request is made and the
+            // presence pair at 1006-1007 only after `GetTeleportDestinationRegion`
+            // (793) resolved the destination and every precondition between them
+            // passed; 795-815 returns on a lookup miss leaving both flags alone.
+            // A queue that drains inside that window therefore carried `true`
+            // onto a presence whose `IsInLocalTransit` was still `false`, which
+            // is the pair the `GroupMemberData` cap's guard reads at
+            // `BunchOfCaps.cs` 2188-2189 and the one state the pin's movement
+            // path cannot produce: it refused a member request for as long as an
+            // offline destination's lookup was pending (Q762).
+            update.in_transit = self.presence_in_transit;
             if !scene(agent, SceneCall::AgentUpdate(update)).refused() {
                 self.pending_update = None;
             }
         }
-        if let Some((agent, transit)) = self.pending_transit
-            && !scene(agent, SceneCall::InTransit(transit)).refused()
+        if let Some((agent, group)) = self.pending_active_group
+            && !scene(agent, SceneCall::ActiveGroup(group)).refused()
+        {
+            self.pending_active_group = None;
+        }
+        if let Some((agent, transit, local_transit)) = self.pending_transit
+            && !scene(agent, SceneCall::InTransit(transit, local_transit)).refused()
         {
             self.pending_transit = None;
         }
@@ -9672,15 +10048,39 @@ impl State {
             throttle: self.throttle.clone(),
             attachments: Vec::new(),
         };
+        // The circuit's own mark that a hop is running, raised on the request
+        // and cleared on the settle. The pin keeps two windows apart and this is
+        // the wider one: `EntityTransferModule.DoTeleport` raises
+        // `m_entityTransferStateMachine.SetInTransit` when the request is *made*
+        // (894, ahead of the destination lookup at 793) and resets it in the
+        // `finally` at 918 however the transfer ended, and that is what stops a
+        // second request starting a second hop while the first is still
+        // resolving its destination. The **presence** pair is the narrower word
+        // and is not raised here (Q762).
         self.in_transit = true;
+        // A far hop clears the wearables the viewer was seated with, and the
+        // circuit re-seats them from the arrival snapshot when the child create
+        // answers.
         self.bake = None;
-        self.note_slot_transit(true);
+        // The agent the failure and settle packets name. `HopCommand::Failed`
+        // reaches this circuit before the transfer reaches its transition,
+        // because `EntityTransferModule.cs` 801 and 828 send `SendTeleportFailed`
+        // for a destination the grid does not know and for a final destination
+        // it cannot resolve.
         self.hop_agent = expect.agent_id;
-        // The frame hears the raise here, and not on the viewer's next movement
-        // update: a viewer that stops moving sends none, and the window between
-        // this line and the settle is exactly where `osLocalTeleportAgent`'s
-        // guard at `LSLSystemAPI.cs` 13127 has to read the word (Q511c).
-        self.forward_transit(expect.agent_id, true);
+        self.note_slot_transit(true);
+        // The presence pair the `GroupMemberData` cap's guard reads at
+        // `BunchOfCaps.cs` 2188-2189 is **not** published here. The pin raises
+        // `IsInLocalTransit` and `IsInTransit` at 1006-1007, after the
+        // destination lookup at 793 and after every precondition, and a mark
+        // taken from the requested handle before the lookup resolved it
+        // suppressed a valid member request for as long as an offline
+        // destination's lookup was pending -- and decoding that handle read the
+        // wrong region and narrowed the tile to 16 bits besides, so a resolved
+        // local destination at tile Y=65536 read as zero. The region code
+        // reaches the pinned transition and sends the resolved word with the
+        // start it reaches; [`Self::apply_hop`] publishes the pair from there
+        // (Q762).
         let out = HopOut::new(tx);
         tokio::spawn(async move {
             let _settle = SettleOnDrop(out.clone());
@@ -9695,6 +10095,135 @@ impl State {
             }
             hop.start(hop_request, out).await;
         });
+    }
+
+    /// The (366) member blocks the task outbox has room for, cut off the held
+    /// lists in the order the lists arrived and admitted one block at a time
+    /// (Q762, `udp.group-member-hold`).
+    ///
+    /// The pin loses no block of a member list however long it is:
+    /// `HandleGroupMembersRequest` reads `members.Count` once
+    /// (`LLClientView.cs` 11950), writes that number into every block's
+    /// `GroupData.MemberCount` (11967) and walks the whole list with
+    /// `while (indx < memberCount)` (11952), and every packet it builds goes to
+    /// `EnqueueOutgoing`, which appends to an unbounded queue
+    /// (`LLUDPClient.cs` 156, 513-528). The outbox is bounded and its refusal
+    /// answered success to this caller, so the tail used to vanish while every
+    /// block that did queue advertised the whole list; it waits here instead and
+    /// leaves as [`Self::drain_task`] empties the outbox.
+    ///
+    /// The head list goes first and a block the outbox cannot carry stops the
+    /// pass, so no list is passed by the one behind it and the order the handler
+    /// wrote is the order the viewer reads — the policy [`Self::held_avatar`]
+    /// and [`State::held_map`] both follow. A block the encoder cannot carry at
+    /// all is cut past rather than held, because no room will ever fit it and
+    /// `encode_payload` has already reported which bound it ran into.
+    fn take_member_blocks(&mut self) {
+        loop {
+            // An exhausted list leaves the queue, so the next pass starts on the
+            // one behind it and a list that has fully gone costs nothing further.
+            if self
+                .held_members
+                .front()
+                .is_some_and(|hold| hold.rows.is_empty())
+            {
+                self.held_members.pop_front();
+                continue;
+            }
+            match self.cut_next_member_block() {
+                MemberCut::Empty => return,
+                // A block the encoder could not carry at all leaves the list with
+                // the readout `encode_payload` already wrote, and the pass goes on
+                // to the next one rather than looping on a block it cannot cut.
+                MemberCut::Lost(rows) => {
+                    if let Some(hold) = self.held_members.front_mut() {
+                        hold.rows.drain(..rows);
+                    }
+                }
+                MemberCut::Block(MemberBlock { payloads, rows }) => {
+                    if self.admits_whole(payloads.0.len()).is_err() {
+                        // The rows stay on the head list and the pass stops, so
+                        // the list leaves in the order it arrived. Nothing is
+                        // refused and `refuse_whole_message`'s two readouts are
+                        // not raised: the outbox took no message away, and what
+                        // happened instead is this circuit's own.
+                        self.report_member_hold();
+                        return;
+                    }
+                    self.pending_task.extend(payloads);
+                    if let Some(hold) = self.held_members.front_mut() {
+                        hold.rows.drain(..rows);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The hold's readout for a block that waits: once per list and not once per
+    /// pass the list stays held, the shape [`HeldMap::reported`] follows and the
+    /// reason [`HeldMembers::reported`] is on the hold rather than beside it.
+    fn report_member_hold(&mut self) {
+        let Some(hold) = self.held_members.front_mut() else {
+            return;
+        };
+        if hold.reported {
+            return;
+        }
+        hold.reported = true;
+        let agent = hold.agent_id.to_string();
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: UDP_GROUP_MEMBER_HOLD,
+            kind: Kind::Soft,
+            configured: MAX_MEMBER_HELD_ROWS as u64,
+            observed: hold.rows.len() as u64,
+            action: ferroan_diag::Action::Delay,
+            route: "udp",
+            agent_id: Some(&agent),
+        });
+    }
+
+    /// Cut the head list's next block and encode it, leaving the rows where they
+    /// are so the caller drains them only once the block has gone.
+    ///
+    /// The block is built exactly as `LLClientView.cs` 11963-11980 builds it and
+    /// in the pin's field order; the two comments below are the pin's own two
+    /// shapes for a text field, which this port reproduces and
+    /// [Q661 measured in the conversion itself](../../../fixtures/alert-bytes/README.md).
+    fn cut_next_member_block(&mut self) -> MemberCut {
+        let Some(hold) = self.held_members.front() else {
+            return MemberCut::Empty;
+        };
+        let rows = hold.rows.len().min(GROUP_MEMBERS_BLOCK);
+        let mut reply = GroupMembersReply::default();
+        reply.agent_data.agent_id = hold.agent_id;
+        reply.group_data.group_id = hold.group;
+        reply.group_data.request_id = hold.request_id;
+        reply.group_data.member_count = hold.total;
+        for member in hold.rows.iter().take(rows) {
+            reply.member_data.push(group_members_reply::MemberData {
+                agent_id: member.agent_id,
+                contribution: member.contribution,
+                // `Util.StringToBytes256(m.OnlineStatus)` (11977), with no null
+                // test: the span of a null string is the empty span.
+                online_status: string_to_bytes(&member.online_status, 255),
+                agent_powers: member.agent_powers,
+                // `m.Title == null ? [] : Util.StringToBytes256(m.Title)`
+                // (11979): the null arm and the empty arm are the same bytes.
+                title: string_to_bytes(&member.title, 255),
+                is_owner: member.is_owner,
+            });
+        }
+        match encode_payload(&reply) {
+            Ok(payloads) => MemberCut::Block(MemberBlock { payloads, rows }),
+            // `encode_payload` reports every refusal it can make through one of
+            // these two — `TooLarge` from the datagram check, `Split` from the
+            // splitter — and both have written their own readout before they
+            // arrive, so the block is cut past and the list goes on. The pin
+            // loses nothing here because the pin splits and enqueues every
+            // datagram it makes; a block past both bounds is past what any
+            // circuit carries.
+            Err(_) => MemberCut::Lost(rows),
+        }
     }
 
     /// The world-map replies the region's worker finished. `SendMapBlock` only
@@ -9874,6 +10403,10 @@ impl State {
         match command {
             HopCommand::Settle => {
                 self.in_transit = false;
+                // The presence word comes down with it, the pin's settle writing
+                // `IsInTransit = false` at 1103 and leaving `IsInLocalTransit`
+                // where the raise put it (Q762).
+                self.presence_in_transit = false;
                 self.note_slot_transit(false);
                 // The frame hears the clear as it hears the raise. This is the
                 // one clear path and it covers a failure too: `SettleOnDrop`
@@ -9882,11 +10415,42 @@ impl State {
                 // `teleport_failed` does, so an avatar that sends nothing further
                 // is not left marked (`EntityTransferModule.cs` 1103).
                 if self.hop_agent != Uuid::nil() {
-                    self.forward_transit(self.hop_agent, false);
+                    // The local word is the raise's and not a fresh read, because
+                    // the pin's settle paths write `IsInTransit = false` and leave
+                    // `IsInLocalTransit` where `DoTeleportInternal` put it
+                    // (1103-1494). It is only ever read while `IsInTransit` holds
+                    // (`BunchOfCaps.cs` 2188), so the two agree on every guard.
+                    //
+                    // A hop that failed before the pinned transition never
+                    // published a raise, and the clear it posts here is the
+                    // no-op it is: the presence holds the same two words, since
+                    // `in_local_transit` is written only by a raise and the
+                    // presence's own copy was cleared by the raise it follows
+                    // (Q762).
+                    self.forward_transit(self.hop_agent, false, self.in_local_transit);
                 }
                 Ok(())
             }
-            HopCommand::Start { flags, done } => {
+            HopCommand::Start {
+                flags,
+                local_transit,
+                done,
+            } => {
+                // The presence pair, published at the pinned transition and ahead
+                // of the start packet, which is the order
+                // `EntityTransferModule.cs` 1006-1007 and 1015 give it. The
+                // circuit's own mark went up on the request and is not raised
+                // again here. The frame hears this and not the viewer's next
+                // movement update: a viewer that stops moving sends none, and the
+                // window between this line and the settle is exactly where
+                // `osLocalTeleportAgent`'s guard at `LSLSystemAPI.cs` 13127 has
+                // to read the word (Q511c).
+                self.in_local_transit = local_transit;
+                // Held beside it, because a movement update this circuit drains
+                // from its hold carries this word onto the presence and not the
+                // circuit's wider mark (Q762).
+                self.presence_in_transit = true;
+                self.forward_transit(self.hop_agent, true, self.in_local_transit);
                 let sent = self
                     .send_reliable(sock, &teleport::start_packet(flags))
                     .await?;
@@ -9944,7 +10508,40 @@ impl State {
         // reads the frame. This token carries the position the frame stored,
         // or the mailbox position when the frame did not accept the post.
         let mailbox = pose.position;
-        let position = self.complete_scene(agent, pose).await.unwrap_or(mailbox);
+        // The crossing's own group restore, read before the pose moves into the
+        // post. `ScenePresence.cs` 5466-5472 writes the transferred group onto
+        // the presence when a crossing carried one and the client is a member of
+        // it, and the pin runs it *after* the constructor's
+        // `RefreshGroupMembership` (1253), so of the two writes the later wins.
+        // This circuit lands the restore first and the arrival second, so the
+        // arrival must not post the initialize it carries over the transferred
+        // group (Q762).
+        let restored = pose.active_group;
+        let completed = self.complete_scene(agent, pose).await;
+        // Only a restore that landed settles the word, and then for good. A
+        // return whose post was refused restored nothing, leaves the presence's
+        // own word where it was and so still owes the initialize; one whose
+        // restore landed has run the pin's later write at 5468, and the
+        // constructor that ran `RefreshGroupMembership` at 1253 is not run again
+        // on a presence that already exists, so no arrival after this one posts
+        // the group [`Self::arrival`] sampled when the circuit opened (Q762).
+        //
+        // The held write goes with it. `complete_scene` put the restored group
+        // onto the presence through the frame's own request, while a cache write
+        // the inbound queue refused stands in [`Self::pending_active_group`]
+        // until a later [`Self::flush_motion`] retries it — and that retry would
+        // land *after* this restore and put the cache back on the group the agent
+        // left behind, which the pin cannot do: its write at 5468 is inline on
+        // the frame's thread and no queue stands behind it. Everything holding
+        // here was posted before this restore, so all of it is older and all of
+        // it goes; a write posted after it is a later group change and keeps its
+        // retry, which is what
+        // `a_refused_active_group_cache_write_is_held_and_retried` measures.
+        if completed.is_ok() && restored.is_some() {
+            self.active_group_resolved = true;
+            self.pending_active_group = None;
+        }
+        let position = completed.unwrap_or(mailbox);
         self.arrival.position = position;
         let Some(slot) = self.return_slot.clone() else {
             self.return_started = false;
@@ -12060,6 +12657,13 @@ async fn serve_socket_reporting(
                         state.send_group_memberships(&expect, memberships)?;
                     }
                     Some(GroupRequest::Names(names)) => state.send_group_names(names)?,
+                    Some(GroupRequest::Members {
+                        group,
+                        request_id,
+                        members,
+                    }) => {
+                        state.send_group_members(&expect, group, request_id, members)?;
+                    }
                     Some(GroupRequest::Titles {
                         group,
                         request_id,
@@ -12945,7 +13549,8 @@ mod tests {
                 | SceneCall::ActivateGestures(_)
                 | SceneCall::DeactivateGestures(_)
                 | SceneCall::AlwaysRun(_)
-                | SceneCall::InTransit(_)
+                | SceneCall::InTransit(_, _)
+                | SceneCall::ActiveGroup(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
                 | SceneCall::HandshakeReply(_)
@@ -13069,6 +13674,7 @@ mod tests {
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::ActivateGroup(_)
                 | SceneCall::GroupNames(_)
+                | SceneCall::GroupMembers(_)
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_)
                 | SceneCall::GroupNoticesList(_)

@@ -212,8 +212,17 @@ pub struct HopRequest {
 }
 
 pub(crate) enum HopCommand {
+    /// The pinned transition: `EntityTransferModule.cs` 1006-1007 raise
+    /// `IsInLocalTransit` and `IsInTransit` and 1015 sends the start, so the
+    /// circuit raises both words when this command reaches it and not when the
+    /// viewer's teleport packet arrived. `local_transit` is the **resolved**
+    /// destination base region's `RegionLocY != 0`. Only the region code can
+    /// give it: `GetTeleportDestinationRegion` (793) resolves the requested
+    /// handle into that base region through the grid service and the region
+    /// directory, and the circuit holds neither (Q762).
     Start {
         flags: u32,
+        local_transit: bool,
         done: oneshot::Sender<bool>,
     },
     Failed {
@@ -242,9 +251,19 @@ impl HopOut {
         Self { tx }
     }
 
-    pub async fn teleport_start(&self, flags: u32) -> bool {
-        self.round_trip(|done| HopCommand::Start { flags, done })
-            .await
+    /// The transfer has reached the pinned transition. Call it once every
+    /// precondition has passed and never on a path that returns before
+    /// `EntityTransferModule.cs` 1006, because the circuit raises the two
+    /// crossing words from this command: a lookup miss (795-815), a
+    /// `GetFinalDestination` miss (823-829) or a refused demotion raises nothing
+    /// in the pin and must raise nothing here either (Q762).
+    pub async fn teleport_start(&self, flags: u32, local_transit: bool) -> bool {
+        self.round_trip(|done| HopCommand::Start {
+            flags,
+            local_transit,
+            done,
+        })
+        .await
     }
 
     pub async fn teleport_failed(&self, reason: &str) -> bool {

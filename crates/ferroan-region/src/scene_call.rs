@@ -214,6 +214,12 @@ pub(super) fn scene_call_with_address(
                     // the frame's receiver lands them once the pose is stored
                     // (Q571i).
                     attachments: cross_attachments(pose.attachments),
+                    // The crossing's group restore, resolved at the PUT against
+                    // the membership the group service answers (`ScenePresence.cs`
+                    // 5462–5479). `None` for a teleport, which carries no group
+                    // and so leaves the presence's own cached active group alone
+                    // (Q762).
+                    active_group: pose.active_group,
                 },
             ),
             |stored| Ok(pose_reply(stored)),
@@ -316,7 +322,9 @@ pub(super) fn scene_call_with_address(
         }),
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
-        SceneCall::InTransit(transit) => queued(frame.set_in_transit(agent, transit)),
+        SceneCall::InTransit(transit, local_transit) => {
+            queued(frame.set_in_transit(agent, transit, local_transit))
+        }
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
         SceneCall::ViewerEffect(effects) => queued(frame.viewer_effect(agent, effects)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
@@ -676,15 +684,16 @@ pub(super) fn scene_call_with_address(
             // answer is the post's own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
-        // Q758's four group requests take the same routing as the 386 above:
-        // the login-scene closure answers them from the groups bridge, which is
-        // where the pin's `GroupsModule` does it too, and the frame holds no
-        // group record of its own. Each arm answers with nothing if the call is
-        // reached directly, which is the pin's module-null shape — no packet, no
-        // error, and the viewer's request simply goes unanswered
-        // (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884; the
-        // names handler is the module's own method at `GroupsModule.cs` 323, so
-        // its registration at 8534 is the test and there is no null to read).
+        // Q758's four group requests, and Q762's (366), take the same routing as
+        // the 386 above: the login-scene closure answers them from the groups
+        // bridge, which is where the pin's `GroupsModule` does it too, and the
+        // frame holds no group record of its own. Each arm answers with nothing
+        // if the call is reached directly, which is the pin's module-null shape —
+        // no packet, no error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 11808-11809, 11848-11849, 11883-11884 and
+        // 11943-11944; the names handler is the module's own method at
+        // `GroupsModule.cs` 323, so its registration at 8534 is the test and
+        // there is no null to read).
         // Q767's two group notice packets take the same routing as the four
         // above: `HandleGroupNoticesListRequest` and `HandleGroupNoticeRequest`
         // (`LLClientView.cs` 12135-12167 and 12169-12176) each return at their
@@ -695,6 +704,7 @@ pub(super) fn scene_call_with_address(
         // packet, `HandleSetGroupAcceptNotices` (12105-12115), is not routed
         // here: P5.24c (Q759) names that handler and owns it.
         SceneCall::ActivateGroup(_)
+        | SceneCall::GroupMembers(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_)
@@ -742,6 +752,12 @@ pub(super) fn scene_call_with_address(
         // where the pin runs it (`GroupsModule.cs` 1644), so it is one post and
         // no answer the circuit reads.
         SceneCall::GroupTitle(title) => queued(frame.group_title(agent, title)),
+        // `LLClientView.SendAgentDataUpdate` (3164-3168) caches the id it is
+        // handed and the circuit posts it here on the send's way (Q762). The
+        // frame holds no client to cache it on, so the word rides on the
+        // presence record and `Seat::active_group` reads it back for the cap's
+        // zero-id fallback at `BunchOfCaps.cs` 2210. One post, no answer.
+        SceneCall::ActiveGroup(group) => queued(frame.set_active_group(agent, group)),
         SceneCall::RequestOnlineNotification(_) => {
             // Q862: the login-scene closure routes this call to the presence
             // bridge before it reaches the frame, as
@@ -1456,6 +1472,77 @@ mod tests {
         );
     }
 
+    /// Q762's cached active group through the region's own arm and onto the
+    /// frame's presence record, read back the way the cap reads it.
+    /// `circuit_tests.rs` 1436 stops at the posted `SceneCall` and asserts the
+    /// word the packet carried, and `group_member_data.rs`'s rows stop at the
+    /// seat the cap reads, so neither reddens if this arm is deleted, if it
+    /// answers with something other than the post, or if the two words it hands
+    /// `set_active_group` are swapped -- which writes one avatar's cache onto
+    /// another, since the frame holds the agent as the caller's and not as the
+    /// call's. This one does, and reads `Seat::active_group` back.
+    ///
+    /// The read-back needs no deadline: the frame thread drains the inbound
+    /// channel before it answers every request (`frame.rs` 13104-13119, and the
+    /// run loop's own note at 13425-13426), so a `Seat` request sent after the
+    /// post is answered after the post has run -- the same one queue the
+    /// lure tests above rely on. A missing avatar is left alone, as the pin's
+    /// `agentid.Equals(m_agentId)` test leaves another client's cache alone
+    /// (`GroupsModule.cs` 1658-1672), so the second avatar below is the
+    /// witness that the word landed on the caller's seat and not on every seat.
+    #[test]
+    fn the_active_group_arm_writes_the_packets_word_onto_the_callers_seat() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x762_0001);
+        let other = Uuid::from_u128(0x762_0002);
+        let group = Uuid::from_u128(0x762_0003);
+        for who in [agent, other] {
+            frame
+                .post_login(
+                    who,
+                    ferroan_scene::Presence {
+                        position: [128.0, 128.0, 25.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        velocity: [0.0, 0.0, 0.0],
+                        control_flags: 0,
+                        draw_distance: 255.0,
+                    },
+                    Uuid::nil(),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+        }
+
+        let answer = super::scene_call(&frame, agent, SceneCall::ActiveGroup(group));
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the arm is one post and answers the circuit Applied"
+        );
+
+        let seat = frame
+            .seated(agent)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the arm's agent is seated");
+        assert_eq!(
+            seat.active_group, group,
+            "the word the circuit posted, on the caller's own seat"
+        );
+        let other_seat = frame
+            .seated(other)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the other agent is seated too");
+        assert_eq!(
+            other_seat.active_group,
+            Uuid::nil(),
+            "another avatar's cache is left alone, as the pin's equality test leaves it"
+        );
+    }
+
     /// This region's own world location, and the handle it packs to.
     /// `RegionInfo.RegionHandle` is `Util.UIntsToLong(WorldLocX, WorldLocY)`
     /// (`Source/OpenSim.Framework/RegionInfo.cs` 426-430 at Pin10
@@ -1593,6 +1680,7 @@ mod tests {
                 overlay: Vec::new(),
                 teleport_flags: VIA_LOGIN,
                 crossing_flags: 0,
+                active_group: Uuid::nil(),
                 avatar: None,
                 teleport: Some(TeleportRegion {
                     world_x: OWN_WORLD_X,
