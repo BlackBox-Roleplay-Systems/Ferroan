@@ -912,6 +912,15 @@ pub use scene_grab::GrabSurface;
 // `docs/found/Q863.md` names what the row leaves out — `StartLure` (70),
 // `TeleportCancel` (72) and `TeleportProgress`.
 mod scene_lure;
+// Q930's small viewer signals (P5.112), not a Q795 move: the viewer's
+// "Release Keys" button, `ForceScriptControlRelease` (192). The pin's two
+// halves — `LLClientView.HandleForceScriptControlRelease` (9614-9617), which
+// ignores the packet, and `ScenePresence.HandleForceReleaseControls`
+// (6542-6576), its one subscriber — are in this file; `frame.rs` carries the
+// `mod` line, the [`Scene::force_script_control_release`] door and the
+// `Inbound` arm, per the busy-file rule. The row's other eight signals are
+// read and recorded in `docs/found/Q930.md`, seven of them building nothing.
+mod scene_force_release;
 // Q858's god row (P5.105), not a Q795 move: the viewer's own
 // `RequestGodlikePowers` and the (258) `GrantGodlikePowers` it answers. The
 // handler, the three gates the pin's method has and the two sends are in their
@@ -1010,6 +1019,16 @@ mod scene_url_response;
 // leaves the scene, `StoredScene::remove_group`, and the second place, a
 // script item leaving a prim's contents, record the ends in `stored_scene`.
 mod script_ends;
+
+// Q929's own module: the two gesture packets' doors onto the frame and the job
+// each posts, the pin's `GesturesModule` upper half (`ActivateGesture` 82-95 and
+// `DeactivateGesture` 97-110) split the way every other inventory write is
+// split — the circuit decodes and posts, the frame admits one job onto the
+// bounded queue, and the region's inventory worker makes the service calls (D39:
+// the frame thread does no I/O). The lower half is
+// `ferroan_region::gesture_save::perform_gesture`, which `inventory_ops_drive`'s
+// `gesture_job` runs.
+mod scene_gestures;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -11840,6 +11859,16 @@ impl TerrainFrame {
         })
     }
 
+    /// One `ForceScriptControlRelease` (Q930): the viewer's "Release Keys"
+    /// button. The pin's handler takes the packet as `_` and acts on its own
+    /// agent (`LLClientView.cs` 9614-9617), so the post carries the agent alone.
+    /// One inbound slot, no answer: the body is
+    /// [`Scene::force_script_control_release`] in `scene_force_release`, which
+    /// runs `ScenePresence.HandleForceReleaseControls` (6542-6576).
+    pub fn force_script_control_release(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ForceScriptControlRelease { agent })
+    }
+
     /// One `ScriptReset` (Q846): the script editor's reset. The body is
     /// [`Scene::reset_script`] in `scene_script_control`, which resolves the
     /// part, runs `CanResetScript` and calls the engine's reset. One inbound
@@ -13295,6 +13324,14 @@ fn send_inventory_op(
             (copy_job.actor, "copies", copy_job.items.len())
         }
         crate::inventory_ops::OpJob::Link(link_job) => (link_job.actor, "links", 1),
+        // Q929's two. The count is the packet's blocks, as a move's is: the job
+        // carries every `Data.ItemID` the packet named and the walk makes two
+        // service calls per id inside it.
+        crate::inventory_ops::OpJob::Gesture(gesture_job) => (
+            gesture_job.actor,
+            "gesture toggles",
+            gesture_job.items.len(),
+        ),
     };
     match tx.try_send(job) {
         Ok(()) => {}
@@ -43618,6 +43655,7 @@ mod tests {
     mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
+    mod force_release_stand_up;
     mod forced_link_refusals;
     mod forced_link_replay;
     mod forces;
