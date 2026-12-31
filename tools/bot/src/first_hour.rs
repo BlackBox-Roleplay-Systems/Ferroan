@@ -160,8 +160,16 @@ pub const KNOCKED: &[&str] = &[
 /// `7dbaf74dd6`, whose 222 entries
 /// [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) surveys; a
 /// capability is outside that dictionary, which is why the uploads' door names
-/// `NewFileAgentInventory` and not the `AssetUploadRequest` the survey records as
-/// dropped at its line 104.
+/// `NewFileAgentInventory` and not an upload packet.
+///
+/// The shirt step is the other way round and its door column is right: the pin
+/// answers `UpdateInventoryItem` at 8603 and `AssetUploadRequest` at 8589, and the
+/// survey's line 104 records the second as **Ferroan**'s dropped packet -- its
+/// `circuit.rs` column is a dash and its C# column is the handler, which exists.
+/// What that row does not say, and this step now needs saying, is that a viewer
+/// saves an edited wearable by knocking on both: the asset first and the save
+/// second. The column names the save, because the save is the step's subject and
+/// the asset is what makes the row MISSING on a server with no arm for it.
 pub const STEPS: &[Step] = &[
     Step::new("walk", "walk", "AgentUpdate, CompleteAgentMovement", "udp"),
     Step::new("fly", "fly", "AgentUpdate", "udp"),
@@ -308,13 +316,15 @@ pub const STEPS: &[Step] = &[
     // answering an `uploader` URL and then a raw-bytes POST to it, so the
     // transport is `http` -- the value this column already allows for a
     // capability. They used to name `AssetUploadRequest, RequestXfer` on `udp`,
-    // which is the legacy route the pin does not take:
-    // [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) line 104 records
-    // `AssetUploadRequest` as dropped at `LLClientView.cs` 10334 with the parity
-    // route being the `NewFileAgentInventory` uploader URL, and line 106 the same
-    // of `SendXferPacket` as "the legacy UDP upload-chunk route". A door column
-    // naming a packet the reference drops would have sent the next reader to a
-    // handler that does not exist.
+    // and the reason given for that was wrong.
+    // [docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) line 104 does
+    // not say the reference drops `AssetUploadRequest`: its C# column cites the
+    // handler, `LLClientView.cs` 10334, which exists and is wired at 8589, and its
+    // dash is in **Ferroan**'s column. What is true, and what made the old door
+    // wrong, is that these two uploads do not go through that packet at all -- the
+    // pin serves them from the capability's own uploader
+    // (`BunchOfCaps.cs` 641-655) -- while `edit-shirt-save` below does go through
+    // it, and is MISSING on a server with no arm for it.
     Step::new(
         "upload-texture",
         "upload a texture",
@@ -330,6 +340,25 @@ pub const STEPS: &[Step] = &[
     Step::new("log-out-in", "log out and in again", "LogoutRequest", "udp"),
     // Q931, the clothes family's second step. Last, so positions 1 to 15 stay
     // the brief's first fifteen.
+    //
+    // The step knocks on two packets and the column names the second, because the
+    // second is its subject. A viewer saves an edited wearable by uploading the
+    // clothing asset with `AssetUploadRequest` (`LLClientView.cs` 8589, handler
+    // 10334-10346, which combines the packet's transaction id with the session's
+    // secure half before it invokes), waiting for the `AssetUploadComplete` that
+    // comes back carrying the derived asset id, and then naming the transaction in
+    // `UpdateInventoryItem` (8603, handler 10479-10509). The region stores the
+    // asset, points the item at it and answers with a 267 under the transaction it
+    // was given (`AssetXferUploader.cs` 417-444). A zero transaction id takes the
+    // other arm -- `Scene.Inventory.cs` 1148-1157 hands it to
+    // `SendBulkUpdateInventory`, which goes to `IEventQueue` and no viewer ever
+    // dequeues it -- so the step cannot use it, and the old form of this row
+    // waited on a reply neither server writes.
+    //
+    // On Ferroan the row is MISSING at the **first** of the two packets, because
+    // `crates/ferroan-client/src/circuit.rs` has no arm for `AssetUploadRequest`
+    // ([docs/found/Q852-recv.md](../../../docs/found/Q852-recv.md) line 104), and
+    // `fixtures/first-hour/gaps.txt` names Q931 for it.
     Step::new(
         "edit-shirt-save",
         "edit a shirt and save it",

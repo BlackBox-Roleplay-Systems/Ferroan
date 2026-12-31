@@ -42,5 +42,39 @@
 # Qid yet, so the column names the plan row rather than inventing an issue. It is
 # not Q847, which is the region's door for a script's `llInstantMessage` and a
 # different packet path, and not Q369, which is that call's binding.
+#
+# `edit-shirt-save` is a Ferroan-only gap and the third row, and it is the one the
+# review of 31 December 2026 asked for. The step saves an edited wearable the way a
+# viewer does: it uploads the clothing asset with `AssetUploadRequest`, waits for
+# the `AssetUploadComplete` carrying the derived asset id, and then names the
+# transaction in `UpdateInventoryItem` and waits for a 267 under it. A zero
+# transaction id would take the bulk-update arm at `Scene.Inventory.cs` 1148-1157
+# instead, which hands the element to `IEventQueue` and is answered by no viewer,
+# so the row used to wait on a reply neither server writes and recorded MISSING on
+# both -- which is a FAIL on the reference side under the rule above, and the
+# permanent refusal this line removes.
+#
+# The reference region answers both packets: `LLClientView.cs` 8589 and 10334-10346
+# for the asset, which combines the packet's transaction with the session's secure
+# half before it invokes, and 8603 with 10479-10509 for the update, whose handler
+# routes on the *block's* transaction id and not `AgentData`'s. The region stores
+# the asset, points the item at it and answers
+# `SendInventoryItemCreateUpdate(item, m_transactionID, 0)`
+# (`AssetXferUploader.cs` 417-444), which is the 267.
+#
+# Ferroan drops the first packet: `crates/ferroan-client/src/circuit.rs` has no arm
+# for `AssetUploadRequest`, which
+# `docs/found/Q852-recv.md` line 104 records with a dash in Ferroan's column and
+# the handler's line in the reference's. So the row is MISSING on Ferroan at the
+# step's first hop and PASS on the reference, and Q931 is the item that closes the
+# door.
+#
+# `upload-mesh` is **not** here and cannot be. It records FAIL on Ferroan, not
+# MISSING: the capability gives an uploader URL and then refuses the model posted
+# to it (`crates/ferroan-region/src/fetch_caps.rs` 1119-1120, "mesh upload is not
+# stored"), and `judge` refuses to excuse a wrong answer however it answered. The
+# row's door is Q919 part 1 and the compare stays red on it until that lands; the
+# report of this round says so rather than listing a line that would not help.
 instant-message	P6.52	Ferroan has no viewer instant-message relay: dialog 0 reaches no module, so nothing is sent to the recipient and neither circuit is answered, while the reference region relays it through InstantMessageModule.OnInstantMessage 141-190 and the reference leg answered on the recipient's circuit
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
+edit-shirt-save	Q931	Ferroan has no arm for AssetUploadRequest, so the step's first packet is dropped, no clothing asset is stored and the update naming its transaction is answered by nothing: the reference region serves the packet at LLClientView.cs 8589 with its handler at 10334-10346, the region's uploader stores the asset and answers a 267 under the transaction the update named (AssetXferUploader.cs 417-444), and the survey of Ferroan's circuit arms records the drop at docs/found/Q852-recv.md line 104
