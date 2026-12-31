@@ -18,7 +18,6 @@
 # Q937 takes part 6 with the change of clothes and Q931's shirt edit.
 fly	Q935	the viewer's fly control bit is not bounded from the pin yet
 sit	Q935	sitting needs a seeded sit target, which the seeded-sit row owns
-change-clothes	Q937	the appearance blob belongs to the set-appearance row, and Q937 carries Q917's comparison with it
 wear-attachment	Q935	the attachment answer is not bounded from the pin yet
 take-off-attachment	Q935	the attachment answer is not bounded from the pin yet
 create-folder	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
@@ -44,7 +43,4 @@ script-into-object	Q935	the door's answer is not bounded from the pin yet
 script-out-of-object	Q935	the door's answer is not bounded from the pin yet
 open-object-contents	Q935	the door's answer is not bounded from the pin yet
 select-land	Q935	the door's answer is not bounded from the pin yet
-upload-texture	Q937	an upload is a CAPS exchange, not a circuit packet
-upload-mesh	Q937	an upload is a CAPS exchange, not a circuit packet
 log-out-in	Q936	logging out ends the walk; the run's teardown does it
-edit-shirt-save	Q937	Q931 owns editing a shirt and saving it, and Q937 carries it

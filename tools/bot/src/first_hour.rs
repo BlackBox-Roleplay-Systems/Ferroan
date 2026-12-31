@@ -121,20 +121,31 @@ impl Step {
 }
 
 /// The steps this part of Q922 knocks on: the ones whose answer this crate can
-/// bound from the region's own dispatch.
+/// bound from the region's own dispatch, plus Q937's four, which it bounds from a
+/// fixture and from a CAPS exchange instead and which
+/// `scenario::first_hour::q937` knocks on before this crate's answer table is
+/// consulted.
 ///
 /// Every other step the walk does not do yet, and so says `Untried` on both
 /// servers, is named in `fixtures/first-hour/untried.txt`. The test at the bottom
 /// of this file holds the two lists to each other in both directions: a knocked
 /// step in the untried list and an unknocked one out of it are both errors.
+///
+/// In [`STEPS`] order, which is what the test at the bottom of this file
+/// compares it against: a step listed out of order reads as a step the walk does
+/// not do.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
+    "change-clothes",
     "instant-message",
     "look-at-profile",
     "build-object",
     "link-objects",
     "copy-object",
+    "upload-texture",
+    "upload-mesh",
+    "edit-shirt-save",
 ];
 
 /// The first hour, in the order the brief lists it. Steps 1 to 38 are the

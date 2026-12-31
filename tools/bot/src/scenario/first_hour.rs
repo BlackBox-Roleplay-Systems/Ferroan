@@ -37,6 +37,14 @@ use super::{Harness, Session, edit_transform::near, world};
 use crate::first_hour::{self, Observed, Step, Verdict};
 use crate::session::Agent;
 
+/// Q937's four steps, which this walk knocks on before [`answers`] is consulted:
+/// two uploads answered through a CAPS exchange rather than a circuit packet, and
+/// two whose reader is the step's own. A child module, so it reaches [`SLICE`],
+/// [`note_known`] and [`name_of`] without any of them becoming public, and it
+/// reaches `scenario.rs`'s POST helpers and [`textures_folder`] the same way.
+#[path = "first_hour_q937.rs"]
+mod q937;
+
 /// One drive slice inside a step's wait. Short enough that a step whose answer
 /// arrives at once is recorded at once, long enough that the walk does not spin.
 const SLICE: Duration = Duration::from_millis(50);
@@ -759,7 +767,7 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     // Before either viewer logs in, so a seed the option cannot be read as is the
     // run's error and not a walk that has to log two viewers back out again.
     let mut draws = Draws::fresh()?;
-    let (mut owner, _) = super::enter(http, harness, &harness.owner, "last").await?;
+    let (mut owner, owner_login) = super::enter(http, harness, &harness.owner, "last").await?;
     let (mut chat, _) = match super::enter(http, harness, &harness.chat, "last").await {
         Ok(pair) => pair,
         Err(error) => {
@@ -767,8 +775,12 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
             return Err(error);
         }
     };
+    // The two things Q937's uploads need, both of which only the owner's own login
+    // can say: which folder an upload goes into, and which URL serves it. The
+    // observer's is not consulted, because a step's viewer is the one that does it.
+    let context = q937::Context::new(http.clone(), &owner_login, owner.caps());
 
-    let walked = walk(harness, &mut owner, &mut chat, &mut draws).await;
+    let walked = walk(harness, &mut owner, &mut chat, &mut draws, &context).await;
     let owner_logout =
         super::leave_while_driving(harness, &mut owner, &harness.owner, &mut chat).await;
     let chat_logout = super::leave(harness, &mut chat, &harness.chat).await;
@@ -802,6 +814,7 @@ async fn walk(
     owner: &mut Session,
     chat: &mut Session,
     draws: &mut Draws,
+    context: &q937::Context,
 ) -> Result<(), String> {
     let lists = read_lists();
     let mut built = Built::default();
@@ -811,7 +824,10 @@ async fn walk(
     built.walker.who = Some(harness.owner.principal_id);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
-        let row = step_once(harness, owner, chat, step, &lists, &mut built, draws).await;
+        let row = step_once(
+            harness, owner, chat, step, &lists, &mut built, draws, context,
+        )
+        .await;
         observed.push(row);
     }
 
@@ -886,6 +902,10 @@ fn read_lists() -> Lists {
 /// One step: knock, wait, and say what came back. Every step gets a row, the
 /// steps the walk does not do included, so the two recordings carry the same
 /// thirty-nine steps and a hole in one of them is visible.
+// Q937's `context` is the eighth argument and clippy's threshold is seven; the
+// alternative is to bundle it with [`Lists`], which is the two fixture lists and
+// nothing else, and to hide a CAPS exchange inside a struct that says "lists".
+#[allow(clippy::too_many_arguments)]
 async fn step_once(
     harness: &Harness,
     owner: &mut Session,
@@ -894,8 +914,9 @@ async fn step_once(
     lists: &Lists,
     built: &mut Built,
     draws: &mut Draws,
+    context: &q937::Context,
 ) -> Observed {
-    let knock = knock(harness, owner, chat, step, built, draws).await;
+    let knock = knock(harness, owner, chat, step, built, draws, context).await;
     // The one arm that has to talk to a region: a step whose packet went out and
     // whose answer the knock did not already have in hand. Every other arm was
     // decided before a byte left the bot, so no wait is run for it and [`row_of`]
@@ -1027,6 +1048,13 @@ fn both_of(wrong: &str, error: &str) -> String {
 /// Every packet here is one the region's own dispatch already carries, read off
 /// `crates/ferroan-client/src/circuit.rs`; a step whose answer is not bounded is
 /// not knocked, and [`no_builder`] says why in the recording.
+///
+/// Q937's four steps are the exception, and they leave before the gate below
+/// rather than being folded into it: two are answered by a CAPS exchange and not
+/// by a circuit packet, so [`answers`] has nothing to say about them, and the
+/// other two read a reply this walk bounds itself. [`q937::handled`] is the one
+/// authority for whether a step leaves here, and the test at the bottom of this
+/// file holds [`q937::HANDLED`] to it in both directions.
 async fn knock(
     harness: &Harness,
     owner: &mut Session,
@@ -1034,7 +1062,11 @@ async fn knock(
     step: &'static Step,
     built: &mut Built,
     draws: &mut Draws,
+    context: &q937::Context,
 ) -> Knock {
+    if q937::handled(step.id) {
+        return q937::knock(harness, owner, chat, step, built, context).await;
+    }
     // One authority for "is this step knocked on": a step whose answer is not
     // bounded is not tried, whatever the match below says. A step added to
     // [`answers`] without an arm here therefore records UNTRIED with the note
@@ -1225,9 +1257,6 @@ fn no_builder(step: &Step) -> &'static str {
     match step.id {
         "fly" => "the viewer's fly control bit is not bounded from the pin yet",
         "sit" => "sitting needs a seeded sit target, which the seeded-sit row owns",
-        "change-clothes" => {
-            "the appearance blob belongs to the set-appearance row, which owns its fixture"
-        }
         "wear-attachment" | "take-off-attachment" => {
             "the attachment answer is not bounded from the pin yet"
         }
@@ -1246,12 +1275,9 @@ fn no_builder(step: &Step) -> &'static str {
         | "script-out-of-object"
         | "open-object-contents"
         | "select-land" => "the door's answer is not bounded yet",
-        "upload-texture" | "upload-mesh" => {
-            "an upload is a CAPS exchange, not a circuit packet, and this walk records circuits"
-        }
         "log-out-in" => "logging out ends the walk; the run's own teardown does it",
-        "edit-shirt-save" => "Q931 owns editing a shirt, and this walk does not edit one",
-        // Reached by nothing today: the test below holds this to [`answers`].
+        // Reached by nothing today: the test below holds this to [`answers`] and to
+        // [`q937::handled`], so a step the walk knocks on never gets here.
         _ => NO_REASON,
     }
 }
@@ -1927,7 +1953,7 @@ mod tests {
         Harness, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_PLACE_DRAWN, NO_REASON,
         PLACE_TOLERANCE, Read, Rezzed, SEED_OPTION, SLICE, Seek, Session, Verdict, Where, advanced,
         answers, built_in, circuit_of, drive_both, duplicate_of, knock, link_of, no_builder,
-        note_known, read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
+        note_known, q937, read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
@@ -3322,18 +3348,35 @@ mod tests {
     /// record without saying why.
     #[test]
     fn the_knocked_steps_and_the_reasons_agree() {
+        // Q937's four are knocked on without an entry in [`answers`], so the
+        // filter has to say both halves or the list of knocked steps is a list of
+        // the circuit steps only.
         let knocked: Vec<&str> = crate::first_hour::STEPS
             .iter()
             .map(|step| step.id)
-            .filter(|id| !answers(id).is_empty())
+            .filter(|id| !answers(id).is_empty() || q937::handled(id))
             .collect();
         assert_eq!(knocked, crate::first_hour::KNOCKED);
         for step in crate::first_hour::STEPS {
-            if answers(step.id).is_empty() {
+            if answers(step.id).is_empty() && !q937::handled(step.id) {
                 assert_ne!(
                     no_builder(step),
                     NO_REASON,
                     "{} has no reason recorded",
+                    step.id
+                );
+            }
+        }
+        // And the other direction, which is the one that notices a step left in
+        // [`q937::HANDLED`] after its arm was taken away: a handled step with no
+        // arm of its own would record UNTRIED with the reason this file gives for
+        // a step nobody built.
+        for step in crate::first_hour::STEPS {
+            if q937::handled(step.id) {
+                assert_eq!(
+                    no_builder(step),
+                    NO_REASON,
+                    "{} is Q937's and still has a reason recorded here",
                     step.id
                 );
             }
@@ -3848,6 +3891,9 @@ mod tests {
         );
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let context = q937::Context::unready(reqwest::Client::new());
         let knocked = knock(
             &harness(),
             &mut owner,
@@ -3855,6 +3901,7 @@ mod tests {
             step,
             &mut built,
             &mut draws,
+            &context,
         )
         .await;
         let asked = match &knocked {
@@ -3955,6 +4002,9 @@ mod tests {
         );
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let context = q937::Context::unready(reqwest::Client::new());
         let knocked = knock(
             &harness(),
             &mut owner,
@@ -3962,6 +4012,7 @@ mod tests {
             step,
             &mut built,
             &mut draws,
+            &context,
         )
         .await;
         let asked = match &knocked {
@@ -4039,6 +4090,9 @@ mod tests {
         let mut draws = Draws::new(0x922);
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let context = q937::Context::unready(reqwest::Client::new());
         let knocked = knock(
             &harness(),
             &mut owner,
@@ -4046,6 +4100,7 @@ mod tests {
             step,
             &mut built,
             &mut draws,
+            &context,
         )
         .await;
         let asked = match &knocked {
@@ -4651,6 +4706,7 @@ mod tests {
             ..Default::default()
         };
 
+        let context = q937::Context::unready(reqwest::Client::new());
         for id in ["build-object", "link-objects", "copy-object"] {
             let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
             let knocked = knock(
@@ -4660,6 +4716,7 @@ mod tests {
                 step,
                 &mut built,
                 &mut draws,
+                &context,
             )
             .await;
             match knocked {
