@@ -30,9 +30,12 @@ recording at a different pin and never calls `SendAvatarPickerReply`, so only th
 drain is shared. `PickerCases` builds every object it needs with
 `RuntimeHelpers.GetUninitializedObject` and reflection, as the other modes do,
 because `LLClientView`'s constructor wants a scene, a circuit code and a socket.
-It needs no database, no server, no stdin and no wall clock, and two consecutive
-runs produced the same 160742 bytes, SHA-256
-`12e7de794d0eae5344a2dd4648fa961aded7add2d8486d239b58e86d7e6b2ddd`.
+It needs no database, no server and no stdin. It does read a clock and bind three
+ports — see `search` below — and ten consecutive runs all produced 331474 bytes,
+SHA-256
+`7f7256775514ba742177d1cdaf71e6d56e08a21f85035f4b1024b37edda2de1c`, the compare
+masking four field names and nothing else, of which only one path in the whole
+file moved over thirty runs.
 
 The pin's split rule is its own and is the reason a Ferroan round trip proves
 nothing here. The flush test at 3137 is `pos >= LLUDPServer.MAXPAYLOAD - 120`,
@@ -103,6 +106,53 @@ static signature the package declares under either name, sorted, because the
 package carries a bounded two-argument `StringToBytes` the picker does not call
 and a citation has to say which one it means.
 
+Q953 added one top-level key to the same run, `search`, and it is the other half of
+the door: where the sixteen cases above hand `SendAvatarPickerReply` a list the
+oracle builds, `search` runs the code that decides the list. Twenty-seven cases
+give `UserManagementModule.HandleAvatarPickerRequest` (240-247) an account service
+and a name cache and record the lookup `GetUserData(query, 500, 1)` (276-323) makes
+and the reply or the silence it produces, in three passes — the account service at
+285-306, the cache at 309-319 and `HGUserManagementModule.AddAdditionalUsers`
+(64-155) at 321 — behind the five shapes the `[Modules]` section can take,
+including the TB427 row where `Initialise` throws at 97 before it can decide
+anything. Two of the three passes need a world outside the region and the file
+brings one in: a recording `IUserAccountService` on the scene, and an `HttpListener`
+stub on `127.0.0.1` at one of three **fixed** ports, `38081` to `38083`, answering
+with a UUID, with a fault, or not at all. The ports are fixed rather than chosen
+because the fixture is compared whole and cannot carry a moving address, and a host
+that holds one of them fails the run naming the constant to change rather than
+recording a port it did not mean to.
+
+`culture` is the rule the cache pass's `ToLower` and one-argument `StartsWith`
+follow, measured with the pin's own two culture setters installed rather than
+assumed: `Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()`
+(`Culture.cs` 99-107), applied by `ProcessSetupService.Apply` (31-35), both options
+defaulting true at `ProcessSetupOptions.cs` 18-19, giving `en-US`, lcid 1033 and
+907 installed cultures. Eleven pairs carry the name in both Unicode spellings, the
+lower-cased form of each side under both `ToLower` and `ToLowerInvariant`, and the
+pin's own expression at 317 against six comparisons. The rule they settle: the
+pin's expression agrees with `CurrentCulture`, `CurrentCultureIgnoreCase`,
+`InvariantCulture` and `InvariantCultureIgnoreCase` on all eleven and disagrees
+with `Ordinal` and `OrdinalIgnoreCase` on exactly the two spellings of one accented
+letter; it does not treat an accented letter as its base letter, does not expand ß
+or Æ, and an empty query matches everything. One row, `a-dotted-capital-I-under-a-plain-i`,
+is decided by the lower-casing and not by the comparison — en-US maps U+0130 to a
+single U+0069 where `char::to_lowercase` follows Unicode's full mapping and gives
+U+0069 U+0307 — and it is recorded as a divergence a Rust port inherits.
+
+`purge` witnesses the sweep on two caches built at the 500 ms floor rather than at
+the module's own 120000. `explicit` plants one entry a millisecond behind the clock
+by writing the control table directly — `Add`'s clamp at 184 makes the smallest
+positive deadline the cache's whole interval, so no argument to `Add` can produce
+one already past — and calls `Purge` reflectively without waiting, so the sweep
+recorded is the one it asked for: the planted entry goes and the `int.MinValue` one
+stays. `self_sweep` adds one positive entry and waits for `Values` to drop rather
+than for a schedule, bounded and throwing rather than recording a sweep that did not
+happen. A fixed sleep was the shape this row first carried and it was a coin flip,
+because `CheckTimer` (65-68) arms a one-shot timer at the same interval the clamp
+forces the deadline to: over twelve runs the entry was gone after a 600 ms wait in
+two and still there in ten.
+
 What the recording does not witness is as much as what it does. Every
 `sequence_number` is 0 and every `sequence_hex` is `00000000`, because those four
 bytes are `SendPacketFinal`'s to write and that method is never reached here; on a
@@ -111,18 +161,24 @@ compared against this file is compared against the pin's bytes and not against a
 region's. Nothing is zero-coded, nothing is socketed and nothing is throttled:
 `unacked_method_assigned` is true on every row because the header's flags byte is
 `Helpers.MSG_RELIABLE` (64) and 917-918 assigns the resend delegate, and the
-delegate is recorded as assigned and never run. Nor does the file witness the
-search that produces the user list. `UserManagementModule.HandleAvatarPickerRequest`
-(240-247) calls `GetUserData(query, 500, 1)` and hands the answer to
-`SendAvatarPickerReply`; this recording calls `SendAvatarPickerReply` directly
-with a list the oracle builds, so row order, the prefix match, deduplication, the
-account service's three disagreeing backends and the `m_userCacheByID` leg are
-all outside it, and
+delegate is recorded as assigned and never run. The sixteen `cases` do not witness
+the search that produces their user list — they call `SendAvatarPickerReply`
+directly with a list the oracle builds, so row order, the prefix match,
+deduplication, the account service's three disagreeing backends and the
+`m_userCacheByID` leg are all outside them, and
 [`region.avatar-picker-rows`](../../limits/region.avatar-picker-rows.md) is where
-those are recorded instead. Every id, name and address is invented by
-`PickerCases.cs` and names nobody: the viewer is the nil-ish id `botprofile` uses,
-the query and user ids are counter-filled placeholders in three distinct blocks,
-and the endpoint is the RFC 5737 documentation address `192.0.2.7:54616`.
+those bounds are recorded instead. `search` witnesses the search. What it does not
+witness is the other world: the four rows that reach a grid ask a stub, and nothing
+in the file is what a real agent service would say, so the request body is the
+whole of what the pin sends — and Ferroan has no client for that call, `get_uuid`
+over XML-RPC to another grid's agent service, behind the bad-URL gate at
+`HGUserManagementModule.cs` 128, which `a-url-already-marked-bad-is-not-asked-again`
+witnesses by starting the stub and recording zero calls. Every id, name and address
+is invented by `PickerCases.cs` and names nobody: the viewer is the nil-ish id
+`botprofile` uses, the query and user ids are counter-filled placeholders in three
+distinct blocks and `search` adds two more of its own, `88888888-…` for seeded
+cache entries and `55555555-…` for the UUID the stub answers with, and the endpoint
+is the RFC 5737 documentation address `192.0.2.7:54616`.
 
 Three readers hold it, and none restates a row.
 `recording()` in `crates/ferroan-client/src/circuit_avatar_picker.rs` 476
@@ -146,8 +202,8 @@ What those settle is the (28)'s bytes, the name field's width under
 and the count rule beside it. What they do not settle is everything above them:
 how many searches one circuit may have out
 ([`client.avatar-pickers`](../../limits/client.avatar-pickers.md)), the 256-datagram
-backstop, the sequence numbers, the socket, the throttle and the search itself all
-stay where the two paragraphs above put them. Regenerate the file from the
+backstop, the sequence numbers, the socket, the throttle and the other world's
+answer all stay where the paragraphs above put them. Regenerate the file from the
 repository root with the build command at the top of
 [tools/profiles-oracle/README.md](../../../tools/profiles-oracle/README.md) and
 then

@@ -646,9 +646,11 @@ empty captures establish; the zero id is the one control stopped by the pin's ow
 early return (1631-1636).
 
 ```sh
-# What the pinned LLClientView writes for a viewer's (26) (Q920). Build first with
-# the command under "Commands" above; the run needs no database, server, stdin or
-# clock, so two consecutive runs are a whole-file compare.
+# What the pinned LLClientView writes for a viewer's (26) (Q920), and what the
+# pinned search produces for that viewer's query (Q953). Build first with the
+# command under "Commands" above; the run needs no database, server or stdin, and
+# reads a clock inside two bounded waits, so two consecutive runs are a
+# whole-file compare apart from the four stamp figures the recording names.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll picker \
   > fixtures/avatar-picker/picker.json
 ```
@@ -719,11 +721,42 @@ every public static signature the package declares under either name, sorted,
 because it also carries a bounded two-argument `StringToBytes` the picker does not
 call and a citation has to say which one it means.
 
-As with `botprofile`, `verify` is not a mode: the recording carries no wall-clock
-stamp, no database and no server, so a fresh run is compared against the committed
-file as a whole, and two consecutive runs of the command above produced the same
-160742 bytes (SHA-256
-`12e7de794d0eae5344a2dd4648fa961aded7add2d8486d239b58e86d7e6b2ddd`). The `pin`
+Q953 added one top-level key to the same run, `search`, which records the other
+half of the door: the handler itself rather than the reply it sends. Twenty-seven
+cases give `UserManagementModule.HandleAvatarPickerRequest` (240-247) an account
+service and a name cache and record the lookup `GetUserData(query, 500, 1)`
+(276-323) makes and the reply or the silence it produces — the account pass, the
+cache pass and `HGUserManagementModule.AddAdditionalUsers` (64-155) in that order,
+behind the five shapes the `[Modules]` section can take, including the TB427 row
+where `Initialise` throws before it can decide anything. The cache pass's
+`ToLower` and one-argument `StartsWith` are recorded under `culture` as eleven
+pairs measured with the pin's own two culture setters installed, which is what
+settles the rule a Rust port has to reproduce and what leaves one row — U+0130
+under a plain `i` — as a divergence in the lower-casing rather than in the
+comparison. `purge` witnesses the sweep on two caches built at the 500 ms floor:
+one without waiting, so the reflective `Purge` is the only sweep in it, and one
+waiting for `Values` to drop rather than for a schedule, because `Add`'s clamp at
+184 makes the smallest positive deadline the cache's whole interval and `CheckTimer`
+(65-68) arms a one-shot timer at that same interval, so a fixed sleep lands on the
+deadline itself and goes either way. Four cases reach another grid through an
+`HttpListener` stub on one of three fixed ports, `38081` to `38083`, answering with
+a UUID, with a fault, or not at all; the ports are fixed rather than chosen because
+the fixture is compared whole and cannot carry a moving address, and a host that
+holds one of them fails the run naming the constant to change.
+
+As with `botprofile`, `verify` is not a mode: the recording carries no database and
+no server, so a fresh run is compared against the committed file as a whole. Ten
+runs of the command above all produced 331474 bytes, and the committed file is one
+of them, with SHA-256
+`7f7256775514ba742177d1cdaf71e6d56e08a21f85035f4b1024b37edda2de1c`. The compare
+masks four field names and nothing else — `stamp_ms`, `stamp_after_add`,
+`stamp_written` and `now_ms` — because each is a deadline on a cache's own clock.
+How many of them actually move was measured rather than assumed: over thirty runs
+at this pin, three sets of ten and forty-five pairs each, one path in the whole
+file differed, `cases[21]/cache_after/1/stamp_ms`, so the mask is wider than the
+one path needs and holds on a slower host. `search`'s own `stamps` and
+`request_bodies` prose says which and why, and the Rust side reads ids and
+booleans and not those figures. The `pin`
 field is measured rather than written down: the project binds the reference root
 it compiled against into the assembly as `FerroanRef` metadata, and
 `PickerCases.MeasuredPin` reads it back, runs `git rev-parse HEAD` on that
@@ -734,8 +767,8 @@ a build against the wrong revision fails the run rather than record a revision i
 did not run against. The root is deliberately not compared against `FERROAN_REF`:
 the build command above points `FerroanRef` at the task clone while the variable
 names the shared checkout the clone was made from. What the recording does not
-witness — the sequence number, the zero coding, the socket, the search that
-produces the user list — is in
+witness — the sequence number, the zero coding, the socket, and the other world's
+own answer, which is the stub's and not an agent service's — is in
 [docs/testing/oracles/avatar-picker-packets.md](../../docs/testing/oracles/avatar-picker-packets.md).
 
 ## What the capture decides

@@ -3446,6 +3446,3819 @@
       "threw": "ArgumentException: Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."
     }
   ],
+  "search": {
+    "handler": "UserManagementModule.HandleAvatarPickerRequest (UserManagementModule.cs 240-247)",
+    "lookup": "UserManagementModule.GetUserData (UserManagementModule.cs 276-323)",
+    "hypergrid_override": "HGUserManagementModule.AddAdditionalUsers (HGUserManagementModule.cs 64-155)",
+    "gate": "UserManagementModule.Initialise (95-104), AddRegion (121-136), RegionLoaded (150-163)",
+    "subscription": "UserManagementModule.EventManager_OnNewClient (190-195) subscribes HandleAvatarPickerRequest to IClientAPI.OnAvatarPickerRequest at 194, which LLClientView.HandleAvatarPickerRequest (9527-9536) invokes at 9534; the probe raises EventManager.TriggerOnNewClient (EventManager.cs 1317-1336) and then invokes the view\u0027s own delegate with the same four arguments",
+    "cache": "ExpiringCacheOS\u003CUUID, UserData\u003E(120000) at UserManagementModule.cs 65. Values (ExpiringCacheOS.cs 356-371) copies the dictionary with no expiry test, so every entry is searched whatever its stamp; Purge (101-144) collects a key only when its stamp is greater than zero and past (117), so an entry stamped NOEXPIRE (47, int.MinValue) is never swept. The purge timer is armed by the first Add (CheckTimer, 65-68) and disarmed by Clear or Dispose",
+    "expiry_constants": {
+      "NOEXPIRE": -2147483648,
+      "BADURLEXPIRE": 120,
+      "LOCALEXPIRE": 3600000,
+      "HGEXPIRE": 3600000,
+      "BADEXPIRE": 3600000,
+      "BADHGEXPIRE": 600000
+    },
+    "stamps": "Every stamp figure in this block is a deadline on the cache\u0027s own clock, not on the wall clock: \u0060ExpiringCacheOS\u0060 reads \u0060(int)(Util.GetTimeStampMS() - m_startTS)\u0060 at 112 and 185, where \u0060m_startTS\u0060 is taken when the cache is constructed (43, 52, 60), and stores that plus the expiry it was given. Four field names carry such a figure \u2014 \u0060stamp_ms\u0060, \u0060stamp_after_add\u0060, \u0060stamp_written\u0060 and \u0060now_ms\u0060 \u2014 and how many of them move between two runs is a question of when in the run the write landed, so it is measured here rather than assumed. Over thirty runs of this program at this pin \u2014 three sets of ten, forty-five pairs each \u2014 exactly one path in the whole file differed: \u0060cases[21]/cache_after/1/stamp_ms\u0060, the stamp \u0060AddUser\u0060 writes for the person the agent-service stub answered with. That one read \u0060HGEXPIRE\u0060 plus a few tens of milliseconds rather than \u0060HGEXPIRE\u0060 itself, because the write lands tens of milliseconds after construction and the offset is however much later in the run it fell; the three sets measured it at plus 35 to 47 ms. \u0060expiry_constants\u0060 is what makes the figure readable, and the other three names never moved in any of those thirty runs. The seeds are written in the same millisecond as the module\u0027s construction, so their elapsed figure is zero and \u0060stamp_after_add\u0060 comes out \u0060expiry_ms_given\u0060 exactly; and \u0060an-expired-entry-is-still-searched-until-a-sweep-takes-it\u0060 waits for the cache\u0027s clock to pass two milliseconds in one-millisecond steps and then writes a stamp a millisecond behind it, so \u0060stamp_written\u0060 and \u0060now_ms\u0060 there read 1 and 2 on every run. A whole-file compare of two consecutive runs therefore masks those four names and nothing else, which is wider than the one path above needs and is what keeps the compare honest on a slower host, the way \u0060cargo xtask profiles service-verify\u0060 masks the classifieds stamps. The Rust side reads the ids and the two booleans in \u0060expired_stamps\u0060 and not these figures, for the same reason.",
+    "request_bodies": "The request bodies the pin sent the agent-service stub are recorded with the members of each body\u0027s struct in name order and no other byte altered, because the pinned serialiser\u0027s own order is not reproducible: \u0060GetUUID\u0060 builds its argument as a \u0060Hashtable\u0060 (UserAgentServiceConnector.cs 540-542), the serialiser enumerates it in bucket order, and over six runs of this program at this pin the one \u0060get_uuid\u0060 body came out \u0060first,last\u0060 four times and \u0060last,first\u0060 twice. An XML-RPC struct is a map read by name, so the order witnesses nothing; the member names, the values and the method name witness the call. \u0060OrderMembers\u0060 throws on any body whose struct is nested, holds text between members or does not open with a name, so a shape this ordering does not cover fails the run rather than being half-normalised.",
+    "passes": "Three, in this order: the account service at 285-306, which adds every row it is answered and adds each id to \u0060found\u0060 at 304; the cache at 309-319, which skips an id \u0060found\u0060 holds (313), skips a zero id and an unknown user (315), and otherwise tests \u0060FirstName.ToLower().StartsWith(q) || LastName.ToLower().StartsWith(q)\u0060 (317) against \u0060q = query.ToLower()\u0060 (310); and AddAdditionalUsers at 321, empty in the base class (262-264) and the hypergrid module\u0027s override (64-156)",
+    "probe": "A lightweight Scene(RegionInfo) (Scene.cs 1243-1279) with a real EventManager (1275), a recording IUserAccountService registered on it and a SceneGridInfo set from the same ini, because AddRegion takes the module\u0027s grid from it at 130-131 and AddUser dereferences that grid through CheckUrl (249-255) at 1190. The name cache is filled directly rather than through a login. The module\u0027s console registration is stubbed, for the reason \u0060Init\u0060 gives at 1348 and tools/set-home-oracle/Program.cs 104-110 records. Rows that do not say otherwise write \u0060m_Enabled\u0060 rather than running \u0060Initialise\u0060, so their answer is about their own seeds and not about the two system users \u0060Init\u0060 (1346-1347) adds; the rows that run it for real are named in their own \u0060why\u0060",
+    "culture": {
+      "installed_by": "Culture.SetCurrentCulture() and Culture.SetDefaultCurrentCulture() (Culture.cs 99-107), the two calls ProcessSetupService.Apply (ProcessSetupService.cs 31-35) makes at startup, both options defaulting to true (ProcessSetupOptions.cs 18-19). The culture the pin\u0027s 310 and 317 read is therefore the one this row installed, not the host\u0027s.",
+      "culture_before": "",
+      "default_thread_current_before": null,
+      "culture": "en-US",
+      "default_thread_current": "en-US",
+      "lcid": 1033,
+      "installed_cultures": 907,
+      "expression_at_310_and_317": "string q = query.ToLower(); ... if (data.FirstName.ToLower().StartsWith(q) || data.LastName.ToLower().StartsWith(q)) \u2014 the parameterless ToLower and the one-argument StartsWith, both of which read the current culture",
+      "pairs": [
+        {
+          "name": "nfc-name-under-an-nfd-query",
+          "why": "One code point for the accented E in the name, two in the query. The brief\u0027s first half.",
+          "first": "Jos\u00E9",
+          "first_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9",
+          "query": "jose\u0301",
+          "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301",
+          "lower_first": "jos\u00E9",
+          "lower_first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+          "lower_query": "jose\u0301",
+          "lower_query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301",
+          "lower_invariant_first": "jos\u00E9",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": true,
+          "equals_ordinal": false
+        },
+        {
+          "name": "nfd-name-under-an-nfc-query",
+          "why": "The other way round, with a capital in the query that 310 lower-cases away.",
+          "first": "jose\u0301",
+          "first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301",
+          "query": "Jos\u00E9",
+          "query_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9",
+          "lower_first": "jose\u0301",
+          "lower_first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301",
+          "lower_query": "jos\u00E9",
+          "lower_query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+          "lower_invariant_first": "jose\u0301",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": true,
+          "equals_ordinal": false
+        },
+        {
+          "name": "an-accented-name-under-a-query-without-the-accent",
+          "why": "The pair that decides whether the acute is a difference at all: en-US, an accented letter and its base letter are not the same letter, and this is false under all eight comparisons. It is the pair a Rust port that folds accents away \u2014 and one that compares at a collation strength where a diacritic is ignorable \u2014 would answer true, so it is the constraint that rules both out.",
+          "first": "Jos\u00E9",
+          "first_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9",
+          "query": "jose",
+          "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065",
+          "lower_first": "jos\u00E9",
+          "lower_first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+          "lower_query": "jose",
+          "lower_query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065",
+          "lower_invariant_first": "jos\u00E9",
+          "lower_is_invariant": true,
+          "pin_expression_317": false,
+          "current_culture": false,
+          "current_culture_ignore_case": false,
+          "invariant_culture": false,
+          "invariant_culture_ignore_case": false,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": false,
+          "equals_ordinal": false
+        },
+        {
+          "name": "a-name-without-the-accent-under-an-accented-query",
+          "why": "The mirror of the pair above.",
+          "first": "Jose",
+          "first_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B0065",
+          "query": "jos\u00E9",
+          "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+          "lower_first": "jose",
+          "lower_first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065",
+          "lower_query": "jos\u00E9",
+          "lower_query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+          "lower_invariant_first": "jose",
+          "lower_is_invariant": true,
+          "pin_expression_317": false,
+          "current_culture": false,
+          "current_culture_ignore_case": false,
+          "invariant_culture": false,
+          "invariant_culture_ignore_case": false,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": false,
+          "equals_ordinal": false
+        },
+        {
+          "name": "a-capital-accented-name-under-a-lower-query",
+          "why": "Case alone, no accent. Both sides are lower-cased before any comparison is applied, so after 310 and 317 the two strings are byte-identical and every comparison \u2014 the two ordinal ones included \u2014 says true. This is the row that shows the lower-casing doing the work here and not the comparison.",
+          "first": "\u00C9clair",
+          "first_codepoints": "U\u002B00C9 U\u002B0063 U\u002B006C U\u002B0061 U\u002B0069 U\u002B0072",
+          "query": "\u00E9clair",
+          "query_codepoints": "U\u002B00E9 U\u002B0063 U\u002B006C U\u002B0061 U\u002B0069 U\u002B0072",
+          "lower_first": "\u00E9clair",
+          "lower_first_codepoints": "U\u002B00E9 U\u002B0063 U\u002B006C U\u002B0061 U\u002B0069 U\u002B0072",
+          "lower_query": "\u00E9clair",
+          "lower_query_codepoints": "U\u002B00E9 U\u002B0063 U\u002B006C U\u002B0061 U\u002B0069 U\u002B0072",
+          "lower_invariant_first": "\u00E9clair",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": true,
+          "ordinal_ignore_case": true,
+          "equals_current_culture": true,
+          "equals_ordinal": true
+        },
+        {
+          "name": "a-dotted-capital-I-under-a-plain-i",
+          "why": "U\u002B0130 lower-cases under en-US to a single U\u002B0069, and \u0060ToLowerInvariant\u0060 leaves it alone: \u0060lower_is_invariant\u0060 is false on this row and on no other of the eleven. Rust\u0027s \u0060char::to_lowercase\u0060 follows Unicode\u0027s full mapping instead and gives U\u002B0069 U\u002B0307, a combining dot above, so a port that lower-cases with \u0060to_lowercase\u0060 and then compares ordinally answers false where the pin answers true. This is a divergence in the lower-casing and not in the comparison, and reproducing it needs en-US\u0027s own case mapping, which is a table the collator does not carry; Q953\u0027s second item records it rather than settling it.",
+          "first": "\u0130stanbul",
+          "first_codepoints": "U\u002B0130 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "query": "istanbul",
+          "query_codepoints": "U\u002B0069 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "lower_first": "istanbul",
+          "lower_first_codepoints": "U\u002B0069 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "lower_query": "istanbul",
+          "lower_query_codepoints": "U\u002B0069 U\u002B0073 U\u002B0074 U\u002B0061 U\u002B006E U\u002B0062 U\u002B0075 U\u002B006C",
+          "lower_invariant_first": "\u0130stanbul",
+          "lower_is_invariant": false,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": true,
+          "ordinal_ignore_case": true,
+          "equals_current_culture": true,
+          "equals_ordinal": true
+        },
+        {
+          "name": "a-sharp-s-against-two-s",
+          "why": "Whether the culture expands U\u002B00DF. en-US does not; a Turkish or German rule would.",
+          "first": "stra\u00DFe",
+          "first_codepoints": "U\u002B0073 U\u002B0074 U\u002B0072 U\u002B0061 U\u002B00DF U\u002B0065",
+          "query": "strasse",
+          "query_codepoints": "U\u002B0073 U\u002B0074 U\u002B0072 U\u002B0061 U\u002B0073 U\u002B0073 U\u002B0065",
+          "lower_first": "stra\u00DFe",
+          "lower_first_codepoints": "U\u002B0073 U\u002B0074 U\u002B0072 U\u002B0061 U\u002B00DF U\u002B0065",
+          "lower_query": "strasse",
+          "lower_query_codepoints": "U\u002B0073 U\u002B0074 U\u002B0072 U\u002B0061 U\u002B0073 U\u002B0073 U\u002B0065",
+          "lower_invariant_first": "stra\u00DFe",
+          "lower_is_invariant": true,
+          "pin_expression_317": false,
+          "current_culture": false,
+          "current_culture_ignore_case": false,
+          "invariant_culture": false,
+          "invariant_culture_ignore_case": false,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": false,
+          "equals_ordinal": false
+        },
+        {
+          "name": "an-ae-ligature-against-two-letters",
+          "why": "Whether the culture expands U\u002B00C6. en-US does not.",
+          "first": "\u00C6gir",
+          "first_codepoints": "U\u002B00C6 U\u002B0067 U\u002B0069 U\u002B0072",
+          "query": "aegir",
+          "query_codepoints": "U\u002B0061 U\u002B0065 U\u002B0067 U\u002B0069 U\u002B0072",
+          "lower_first": "\u00E6gir",
+          "lower_first_codepoints": "U\u002B00E6 U\u002B0067 U\u002B0069 U\u002B0072",
+          "lower_query": "aegir",
+          "lower_query_codepoints": "U\u002B0061 U\u002B0065 U\u002B0067 U\u002B0069 U\u002B0072",
+          "lower_invariant_first": "\u00E6gir",
+          "lower_is_invariant": true,
+          "pin_expression_317": false,
+          "current_culture": false,
+          "current_culture_ignore_case": false,
+          "invariant_culture": false,
+          "invariant_culture_ignore_case": false,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": false,
+          "equals_ordinal": false
+        },
+        {
+          "name": "an-empty-query",
+          "why": "The empty query lower-cases to the empty string and every name starts with it, which is why an empty search answers the whole cache and why \u0060initialise-seeds-two-system-users-into-the-cache\u0060 has the answer it has.",
+          "first": "Resident",
+          "first_codepoints": "U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074",
+          "query": "",
+          "query_codepoints": "",
+          "lower_first": "resident",
+          "lower_first_codepoints": "U\u002B0072 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074",
+          "lower_query": "",
+          "lower_query_codepoints": "",
+          "lower_invariant_first": "resident",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": true,
+          "ordinal_ignore_case": true,
+          "equals_current_culture": false,
+          "equals_ordinal": false
+        },
+        {
+          "name": "a-query-longer-than-the-name",
+          "why": "A prefix one code unit longer than the name it is tested against, in the NFD spelling.",
+          "first": "jos\u00E9",
+          "first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+          "query": "jose\u0301z",
+          "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301 U\u002B007A",
+          "lower_first": "jos\u00E9",
+          "lower_first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+          "lower_query": "jose\u0301z",
+          "lower_query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301 U\u002B007A",
+          "lower_invariant_first": "jos\u00E9",
+          "lower_is_invariant": true,
+          "pin_expression_317": false,
+          "current_culture": false,
+          "current_culture_ignore_case": false,
+          "invariant_culture": false,
+          "invariant_culture_ignore_case": false,
+          "ordinal": false,
+          "ordinal_ignore_case": false,
+          "equals_current_culture": false,
+          "equals_ordinal": false
+        },
+        {
+          "name": "a-plain-prefix-of-an-accented-name",
+          "why": "The ordinary case a viewer\u0027s typing produces: three ASCII letters of a four-letter accented name.",
+          "first": "Ren\u00E9e",
+          "first_codepoints": "U\u002B0052 U\u002B0065 U\u002B006E U\u002B00E9 U\u002B0065",
+          "query": "ren",
+          "query_codepoints": "U\u002B0072 U\u002B0065 U\u002B006E",
+          "lower_first": "ren\u00E9e",
+          "lower_first_codepoints": "U\u002B0072 U\u002B0065 U\u002B006E U\u002B00E9 U\u002B0065",
+          "lower_query": "ren",
+          "lower_query_codepoints": "U\u002B0072 U\u002B0065 U\u002B006E",
+          "lower_invariant_first": "ren\u00E9e",
+          "lower_is_invariant": true,
+          "pin_expression_317": true,
+          "current_culture": true,
+          "current_culture_ignore_case": true,
+          "invariant_culture": true,
+          "invariant_culture_ignore_case": true,
+          "ordinal": true,
+          "ordinal_ignore_case": true,
+          "equals_current_culture": false,
+          "equals_ordinal": false
+        }
+      ]
+    },
+    "gate_rows": [
+      {
+        "name": "the-key-names-this-module",
+        "why": "The shipped shape: \u0060RegionServerDefaults.ini\u0060 carries the section, and a region that wants the basic module names it.",
+        "section": true,
+        "key": "BasicUserManagementModule",
+        "basic": {
+          "name": "BasicUserManagementModule",
+          "enabled": true,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 1,
+          "scene_subscribed": true,
+          "cache_after_initialise": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "first": "Unknown",
+              "last": "User",
+              "local": true,
+              "unknown": false
+            },
+            {
+              "id": "11111111-1111-0000-0000-000100bba000",
+              "first": "Mr",
+              "last": "Opensim",
+              "local": true,
+              "unknown": false
+            }
+          ],
+          "timer_armed_after_initialise": true,
+          "purge_interval_ms": 120000,
+          "stamps_after_initialise": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "stamp_ms": -2147483648
+            },
+            {
+              "id": "11111111-1111-0000-0000-000100bba000",
+              "stamp_ms": -2147483648
+            }
+          ]
+        },
+        "hypergrid": {
+          "name": "HGUserManagementModule",
+          "enabled": false,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 0,
+          "scene_subscribed": false,
+          "cache_after_initialise": [],
+          "timer_armed_after_initialise": false,
+          "purge_interval_ms": 120000
+        }
+      },
+      {
+        "name": "the-key-names-the-hypergrid-module",
+        "why": "The same section read by both classes. The basic module\u0027s default is its own \u0060Name\u0060, so a key naming the other module is a mismatch and leaves it disabled; the hypergrid module\u0027s default is \u0060null\u0060, so the same key enables it.",
+        "section": true,
+        "key": "HGUserManagementModule",
+        "basic": {
+          "name": "BasicUserManagementModule",
+          "enabled": false,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 0,
+          "scene_subscribed": false,
+          "cache_after_initialise": [],
+          "timer_armed_after_initialise": false,
+          "purge_interval_ms": 120000
+        },
+        "hypergrid": {
+          "name": "HGUserManagementModule",
+          "enabled": true,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 1,
+          "scene_subscribed": true,
+          "cache_after_initialise": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "first": "Unknown",
+              "last": "User",
+              "local": true,
+              "unknown": false
+            },
+            {
+              "id": "11111111-1111-0000-0000-000100bba000",
+              "first": "Mr",
+              "last": "Opensim",
+              "local": true,
+              "unknown": false
+            }
+          ],
+          "timer_armed_after_initialise": true,
+          "purge_interval_ms": 120000,
+          "stamps_after_initialise": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "stamp_ms": -2147483648
+            },
+            {
+              "id": "11111111-1111-0000-0000-000100bba000",
+              "stamp_ms": -2147483648
+            }
+          ]
+        }
+      },
+      {
+        "name": "the-key-names-something-else",
+        "why": "A key that names no module this class is. Neither enables, \u0060AddRegion\u0060 subscribes nothing and the search\u0027s guard answers the empty list.",
+        "section": true,
+        "key": "Disabled",
+        "basic": {
+          "name": "BasicUserManagementModule",
+          "enabled": false,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 0,
+          "scene_subscribed": false,
+          "cache_after_initialise": [],
+          "timer_armed_after_initialise": false,
+          "purge_interval_ms": 120000
+        },
+        "hypergrid": {
+          "name": "HGUserManagementModule",
+          "enabled": false,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 0,
+          "scene_subscribed": false,
+          "cache_after_initialise": [],
+          "timer_armed_after_initialise": false,
+          "purge_interval_ms": 120000
+        }
+      },
+      {
+        "name": "the-section-without-the-key",
+        "why": "\u0060GetString\u0060 at 97 answers its default: the basic module\u0027s is \u0060Name\u0060 and so enables it, the hypergrid module\u0027s is \u0060null\u0060 and so does not. The asymmetry is in the two overrides\u0027 default arguments, not in the comparison.",
+        "section": true,
+        "key": null,
+        "basic": {
+          "name": "BasicUserManagementModule",
+          "enabled": true,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 1,
+          "scene_subscribed": true,
+          "cache_after_initialise": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "first": "Unknown",
+              "last": "User",
+              "local": true,
+              "unknown": false
+            },
+            {
+              "id": "11111111-1111-0000-0000-000100bba000",
+              "first": "Mr",
+              "last": "Opensim",
+              "local": true,
+              "unknown": false
+            }
+          ],
+          "timer_armed_after_initialise": true,
+          "purge_interval_ms": 120000,
+          "stamps_after_initialise": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "stamp_ms": -2147483648
+            },
+            {
+              "id": "11111111-1111-0000-0000-000100bba000",
+              "stamp_ms": -2147483648
+            }
+          ]
+        },
+        "hypergrid": {
+          "name": "HGUserManagementModule",
+          "enabled": false,
+          "initialise_threw": null,
+          "add_region_threw": null,
+          "scenes": 0,
+          "scene_subscribed": false,
+          "cache_after_initialise": [],
+          "timer_armed_after_initialise": false,
+          "purge_interval_ms": 120000
+        }
+      },
+      {
+        "name": "no-modules-section-at-all",
+        "why": "TB427. \u0060Configs[\u0022Modules\u0022]\u0060 answers null for a section the ini does not carry and 97 dereferences it without testing, so \u0060Initialise\u0060 throws before it can decide anything; \u0060m_Enabled\u0060 stays false and the module loads as nothing at all.",
+        "section": false,
+        "key": null,
+        "basic": {
+          "name": "BasicUserManagementModule",
+          "enabled": false,
+          "initialise_threw": "NullReferenceException: Object reference not set to an instance of an object.",
+          "add_region_threw": null,
+          "scenes": 0,
+          "scene_subscribed": false,
+          "cache_after_initialise": [],
+          "timer_armed_after_initialise": false,
+          "purge_interval_ms": 120000
+        },
+        "hypergrid": {
+          "name": "HGUserManagementModule",
+          "enabled": false,
+          "initialise_threw": "NullReferenceException: Object reference not set to an instance of an object.",
+          "add_region_threw": null,
+          "scenes": 0,
+          "scene_subscribed": false,
+          "cache_after_initialise": [],
+          "timer_armed_after_initialise": false,
+          "purge_interval_ms": 120000
+        }
+      }
+    ],
+    "cases": [
+      {
+        "name": "the-account-pass-takes-what-the-service-answers",
+        "why": "285-306: every row the service answers is added, whatever the query is, and each row\u0027s id goes into \u0060found\u0060. The query here matches neither name, and both rows still come back. \u0060LocalToGrid\u0060 becomes \u0060IsLocal\u0060 (300) and the reply carries it nowhere \u2014 the datagram is an id and two names \u2014 so it is recorded on the answer and not on the wire.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "zzz",
+        "query_codepoints": "U\u002B007A U\u002B007A U\u002B007A",
+        "query_id": "33333333-3333-3333-3333-000000000015",
+        "accounts": [
+          {
+            "id": "77777777-7777-7777-7777-000000000001",
+            "first": "Ada",
+            "last": "Example",
+            "local_to_grid": true
+          },
+          {
+            "id": "77777777-7777-7777-7777-000000000002",
+            "first": "Bo",
+            "last": "Resident",
+            "local_to_grid": false
+          }
+        ],
+        "seeds": [],
+        "stamps_after_seed": [],
+        "expired_stamps": [],
+        "timer_armed_after_seed": false,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "zzz",
+            "query_codepoints": "U\u002B007A U\u002B007A U\u002B007A"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "zzz",
+            "query_codepoints": "U\u002B007A U\u002B007A U\u002B007A"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 2,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "77777777-7777-7777-7777-000000000001",
+            "first": "Ada",
+            "last": "Example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          },
+          {
+            "id": "77777777-7777-7777-7777-000000000002",
+            "first": "Bo",
+            "last": "Resident",
+            "local": false,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001502777777777777777777770000000000010441646100084578616d706c65007777777777777777777700000000000203426f00095265736964656e7400",
+            "len": 103,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000015",
+            "query_id_hex": "33333333333333333333000000000015",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 2,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000015",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-query-is-given-to-the-account-service-as-it-came",
+        "why": "287 hands \u0060query\u0060 to the service untouched \u2014 no trim and no lower-casing \u2014 while 310 lower-cases a copy for the cache pass. The lookup row and the cache\u0027s \u0060q\u0060 are therefore different strings from one query, which is what the Rust side\u0027s \u0060posted_field(body, \u0022query\u0022)\u0060 assertion reads back.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "  ReSidEnT  ",
+        "query_codepoints": "U\u002B0020 U\u002B0020 U\u002B0052 U\u002B0065 U\u002B0053 U\u002B0069 U\u002B0064 U\u002B0045 U\u002B006E U\u002B0054 U\u002B0020 U\u002B0020",
+        "query_id": "33333333-3333-3333-3333-000000000016",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Resident",
+            "first_codepoints": "U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074",
+            "last": "Example",
+            "last_codepoints": "U\u002B0045 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "  ReSidEnT  ",
+            "query_codepoints": "U\u002B0020 U\u002B0020 U\u002B0052 U\u002B0065 U\u002B0053 U\u002B0069 U\u002B0064 U\u002B0045 U\u002B006E U\u002B0054 U\u002B0020 U\u002B0020"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "  ReSidEnT  ",
+            "query_codepoints": "U\u002B0020 U\u002B0020 U\u002B0052 U\u002B0065 U\u002B0053 U\u002B0069 U\u002B0064 U\u002B0045 U\u002B006E U\u002B0054 U\u002B0020 U\u002B0020"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001600",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000016",
+            "query_id_hex": "33333333333333333333000000000016",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000016",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-cache-pass-matches-a-prefix-of-either-name",
+        "why": "317-318: \u0060data.FirstName.ToLower().StartsWith(q) || data.LastName.ToLower().StartsWith(q)\u0060, with \u0060q\u0060 lower-cased once at 310. Two of the three seeds start with the query on one name or the other and the third does not.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "ada",
+        "query_codepoints": "U\u002B0061 U\u002B0064 U\u002B0061",
+        "query_id": "33333333-3333-3333-3333-000000000017",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Lovelace",
+            "last_codepoints": "U\u002B004C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C U\u002B0061 U\u002B0063 U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Byron",
+            "last_codepoints": "U\u002B0042 U\u002B0079 U\u002B0072 U\u002B006F U\u002B006E",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000003",
+            "first": "Carol",
+            "first_codepoints": "U\u002B0043 U\u002B0061 U\u002B0072 U\u002B006F U\u002B006C",
+            "last": "Danvers",
+            "last_codepoints": "U\u002B0044 U\u002B0061 U\u002B006E U\u002B0076 U\u002B0065 U\u002B0072 U\u002B0073",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000003",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "ada",
+            "query_codepoints": "U\u002B0061 U\u002B0064 U\u002B0061"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "ada",
+            "query_codepoints": "U\u002B0061 U\u002B0064 U\u002B0061"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 2,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "last": "Lovelace",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "first": "Ada",
+            "last": "Byron",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000003",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001702888888888888888888880000000000010441646100094c6f76656c61636500888888888888888888880000000000020441646100064279726f6e00",
+            "len": 102,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000017",
+            "query_id_hex": "33333333333333333333000000000017",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 2,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000017",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-cache-pass-matches-the-last-name-alone",
+        "why": "318\u0027s second disjunct on its own: no first name starts with the query and one last name does.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "lovel",
+        "query_codepoints": "U\u002B006C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C",
+        "query_id": "33333333-3333-3333-3333-000000000018",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Lovelace",
+            "last_codepoints": "U\u002B004C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C U\u002B0061 U\u002B0063 U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Byron",
+            "last_codepoints": "U\u002B0042 U\u002B0079 U\u002B0072 U\u002B006F U\u002B006E",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "lovel",
+            "query_codepoints": "U\u002B006C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "lovel",
+            "query_codepoints": "U\u002B006C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "last": "Lovelace",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001801888888888888888888880000000000010441646100094c6f76656c61636500",
+            "len": 74,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000018",
+            "query_id_hex": "33333333333333333333000000000018",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000018",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-expired-entry-is-still-searched-until-a-sweep-takes-it",
+        "why": "The entry\u0027s deadline is a millisecond behind the run when the search reads it, which is the state a real region is in for the whole interval between two of its purges. \u0060Values\u0060 (ExpiringCacheOS.cs 356-371) tests no stamp, so 317 searches it and the answer carries it; \u0060Purge\u0060 (117) collects it as soon as it runs, and \u0060cache_after_purge\u0060 is what is left after this row calls it. The stamp is written into the control table directly rather than through \u0060Add\u0060, because the clamp at 184 raises any positive expiry to the cache\u0027s own 120000 ms interval and so no argument to \u0060Add\u0060 can produce a stamp already behind the run. The probe waits for the cache\u0027s clock to pass two milliseconds before it writes, because 117 wants both halves at once \u2014 a stamp greater than zero *and* past it \u2014 and a cache less than two milliseconds old can only be given a zero or a negative one, which \u0060Purge\u0060 leaves as surely as an \u0060int.MinValue\u0060 entry. \u0060expired_stamps\u0060 carries the stamp \u0060Add\u0060 wrote, the one written over it, \u0060now_ms\u0060 read the way 112 reads it \u2014 the elapsed figure the stamp was set a millisecond behind \u2014 and the two halves of the condition at 117 as figures rather than as a claim.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "expired",
+        "query_codepoints": "U\u002B0065 U\u002B0078 U\u002B0070 U\u002B0069 U\u002B0072 U\u002B0065 U\u002B0064",
+        "query_id": "33333333-3333-3333-3333-000000000019",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Expired",
+            "first_codepoints": "U\u002B0045 U\u002B0078 U\u002B0070 U\u002B0069 U\u002B0072 U\u002B0065 U\u002B0064",
+            "last": "Swept",
+            "last_codepoints": "U\u002B0053 U\u002B0077 U\u002B0065 U\u002B0070 U\u002B0074",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1
+          }
+        ],
+        "expired_stamps": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Expired",
+            "expiry_ms_given": 1800000,
+            "stamp_after_add": 1800000,
+            "stamp_written": 1,
+            "now_ms": 2,
+            "stamp_is_positive": true,
+            "stamp_is_behind_now": true
+          }
+        ],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "expired",
+            "query_codepoints": "U\u002B0065 U\u002B0078 U\u002B0070 U\u002B0069 U\u002B0072 U\u002B0065 U\u002B0064"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "expired",
+            "query_codepoints": "U\u002B0065 U\u002B0078 U\u002B0070 U\u002B0069 U\u002B0072 U\u002B0065 U\u002B0064"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Expired",
+            "last": "Swept",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1
+          }
+        ],
+        "cache_after_purge": [],
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000019018888888888888888888800000000000108457870697265640006537765707400",
+            "len": 75,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000019",
+            "query_id_hex": "33333333333333333333000000000019",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000019",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-entry-stamped-never-to-expire-is-searched-and-never-swept",
+        "why": "The seed is added with \u0060expireMS\u0060 0, which takes the \u0060else\u0060 at ExpiringCacheOS.cs 187 and stamps it \u0060int.MinValue\u0060 \u2014 the pin\u0027s own \u0060NOEXPIRE\u0060 (47), and what \u0060AddSystemUser\u0060 (1147), \u0060AddNPCUser\u0060 (1162) and the unknown-creator path (1303) write. \u0060Values\u0060 (356-371) tests no stamp, so the entry is searched like any other, and \u0060Purge\u0060 (117) requires a stamp greater than zero, so the sweep this row calls leaves it and \u0060cache_after_purge\u0060 holds what \u0060cache_after\u0060 holds. The stamp is read back off the cache\u0027s control table in \u0060stamps_after_seed\u0060.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "never",
+        "query_codepoints": "U\u002B006E U\u002B0065 U\u002B0076 U\u002B0065 U\u002B0072",
+        "query_id": "33333333-3333-3333-3333-00000000001a",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Never",
+            "first_codepoints": "U\u002B004E U\u002B0065 U\u002B0076 U\u002B0065 U\u002B0072",
+            "last": "Swept",
+            "last_codepoints": "U\u002B0053 U\u002B0077 U\u002B0065 U\u002B0070 U\u002B0074",
+            "expiry_ms": 0,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": -2147483648
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "never",
+            "query_codepoints": "U\u002B006E U\u002B0065 U\u002B0076 U\u002B0065 U\u002B0072"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "never",
+            "query_codepoints": "U\u002B006E U\u002B0065 U\u002B0076 U\u002B0065 U\u002B0072"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Never",
+            "last": "Swept",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": -2147483648
+          }
+        ],
+        "cache_after_purge": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": -2147483648
+          }
+        ],
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001a0188888888888888888888000000000001064e657665720006537765707400",
+            "len": 73,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000001a",
+            "query_id_hex": "3333333333333333333300000000001a",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001a",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-entry-with-a-future-stamp-is-searched-like-any-other",
+        "why": "1800000 is the literal the pin\u0027s own arrival paths pass (UserManagementModule.cs 469, 514, 534 and six more), so the stamp is thirty minutes ahead and the entry is one a real region would hold. The search reads the same \u0060Values\u0060 array whatever the stamp says.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "soon",
+        "query_codepoints": "U\u002B0073 U\u002B006F U\u002B006F U\u002B006E",
+        "query_id": "33333333-3333-3333-3333-00000000001b",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Soon",
+            "first_codepoints": "U\u002B0053 U\u002B006F U\u002B006F U\u002B006E",
+            "last": "Swept",
+            "last_codepoints": "U\u002B0053 U\u002B0077 U\u002B0065 U\u002B0070 U\u002B0074",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "soon",
+            "query_codepoints": "U\u002B0073 U\u002B006F U\u002B006F U\u002B006E"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "soon",
+            "query_codepoints": "U\u002B0073 U\u002B006F U\u002B006F U\u002B006E"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Soon",
+            "last": "Swept",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001b018888888888888888888800000000000105536f6f6e0006537765707400",
+            "len": 72,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000001b",
+            "query_id_hex": "3333333333333333333300000000001b",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001b",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "a-zero-id-entry-is-skipped",
+        "why": "315\u0027s first skip: \u0060data.Id.IsZero()\u0060. The name matches the query and the entry is passed over, which is also why \u0060AddSystemUser(UUID.Zero, \u0022Unknown\u0022, \u0022User\u0022)\u0060 (1346) puts nobody in the answers.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "unknown",
+        "query_codepoints": "U\u002B0075 U\u002B006E U\u002B006B U\u002B006E U\u002B006F U\u002B0077 U\u002B006E",
+        "query_id": "33333333-3333-3333-3333-00000000001c",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "first": "Unknown",
+            "first_codepoints": "U\u002B0055 U\u002B006E U\u002B006B U\u002B006E U\u002B006F U\u002B0077 U\u002B006E",
+            "last": "User",
+            "last_codepoints": "U\u002B0055 U\u002B0073 U\u002B0065 U\u002B0072",
+            "expiry_ms": 0,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "stamp_ms": -2147483648
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "unknown",
+            "query_codepoints": "U\u002B0075 U\u002B006E U\u002B006B U\u002B006E U\u002B006F U\u002B0077 U\u002B006E"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "unknown",
+            "query_codepoints": "U\u002B0075 U\u002B006E U\u002B006B U\u002B006E U\u002B006F U\u002B0077 U\u002B006E"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "stamp_ms": -2147483648
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001c00",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000001c",
+            "query_id_hex": "3333333333333333333300000000001c",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001c",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-unknown-user-entry-is-skipped",
+        "why": "315\u0027s second skip: \u0060data.IsUnknownUser\u0060. The pin sets it in \u0060AddCreatorUser\u0060 (1221-1304), in the branch at 1294-1300 that gives an unresolvable creator a \u0060UMMM1Unknown\u0060 last name and stamps it \u0060NOEXPIRE\u0060 at 1303, and the search passes such a row over however well it matches.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "ghost",
+        "query_codepoints": "U\u002B0067 U\u002B0068 U\u002B006F U\u002B0073 U\u002B0074",
+        "query_id": "33333333-3333-3333-3333-00000000001d",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ghost",
+            "first_codepoints": "U\u002B0047 U\u002B0068 U\u002B006F U\u002B0073 U\u002B0074",
+            "last": "Unknown",
+            "last_codepoints": "U\u002B0055 U\u002B006E U\u002B006B U\u002B006E U\u002B006F U\u002B0077 U\u002B006E",
+            "expiry_ms": 1800000,
+            "unknown": true,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "ghost",
+            "query_codepoints": "U\u002B0067 U\u002B0068 U\u002B006F U\u002B0073 U\u002B0074"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "ghost",
+            "query_codepoints": "U\u002B0067 U\u002B0068 U\u002B006F U\u002B0073 U\u002B0074"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001d00",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000001d",
+            "query_id_hex": "3333333333333333333300000000001d",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001d",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-entry-the-account-pass-returned-is-not-duplicated",
+        "why": "313-314: \u0060if (found.Contains(data.Id)) continue;\u0060. The account pass added the id at 304, so the cache entry behind the same id is skipped and the answer carries the *service\u0027s* names, not the cache\u0027s. Note that the cache pass does not add to \u0060found\u0060, which is what makes the domain form below list each resident twice.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "svc",
+        "query_codepoints": "U\u002B0073 U\u002B0076 U\u002B0063",
+        "query_id": "33333333-3333-3333-3333-00000000001e",
+        "accounts": [
+          {
+            "id": "77777777-7777-7777-7777-000000000001",
+            "first": "Svc",
+            "last": "First",
+            "local_to_grid": true
+          }
+        ],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Cache",
+            "first_codepoints": "U\u002B0043 U\u002B0061 U\u002B0063 U\u002B0068 U\u002B0065",
+            "last": "First",
+            "last_codepoints": "U\u002B0046 U\u002B0069 U\u002B0072 U\u002B0073 U\u002B0074",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "svc",
+            "query_codepoints": "U\u002B0073 U\u002B0076 U\u002B0063"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "svc",
+            "query_codepoints": "U\u002B0073 U\u002B0076 U\u002B0063"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "77777777-7777-7777-7777-000000000001",
+            "first": "Svc",
+            "last": "First",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001e0177777777777777777777000000000001045376630006466972737400",
+            "len": 71,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000001e",
+            "query_id_hex": "3333333333333333333300000000001e",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001e",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "initialise-seeds-two-system-users-into-the-cache",
+        "why": "Run through \u0060Initialise\u0060 for real, which is the only shape a region loads a module in. \u0060Init\u0060 (1344-1354) calls \u0060AddSystemUser\u0060 twice (1346-1347) before it reads any config, and \u0060AddSystemUser\u0060 (1135-1149) stamps both \u0060NOEXPIRE\u0060. The empty query lower-cases to the empty string and every name starts with it, so both are candidates; the one with the zero id is skipped at 315, and the answer is \u0060Mr Opensim\u0060 and this row\u0027s own seed. \u0060stamps_after_seed\u0060 shows the three stamps, \u0060Constants.m_MrOpenSimID\u0060 being \u006011111111-1111-0000-0000-000100bba000\u0060 (Constants.cs 84-85).",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "Initialise"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "",
+        "query_codepoints": "",
+        "query_id": "33333333-3333-3333-3333-00000000001f",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Resident",
+            "first_codepoints": "U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074",
+            "last": "Example",
+            "last_codepoints": "U\u002B0045 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "stamp_ms": -2147483648
+          },
+          {
+            "id": "11111111-1111-0000-0000-000100bba000",
+            "stamp_ms": -2147483648
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "",
+            "query_codepoints": ""
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "",
+            "query_codepoints": ""
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 2,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "11111111-1111-0000-0000-000100bba000",
+            "first": "Mr",
+            "last": "Opensim",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": ""
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Resident",
+            "last": "Example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "stamp_ms": -2147483648
+          },
+          {
+            "id": "11111111-1111-0000-0000-000100bba000",
+            "stamp_ms": -2147483648
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001f0211111111111100000000000100bba000034d7200084f70656e73696d0088888888888888888888000000000001095265736964656e7400084578616d706c6500",
+            "len": 107,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000001f",
+            "query_id_hex": "3333333333333333333300000000001f",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 2,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000001f",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "no-scene-answers-the-empty-list-and-makes-no-lookup",
+        "why": "277-278: \u0060if (m_Scenes.Count \u003C= 0 || m_userAccountService == null) return new List\u003CUserData\u003E();\u0060. \u0060AddRegion\u0060 was skipped, so the list is empty and the guard answers before either pass. The cache holds a person the query matches and the answer is still empty, and the account service was never called.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 0,
+        "scene_subscribed": false,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "ada",
+        "query_codepoints": "U\u002B0061 U\u002B0064 U\u002B0061",
+        "query_id": "33333333-3333-3333-3333-000000000020",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Lovelace",
+            "last_codepoints": "U\u002B004C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C U\u002B0061 U\u002B0063 U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": false,
+        "client_handler_chain": null,
+        "handle_threw": null,
+        "silence": "the view\u0027s OnAvatarPickerRequest has no subscriber, so nothing invoked the handler and nothing was queued",
+        "lookups": [],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 0,
+        "datagrams": []
+      },
+      {
+        "name": "no-account-service-answers-the-empty-list-over-a-matching-cache",
+        "why": "The other half of the same guard. No account service is registered on the scene, so \u0060RegionLoaded\u0060 (157) leaves \u0060m_userAccountService\u0060 null and 277-278 answer the empty list even though the cache holds a match. This is the shape a region without a \u0060[UserAccountService]\u0060 section has, and it is why Ferroan\u0027s own guard is an empty URI rather than a missing service.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": false,
+        "query": "ada",
+        "query_codepoints": "U\u002B0061 U\u002B0064 U\u002B0061",
+        "query_id": "33333333-3333-3333-3333-000000000021",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Lovelace",
+            "last_codepoints": "U\u002B004C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C U\u002B0061 U\u002B0063 U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002100",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000021",
+            "query_id_hex": "33333333333333333333000000000021",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000021",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "a-disabled-module-subscribes-nothing-and-is-never-asked",
+        "why": "The ini names a module this class is not, so 98 leaves \u0060m_Enabled\u0060 false, \u0060AddRegion\u0060 (122) does nothing and the scene\u0027s \u0060OnNewClient\u0060 has no subscriber. Raising it therefore subscribes nothing on the view, \u0060OnAvatarPickerRequest\u0060 stays null and the handler is never invoked: the silence is the absence of a call, not an empty answer. \u0060GetUserData\u0060 called directly would still answer the empty list, because 277-278 see an empty scene list.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "Disabled",
+          "enabled_by": "Initialise"
+        },
+        "enabled": false,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 0,
+        "scene_subscribed": false,
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "account_service": false,
+        "query": "ada",
+        "query_codepoints": "U\u002B0061 U\u002B0064 U\u002B0061",
+        "query_id": "33333333-3333-3333-3333-000000000022",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Lovelace",
+            "last_codepoints": "U\u002B004C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C U\u002B0061 U\u002B0063 U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": false,
+        "client_handler_chain": null,
+        "handle_threw": null,
+        "silence": "the view\u0027s OnAvatarPickerRequest has no subscriber, so nothing invoked the handler and nothing was queued",
+        "lookups": [],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 0,
+        "datagrams": []
+      },
+      {
+        "name": "no-modules-section-raises-out-of-initialise",
+        "why": "TB427, end to end. \u0060Configs[\u0022Modules\u0022]\u0060 answers null and 97 dereferences it, so \u0060Initialise\u0060 throws a \u0060NullReferenceException\u0060 recorded in \u0060initialise_threw\u0060; \u0060m_Enabled\u0060 is never set, \u0060AddRegion\u0060 adds no scene, nothing subscribes and no reply is queued. A region with a hand-trimmed ini loads no user management at all and says so nowhere.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": false,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "Initialise"
+        },
+        "enabled": false,
+        "initialise_threw": "NullReferenceException: Object reference not set to an instance of an object.",
+        "add_region_threw": null,
+        "scenes": 0,
+        "scene_subscribed": false,
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "account_service": false,
+        "query": "ada",
+        "query_codepoints": "U\u002B0061 U\u002B0064 U\u002B0061",
+        "query_id": "33333333-3333-3333-3333-000000000023",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "Lovelace",
+            "last_codepoints": "U\u002B004C U\u002B006F U\u002B0076 U\u002B0065 U\u002B006C U\u002B0061 U\u002B0063 U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": false,
+        "client_handler_chain": null,
+        "handle_threw": null,
+        "silence": "the view\u0027s OnAvatarPickerRequest has no subscriber, so nothing invoked the handler and nothing was queued",
+        "lookups": [],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 0,
+        "datagrams": []
+      },
+      {
+        "name": "the-hypergrid-module-finds-a-cached-person-of-another-grid",
+        "why": "HGUserManagementModule.cs 75-77 trims \u0060words[0]\u0060 and lower-cases it into \u0060match0\u0060 at 92, trims and lower-cases \u0060words[1]\u0060 and prefixes the \u0060@\u0060 the split removed into \u0060match1\u0060 at 77, and the test at 99-100 adds an entry whose \u0060LastName\u0060 equals \u0060match1\u0060 and whose \u0060FirstName\u0060 equals \u0060match0\u0060 and returns at 104. Both halves of that test are why the seed\u0027s first name is \u0060Ada.Resident\u0060 and not \u0060Ada\u0060: a hypergrid resident is cached with the qualified name and the domain, which is what the remote leg writes inline at 143-147 and what \u0060AddUser\u0060 writes at 1194-1195 (\u0060first.Replace(\u0022 \u0022, \u0022.\u0022) \u002B \u0022.\u0022 \u002B last.Replace(\u0022 \u0022, \u0022.\u0022)\u0060, and \u0060\u0022@\u0022 \u002B host.HostAndPort\u0060). Seeding \u0060Ada\u0060 instead answers the empty list, because \u0060\u0022ada\u0022\u0060 does not equal \u0060\u0022ada.resident\u0022\u0060; the first recording of this case did exactly that and its own figures said so. The base pass at 317 finds nobody either way, because no name starts with the whole query.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Ada.Resident@grid.example",
+        "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+        "query_id": "33333333-3333-3333-3333-000000000024",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada.Resident",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074",
+            "last": "@grid.example",
+            "last_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "first": "Carol",
+            "first_codepoints": "U\u002B0043 U\u002B0061 U\u002B0072 U\u002B006F U\u002B006C",
+            "last": "Danvers",
+            "last_codepoints": "U\u002B0044 U\u002B0061 U\u002B006E U\u002B0076 U\u002B0065 U\u002B0072 U\u002B0073",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@grid.example",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@grid.example",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada.Resident",
+            "last": "@grid.example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002401888888888888888888880000000000010d4164612e5265736964656e74000e40677269642e6578616d706c6500",
+            "len": 88,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000024",
+            "query_id_hex": "33333333333333333333000000000024",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000024",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-domain-form-lists-every-resident-of-the-grid-twice",
+        "why": "HGUserManagementModule.cs 78-89: an empty head is the domain form, and it adds every entry whose \u0060LastName\u0060 starts with \u0060@domain\u0060 without returning. The base pass at 317 has already added the same entries \u2014 its second disjunct matches a last name of \u0060@grid.example\u0060 against a query of \u0060@grid.example\u0060 \u2014 and it did not put them in \u0060found\u0060, which only the account pass does (304). So each resident arrives twice, and a mixed-case seed is found because 76 lower-cases \u0060words[1]\u0060 and 317 lower-cases the name.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "@grid.example",
+        "query_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+        "query_id": "33333333-3333-3333-3333-000000000025",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "@grid.example",
+            "last_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "first": "Carol",
+            "first_codepoints": "U\u002B0043 U\u002B0061 U\u002B0072 U\u002B006F U\u002B006C",
+            "last": "@GRID.example",
+            "last_codepoints": "U\u002B0040 U\u002B0047 U\u002B0052 U\u002B0049 U\u002B0044 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "@grid.example",
+            "query_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "@grid.example",
+            "query_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 4,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "last": "@grid.example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "first": "Carol",
+            "last": "@GRID.example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "last": "@grid.example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "first": "Carol",
+            "last": "@GRID.example",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "88888888-8888-8888-8888-000000000002",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000025048888888888888888888800000000000104416461000e40677269642e6578616d706c650088888888888888888888000000000002064361726f6c000e40475249442e6578616d706c65008888888888888888888800000000000104416461000e40677269642e6578616d706c650088888888888888888888000000000002064361726f6c000e40475249442e6578616d706c6500",
+            "len": 191,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000025",
+            "query_id_hex": "33333333333333333333000000000025",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 4,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000025",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-qualified-form-under-the-basic-module-finds-nobody",
+        "why": "The same cache and the same query as \u0060the-hypergrid-module-finds-a-cached-person-of-another-grid\u0060, under the base class. \u0060AddAdditionalUsers\u0060 is empty at 262-264, so there is no qualified-name leg and no remote call, and the base pass matches neither name.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Ada.Resident@grid.example",
+        "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+        "query_id": "33333333-3333-3333-3333-000000000026",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "@grid.example",
+            "last_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@grid.example",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@grid.example",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002600",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000026",
+            "query_id_hex": "33333333333333333333000000000026",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000026",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-address-that-is-not-two-parts-adds-nobody",
+        "why": "HGUserManagementModule.cs 68-72: splitting on \u0060@\u0060 gives three parts, so the override returns before either form runs. The contrast with the row above is the witness \u2014 the cache holds the same person and the qualified form finds them there, and here nothing is found.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Ada.Resident@grid.example@extra",
+        "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065 U\u002B0040 U\u002B0065 U\u002B0078 U\u002B0074 U\u002B0072 U\u002B0061",
+        "query_id": "33333333-3333-3333-3333-000000000027",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "@grid.example",
+            "last_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@grid.example@extra",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065 U\u002B0040 U\u002B0065 U\u002B0078 U\u002B0074 U\u002B0072 U\u002B0061"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@grid.example@extra",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065 U\u002B0040 U\u002B0065 U\u002B0078 U\u002B0074 U\u002B0072 U\u002B0061"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002700",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000027",
+            "query_id_hex": "33333333333333333333000000000027",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000027",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "a-url-the-framework-rejects-is-asked-of-nobody",
+        "why": "HGUserManagementModule.cs 109-123: \u0060words[0].Contains(\u0022.\u0022)\u0060 opens the remote leg, \u0060\u0022http://\u0022 \u002B words[1]\u0060 is built and \u0060new Uri(uriStr)\u0060 is tried at 118. A space in the host makes that throw a \u0060UriFormatException\u0060, which 120-123 catches, logs and returns on \u2014 so the leg adds nobody and no connector is ever built. \u0060Util.SplitDotArray\u0060 (Util.cs 167) is the \u0060.\u0060 the head is split on at 111, and \u0060names.Length \u003E= 2\u0060 at 112 is what a \u0060First.Last\u0060 head satisfies.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Ada.Resident@not a host",
+        "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B006E U\u002B006F U\u002B0074 U\u002B0020 U\u002B0061 U\u002B0020 U\u002B0068 U\u002B006F U\u002B0073 U\u002B0074",
+        "query_id": "33333333-3333-3333-3333-000000000028",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Ada",
+            "first_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061",
+            "last": "@grid.example",
+            "last_codepoints": "U\u002B0040 U\u002B0067 U\u002B0072 U\u002B0069 U\u002B0064 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@not a host",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B006E U\u002B006F U\u002B0074 U\u002B0020 U\u002B0061 U\u002B0020 U\u002B0068 U\u002B006F U\u002B0073 U\u002B0074"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@not a host",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B006E U\u002B006F U\u002B0074 U\u002B0020 U\u002B0061 U\u002B0020 U\u002B0068 U\u002B006F U\u002B0073 U\u002B0074"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002800",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000028",
+            "query_id_hex": "33333333333333333333000000000028",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000028",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "a-url-already-marked-bad-is-not-asked-again",
+        "why": "HGUserManagementModule.cs 127-128: the built URL is lower-cased at 127 and tested against \u0060WebUtil.GlobalExpiringBadURLs\u0060, a process-wide \u0060ExpiringKey\u003Cstring\u003E\u0060 (WebUtil.cs 95, with \u0060Add(key, expireMS)\u0060 at ExpiringKey.cs 148) the pin fills when a home URL fails \u2014 UserManagementModule.cs 866 and 938 put one in with \u0060BADURLEXPIRE * 1000\u0060, \u0060BADURLEXPIRE\u0060 being \u00602 * 60\u0060 at 46. The case starts the same loopback stub the next two cases use and marks the stub\u0027s own address bad, so the witness is a stub that would answer and was never asked: \u0060remote.call_count\u0060 is 0 and \u0060cache_after\u0060 holds no entry the run did not seed. Ferroan has no equivalent of this cache. The seed here does not match the query, because a cache hit at 99-100 returns at 104 and the leg would never be reached.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Ada.Resident@127.0.0.1:38081",
+        "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0031",
+        "query_id": "33333333-3333-3333-3333-000000000029",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Carol",
+            "first_codepoints": "U\u002B0043 U\u002B0061 U\u002B0072 U\u002B006F U\u002B006C",
+            "last": "@other.example",
+            "last_codepoints": "U\u002B0040 U\u002B006F U\u002B0074 U\u002B0068 U\u002B0065 U\u002B0072 U\u002B002E U\u002B0065 U\u002B0078 U\u002B0061 U\u002B006D U\u002B0070 U\u002B006C U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": [
+          "http://127.0.0.1:38081"
+        ],
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@127.0.0.1:38081",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0031"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@127.0.0.1:38081",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0031"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": true,
+          "url": "http://127.0.0.1:38081/",
+          "port": 38081,
+          "answers": "55555555-5555-5555-5555-000000000001",
+          "requests": [],
+          "bodies": [],
+          "call_count": 0,
+          "failure": null,
+          "joined": true
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002900",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-000000000029",
+            "query_id_hex": "33333333333333333333000000000029",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa33333333333333333333000000000029",
+            "header_literal_matches": true
+          }
+        ],
+        "bad_url_removed": true,
+        "bad_url_still_present": false
+      },
+      {
+        "name": "an-uncached-person-is-asked-of-the-other-world",
+        "why": "The remote leg taken as far as it goes. HGUserManagementModule.cs 130-152: the connector is built over the lower-cased URL and \u0060GetUUID(names[0], names[1])\u0060 is called inside a \u0060try\u0060, and when it answers a UUID that is not zero the pin builds \u0060UserData { Id, FirstName = words[0], LastName = \u0022@\u0022 \u002B words[1] }\u0060, adds it and calls \u0060AddUser(userID, names[0], names[1], uriStr)\u0060 (1165-1219), which puts it in the cache \u2014 so \u0060cache_after\u0060 holds an entry the search did not seed. The call itself is answered on the loopback interface by this file\u0027s own stub, and the body it was sent is recorded under \u0060remote.bodies\u0060; nothing left the machine. \u0060UserAgentServiceConnector.cs\u0060 538-558 posts a \u0060get_uuid\u0060 call at 544 whose struct carries \u0060first\u0060 and \u0060last\u0060 (541-542) and reads back a \u0060UUID\u0060 member. \u0060answer\u0060 is the second call\u0027s, over a cache the first one filled, and the two need not agree: the handler\u0027s own answer is the inline \u0060UserData\u0060 at 143-147, whose \u0060HomeURL\u0060 is null, while the second finds the entry \u0060AddUser\u0060 cached at 1194-1201, whose \u0060HomeURL\u0060 is the resolved host. Neither field is on the wire \u2014 the reply carries an id and two names \u2014 so \u0060datagrams\u0060 is the only witness of what the viewer was told, and it carries one row whose names agree with both.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Ada.Resident@127.0.0.1:38082",
+        "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0032",
+        "query_id": "33333333-3333-3333-3333-00000000002a",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Carol",
+            "first_codepoints": "U\u002B0043 U\u002B0061 U\u002B0072 U\u002B006F U\u002B006C",
+            "last": "Danvers",
+            "last_codepoints": "U\u002B0044 U\u002B0061 U\u002B006E U\u002B0076 U\u002B0065 U\u002B0072 U\u002B0073",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@127.0.0.1:38082",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0032"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@127.0.0.1:38082",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0032"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "55555555-5555-5555-5555-000000000001",
+            "first": "Ada.Resident",
+            "last": "@127.0.0.1:38082",
+            "local": false,
+            "unknown": false,
+            "tried": false,
+            "home_url": "http://127.0.0.1:38082"
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          },
+          {
+            "id": "55555555-5555-5555-5555-000000000001",
+            "stamp_ms": 3600036
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": true,
+          "url": "http://127.0.0.1:38082/",
+          "port": 38082,
+          "answers": "55555555-5555-5555-5555-000000000001",
+          "requests": [
+            "POST http://127.0.0.1:38082/"
+          ],
+          "bodies": [
+            "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eget_uuid\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Efirst\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAda\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elast\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EResident\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E"
+          ],
+          "call_count": 1,
+          "failure": null,
+          "joined": true
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002a01555555555555555555550000000000010d4164612e5265736964656e740011403132372e302e302e313a333830383200",
+            "len": 91,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000002a",
+            "query_id_hex": "3333333333333333333300000000002a",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002a",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "the-other-world-which-does-not-answer-adds-nobody",
+        "why": "The same leg with the stub answering a fault. \u0060CallServer\u0060 (UserAgentServiceConnector.cs 151-182) throws on a fault at 171-174, 135-137 catches it and logs it, and \u0060userID\u0060 is still \u0060UUID.Zero\u0060 at 141, so the \u0060else\u0060 at 151-152 runs and nobody is added and nothing is cached. The posted body is recorded the same way, so the recording shows the call was made and what came back. \u0060remote.call_count\u0060 is 2 and not 1, and the reason is the probe\u0027s own second call: a fault caches nothing, so \u0060GetUserData\u0060 run a second time over the same module takes the remote leg again. The row above shows the other half \u2014 it answered, cached an entry, and its second call found that entry at 99-100 and made no second request, so its count is 1. A search therefore asks the other world once per search and never remembers a failure, which is what Q953\u0027s third item would have to bound.",
+        "module": "HGUserManagementModule",
+        "module_type": "ProbeHGModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Ada.Resident@127.0.0.1:38083",
+        "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0033",
+        "query_id": "33333333-3333-3333-3333-00000000002b",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Carol",
+            "first_codepoints": "U\u002B0043 U\u002B0061 U\u002B0072 U\u002B006F U\u002B006C",
+            "last": "Danvers",
+            "last_codepoints": "U\u002B0044 U\u002B0061 U\u002B006E U\u002B0076 U\u002B0065 U\u002B0072 U\u002B0073",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@127.0.0.1:38083",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0033"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Ada.Resident@127.0.0.1:38083",
+            "query_codepoints": "U\u002B0041 U\u002B0064 U\u002B0061 U\u002B002E U\u002B0052 U\u002B0065 U\u002B0073 U\u002B0069 U\u002B0064 U\u002B0065 U\u002B006E U\u002B0074 U\u002B0040 U\u002B0031 U\u002B0032 U\u002B0037 U\u002B002E U\u002B0030 U\u002B002E U\u002B0030 U\u002B002E U\u002B0031 U\u002B003A U\u002B0033 U\u002B0038 U\u002B0030 U\u002B0038 U\u002B0033"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": true,
+          "url": "http://127.0.0.1:38083/",
+          "port": 38083,
+          "answers": null,
+          "requests": [
+            "POST http://127.0.0.1:38083/",
+            "POST http://127.0.0.1:38083/"
+          ],
+          "bodies": [
+            "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eget_uuid\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Efirst\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAda\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elast\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EResident\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+            "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eget_uuid\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Efirst\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAda\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elast\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EResident\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E"
+          ],
+          "call_count": 2,
+          "failure": null,
+          "joined": true
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002b00",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000002b",
+            "query_id_hex": "3333333333333333333300000000002b",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002b",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-accented-name-in-one-spelling-under-a-query-in-the-other",
+        "why": "The pin\u0027s own test at 317-318 over two Unicode spellings of one letter: the seed carries U\u002B00E9 and the query carries U\u002B0065 U\u002B0301. Both are lower-cased first (310 and 317), which is itself culture-sensitive. \u0060culture.pairs\u0060 measures the same pair as a bare string test under every comparison the framework offers; this row is the handler\u0027s answer to it.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "jose\u0301",
+        "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301",
+        "query_id": "33333333-3333-3333-3333-00000000002c",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Jos\u00E9",
+            "first_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9",
+            "last": "One",
+            "last_codepoints": "U\u002B004F U\u002B006E U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "jose\u0301",
+            "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "jose\u0301",
+            "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Jos\u00E9",
+            "last": "One",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002c0188888888888888888888000000000001064a6f73c3a900044f6e6500",
+            "len": 71,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000002c",
+            "query_id_hex": "3333333333333333333300000000002c",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002c",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-accented-name-in-the-other-spelling-under-a-query-in-this-one",
+        "why": "The same pair the other way round: the seed carries U\u002B0065 U\u002B0301 and the query U\u002B00E9, with a capital that 310 lower-cases away.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "Jos\u00E9",
+        "query_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9",
+        "query_id": "33333333-3333-3333-3333-00000000002d",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "jose\u0301",
+            "first_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065 U\u002B0301",
+            "last": "Two",
+            "last_codepoints": "U\u002B0054 U\u002B0077 U\u002B006F",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Jos\u00E9",
+            "query_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "Jos\u00E9",
+            "query_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 1,
+        "answer_threw": null,
+        "answer": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "jose\u0301",
+            "last": "Two",
+            "local": true,
+            "unknown": false,
+            "tried": true,
+            "home_url": null
+          }
+        ],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002d0188888888888888888888000000000001076a6f7365cc81000454776f00",
+            "len": 72,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000002d",
+            "query_id_hex": "3333333333333333333300000000002d",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 1,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002d",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "a-name-without-the-accent-under-an-accented-query",
+        "why": "The discriminating pair: the seed is \u0060Jose\u0060 with no accent at all and the query carries U\u002B0301. Whether this matches is the whole of Q953\u0027s second item, and the answer here is the one the Rust side has to reproduce.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "jos\u00E9",
+        "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9",
+        "query_id": "33333333-3333-3333-3333-00000000002e",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Jose",
+            "first_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B0065",
+            "last": "Three",
+            "last_codepoints": "U\u002B0054 U\u002B0068 U\u002B0072 U\u002B0065 U\u002B0065",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "jos\u00E9",
+            "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "jos\u00E9",
+            "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B00E9"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002e00",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000002e",
+            "query_id_hex": "3333333333333333333300000000002e",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002e",
+            "header_literal_matches": true
+          }
+        ]
+      },
+      {
+        "name": "an-accented-name-under-a-query-without-the-accent",
+        "why": "And its mirror: the seed carries U\u002B00E9 and the query does not.",
+        "module": "BasicUserManagementModule",
+        "module_type": "ProbeModule",
+        "config": {
+          "section": true,
+          "key": "BasicUserManagementModule",
+          "enabled_by": "the probe\u0027s write of m_Enabled"
+        },
+        "enabled": true,
+        "initialise_threw": null,
+        "add_region_threw": null,
+        "scenes": 1,
+        "scene_subscribed": true,
+        "scope_id": "44444444-4444-4444-4444-000000000001",
+        "account_service": true,
+        "query": "jose",
+        "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065",
+        "query_id": "33333333-3333-3333-3333-00000000002f",
+        "accounts": [],
+        "seeds": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "first": "Jos\u00E9",
+            "first_codepoints": "U\u002B004A U\u002B006F U\u002B0073 U\u002B00E9",
+            "last": "Four",
+            "last_codepoints": "U\u002B0046 U\u002B006F U\u002B0075 U\u002B0072",
+            "expiry_ms": 1800000,
+            "unknown": false,
+            "local": true
+          }
+        ],
+        "stamps_after_seed": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "expired_stamps": [],
+        "timer_armed_after_seed": true,
+        "purge_interval_ms": 120000,
+        "bad_urls_before": null,
+        "client_subscribed": true,
+        "client_handler_chain": "UserManagementModule.HandleAvatarPickerRequest",
+        "handle_threw": null,
+        "silence": null,
+        "lookups": [
+          {
+            "index": 0,
+            "call": "handler",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "jose",
+            "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065"
+          },
+          {
+            "index": 1,
+            "call": "direct",
+            "scope_id": "44444444-4444-4444-4444-000000000001",
+            "query": "jose",
+            "query_codepoints": "U\u002B006A U\u002B006F U\u002B0073 U\u002B0065"
+          }
+        ],
+        "other_account_calls": [],
+        "answer_count": 0,
+        "answer_threw": null,
+        "answer": [],
+        "answer_source": "UserManagementModule.GetUserData(query, 500, 1) called a second time over the same module, after the handler",
+        "cache_after": [
+          {
+            "id": "88888888-8888-8888-8888-000000000001",
+            "stamp_ms": 1800000
+          }
+        ],
+        "cache_after_purge": null,
+        "remote": {
+          "started": false
+        },
+        "datagram_count": 1,
+        "datagrams": [
+          {
+            "index": 0,
+            "type": "AvatarPickerReply",
+            "type_id": 4294901788,
+            "type_id_hex": "ffff001c",
+            "zerocoded": false,
+            "hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002f00",
+            "len": 43,
+            "data_capacity": 4096,
+            "flags": 64,
+            "flags_reliable": true,
+            "flags_zerocoded": false,
+            "sequence_hex": "00000000",
+            "sequence_number": 0,
+            "extra": 0,
+            "agent_id": "00000000-0000-0000-0000-0000000000aa",
+            "agent_id_hex": "000000000000000000000000000000aa",
+            "agent_id_matches": true,
+            "query_id": "33333333-3333-3333-3333-00000000002f",
+            "query_id_hex": "3333333333333333333300000000002f",
+            "query_id_matches": true,
+            "count_offset": 42,
+            "count": 0,
+            "category": "Task",
+            "category_value": 4,
+            "resend_count": 0,
+            "unacked_method_assigned": true,
+            "remote_end_point": "192.0.2.7:54616",
+            "prefix42_hex": "400000000000ffff001c000000000000000000000000000000aa3333333333333333333300000000002f",
+            "header_literal_matches": true
+          }
+        ]
+      }
+    ],
+    "purge": {
+      "why": "ExpiringCacheOS.cs 101-144 (Purge), 179-199 (Add with an expiry), 356-371 (Values), 65-68 (CheckTimer) and 71-78 (DisposeTimer). The module\u0027s own cache is constructed with 120000 (UserManagementModule.cs 65) and the floor \u0060MINEXPIRECHECK\u0060 is 500 (ExpiringCacheOS.cs 36); both caches here are constructed at the floor so the run can get a positive stamp past due inside it. \u0060explicit\u0060 plants one by writing the control table directly, because the clamp at 184 makes the smallest positive deadline the cache\u0027s whole interval, and does not wait, so the sweep recorded is the one it asked for. \u0060self_sweep\u0060 waits for \u0060Values\u0060 to drop rather than for a schedule, for the reason the summary gives.",
+      "constructed_with_ms": 500,
+      "interval_ms": 500,
+      "module_interval_ms": 120000,
+      "min_expire_check_ms": 500,
+      "explicit": {
+        "entries": [
+          {
+            "id": "88888888-8888-8888-8888-00000000005a",
+            "first": "Never",
+            "expiry_ms_given": 0,
+            "stamp_ms": -2147483648
+          },
+          {
+            "id": "88888888-8888-8888-8888-00000000005b",
+            "first": "Due",
+            "expiry_ms_given": 500,
+            "stamp_after_add": 500,
+            "stamp_written": 1,
+            "now_ms": 2,
+            "stamp_is_positive": true,
+            "stamp_is_behind_now": true
+          }
+        ],
+        "stamps_before": [
+          {
+            "id": "88888888-8888-8888-8888-00000000005a",
+            "stamp_ms": -2147483648
+          },
+          {
+            "id": "88888888-8888-8888-8888-00000000005b",
+            "stamp_ms": 1
+          }
+        ],
+        "values_before": 2,
+        "timer_armed_before": true,
+        "stamps_after_purge": [
+          {
+            "id": "88888888-8888-8888-8888-00000000005a",
+            "stamp_ms": -2147483648
+          }
+        ],
+        "values_after_purge": 1,
+        "timer_armed_after_purge": true,
+        "swept_by_purge": [
+          "88888888-8888-8888-8888-00000000005b"
+        ]
+      },
+      "self_sweep": {
+        "entries": [
+          {
+            "id": "88888888-8888-8888-8888-00000000005c",
+            "first": "Soon",
+            "expiry_ms_given": 500,
+            "stamp_ms": 500
+          }
+        ],
+        "interval_ms": 500,
+        "values_before": 1,
+        "timer_armed_before": true,
+        "wait_step_ms": 25,
+        "wait_bound_ms": 5000,
+        "values_after_self_sweep": 0,
+        "stamps_after_self_sweep": []
+      }
+    }
+  },
   "name_arrays": [
     {
       "name": "empty",
