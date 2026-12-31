@@ -2038,11 +2038,17 @@ async fn case_5_the_fan_out_filters_on_the_choice_and_the_power() {
             case.number(&format!("member_{index}_delivered")),
             "member {index} ({agent})"
         );
-        if got.is_empty() {
-            continue;
-        }
-        reached.push(*agent);
-        // The verdict the rig computed from the same two tests 518 makes.
+        // The verdict the rig computed from the same two tests 518 makes, and the two
+        // recorded lines beside it. All three are read for every member and not only
+        // for the three that arrived, so they sit *above* the `got.is_empty()` test
+        // below rather than under it. Case 5 records all five members, including
+        // `member_1_verdict=skipped_accept_notices_false` and
+        // `member_2_verdict=skipped_agent_powers_lack_receive_notices`; a skipped
+        // member is by definition one with nothing delivered, so a comparison placed
+        // under that test never reaches either, and the two skip branches and
+        // `not_delivered` are unreachable. The doc's "each member's own verdict" then
+        // covered three of five. What stays below is only what indexes `got`: the
+        // set the three arrived to, and the message itself.
         let accept = case.flag(&format!("member_{index}_accept_notices"));
         let powers: u64 = case
             .value(&format!("member_{index}_agent_powers"))
@@ -2072,6 +2078,10 @@ async fn case_5_the_fan_out_filters_on_the_choice_and_the_power() {
             "root",
             "every member of case 5 holds a root, which the fixture's closing line records"
         );
+        if got.is_empty() {
+            continue;
+        }
+        reached.push(*agent);
         witness_message(&got[0], &case, &wire_prefix(&case, *agent), stored);
     }
 
