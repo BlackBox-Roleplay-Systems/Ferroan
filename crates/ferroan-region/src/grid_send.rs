@@ -538,6 +538,18 @@ impl GridSendRoute {
     /// `upd` null, and 544-549 answers the undeliverable event for all three.
     /// As at 522-529 the returned row's user id is not compared with the id
     /// asked for.
+    ///
+    /// A presence service that cannot be reached is no case of its own here, and
+    /// that is the pin's and not an oversight. `PresenceServicesConnector.cs`
+    /// 316-331 catches the throw `MakeRequest` raises at 318, leaves `reply` at
+    /// the `string.Empty` of 312 and so answers nothing at 362 — an empty array,
+    /// which 520's `Length > 0` reads as no presence and 547 raises the
+    /// undeliverable event for. What does reach `DoSendIMviaXMLRPC`'s catch at
+    /// 475-478 is a throw from outside the connector, as 491's `new UUID` can
+    /// be. `crate::grid`'s `PresenceClient::get_agents` keeps the two apart —
+    /// `Some(vec![])` for the caught failure and `None` for 322-326's empty
+    /// reply — and logs the first; here they meet as one answer, which is the
+    /// pin's answer and not a collapse.
     async fn locate(&self, to: Uuid, prev: Uuid) -> Option<Uuid> {
         let rows = self.presence.get_agents(&[to.to_string()]).await?;
         let found = rows

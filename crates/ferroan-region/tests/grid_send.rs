@@ -489,6 +489,23 @@ async fn after<T>(reading: impl FnOnce() -> T) -> T {
     reading()
 }
 
+/// A loopback port nothing listens on: bound to read an ephemeral one and
+/// released again, then checked to be refused before the caller uses it, so a
+/// port another process took in between cannot turn the case into a connection
+/// that opens. The same shape `tests/script_outbound_door.rs` uses, and the
+/// connect is refused at once rather than waiting out a deadline.
+fn closed_port() -> u16 {
+    for _ in 0..16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds a loopback port");
+        let port = listener.local_addr().expect("reads its own port").port();
+        drop(listener);
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return port;
+        }
+    }
+    panic!("every ephemeral loopback port this host offered was listening");
+}
+
 /// The undeliverable hook, and what Q869's offline store would keep.
 struct Store(Arc<Mutex<Vec<GridInstantMessage>>>);
 
@@ -686,6 +703,52 @@ async fn a_recipient_the_presence_service_does_not_know_is_undeliverable() {
     assert_eq!(calls, 0, "and nothing was sent");
     assert_eq!(route.undelivered(), 1);
     assert_eq!(store.kept().len(), 1);
+    route.close();
+}
+
+/// 544-549's other door again, reached the way a grid outage reaches it: the
+/// presence service is not empty but unreachable, and the message is still
+/// undeliverable.
+///
+/// This is the pin's answer and not a collapse. `PresenceServicesConnector.cs`
+/// 316-331 catches the throw `MakeRequest` raises at 318, leaves `reply` at the
+/// `string.Empty` of 312 and so answers nothing at 362; 520's `Length > 0` is
+/// then false, `upd` stays null and 547 raises `HandleUndeliverableMessage`.
+/// Answering the caller without raising the event is what `DoSendIMviaXMLRPC`'s
+/// catch at 475-478 does, and it is for a throw from *outside* the connector —
+/// as 491's `new UUID` can be — which a refused connection is not. The failure
+/// is logged on the way here (`crates/ferroan-region/src/grid.rs` 348) and the
+/// two shapes stay apart in `get_agents`, `Some(vec![])` for the caught failure
+/// and `None` for 322-326's empty reply, so a case below can tell an outage from
+/// a service with nothing to say.
+///
+/// The recipient is one the service *would* place, so the only thing that can end
+/// the send is the read failing and not an answer with no region in it.
+#[tokio::test]
+async fn a_presence_service_that_cannot_be_reached_is_undeliverable() {
+    let fake = Fake::start(Semaphore::new(1000)).await;
+    fake.where_is(&[THERE]);
+    let dead = closed_port();
+    let store = Store::new();
+    let mut settings = fake.settings(false, KEY);
+    settings.presence_server_uri = format!("http://127.0.0.1:{dead}");
+    settings.undeliverable = Some(store.hook());
+    let route = GridSendRoute::build(settings);
+
+    route.send(&message(AGENT)).expect("the route took it");
+
+    arrives("the undeliverable hook", || {
+        (route.undelivered() == 1).then_some(())
+    })
+    .await;
+    let (presence, grid, calls) =
+        after(|| (fake.presence_count(), fake.grid_count(), fake.call_count())).await;
+    assert_eq!(presence, 0, "the service on the fake port was never asked");
+    assert_eq!(grid, 0, "no region was read for a recipient never placed");
+    assert_eq!(calls, 0, "and nothing was sent");
+    assert_eq!(store.kept().len(), 1, "the hook ran once and not twice");
+    assert_eq!(route.undelivered(), 1);
+    assert_eq!(route.remembered(AGENT), None, "a failure remembers nothing");
     route.close();
 }
 
