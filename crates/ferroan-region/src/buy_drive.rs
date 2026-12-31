@@ -466,14 +466,18 @@ async fn contents_job(
 /// wall-clock creation date the initializer stamps (the C# item leaves
 /// `CreationDate` to its initializer).
 ///
-/// Two callers, because both build their service row out of the same C#
+/// Three callers, because all three build their service row out of the same C#
 /// method: Q683's contents buy (`Scene.MoveTaskInventoryItems`'s per-item
-/// loop, `Scene.Inventory.cs` 2264–2277) and Q915's task-inventory move
+/// loop, `Scene.Inventory.cs` 2264–2277), Q915's task-inventory move
 /// (`Scene.MoveTaskInventoryItem` 2056–2073, whose
 /// `agentItem.Folder = folderId` at 2066 is this `folder`, whose
 /// `remoteClient.AgentId` at 2062 is this `owner`, and whose 1972
-/// `ID = UUID.Random()` is the `new_v4` below). Neither names a group field, so
-/// both rows carry the nil pair, and both leave the sale fields at zero.
+/// `ID = UUID.Random()` is the `new_v4` below) and Q938's task-inventory
+/// delete, which reaches the same method at 1922 and differs in one argument:
+/// its folder is the one 1916 read from the service and not one the packet
+/// named, because no task-inventory delete packet carries a folder. None names
+/// a group field, so every row carries the nil pair, and all three leave the
+/// sale fields at zero.
 pub(crate) fn moved_item(
     built: &ferroan_scene::AgentTaskItem,
     folder: Uuid,
@@ -512,11 +516,12 @@ pub(crate) fn moved_item(
 /// has run, so `folder` is the folder the item finally landed in and not the
 /// one the caller asked for when a fallback moved it.
 ///
-/// Two callers, for the reason [`moved_item`] has two: Q683's contents buy,
-/// whose reply rides a checked add (`BuySellModule.cs` 230–239), and Q915's task-inventory move,
-/// whose reply is unconditional (`Scene.Inventory.cs` 711–715 discards the
-/// method's `bool` and sends the update whatever it answered). The gate
-/// differs and the payload does not.
+/// Three callers, for the reason [`moved_item`] has three: Q683's contents buy,
+/// whose reply rides a checked add (`BuySellModule.cs` 230–239), Q915's
+/// task-inventory move and Q938's task-inventory delete, whose replies are both
+/// unconditional (`Scene.Inventory.cs` 711–715 discards the method's `bool` and
+/// sends the update whatever it answered). The gate differs and the payload does
+/// not.
 pub(crate) fn create_update_item(item: &InvItem) -> CreateUpdateItem {
     CreateUpdateItem {
         item_id: item.id,

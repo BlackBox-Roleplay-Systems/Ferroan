@@ -1798,15 +1798,42 @@ pub(super) struct AttachCopyWait {
     pub(super) drop_asked: bool,
 }
 
+/// One deferred task-inventory operation of a seated circuit's queue (Q938).
+/// The pin's per-circuit `JobEngine` is one engine per view (`LLClientView.cs`
+/// 555) and every one of the four task-inventory handlers is registered on it
+/// (8610-8613), so a drag out (288), a delete (287), a request (289) and an
+/// update (286) of the same viewer share one serialized queue and one buffer.
+/// Ferroan gives the frame thread that serialization for every packet and gives
+/// the queue below to the two handlers whose work leaves the frame for the
+/// region's inventory worker, and the two of them share it: a delete deferred
+/// behind a drag re-runs against the row as the drag's completion left it, and a
+/// drag deferred behind a delete likewise. `Remove` therefore carries no folder —
+/// the pin reads the destination at `Scene.Inventory.cs` 1916 and not off the
+/// packet, which carries only `LocalID` and `ItemID`.
+pub(super) enum TaskWait {
+    /// A `MoveTaskInventory` (288, Q915): the part's local id, the row's item id
+    /// and the folder `AgentData.FolderID` named. Re-runs
+    /// [`Scene::apply_move_task_inventory`].
+    Move {
+        local_id: u32,
+        item_id: Uuid,
+        folder: Uuid,
+    },
+    /// A `RemoveTaskInventory` (287, Q938): the part's local id and the row's
+    /// item id. Re-runs [`Scene::apply_remove_task_inventory`].
+    Remove { local_id: u32, item_id: Uuid },
+}
+
 /// One seated circuit's deferred task moves while an earlier move of theirs is
-/// still out (Q915). The pin's per-circuit `JobEngine` (`JobEngine.cs` 75,
-/// concurrency one) runs one `MoveTaskInventory` handler to 2069's removal before
-/// the next queued packet's handler looks the row up at 2098, so a second drag out
-/// of the same prim cannot build a second item from a row the first has not yet
-/// taken. Ferroan posts the job to the region's worker and the removal lands on a
-/// later frame turn, so the second drag is held in `pending` and re-run, in arrival
-/// order, when the first's completion drains it — the re-run finding the row gone
-/// and answering 2098-2106's silence, as the pin's serialized handler would.
+/// still out (Q915, and Q938's deletes beside them). The pin's per-circuit
+/// `JobEngine` (`JobEngine.cs` 75, concurrency one) runs one `MoveTaskInventory`
+/// handler to 2069's removal before the next queued packet's handler looks the row
+/// up at 2098, so a second drag out of the same prim cannot build a second item
+/// from a row the first has not yet taken. Ferroan posts the job to the region's
+/// worker and the removal lands on a later frame turn, so the second drag is held
+/// in `pending` and re-run, in arrival order, when the first's completion drains
+/// it — the re-run finding the row gone and answering 2098-2106's silence, as the
+/// pin's serialized handler would.
 ///
 /// The entry is the queue of **one** circuit generation, and not of the agent
 /// across its circuits (Q915's design, points 2 and 3): one agent holds at most one
@@ -1834,16 +1861,20 @@ pub(super) struct TaskMoveWait {
     /// it. Set only when the job's post actually landed: a post the channel refuses
     /// leaves no move out, so the next drag admits.
     pub(super) in_flight: bool,
-    /// The drags this circuit deferred while `in_flight`, in arrival order, each the
-    /// part's local id, the row's item id and the folder the packet named. They
-    /// re-run `apply_move_task_inventory` — under this entry's own generation, which
-    /// the drain passes back — when the completion drains. No drag carries a
-    /// circuit of its own: the whole queue belongs to one, so a seat change drops
-    /// them all at once and a re-run cannot be attributed to a circuit other than
-    /// the one that asked for it. Bounded by `TASK_MOVE_QUEUED`; a drag past the
-    /// bound is refused and reported (`region.task-move-queued`), as the pin's queue
-    /// is the circuit's own packet buffer and not a Ferroan one.
-    pub(super) pending: VecDeque<(u32, Uuid, Uuid)>,
+    /// The operations this circuit deferred while `in_flight`, in arrival order,
+    /// each a [`TaskWait`] naming the part's local id, the row's item id and — for
+    /// a drag — the folder the packet named. They re-run their own handler, under
+    /// this entry's own generation which the drain passes back, when the completion
+    /// drains. No operation carries a circuit of its own: the whole queue belongs
+    /// to one, so a seat change drops them all at once and a re-run cannot be
+    /// attributed to a circuit other than the one that asked for it. Bounded by
+    /// `TASK_MOVE_QUEUED`; an operation past the bound is refused and reported
+    /// (`region.task-move-queued`), as the pin's queue is the circuit's own packet
+    /// buffer and not a Ferroan one. The bound counts the queue and not the two
+    /// handlers' worth of it: the pin's buffer holds packets of every kind and
+    /// Ferroan's holds only the two that leave the frame, which is the narrower of
+    /// the two and the one a viewer can reach.
+    pub(super) pending: VecDeque<TaskWait>,
 }
 
 /// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.

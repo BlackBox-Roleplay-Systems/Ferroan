@@ -136,17 +136,18 @@ use ferroan_protocol::msgs::{
     ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
     ParcelSetOtherCleanTime, PickDelete, PurgeInventoryDescendents, RegionHandleRequest,
     RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
-    RezScript, RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset,
-    SendXferPacket, SetAlwaysRun, SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest,
-    SoundTrigger, StartPingCheck, TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest,
-    TeleportLureRequest, TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
-    UUIDNameRequest, UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo,
-    UseCircuitCode, UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update,
-    avatar_interests_reply, avatar_properties_reply, force_object_select, group_members_reply,
-    group_notices_list_reply, group_profile_reply, group_titles_reply, logout_reply,
-    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    RemoveTaskInventory, RequestGodlikePowers, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezScript, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
+    SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
+    TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest,
+    UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
+    UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update, avatar_interests_reply,
+    avatar_properties_reply, force_object_select, group_members_reply, group_notices_list_reply,
+    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
+    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -2049,6 +2050,39 @@ pub enum SceneCall {
     TransferAbort {
         transfer_id: Uuid,
         channel_type: i32,
+    },
+    /// `RemoveTaskInventory` (287, Q938): the viewer took an item out of one
+    /// prim's contents, which the region gives to their Trash.
+    /// `HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641) casts the
+    /// packet and invokes `OnRemoveTaskItem` with the client,
+    /// `InventoryData.ItemID` and `InventoryData.LocalID` — the two fields of
+    /// the one block and nothing else — and reads no field of `AgentData`
+    /// beyond the ids `valid_packet_ids` checked above. `Scene.cs` 3687 wires
+    /// the event to `Scene.RemoveTaskInventory` (`Scene.Inventory.cs`
+    /// 1899-1944), which resolves the prim, puts `CanEditObjectInventory`
+    /// (`PermissionsModule.cs` 1390-1403) over it, finds the row, reads the
+    /// agent's Trash folder and moves the row out; all four reads are store or
+    /// service reads, so this post carries the agent the packet arrived on, the
+    /// two ids and the circuit's own admission generation and nothing else.
+    ///
+    /// One post, and the answer is not a reply to this post: the move rides the
+    /// inventory worker, whose add owes the remover an
+    /// `UpdateCreateInventoryItem` (`Scene.Inventory.cs` 711-715 at 2067) and
+    /// whose completion the frame applies to run the pin's 1931 re-check and
+    /// 1943 `SendPropertiesToClient`. The only other thing a viewer can hear is
+    /// the alert 1927 sends when the build refused.
+    ///
+    /// `generation` is the circuit's own identity, stamped here for the reason
+    /// [`SceneCall::MoveTaskInventory`] gives: the pin queues this handler on
+    /// the receiving client's `JobEngine` too (8612 beside 8613, one engine per
+    /// view at 555), so a delete of a departing circuit and a delete of the
+    /// seated one are different drags of the same row, and the frame needs the
+    /// circuit's own identity to tell them apart and to re-run this circuit's
+    /// own deferred deletes when the worker answers.
+    RemoveTaskInventory {
+        local_id: u32,
+        item_id: Uuid,
+        generation: Uuid,
     },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
@@ -10690,6 +10724,43 @@ impl State {
                     }),
                 );
             }
+        } else if packet.id == RemoveTaskInventory::ID {
+            // `HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641) casts
+            // the packet to reach `InventoryData` and invokes
+            // `OnRemoveTaskItem` with the client and two fields:
+            // `InventoryData.ItemID` (10639) and `InventoryData.LocalID`
+            // (10640). This is the one handler of the four task-inventory
+            // packets that reads no field of `AgentData`, and the only one with
+            // no null-event guard: 10639 invokes the delegate whether or not
+            // anything subscribed it, so a region that never wired
+            // `OnRemoveTaskItem` runs the handler and hears nothing, where 286's
+            // handler answers at its first line. The decode here is that cast —
+            // a body that does not decode posts nothing, as a packet the pin
+            // could not deserialize never reaches its handler. The ids were
+            // already checked: the template gives this message `AgentData` and
+            // the pin registers it with id validation (8612), so
+            // `valid_packet_ids` above dropped a mismatched packet.
+            // `Scene.cs` 3687 wires the event to `Scene.RemoveTaskInventory`
+            // (`Scene.Inventory.cs` 1899-1944), which resolves the prim, gates
+            // it, finds the row and reads the Trash folder — all store reads, on
+            // the frame thread — and the one service call rides the region's
+            // inventory worker beside 288's.
+            if let Ok(remove_task) = packet.decode::<RemoveTaskInventory>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RemoveTaskInventory {
+                        local_id: remove_task.inventory_data.local_id,
+                        item_id: remove_task.inventory_data.item_id,
+                        // This circuit's own admission generation, stamped where
+                        // the packet is handled and not where it is read, as
+                        // 288's is: the pin queues this handler on this client's
+                        // `JobEngine` (`LLClientView.cs` 8612) and the frame must
+                        // be able to tell this circuit's delete from a
+                        // replacement's.
+                        generation: expect.generation,
+                    },
+                );
+            }
         } else if packet.id == ForceScriptControlRelease::ID {
             // `HandleForceScriptControlRelease` (`LLClientView.cs` 9614-9617)
             // takes the packet as `_`: it reads no field of it and invokes
@@ -16096,6 +16167,10 @@ mod tests {
                 // void and the viewer's reply is the `SendPropertiesToClient` the
                 // region puts on this client's feed when the script landed.
                 | SceneCall::RezScript(_)
+                // Q938's task-inventory delete is a post with no answer too: the
+                // reply is the `UpdateCreateInventoryItem` the inventory
+                // service's add owes the remover, and it comes back on the feed.
+                | SceneCall::RemoveTaskInventory { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }

@@ -360,6 +360,19 @@ mod scene_task_inventory_move;
 // split's busy-file rule carries. The push wrappers and the fetch door are
 // below and the `Inbound` posts and their apply arms are in `inbound.rs`.
 mod scene_asset_transfer;
+// Q938's (P5.120) task-inventory delete: the `RemoveTaskInventory` (287) gate,
+// the row lookup and the job it admits, and the completion that takes the row
+// out of the prim and answers the viewer, in their own file while this file is
+// being split, as the split's busy-file rule carries. The queue the two share
+// with Q915's move — `admit_task_wait`, `TaskMoveWait` and
+// `drain_queued_task_moves` — stays in `scene_task_inventory_move`, because the
+// pin registers 287 and 288 on one per-view `JobEngine` and one queue is what
+// that means. This file carries only this `mod` line, the
+// `TerrainFrame::remove_task_inventory` push wrapper, the
+// `TerrainFrame::remove_task_item_done` and `…_threw` posts, the two
+// `Request` variants and their arms, and the `Inbound` post and its apply arm
+// in `inbound.rs`.
+mod scene_task_inventory_remove;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -5429,6 +5442,41 @@ pub(crate) enum Request {
         item: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// One admitted `RemoveTaskInventory` (287, Q938) finished its service half:
+    /// the copy is with the inventory service in the remover's Trash folder and
+    /// its `UpdateCreateInventoryItem` is queued. The frame runs the pin's
+    /// `Scene.RemoveTaskInventory` 1931-1943 here — the re-check of the row, the
+    /// removal that takes it out of the part whether or not it could be copied,
+    /// and 1943's `SendPropertiesToClient` — over the row as the completion finds
+    /// it, so no decision rides this post, frees the job's place in
+    /// [`INVENTORY_OP_JOBS`], and then gives the viewer's deferred operations
+    /// their turn, because the pin's per-circuit `JobEngine` (`JobEngine.cs` 75)
+    /// ran this handler to 1943 before the next queued packet's handler looked the
+    /// row up at 1912. `actor` names the viewer whose queue that drain re-runs and
+    /// `generation` the circuit whose queue it is, as in
+    /// [`Self::MoveTaskItemDone`]: the queue is shared with 288's drags, so a
+    /// completion drains both kinds and neither circuit's.
+    RemoveTaskItemDone {
+        actor: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+        generation: Uuid,
+    },
+    /// One admitted `RemoveTaskInventory` (287, Q938) whose service half ended
+    /// with no answer: the Trash folder the pin reads at 1916 was missing — 1922's
+    /// `destFolder.ID` throws on it — or the add at 2067 threw and 847 rethrew.
+    /// Both leave the row in the part and the viewer told nothing, and the frame
+    /// frees the job's place in [`INVENTORY_OP_JOBS`] and drains the viewer's
+    /// deferred queue exactly as [`Self::RemoveTaskItemDone`] does — the next
+    /// delete gets its turn against the row left where it was — but runs no
+    /// removal, there being no completion's answer to re-read at 1931.
+    /// `generation` names the circuit whose queue the drain re-runs.
+    RemoveTaskItemThrew {
+        actor: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+        generation: Uuid,
+    },
     /// The array the region's stats reporter last published, for the
     /// scene-call replay test (Q459). Test-only: the publish closure writes
     /// the real one, and a replay installs the recording's own array instead
@@ -9622,6 +9670,35 @@ impl TerrainFrame {
         })
     }
 
+    /// [`Inbound::RemoveTaskInventory`] (Q938, P5.120): the viewer took one item
+    /// out of one prim's contents. `LLClientView.HandleRemoveTaskInventory`
+    /// (`LLClientView.cs` 10637-10641) invokes `OnRemoveTaskItem`, `Scene.cs`
+    /// 3687 wires that to `Scene.RemoveTaskInventory` (`Scene.Inventory.cs`
+    /// 1899-1944) and the gate, the row and the job are
+    /// `scene_task_inventory_remove`'s. The answer is the worker's
+    /// `UpdateCreateInventoryItem` and not anything posted here, so this is a post
+    /// with no reply, as Q915's move is.
+    ///
+    /// `generation` is the circuit's own admission generation, for the reason
+    /// [`Self::move_task_inventory`] gives, and the two handlers share one queue
+    /// per circuit: the pin registers 287 and 288 on the same per-view `JobEngine`
+    /// (`LLClientView.cs` 555, 8612-8613), so a delete of the seated circuit and
+    /// one of the departing circuit are different operations on one row.
+    pub fn remove_task_inventory(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        generation: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::RemoveTaskInventory {
+            agent,
+            local_id,
+            item_id,
+            generation,
+        })
+    }
+
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
     /// the module forward by `ms`, so a stalled transfer's resend fires on the
     /// very next frame instead of after the wall clock's waits — the pin's 30 s
@@ -10314,6 +10391,61 @@ impl TerrainFrame {
         generation: Uuid,
     ) -> Result<(), TerrainError> {
         self.request(Request::MoveTaskItemThrew {
+            actor,
+            slot,
+            generation,
+        })
+    }
+
+    /// One admitted `RemoveTaskInventory` (287, Q938)'s service half done, posted
+    /// by the region's inventory worker once it has read the remover's Trash
+    /// folder, added the copy and queued its reply. The frame runs
+    /// `Scene.RemoveTaskInventory` 1931-1943 over the row as the completion finds
+    /// it — the pin re-reads the row at 1931 after the add at 1922 and not when
+    /// the packet arrived, so no decision rides this post — frees the job's place
+    /// in [`INVENTORY_OP_JOBS`], which is what lets the worker take the next
+    /// packet, and then re-runs any operation the viewer deferred while this job
+    /// was out. `actor` is the viewer whose queue that drain re-runs and
+    /// `generation` the admission generation of the circuit the delete was admitted
+    /// from; the queue is Q915's and shared with 288's drags, because the pin
+    /// registers the two handlers on one per-view `JobEngine`
+    /// (`LLClientView.cs` 555, 8612-8613), so the drain re-runs a drag and a
+    /// delete alike and reaches no other circuit's queue. A stopped frame refuses
+    /// the post and the slot frees with it.
+    pub fn remove_task_item_done(
+        &self,
+        actor: Uuid,
+        local_id: u32,
+        item_id: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+        generation: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::RemoveTaskItemDone {
+            actor,
+            local_id,
+            item_id,
+            slot,
+            generation,
+        })
+    }
+
+    /// One admitted `RemoveTaskInventory` (287, Q938) whose service half ended
+    /// with no answer, posted by the region's inventory worker when the Trash
+    /// folder the pin reads at 1916 was missing or when `AddInventoryItem` ends in
+    /// an error rather than a refusal. The frame frees the job's place in
+    /// [`INVENTORY_OP_JOBS`] and re-runs the viewer's deferred operations exactly
+    /// as [`Self::remove_task_item_done`] does — the next delete gets its turn
+    /// against the row left where it was — but posts no removal, there being no
+    /// completion's answer to re-read. `generation` names the circuit whose queue
+    /// the drain re-runs, as in [`Self::remove_task_item_done`]. A stopped frame
+    /// refuses the post and the slot frees with it.
+    pub fn remove_task_item_threw(
+        &self,
+        actor: Uuid,
+        slot: crate::inventory_ops::MoveSlot,
+        generation: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::RemoveTaskItemThrew {
             actor,
             slot,
             generation,
@@ -14464,6 +14596,11 @@ fn send_inventory_op(
             };
             (folder_job.actor, "folder operations", ids)
         }
+        // Q938's task delete carries one item and is counted as one, as the
+        // move beside it is: the packet's one `InventoryData` block names one row.
+        crate::inventory_ops::OpJob::RemoveTaskItem(remove_job) => {
+            (remove_job.actor, "task deletes", 1)
+        }
         // Q929's two. The count is the packet's blocks, as a move's is: the job
         // carries every `Data.ItemID` the packet named and the walk makes two
         // service calls per id inside it.
@@ -17320,6 +17457,39 @@ fn answer(
             // owner (Q571e1). The worn group is not touched: neither row has
             // one.
             let _ = reply.send(scene.remove_stored_attachment(agent, point, item));
+        }
+        // Q938's task delete whose service half is done: the copy is in the
+        // remover's Trash and its reply is queued, so the frame runs 1931-1943 —
+        // the re-check, the removal that takes the row out of the part whether or
+        // not it could be copied, and the properties reply — frees the place and
+        // gives the viewer's deferred operations their turn against the row as the
+        // removal left it, as the pin's serialized circuit would. The drain is
+        // Q915's and shared, because the two handlers share one queue.
+        Request::RemoveTaskItemDone {
+            actor,
+            local_id,
+            item_id,
+            slot,
+            generation,
+        } => {
+            scene.apply_remove_task_item_done(actor, local_id, item_id);
+            drop(slot);
+            scene.drain_queued_task_moves(actor, generation);
+        }
+        // Q938's task delete whose service half ended with no answer: the pin
+        // throws at 1922 on a missing Trash folder and rethrows at 847 on a failed
+        // add, and either way the handler ends with no reply, no 1931 removal and
+        // the row in the part. Free the place and give the viewer's deferred
+        // operations their turn against the row left where it was, tied to the
+        // circuit's generation so a stale completion leaves a replacement's queue
+        // alone, as Q915's review required of the move.
+        Request::RemoveTaskItemThrew {
+            actor,
+            slot,
+            generation,
+        } => {
+            drop(slot);
+            scene.drain_queued_task_moves(actor, generation);
         }
         #[cfg(test)]
         Request::ReportedStats { values, reply } => {
@@ -45481,6 +45651,7 @@ mod tests {
     mod sun_settings_replay;
     mod targets_replay;
     mod task_inventory_move;
+    mod task_inventory_remove;
     mod task_inventory_replay;
     mod telehub_replay;
     mod teleports;
@@ -104402,9 +104573,9 @@ mod tests {
         }
     }
 
-    /// The Q711 buy fixture: 32 buy cases and 11 Q915 move cases replayed
-    /// against the rebuilt world. The 44th entry carries the crc probes, which
-    /// [`crate::descendents`]'s tests own.
+    /// The Q711 buy fixture: 32 buy cases, 11 Q915 move cases and 9 Q938 delete
+    /// cases replayed against the rebuilt world. The 53rd entry carries the crc
+    /// probes, which [`crate::descendents`]'s tests own.
     #[test]
     fn the_buy_fixture_matches_pin10() {
         let text = include_str!("../../../fixtures/object-buy/cases.json");
@@ -104416,9 +104587,10 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the buy fixture parses");
         let cases = cases.as_array().expect("the buy fixture is an array");
-        assert_eq!(cases.len(), 44, "the buy fixture case count");
+        assert_eq!(cases.len(), 53, "the buy fixture case count");
         let mut buys = 0;
         let mut moves = 0;
+        let mut removes = 0;
         for case in cases {
             if case.get("probes").is_some() {
                 continue;
@@ -104432,11 +104604,16 @@ mod tests {
                     moves += 1;
                     replay_move_task_case(case);
                 }
+                "remove-task" => {
+                    removes += 1;
+                    replay_remove_task_case(case);
+                }
                 other => panic!("{}: the op {other}", case["name"].as_str().unwrap_or("?")),
             }
         }
         assert_eq!(buys, 32, "the buy case count");
         assert_eq!(moves, 11, "the Q915 move case count");
+        assert_eq!(removes, 9, "the Q938 delete case count");
     }
 
     /// One case: the world rebuild under the case's money state and
@@ -105325,6 +105502,418 @@ mod tests {
         // The scene after: every group's stamp and every member in full, which
         // is where the row that left and the row that stayed are read. The pin's
         // scheduling state is not compared (docs/found/Q710.md).
+        assert_buy_groups(
+            &name,
+            "scene",
+            &case["scene"]["groups"],
+            &frame,
+            &build_local_of,
+            &ticks_before,
+        );
+    }
+
+    /// One Q938 case: the world rebuild, the delete out of the named part, and
+    /// then the four things the recording carries — the job the frame owes the
+    /// worker, the properties replies the two viewers get, the alerts the asker
+    /// hears, and the stored scene after.
+    ///
+    /// It is the move's replay with the folder taken out, and the difference the
+    /// two recordings witness is the row's fate and not the copy's. Both carry a
+    /// copyable row over a part its asker owns: `move-task-owner-takes-copyable`
+    /// leaves the row in the part because 2036's test refuses
+    /// `RemoveNonCopyTaskItemFromPrim`, and `remove-task-owner-takes-copyable`
+    /// empties it because 1931 re-reads the row after 1922's add. A delete that
+    /// reused the move's removal is red on the second and green on the first,
+    /// which is why both are in the fixture.
+    ///
+    /// The pin's own throw is carried too. `remove-task-no-trash-folder` is the
+    /// one case the oracle built on a world with no Trash folder, and 1922's
+    /// `destFolder.ID` ends the handler with a `NullReferenceException`: nothing
+    /// stored, nothing sent, the row left where it was. Ferroan cannot see that
+    /// absence from the packet — the Trash read at 1916 is the worker's — so its
+    /// frame posts the job first and the divergence is the one line this replay
+    /// states out loud: the recording owes no add and the frame owes one job. The
+    /// case then drives the threw completion the worker posts for it rather than
+    /// the done one, and from there the scene and the wire are the pin's exactly.
+    /// [`docs/found/Q938.md`](../../../docs/found/Q938.md) records it.
+    fn replay_remove_task_case(case: &serde_json::Value) {
+        let name = case["name"].as_str().unwrap_or("?").to_owned();
+        let world = &case["world"];
+        let mut agents: HashMap<String, Uuid> = HashMap::new();
+        for key in ["owner", "stranger", "deed", "region"] {
+            agents.insert(key.to_owned(), fx_uuid(&world["agents"][key]));
+        }
+        let owner = agents["owner"];
+        let stranger = agents["stranger"];
+
+        let mut groups = Vec::new();
+        let mut part_names: Vec<(String, Uuid)> = Vec::new();
+        for spec in world["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: world groups"))
+        {
+            let parts = spec["parts"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: group parts"));
+            let root_position = link_fixture_vec(&parts[0]["position"]);
+            let mut built = Vec::new();
+            for (index, part) in parts.iter().enumerate() {
+                let part =
+                    buy_fixture_part(part, root_position, &agents, world, index, parts.len());
+                part_names.push((part.name.clone(), part.uuid));
+                built.push(part);
+            }
+            groups.push(crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: built,
+            });
+        }
+        let frame = link_test_frame(estate(owner), groups);
+        frame.set_propagate_permissions(world["propagate"].as_bool().expect("a propagate flag"));
+        frame.set_bypass_permissions(false);
+
+        // Q915's design, point 1, and Q938's queue is that design's shared one:
+        // each replay viewer is seated by a circuit of its own admission
+        // generation and the 287 the case posts carries the same one, so a
+        // delete deferred behind a drag re-runs against the row the drag left.
+        let owner_generation = Uuid::from_u128(0x915_0070);
+        let stranger_generation = Uuid::from_u128(0x915_0071);
+        let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+        login_as(
+            &frame,
+            owner,
+            pose_at([132.0, 64.0, 25.0]),
+            owner_generation,
+        );
+        login_as(
+            &frame,
+            stranger,
+            pose_at([136.0, 64.0, 25.0]),
+            stranger_generation,
+        );
+        frame
+            .arrive(owner, pose_at([132.0, 64.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .arrive(stranger, pose_at([136.0, 64.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let _ = owner_feed.drain_properties(10_000);
+        let _ = stranger_feed.drain_properties(10_000);
+        let _ = agent_alert_texts(&owner_feed);
+        let _ = agent_alert_texts(&stranger_feed);
+
+        let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                build_local_of.insert(part.uuid, part.local_id);
+            }
+        }
+        let name_local: HashMap<&str, u32> = part_names
+            .iter()
+            .map(|(part_name, part_uuid)| {
+                (
+                    part_name.as_str(),
+                    *build_local_of
+                        .get(part_uuid)
+                        .unwrap_or_else(|| panic!("{name}: {part_name} was not admitted")),
+                )
+            })
+            .collect();
+        let mut ticks_before: HashMap<u32, i64> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                ticks_before.insert(
+                    part.local_id,
+                    frame.objects.changed_ticks_for_test(part.local_id),
+                );
+            }
+        }
+
+        assert_buy_groups(
+            &name,
+            "before",
+            &case["before"]["groups"],
+            &frame,
+            &build_local_of,
+            &ticks_before,
+        );
+
+        let input = &case["input"];
+        let agent = *agents
+            .get(
+                input["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: agent")),
+            )
+            .unwrap_or_else(|| panic!("{name}: an unknown agent"));
+        let feed = if agent == owner {
+            &owner_feed
+        } else {
+            &stranger_feed
+        };
+        let other = if agent == owner {
+            &stranger_feed
+        } else {
+            &owner_feed
+        };
+
+        // The part: a name the world gave it, or a local id of its own, which is
+        // what 1901-1903's missing part spends.
+        let local_id = match input["part"].as_str() {
+            Some(part_name) => *name_local
+                .get(part_name)
+                .unwrap_or_else(|| panic!("{name}: part {part_name}")),
+            None => input["part"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: a part name or a local id"))
+                as u32,
+        };
+        // The item: `missing` is 1912-1914's row — a valid uuid no part holds —
+        // and a name the uuid the world gave that task item as it built it.
+        let item_id = match input["item"].as_str().expect("an item") {
+            "missing" => Uuid::parse_str("71110000-0000-4000-8000-0000000004ff")
+                .expect("the fixture's missing item"),
+            item_name => {
+                let mut found = None;
+                for spec in world["groups"].as_array().expect("world groups") {
+                    for part in spec["parts"].as_array().expect("group parts") {
+                        for row in part["items"].as_array().into_iter().flatten() {
+                            if row["name"].as_str() == Some(item_name) {
+                                found = Some(fx_uuid(&row["uuid"]));
+                            }
+                        }
+                    }
+                }
+                found.unwrap_or_else(|| panic!("{name}: the world names no item {item_name}"))
+            }
+        };
+
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .unwrap_or_else(|| panic!("{name}: the inventory op inbox"));
+        let agent_generation = if agent == owner {
+            owner_generation
+        } else {
+            stranger_generation
+        };
+        frame
+            .remove_task_inventory(agent, local_id, item_id, agent_generation)
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let mut jobs = Vec::new();
+        loop {
+            match inbox.try_recv() {
+                Ok(job) => jobs.push(job),
+                Err(error) => {
+                    assert!(
+                        matches!(error, tokio::sync::mpsc::error::TryRecvError::Empty),
+                        "{name}: the inbox: {error}"
+                    );
+                    break;
+                }
+            }
+        }
+
+        let recorded_items = case["scene"]["services"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if case["threw"].is_null() {
+            // No job for a refusal and no job for a row that was not there: the
+            // recording's service rows are the whole of what the worker would do.
+            assert_eq!(
+                jobs.len(),
+                recorded_items.len(),
+                "{name}: the frame owed the worker one job per recorded add"
+            );
+            for job in jobs {
+                let crate::inventory_ops::OpJob::RemoveTaskItem(job) = job else {
+                    panic!("{name}: a 287 queues a remove-task job");
+                };
+                assert_eq!(
+                    job.actor, agent,
+                    "{name}: the circuit's authenticated agent"
+                );
+                assert_eq!(job.local_id, local_id, "{name}: the part the packet named");
+                assert_eq!(job.item_id, item_id, "{name}: the row the packet named");
+                let recorded = recorded_items
+                    .iter()
+                    .find(|row| row["name"].as_str() == Some(job.item.name.as_str()))
+                    .unwrap_or_else(|| {
+                        panic!("{name}: the recording has no added item {}", job.item.name)
+                    });
+                let word = |field: &str| {
+                    recorded[field]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: a {field}")) as u32
+                };
+                assert_eq!(
+                    job.item.owner_id,
+                    fx_uuid(&recorded["owner"]),
+                    "{name}: 1975's owner"
+                );
+                assert_eq!(
+                    job.item.asset_id,
+                    fx_uuid(&recorded["asset_id"]),
+                    "{name}: the asset"
+                );
+                assert_eq!(
+                    job.item.asset_type,
+                    recorded["asset_type"].as_i64().expect("a type") as i32,
+                    "{name}: 1979's asset type"
+                );
+                assert_eq!(
+                    job.item.inv_type,
+                    recorded["inv_type"].as_i64().expect("an inv type") as i32,
+                    "{name}: the inventory type"
+                );
+                assert_eq!(job.item.base_mask, word("base"), "{name}: the base mask");
+                assert_eq!(
+                    job.item.current_mask,
+                    word("current"),
+                    "{name}: the current mask"
+                );
+                assert_eq!(
+                    job.item.next_owner_mask,
+                    word("next"),
+                    "{name}: the next mask"
+                );
+                assert_eq!(
+                    job.item.everyone_mask,
+                    word("everyone"),
+                    "{name}: the everyone mask"
+                );
+                assert_eq!(job.item.group_mask, word("group"), "{name}: the group mask");
+                assert_eq!(job.item.flags, word("flags"), "{name}: the flags");
+                // As for the move: the worker posts the completion once its reply
+                // is queued, the replay posts it here, and whether the row leaves
+                // the part is the frame's to re-read at 1931 over the row as the
+                // completion finds it. The stored scene compared below is where
+                // that answer meets the recording — and where the copyable row
+                // leaves and the move's stays apart.
+                frame
+                    .remove_task_item_done(
+                        job.actor,
+                        job.local_id,
+                        job.item_id,
+                        job.slot,
+                        job.generation,
+                    )
+                    .unwrap();
+            }
+        } else {
+            // 1922's `NullReferenceException`. The pin stored nothing and sent
+            // nothing; Ferroan's frame had not read the Trash when the packet was
+            // answered, so it owes the job and the worker owes the threw
+            // completion. Driving that completion is what makes the rest of the
+            // comparison the pin's: the row is left where it was, the queue is
+            // released and the next delete for this circuit gets its turn.
+            assert!(
+                recorded_items.is_empty(),
+                "{name}: the pin stored no item past its throw"
+            );
+            assert_eq!(
+                jobs.len(),
+                1,
+                "{name}: the frame admitted the delete before the service read"
+            );
+            for job in jobs {
+                let crate::inventory_ops::OpJob::RemoveTaskItem(job) = job else {
+                    panic!("{name}: a 287 queues a remove-task job");
+                };
+                frame
+                    .remove_task_item_threw(job.actor, job.slot, job.generation)
+                    .unwrap();
+            }
+        }
+        wait_frames(&frame, 3);
+
+        // The properties replies, for both viewers. 1943 is
+        // `SendObjectPropertiesReply` (`LLClientView.cs` 6202-6205) and not
+        // `ScheduleFullUpdate`: one `ObjectProperties` (Medium 9) enqueued on
+        // `m_entityProps` for the viewer the packet named and nothing for the
+        // other, which is what makes the three cases that reach 1943 carry a
+        // `props` row and the six that answer no reply carry an empty one. The
+        // pin's local id is read off the scene's own members, as the buy replay
+        // reads it, and the block is decoded with that replay's own reader.
+        let scene_groups = case["scene"]["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: scene groups"));
+        let mut pin_local_of: HashMap<u32, Uuid> = HashMap::new();
+        for group in scene_groups {
+            for member in group["members"].as_array().expect("members") {
+                pin_local_of.insert(
+                    member["local"].as_u64().expect("a local") as u32,
+                    fx_uuid(&member["uuid"]),
+                );
+            }
+        }
+        for client in case["wire"]["clients"].as_array().expect("wire clients") {
+            let who = client["who"].as_str().expect("who");
+            let target = if who == "owner" {
+                &owner_feed
+            } else {
+                &stranger_feed
+            };
+            let ferroan_replies: Vec<Uuid> = target
+                .drain_properties(10_000)
+                .objects
+                .iter()
+                .map(|block| sale_block(block).object_id)
+                .collect();
+            let expected: Vec<Uuid> = client["props"]
+                .as_array()
+                .expect("props")
+                .iter()
+                .map(|row| {
+                    let local = row["local"].as_u64().expect("a local") as u32;
+                    *pin_local_of
+                        .get(&local)
+                        .unwrap_or_else(|| panic!("{name}: a prop local id the scene never holds"))
+                })
+                .collect();
+            assert_eq!(ferroan_replies, expected, "{name}: the properties replies");
+        }
+
+        // The alerts. The pin's text is bare at 1966; the "/" on the recording's
+        // wire is `SendAgentAlertMessage`'s own prepend (`LLClientView.cs`
+        // 3237-3238) and ferroan's feed adds it at the packet, so the comparison
+        // is over the bare text. 1927 sends it non-modally, as 2113 does.
+        let recorded_alerts: Vec<String> = case["wire"]["clients"]
+            .as_array()
+            .expect("wire clients")
+            .iter()
+            .flat_map(|client| client["packets"].as_array().into_iter().flatten())
+            .filter(|packet| packet["kind"].as_str() == Some("agent_alert"))
+            .map(|packet| {
+                assert!(
+                    !packet["modal"].as_bool().expect("a modal flag"),
+                    "{name}: 1927 sends it non-modally"
+                );
+                let message = packet["message"].as_str().expect("a message");
+                message.strip_prefix('/').unwrap_or(message).to_owned()
+            })
+            .collect();
+        assert_eq!(
+            agent_alert_texts(feed),
+            recorded_alerts,
+            "{name}: the alerts"
+        );
+        assert!(
+            agent_alert_texts(other).is_empty(),
+            "{name}: the other viewer hears nothing"
+        );
+
         assert_buy_groups(
             &name,
             "scene",
