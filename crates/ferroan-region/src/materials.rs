@@ -73,21 +73,37 @@
 //! asks for in its seed, not from what the region registered
 //! (`crates/ferroan-client/src/caps.rs` 1013-1014, `docs/found/Q65c3b.md`).
 //!
-//! Five divergences are recorded in `docs/found/Q923.md`, and the first two have
-//! files of their own under `docs/tranquillity-bugs/`. The pin's `preprocess`
-//! writes `StatusCode = OK` at 262 after every arm but the default, so the 400 a
-//! POST's own `catch` sets (482, 537) never reaches the wire and a malformed
-//! request is answered 200 with no body, which Ferroan answers as the 400 it
-//! means (TB467). One `Zipped` element type throws where the rest answer bytes:
-//! `AsBinary` on a **map** throws at 491, which sits outside the `try` at 493, so
-//! the throw unwinds past 262 and `SimpleStreamHandler.Handle`'s catch (98-101)
-//! answers 500 and logs nothing at all — Ferroan refuses the same body with a 400
-//! (TB468). The whole-store reply sorts by id where the pin enumerates a
-//! dictionary. One `Zipped` element is refused past
-//! [`MAX_ZIPPED_BYTES`](ferroan_scene::materials_store::MAX_ZIPPED_BYTES) where
-//! the pin inflates without a cap. And one request is refused past
-//! [`MAX_REQUEST_IDS`](ferroan_scene::materials_store::MAX_REQUEST_IDS) ids
-//! where the pin counts nothing.
+//! The divergences this file carries are recorded in `docs/found/Q923.md`, and
+//! the first two have files of their own under `docs/tranquillity-bugs/`. The
+//! pin's `preprocess` writes `StatusCode = OK` at 262 after every arm but the
+//! default, so the 400 a POST's own `catch` sets (482, 537) never reaches the
+//! wire and a malformed request is answered 200 with no body, which Ferroan
+//! answers as the 400 it means (TB467). One `Zipped` element type throws where
+//! the rest answer bytes: `AsBinary` on a **map** throws at 491, which sits
+//! outside the `try` at 493, so the throw unwinds past 262 and
+//! `SimpleStreamHandler.Handle`'s catch (98-101) answers 500 and logs nothing at
+//! all — Ferroan refuses the same body with a 400 (TB468). The whole-store reply
+//! sorts by id where the pin enumerates a dictionary. One `Zipped` element is
+//! refused past [`MAX_ZIPPED_BYTES`](ferroan_scene::materials_store::MAX_ZIPPED_BYTES)
+//! where the pin inflates without a cap. And one request is refused past
+//! [`MAX_REQUEST_IDS`](ferroan_scene::materials_store::MAX_REQUEST_IDS) ids where
+//! the pin counts nothing.
+//!
+//! Three more belong to the fill and not to the wire, and each is a divergence
+//! about *when* work happens rather than about what an answer says. The pin
+//! fetches an admitted part's assets on the scene-load thread inside
+//! `EventManager_OnObjectAddedToScene` (212-219), so a slow asset service slows
+//! the rez; Ferroan admits on the frame thread and resolves on the region's tokio
+//! side, so what it slows is the read that follows. The pin attempts each
+//! reference once per add and never again — 396 leaves the face alone on a null
+//! or a failed answer and the event fires once — while [`resolve_pending`] retries
+//! an id the service did not hold, up to
+//! [`MAX_TRACKED_MATERIAL_ATTEMPTS`] fetches counted per id and not per pass. And
+//! an element whose `ID` names no uuid is skipped here, where the pin's
+//! `AsUUID()` at 310 answers `UUID.Zero` and 311-323 adopt the element under it;
+//! a nil row is a material no viewer can use and no asset service can answer.
+//! What no fill on either side reaches is a material a viewer writes:
+//! `RenderMaterialsPutCap` is the pin's second fill and this file refuses it.
 
 use std::sync::{Arc, Mutex};
 
@@ -204,26 +220,297 @@ pub struct MaterialsCaps {
     /// ported module takes (`crate::service_door::Now`), and the tests drive it
     /// with an explicit one.
     now: Now,
+    /// The frame the parts are admitted on (Q923), read for the material ids the
+    /// admissions left behind. `None` when the region has no frame to read. The
+    /// frame records nothing until the start pushes `[Materials] enable_materials`
+    /// onto it, so a region whose module is off has a queue that stays empty
+    /// rather than one that fills and reports a drop nobody will drain.
+    frame: Option<Arc<ferroan_scene::TerrainFrame>>,
+    /// The asset service the outstanding ids are resolved through (Q923), the one
+    /// the region start built for the fill. `None` is the degraded region the
+    /// pin's null `AssetService` throws out of, and the frame's queue is then left
+    /// alone rather than taken and failed: an id taken with no service to resolve
+    /// it with is an id lost.
+    assets: Option<crate::remote_asset::AssetClient>,
+    /// The ids the start's pass left and the admissions have named since, each
+    /// with the number of fetches it has had (Q923). Bounded by
+    /// [`MAX_TRACKED_MATERIAL_IDS`] and worked through under
+    /// [`MAX_CONTINUATION_FILL`]. Its own lock and never held across an await,
+    /// the way the store's is not.
+    outstanding: Mutex<Vec<(Uuid, u8)>>,
 }
 
 impl MaterialsCaps {
-    /// A capability over `store`, reading the clock `region_clock` answers.
-    pub fn new(store: Arc<Mutex<MaterialsStore>>) -> Self {
-        Self {
-            store,
-            now: region_clock(),
-        }
+    /// A capability over `store`, reading the clock `region_clock` answers, with
+    /// the frame and the asset service the admission continuation reads (Q923)
+    /// and the ids the region start's pass left outstanding.
+    pub fn new(
+        store: Arc<Mutex<MaterialsStore>>,
+        frame: Option<Arc<ferroan_scene::TerrainFrame>>,
+        assets: Option<crate::remote_asset::AssetClient>,
+        outstanding: Vec<Uuid>,
+    ) -> Self {
+        Self::build(store, frame, assets, outstanding, region_clock())
     }
 
     /// A capability over `store` with an explicit clock, for a test that has to
-    /// cross the thirty-second window at 756.
+    /// cross the thirty-second window at 756. No frame and no asset service, so
+    /// the continuation reads nothing and resolves nothing; a test that needs
+    /// either takes [`Self::with_source`].
     pub fn with_clock(store: Arc<Mutex<MaterialsStore>>, now: Now) -> Self {
-        Self { store, now }
+        Self::build(store, None, None, Vec::new(), now)
+    }
+
+    /// A capability over `store` with an explicit clock, a frame to read the
+    /// admitted ids from and an asset service to resolve them with (Q923).
+    pub fn with_source(
+        store: Arc<Mutex<MaterialsStore>>,
+        frame: Option<Arc<ferroan_scene::TerrainFrame>>,
+        assets: Option<crate::remote_asset::AssetClient>,
+        outstanding: Vec<Uuid>,
+        now: Now,
+    ) -> Self {
+        Self::build(store, frame, assets, outstanding, now)
+    }
+
+    fn build(
+        store: Arc<Mutex<MaterialsStore>>,
+        frame: Option<Arc<ferroan_scene::TerrainFrame>>,
+        assets: Option<crate::remote_asset::AssetClient>,
+        outstanding: Vec<Uuid>,
+        now: Now,
+    ) -> Self {
+        if outstanding.len() > MAX_TRACKED_MATERIAL_IDS {
+            ferroan_diag::drop_bound(
+                ferroan_diag::MATERIALS_TRACKED_IDS,
+                ferroan_diag::Kind::Hard,
+                MAX_TRACKED_MATERIAL_IDS as u64,
+                outstanding.len() as u64,
+                "RenderMaterials",
+            );
+        }
+        Self {
+            store,
+            frame,
+            assets,
+            now,
+            outstanding: Mutex::new(
+                outstanding
+                    .into_iter()
+                    .take(MAX_TRACKED_MATERIAL_IDS)
+                    .map(|id| (id, 0))
+                    .collect(),
+            ),
+        }
     }
 
     /// The store this capability reads and the rest of the row fills.
     pub fn store(&self) -> &Arc<Mutex<MaterialsStore>> {
         &self.store
+    }
+
+    /// Resolve what the parts admitted since the last read named, and what the
+    /// region start's pass left (Q923).
+    ///
+    /// The pin's fill runs when an object joins the scene and not when a viewer
+    /// asks: `EventManager_OnObjectAddedToScene` (`Scene.cs` 2843 at Pin10
+    /// `7dbaf74dd6`) is raised on the add, `MaterialsModule` subscribes at 99 and
+    /// processes each part at 217, so a GET on a region that rezzed since the
+    /// start answers a store the rezzes have already filled. Ferroan admits on
+    /// the frame thread and reads the asset service on this side, so the ids wait
+    /// on the frame's queue and a read is what collects them. `docs/found/Q923.md`
+    /// records the divergence: the material is in the store before the first read
+    /// on both sides, and what differs is the window between an add and the read
+    /// that follows it.
+    ///
+    /// A read with nothing outstanding takes the queue, finds it empty and does
+    /// no work. A region with no asset service returns before taking anything,
+    /// because an id taken with no service to resolve it with is an id lost; a
+    /// region with no frame still works through what it carries, because that
+    /// debt is its own and not the frame's. The work itself is bounded by
+    /// [`MAX_CONTINUATION_FILL`] and each id by [`MAX_TRACKED_MATERIAL_ATTEMPTS`],
+    /// and the ids a pass does not reach are carried to the next one rather than
+    /// dropped.
+    async fn resolve_pending(&self) {
+        let Some(assets) = self.assets.as_ref() else {
+            return;
+        };
+        let admitted = self
+            .frame
+            .as_ref()
+            .map_or_else(Vec::new, |frame| frame.pending_material_ids());
+        // Taken rather than read: two reads arriving together would otherwise
+        // resolve the same id twice, and `decode_asset` on an id the store
+        // already holds raises its refcount rather than skipping it.
+        let mut work: Vec<(Uuid, u8)> = self
+            .outstanding
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .drain(..)
+            .collect();
+        if work.is_empty() && admitted.is_empty() {
+            return;
+        }
+        work.extend(admitted.into_iter().map(|id| (id, 0)));
+
+        // The ids the store already holds are dropped without a fetch, as 386-389
+        // drops them: the pin's already-held branch raises the count and returns
+        // false before 392, and an id a part's attribute or an earlier read put
+        // there needs no asset. The list is bounded here too, so a burst of
+        // admissions cannot hand the pass more work than it may carry.
+        let mut kept: Vec<(Uuid, u8)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut overflow = 0usize;
+        for (id, attempts) in work {
+            if !seen.insert(id) {
+                continue;
+            }
+            if kept.len() >= MAX_TRACKED_MATERIAL_IDS {
+                overflow += 1;
+                continue;
+            }
+            let held = match self.store.lock() {
+                Ok(store) => store.get(id).is_some(),
+                Err(poison) => poison.into_inner().get(id).is_some(),
+            };
+            if held {
+                continue;
+            }
+            kept.push((id, attempts));
+        }
+        let carried = kept.len();
+        if overflow > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::MATERIALS_TRACKED_IDS,
+                ferroan_diag::Kind::Hard,
+                MAX_TRACKED_MATERIAL_IDS as u64,
+                (carried + overflow) as u64,
+                "RenderMaterials",
+            );
+        }
+
+        let started = (self.now)();
+        let mut changed = false;
+        let mut rest: Vec<(Uuid, u8)> = Vec::new();
+        let mut resolved = 0usize;
+        let mut given_up = 0usize;
+        let mut deferred = false;
+        for (index, (id, attempts)) in kept.iter().copied().enumerate() {
+            // One reading per id, as the start's fill takes one per fetch: a test
+            // that drives the clock by hand counts the readings and a second one
+            // here would make every such count wrong.
+            let elapsed = (self.now)() - started;
+            if elapsed >= MAX_CONTINUATION_FILL.as_secs_f64() {
+                rest.extend(kept[index..].iter().copied());
+                deferred = true;
+                ferroan_diag::hit(&ferroan_diag::Hit {
+                    id: ferroan_diag::MATERIALS_CONTINUATION_FILL,
+                    kind: ferroan_diag::Kind::Soft,
+                    configured: MAX_CONTINUATION_FILL.as_millis() as u64,
+                    observed: (elapsed * 1000.0) as u64,
+                    action: ferroan_diag::Action::Delay,
+                    route: "RenderMaterials",
+                    agent_id: None,
+                });
+                break;
+            }
+            if self.fetch_and_decode(assets, id).await {
+                resolved += 1;
+                changed = true;
+                continue;
+            }
+            // 396: a miss leaves the face alone. The id is carried for another
+            // attempt and given up on at the figure, because the continuation is
+            // a retry and AGENTS.md §6 bounds retries.
+            let next = attempts + 1;
+            if next >= MAX_TRACKED_MATERIAL_ATTEMPTS {
+                given_up += 1;
+                ferroan_diag::drop_bound(
+                    ferroan_diag::MATERIALS_TRACK_ATTEMPTS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_TRACKED_MATERIAL_ATTEMPTS as u64,
+                    next as u64,
+                    "RenderMaterials",
+                );
+                continue;
+            }
+            rest.push((id, next));
+        }
+
+        // What the pass did not reach is carried to the next read rather than
+        // dropped, which is the whole of the second finding: the review put one
+        // recorded face behind two hundred and fifty six dead references and it
+        // never appeared in a reply again, because nothing went back for it.
+        let mut carrying = self
+            .outstanding
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut dropped = 0usize;
+        for entry in rest {
+            if carrying.len() >= MAX_TRACKED_MATERIAL_IDS {
+                dropped += 1;
+                continue;
+            }
+            if carrying.iter().any(|(held, _)| *held == entry.0) {
+                continue;
+            }
+            carrying.push(entry);
+        }
+        let length = carrying.len();
+        drop(carrying);
+        if dropped > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::MATERIALS_TRACKED_IDS,
+                ferroan_diag::Kind::Hard,
+                MAX_TRACKED_MATERIAL_IDS as u64,
+                (length + dropped) as u64,
+                "RenderMaterials",
+            );
+        }
+        if changed {
+            // The thirty-second cache at 756-779 holds the document the last GET
+            // computed and a material resolved now is not in it. The pin has no
+            // such cache to invalidate — it fills the collection before the first
+            // request reaches it — so this is Ferroan's own bookkeeping and
+            // `docs/found/Q923.md` records it.
+            match self.store.lock() {
+                Ok(mut store) => store.invalidate_get_cache(),
+                Err(poison) => poison.into_inner().invalidate_get_cache(),
+            }
+        }
+        if resolved > 0 || given_up > 0 || deferred {
+            tracing::debug!(
+                resolved,
+                given_up,
+                deferred,
+                carried = length,
+                "the region resolved the material ids its admitted objects named"
+            );
+        }
+    }
+
+    /// One fetch and one decode (Q923): `true` when the store's answer for the id
+    /// is now final — an asset that decoded to a record, or to an ordinary diffuse
+    /// face 413-420 stores nothing for — and `false` for a miss, a transport
+    /// failure and an asset that would not decode, each of which 396 leaves the
+    /// face alone.
+    async fn fetch_and_decode(&self, assets: &crate::remote_asset::AssetClient, id: Uuid) -> bool {
+        let Ok(Some(data)) = assets.get_asset(id).await else {
+            return false;
+        };
+        let Ok(mut guard) = self.store.lock() else {
+            // As in the start's fill: a thread that died inside the lock takes
+            // the next caller with it, so the id is given up on and the read
+            // goes on rather than failing the request.
+            tracing::warn!(
+                "the materials store lock was poisoned during the materials continuation"
+            );
+            return true;
+        };
+        matches!(
+            guard.decode_asset(id, &data),
+            DecodedAsset::Stored(_) | DecodedAsset::Cleared
+        )
     }
 
     /// The capability handler for the region's caps chain.
@@ -249,6 +536,14 @@ impl MaterialsCaps {
         if exchange.name != RENDER_MATERIALS_CAP {
             return CapAnswer::miss();
         }
+        // Q923: the pin's fill runs on the add and not on the read, so a viewer
+        // asking after a rez gets a store the rez already filled. Ferroan's
+        // admission is on the frame thread and the asset service on this side, so
+        // the read is where the two meet: the ids the admissions left are
+        // resolved before the answer is computed, and a GET in the same request
+        // therefore names the material the object that arrived since the last read
+        // references. See `resolve_pending`.
+        self.resolve_pending().await;
         match exchange.method.as_str() {
             "GET" => self.get(),
             "POST" => self.post(&exchange.body),
@@ -472,8 +767,12 @@ fn poisoned() -> CapAnswer {
 /// `MaterialID` names, on the scene-load thread and one after another, so a region
 /// whose stored objects reference a thousand materials reads a thousand assets
 /// before it answers its first request. This is the count AGENTS.md §6 asks for
-/// instead, and it bounds the walk and the fetches together: the walk stops
-/// collecting at it and the fetch loop then has no more than that many to do.
+/// instead, and it bounds one **pass**: the walk collects to
+/// [`MAX_TRACKED_MATERIAL_IDS`] and the pass then fetches no more than this many,
+/// leaving the rest on [`MaterialsFill::outstanding`] for the capability's read
+/// path to work through. An earlier reading bounded the collection with it as
+/// well, which is what made the review's second finding permanent — the ids past
+/// the bound were dropped and nothing ever went back for them.
 pub const MAX_STARTUP_MATERIAL_ASSETS: usize = 256;
 
 /// The wall time one start's fill may take, [`MAX_STARTUP_MATERIAL_ASSETS`]'s
@@ -486,12 +785,60 @@ pub const MAX_STARTUP_MATERIAL_ASSETS: usize = 256;
 /// the ceiling plus that one in-flight timeout.
 pub const MAX_STARTUP_FILL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The most distinct material ids the capability carries between reads (Q923).
+///
+/// The figure the start's walk collects to, and the length of the outstanding
+/// list [`MaterialsCaps`] works through on each later read. It is larger than
+/// [`MAX_STARTUP_MATERIAL_ASSETS`] on purpose: that bound ends one *pass* and
+/// this one ends the *carrying*, so a region whose stored objects reference more
+/// materials than one pass can fetch still has every id it named on the list for
+/// the next read to work through, and only a region referencing more than this
+/// many loses one — which is the review's second finding, the face behind two
+/// hundred and fifty six dead references that no reply ever named again.
+///
+/// The pin counts nothing here either: 212-219 walks every part of every group
+/// the scene admits and 392 attempts the lookup for each id it meets.
+pub const MAX_TRACKED_MATERIAL_IDS: usize = 1024;
+
+/// How many times the capability fetches one outstanding material id before it
+/// gives up on it (Q923).
+///
+/// AGENTS.md §6 names retries among the sizes to bound and the continuation is a
+/// retry: an asset the service refused once is refused again on the next read,
+/// and without a figure a region holding a thousand dead references would spend a
+/// thousand fetches on every request for the life of the region. The pin has no
+/// such figure because it has no such loop — 392 attempts the lookup once on the
+/// scene-load thread and 396 returns from that face on a miss — so a material
+/// whose asset is absent is absent for the life of the region there rather than
+/// re-asked about. Giving up here is not a refusal: the id leaves the list, the
+/// store answers the empty document for it as it did before, and a later restart
+/// reads it again from the parts.
+pub const MAX_TRACKED_MATERIAL_ATTEMPTS: u8 = 3;
+
+/// The wall time one capability read may spend resolving outstanding material
+/// ids (Q923).
+///
+/// [`MAX_TRACKED_MATERIAL_IDS`] is not enough on its own: every fetch carries its
+/// own thirty-second timeout (`remote_asset.rs` 104), so a thousand outstanding
+/// ids against an asset service that accepts and never answers is a request that
+/// hangs for hours. The ceiling is checked between fetches and not inside one, so
+/// the worst case is the ceiling plus that one in-flight timeout, and the ids it
+/// leaves are carried to the next read rather than dropped — which is the
+/// difference between this and [`MAX_STARTUP_FILL`], whose ceiling ends the
+/// start's fill for good.
+pub const MAX_CONTINUATION_FILL: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Why one start's fill stopped before it ran out of groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FillStop {
-    /// The walk named [`MAX_STARTUP_MATERIAL_ASSETS`] distinct ids.
+    /// The walk named [`MAX_TRACKED_MATERIAL_IDS`] distinct ids, so the ids of
+    /// the parts it went on to read are not carried.
+    Collected,
+    /// The pass fetched [`MAX_STARTUP_MATERIAL_ASSETS`] distinct ids. The ids it
+    /// left are on [`MaterialsFill::outstanding`], not lost.
     Count,
-    /// [`MAX_STARTUP_FILL`] elapsed before the fetches were done.
+    /// [`MAX_STARTUP_FILL`] elapsed before the fetches were done. The ids it left
+    /// are on [`MaterialsFill::outstanding`], not lost.
     Time,
 }
 
@@ -508,6 +855,17 @@ pub struct MaterialsFill {
     /// How many decoded to an ordinary diffuse face, which 413-420 clears the
     /// face's id for and stores nothing.
     pub cleared: usize,
+    /// How many `{ID, Material}` elements the parts' own `OpenSim`/`Materials`
+    /// attributes contributed, before any asset was fetched (348).
+    pub adopted: usize,
+    /// The distinct ids the walk named and this pass did not fetch, in the order
+    /// it met them (Q923). [`MaterialsCaps`] carries them and works through them
+    /// on the next read, which is what makes [`FillStop::Count`] and
+    /// [`FillStop::Time`] the end of a pass rather than the end of the region's
+    /// chance. Empty when the walk ran to the end of the groups, and also when
+    /// [`FillStop::Collected`] cut them: an id the collection bound dropped is
+    /// dropped and not carried, because the bound is on what is carried.
+    pub outstanding: Vec<Uuid>,
     /// [`None`] when the walk ran to the end of the groups.
     pub stopped: Option<FillStop>,
 }
@@ -525,13 +883,17 @@ pub struct MaterialsFill {
 ///
 /// Five divergences are recorded rather than reproduced.
 ///
-/// **The `DynAttrs` migration is not ported.** `GetStoredMaterialsInPart` runs
-/// `GetLegacyStoredMaterialsInPart` (299-332) first, which reads a part's
-/// `OpenSim`/`Materials` dictionary, removes the attribute and marks the part
-/// changed. [`MaterialsStore::adopt_legacy`] decodes those elements and exists,
-/// but nothing here calls it: a part the frame loaded is not writable from
-/// this path, and migrating without the removal and the change flag would leave
-/// the attribute in the row for the next start to migrate again.
+/// **The `DynAttrs` migration is half-ported.** `GetStoredMaterialsInPart` runs
+/// `GetLegacyStoredMaterialsInPart` (269-334) first, at 348 and before the first
+/// face, which reads a part's `OpenSim`/`Materials` dictionary, removes the
+/// attribute and marks the part changed. Ferroan reads and adopts — the pairs
+/// come from [`legacy_entries`](ferroan_scene::materials_store::legacy_entries)
+/// and [`MaterialsStore::adopt_legacy`] decodes them exactly as 306-329 does —
+/// but it cannot write the part back: a group this path sees is a snapshot, so
+/// the `RemoveStore` at 287 and the change flag at 288 have nowhere to go and
+/// the attribute stays in the row for the next start to read again. Adoption is
+/// idempotent for that reason rather than despite it, 311-312 skipping an id the
+/// store already holds, so re-reading costs a decode and stores nothing twice.
 ///
 /// **A cleared face keeps its id.** 413-420 sets `face.MaterialID` to the nil
 /// UUID, re-encodes the part's texture entry and raises `HasGroupChanged`, so the
@@ -575,9 +937,17 @@ pub struct MaterialsFill {
 /// the object loader's own `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS`, the
 /// faces by `MAX_FACES`, each texture blob by `MAX_TEXTURE_BYTES` (`from_bytes`
 /// refuses a longer one and the walk skips it), each asset body by
-/// `MAX_ASSET_BODY`, and the ids named and the time spent by the two constants
-/// above. The walk is sequential and on the start's own task; it starts no thread
-/// and no task of its own.
+/// `MAX_ASSET_BODY`, the `{ID, Material}` pairs one part's attribute may
+/// contribute by
+/// [`MAX_LEGACY_ENTRIES_PER_PART`](ferroan_scene::materials_store::MAX_LEGACY_ENTRIES_PER_PART),
+/// the distinct ids one pass collects by [`MAX_TRACKED_MATERIAL_IDS`], this pass's
+/// own fetches and wall time by [`MAX_STARTUP_MATERIAL_ASSETS`] and
+/// [`MAX_STARTUP_FILL`], and the read that resolves what this pass left by
+/// [`MAX_CONTINUATION_FILL`] and [`MAX_TRACKED_MATERIAL_ATTEMPTS`]. The walk is
+/// sequential and on the start's own task; it starts no thread and no task of its
+/// own. No bound on it ends the region's chance either: what a pass does not
+/// reach is on [`MaterialsFill::outstanding`], which is what makes the two figures
+/// above cut a pass and not the fill.
 pub async fn fill_stored_objects(
     store: &Mutex<MaterialsStore>,
     groups: &[ferroan_scene::ObjectGroup],
@@ -605,40 +975,65 @@ pub async fn fill_stored_objects_with_clock(
     // 339-372 over every part of every group.
     'walk: for group in groups {
         for part in &group.parts {
-            // `new Primitive.TextureEntry(part.Shape.TextureEntry)` (344). A blob
-            // that will not decode contributes no id, as 381's null shape does.
-            let Ok(entry) = ferroan_types::TextureEntry::from_bytes(&part.shape.texture) else {
-                continue;
-            };
+            // `new Primitive.TextureEntry(part.Shape.TextureEntry)` (344), and
+            // the two bails above it at 341-346: a null shape, and the null the
+            // constructor is tested for. Neither can happen to a part Ferroan
+            // holds — the shape is a field of it and a constructor cannot return
+            // null — so what is left is a blob that will not parse, which
+            // `Shape.Textures` turns into `new TextureEntry(UUID.Zero)` and which
+            // names no material id here. 348 runs for that part too, so the
+            // attribute is read whether or not the texture decoded.
+            let entry = ferroan_types::TextureEntry::from_bytes(&part.shape.texture).ok();
+            // 348: `bool partchanged = GetLegacyStoredMaterialsInPart(part);`, and
+            // it runs before the faces at 352, so an id the part's own
+            // `OpenSim`/`Materials` attribute carries is in the collection by the
+            // time 386 asks about it and 392 never fetches that asset.
+            let legacy = ferroan_scene::materials_store::legacy_entries(part.dyn_attrs.as_ref());
+            if !legacy.is_empty() {
+                let mut legacy = legacy;
+                let Ok(mut guard) = store.lock() else {
+                    // As in the fetch loop below: a thread that died inside the
+                    // lock takes the next caller with it, so the fill stops and
+                    // logs rather than failing the start.
+                    tracing::warn!("the materials store lock was poisoned during the startup fill");
+                    break 'walk;
+                };
+                let before = guard.len();
+                guard.adopt_legacy(&mut legacy);
+                fill.adopted += guard.len() - before;
+            }
             // 355-358 reads the default texture first and 361-364 each present
             // face after it. A face the wire left out is null at the pin and
             // `None` here, and contributes nothing on either side; the default
             // face's own id is inherited by the faces that do not carry the
-            // attribute, which is what `TextureFaceView` answers.
-            let mut named = Vec::with_capacity(ferroan_types::MAX_FACES + 1);
-            if let Some(view) = entry.default_view() {
-                named.push(view.material_id);
-            }
-            for index in 0..ferroan_types::MAX_FACES {
-                if let Some(view) = entry.face_view(index) {
-                    named.push(view.material_id);
-                }
-            }
+            // attribute, which is what `TextureFaceView` answers. The nil id is
+            // dropped by the reader, as 378 drops it.
+            let named: Vec<Uuid> = entry
+                .as_ref()
+                .map(ferroan_scene::materials_store::texture_material_ids)
+                .unwrap_or_default();
             for id in named {
-                // 378: `if (id.IsZero()) return false;`
-                if id.is_nil() || !seen.insert(id) {
+                if !seen.insert(id) {
                     continue;
                 }
-                if ids.len() >= MAX_STARTUP_MATERIAL_ASSETS {
-                    fill.stopped = Some(FillStop::Count);
-                    ferroan_diag::drop_bound(
-                        ferroan_diag::MATERIALS_STARTUP_ASSETS,
-                        ferroan_diag::Kind::Hard,
-                        MAX_STARTUP_MATERIAL_ASSETS as u64,
-                        (ids.len() + 1) as u64,
-                        "RenderMaterials",
-                    );
-                    break 'walk;
+                if ids.len() >= MAX_TRACKED_MATERIAL_IDS {
+                    // The walk goes on rather than ending: a part later in the
+                    // groups still contributes the entries its own attribute
+                    // carries at 348, and only the ids are cut. Reported once,
+                    // for the first id the bound cut and not once per id, because
+                    // a region a hundred thousand prims deep would otherwise log
+                    // a hundred thousand lines for one figure.
+                    if fill.stopped.is_none() {
+                        fill.stopped = Some(FillStop::Collected);
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::MATERIALS_TRACKED_IDS,
+                            ferroan_diag::Kind::Hard,
+                            MAX_TRACKED_MATERIAL_IDS as u64,
+                            (ids.len() + 1) as u64,
+                            "RenderMaterials",
+                        );
+                    }
+                    continue;
                 }
                 ids.push(id);
             }
@@ -646,18 +1041,33 @@ pub async fn fill_stored_objects_with_clock(
     }
 
     fill.named = ids.len();
-    for id in ids {
-        if now() - started >= MAX_STARTUP_FILL.as_secs_f64() {
-            fill.stopped = Some(FillStop::Time);
+    let mut fetched = 0usize;
+    for (index, id) in ids.iter().copied().enumerate() {
+        // One pass, bounded twice over: the count and the clock. What the pass
+        // leaves is carried on [`MaterialsFill::outstanding`] and not dropped,
+        // which is the difference between this loop ending and the region losing
+        // every reference past it (Q923's second finding).
+        let counted = fetched >= MAX_STARTUP_MATERIAL_ASSETS;
+        let timed = now() - started >= MAX_STARTUP_FILL.as_secs_f64();
+        if counted || timed {
+            if fill.stopped.is_none() {
+                fill.stopped = Some(if counted {
+                    FillStop::Count
+                } else {
+                    FillStop::Time
+                });
+            }
+            fill.outstanding = ids[index..].to_vec();
             ferroan_diag::drop_bound(
                 ferroan_diag::MATERIALS_STARTUP_ASSETS,
                 ferroan_diag::Kind::Hard,
                 MAX_STARTUP_MATERIAL_ASSETS as u64,
-                fill.named as u64,
+                fill.outstanding.len() as u64,
                 "RenderMaterials",
             );
             break;
         }
+        fetched += 1;
         // 392-397: a null answer, an asset whose data is null or empty and a
         // transport or decode failure all leave the face's id alone and store
         // nothing. `get_asset` collapses the last two into `Err` and answers
@@ -718,17 +1128,28 @@ mod tests {
         (caps, now, store)
     }
 
-    /// One legacy material, stored the way the asset service would hand it over:
-    /// the face names an `osmaterial` asset by its content hash and the store
-    /// decodes those bytes (`GetStoredMaterialInFace` 377-435).
-    fn store_material(store: &mut MaterialsStore, byte: u8) -> Uuid {
+    /// One material and the bytes its asset carries (Q923).
+    ///
+    /// The id is the face's own `gen_id` over a `normal_map_id` the caller picks,
+    /// so one byte distinguishes one material from another without a fixture, and
+    /// the bytes are `to_asset_bytes`'s — the same encoding the store decodes and
+    /// the pin's asset service hands over at 392. The continuation tests need the
+    /// pair separately: one material goes to the mock service and the other goes
+    /// into the store already held.
+    fn material_asset(byte: u8) -> (Uuid, Vec<u8>) {
         let mut face = FaceMaterial {
             normal_map_id: Uuid::from_bytes([byte; 16]),
             ..FaceMaterial::default()
         };
         face.gen_id();
-        let id = face.id;
-        let data = face.to_asset_bytes();
+        (face.id, face.to_asset_bytes())
+    }
+
+    /// One legacy material, stored the way the asset service would hand it over:
+    /// the face names an `osmaterial` asset by its content hash and the store
+    /// decodes those bytes (`GetStoredMaterialInFace` 377-435).
+    fn store_material(store: &mut MaterialsStore, byte: u8) -> Uuid {
+        let (id, data) = material_asset(byte);
         match store.decode_asset(id, &data) {
             DecodedAsset::Stored(stored) => {
                 assert_eq!(stored.id, id);
@@ -781,8 +1202,17 @@ mod tests {
         Uuid::from_slice(row.get("ID").as_binary()).unwrap()
     }
 
-    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
-        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    /// One bound's readout count for one action, read out of a `ferroan-diag`
+    /// snapshot.
+    ///
+    /// The three actions a bound in this module takes report under three labels
+    /// — `refuse` for a request the capability turns down, `drop` for work the
+    /// bound refuses to carry and `delay` for a pass the time bound ends — and
+    /// each is a separate series on the same metric, so a test that counts one has
+    /// to name it. A bound that was never crossed has no series at all, which
+    /// reads as `0` here and is the figure a "not reported" assertion wants.
+    fn hit_count(snapshot: &str, limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
         snapshot
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
@@ -804,16 +1234,6 @@ mod tests {
         crate::region_restart::test_gate().await
     }
 
-    /// The same readout for a bound that drops work rather than refusing a
-    /// request, which [`ferroan_diag::drop_bound`] counts under `action="drop"`.
-    fn drop_count(snapshot: &str, limit: &str) -> u64 {
-        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
-        snapshot
-            .lines()
-            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
-            .unwrap_or(0)
-    }
-
     /// One stored part whose default face names one material, the shape
     /// `load_stored_objects` leaves behind and [`fill_stored_objects`] walks.
     fn part_naming(material: Uuid) -> ferroan_scene::ObjectPart {
@@ -828,8 +1248,9 @@ mod tests {
     }
 
     /// An asset client pointed at a port nothing listens on. The startup walk's
-    /// fetch loop answers `Err` from every id and stores nothing, which is what
-    /// lets the count-bound test below assert about the walk alone.
+    /// fetch loop and the continuation's both answer `Err` from every id and store
+    /// nothing, which is what lets the two bound tests below assert about the
+    /// walking and the carrying alone and not about a service that answered.
     fn dead_asset_client() -> crate::remote_asset::AssetClient {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(5))
@@ -837,6 +1258,111 @@ mod tests {
             .unwrap();
         crate::remote_asset::AssetClient::new("http://127.0.0.1:1", http)
             .expect("a non-empty service uri builds a client")
+    }
+
+    /// An asset client over a mock service holding `documents` at
+    /// `/assets/{id}`, read the way `remote_asset.rs` asks (Q923).
+    ///
+    /// The continuation's own copy: `startup.rs`'s `mock_asset_service` is private
+    /// to that module's tests, and the two watch different halves of one path —
+    /// that one the start's pass over loaded groups, this one the read that
+    /// resolves what the pass and the admissions left behind.
+    async fn live_asset_client(
+        documents: Vec<(Uuid, Vec<u8>)>,
+    ) -> crate::remote_asset::AssetClient {
+        use axum::response::IntoResponse as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("the bound port"));
+        let served = Arc::new(documents);
+        let app = axum::Router::new().route(
+            "/assets/{id}",
+            axum::routing::get(
+                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let served = Arc::clone(&served);
+                    async move {
+                        let Ok(asset) = Uuid::parse_str(&id) else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        let Some((_, data)) = served.iter().find(|(held, _)| *held == asset) else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        let asset = ferroan_services::Asset {
+                            id: asset,
+                            name: "osmaterial".to_owned(),
+                            description: String::new(),
+                            type_code: 0,
+                            local: false,
+                            temporary: false,
+                            creator_id: Uuid::nil().to_string(),
+                            flags: 0,
+                            data: data.clone(),
+                            upload_attempts: 0,
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                            ferroan_services::encode_asset(&asset),
+                        )
+                            .into_response()
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("the asset service serves");
+        });
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        crate::remote_asset::AssetClient::new(&base, http).expect("the service uri builds a client")
+    }
+
+    /// A capability over `store` with an explicit clock, an asset service and the
+    /// ids a pass left outstanding (Q923) — the shape the continuation's tests
+    /// take, and one that needs no frame because the ids arrive already named.
+    fn wired_to(
+        store: Arc<Mutex<MaterialsStore>>,
+        assets: Option<crate::remote_asset::AssetClient>,
+        outstanding: Vec<Uuid>,
+        now: Now,
+    ) -> Arc<MaterialsCaps> {
+        Arc::new(MaterialsCaps::with_source(
+            store,
+            None,
+            assets,
+            outstanding,
+            now,
+        ))
+    }
+
+    /// A clock that never moves. [`MaterialsCaps::with_source`] takes one for the
+    /// same reason [`MaterialsCaps::with_clock`] does — the thirty-second window
+    /// at 756 and [`MAX_CONTINUATION_FILL`] are both measured against it — and a
+    /// test that crosses neither needs one that stays put rather than one it can
+    /// push.
+    fn still_clock() -> Now {
+        Arc::new(|| 0.0)
+    }
+
+    /// A clock that reads one more second on every reading (Q923).
+    ///
+    /// The shape [`the_startup_fill_stops_at_the_time_bound_and_reports_it`] uses,
+    /// taken here because [`resolve_pending`] reads the clock once for the start of
+    /// the pass and once per id, so the reading that trips the bound is the
+    /// figure's own number plus one.
+    fn ticking_clock() -> (Arc<std::sync::atomic::AtomicU64>, Now) {
+        let reads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = Arc::clone(&reads);
+        (
+            reads,
+            Arc::new(move || counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as f64),
+        )
     }
 
     #[tokio::test]
@@ -994,8 +1520,8 @@ mod tests {
         assert!(answer.body.is_empty());
         let after = ferroan_diag::metrics();
         assert_eq!(
-            refuse_count(&after, MATERIALS_ZIPPED_BYTES),
-            refuse_count(&before, MATERIALS_ZIPPED_BYTES) + 1,
+            hit_count(&after, MATERIALS_ZIPPED_BYTES, "refuse"),
+            hit_count(&before, MATERIALS_ZIPPED_BYTES, "refuse") + 1,
             "the refusal crossed the bound and was not reported"
         );
     }
@@ -1017,8 +1543,8 @@ mod tests {
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         let after = ferroan_diag::metrics();
         assert_eq!(
-            refuse_count(&after, MATERIALS_REQUEST_IDS),
-            refuse_count(&before, MATERIALS_REQUEST_IDS) + 1
+            hit_count(&after, MATERIALS_REQUEST_IDS, "refuse"),
+            hit_count(&before, MATERIALS_REQUEST_IDS, "refuse") + 1
         );
         // One under the bound answers, and answers empty because the store
         // holds none of them.
@@ -1170,18 +1696,33 @@ mod tests {
         );
     }
 
-    /// 257 distinct ids over 257 stored parts: the walk names the first
-    /// [`MAX_STARTUP_MATERIAL_ASSETS`] of them, stops, and reports the bound with
-    /// the count it stopped at.
+    /// 257 distinct ids over 257 stored parts: the pass fetches the first
+    /// [`MAX_STARTUP_MATERIAL_ASSETS`] of them, ends, reports the bound and
+    /// **carries the last one** (Q923's second finding).
     ///
     /// The asset service answers nothing here, so this witnesses the collection
-    /// half of [`fill_stored_objects`] alone — which is the half the bound is on.
-    /// The fetch half over a service that does answer is witnessed end to end by
-    /// `startup.rs`'s `the_cap_stage_serves_the_materials_the_loaded_objects_
-    /// reference`, against the recording's own `osmaterial` bytes.
+    /// and the deferral of [`fill_stored_objects`] and not the resolve; the
+    /// resolve over a service that does answer is witnessed by
+    /// `the_continuation_resolves_what_the_start_left` below, and the whole path
+    /// against the recording's own `osmaterial` bytes by `startup.rs`'s
+    /// `the_cap_stage_serves_the_materials_the_loaded_objects_reference`.
+    ///
+    /// The review is what this test answers: it put the recorded face's asset in
+    /// place behind two hundred and fifty six references the service did not hold
+    /// and the face appeared in neither reply, because the bound ended the
+    /// collection with it and nothing ever went back for the two hundred and
+    /// fifty seventh.
     #[tokio::test]
-    async fn the_startup_fill_stops_at_the_count_bound_and_reports_it() {
+    async fn the_startup_fill_carries_what_the_count_bound_leaves() {
         let _turn = startup_bound_turn().await;
+        let last = {
+            let mut bytes = [0u8; 16];
+            bytes[0] = 0x92;
+            bytes[1] = 0x39;
+            bytes[14] = 1;
+            bytes[15] = 0;
+            Uuid::from_bytes(bytes)
+        };
         let groups: Vec<ferroan_scene::ObjectGroup> = (0..=256u16)
             .map(|index| {
                 let mut bytes = [0u8; 16];
@@ -1203,12 +1744,21 @@ mod tests {
         assert_eq!(
             fill.stopped,
             Some(FillStop::Count),
-            "the walk ran past the bound: {fill:?}"
+            "the pass ran past the bound: {fill:?}"
         );
         assert_eq!(
-            fill.named, MAX_STARTUP_MATERIAL_ASSETS,
-            "the walk named {} ids and the bound is {MAX_STARTUP_MATERIAL_ASSETS}",
+            fill.named, 257,
+            "the walk collected {} ids and every one of them is under the \
+             {MAX_TRACKED_MATERIAL_IDS} the carrying bound allows, so the bound \
+             that ended the pass is the fetch count and not the collection",
             fill.named
+        );
+        assert_eq!(
+            fill.outstanding,
+            vec![last],
+            "the pass ended at {} fetches and the id it did not reach is not \
+             carried, which is the finding the review recorded",
+            MAX_STARTUP_MATERIAL_ASSETS
         );
         assert_eq!(fill.answered, 0, "a dead service answered an id");
         assert_eq!(fill.stored, 0, "a dead service stored a material");
@@ -1217,9 +1767,62 @@ mod tests {
             "the bound still stored a material"
         );
         assert_eq!(
-            drop_count(&after, ferroan_diag::MATERIALS_STARTUP_ASSETS),
-            drop_count(&before, ferroan_diag::MATERIALS_STARTUP_ASSETS) + 1,
+            hit_count(&after, ferroan_diag::MATERIALS_STARTUP_ASSETS, "drop"),
+            hit_count(&before, ferroan_diag::MATERIALS_STARTUP_ASSETS, "drop") + 1,
             "the bound was crossed and not reported"
+        );
+        assert_eq!(
+            hit_count(&after, ferroan_diag::MATERIALS_TRACKED_IDS, "drop"),
+            hit_count(&before, ferroan_diag::MATERIALS_TRACKED_IDS, "drop"),
+            "257 ids are under the carrying bound, and crossing it would hide \
+             the figure the review read"
+        );
+    }
+
+    /// More distinct ids than [`MAX_TRACKED_MATERIAL_IDS`] the capability carries:
+    /// the bound is reported once, the ids past it are not carried, and the walk
+    /// still goes on to the end of the groups rather than ending with the bound.
+    #[tokio::test]
+    async fn the_startup_fill_bounds_what_it_carries_and_reads_every_part() {
+        let _turn = startup_bound_turn().await;
+        let groups: Vec<ferroan_scene::ObjectGroup> = (0..(MAX_TRACKED_MATERIAL_IDS as u32 + 8))
+            .map(|index| {
+                let mut bytes = [0u8; 16];
+                bytes[0] = 0x92;
+                bytes[1] = 0x39;
+                bytes[14] = (index >> 8) as u8;
+                bytes[15] = index as u8;
+                ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part_naming(Uuid::from_bytes(bytes))],
+                }
+            })
+            .collect();
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let before = ferroan_diag::metrics();
+        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            fill.stopped,
+            Some(FillStop::Collected),
+            "the walk ran past the carrying bound: {fill:?}"
+        );
+        assert_eq!(
+            fill.named, MAX_TRACKED_MATERIAL_IDS,
+            "the walk carried {} ids and the bound is {MAX_TRACKED_MATERIAL_IDS}",
+            fill.named
+        );
+        assert_eq!(
+            fill.outstanding.len(),
+            MAX_TRACKED_MATERIAL_IDS - MAX_STARTUP_MATERIAL_ASSETS,
+            "the pass fetched its own bound and carried the rest of what it \
+             collected rather than dropping it with the walk"
+        );
+        assert_eq!(
+            hit_count(&after, ferroan_diag::MATERIALS_TRACKED_IDS, "drop"),
+            hit_count(&before, ferroan_diag::MATERIALS_TRACKED_IDS, "drop") + 1,
+            "the carrying bound was crossed and not reported exactly once"
         );
     }
 
@@ -1235,8 +1838,9 @@ mod tests {
     ///
     /// The 100 ids are deliberately fewer than [`MAX_STARTUP_MATERIAL_ASSETS`], so
     /// the count bound cannot fire and what stops the walk can only be the ceiling.
-    /// The control is the test above: over 257 ids on the real clock it stops at
-    /// the count bound instead, and a fill with no ceiling would run all 100.
+    /// The control is [`the_startup_fill_carries_what_the_count_bound_leaves`]: over
+    /// 257 ids on the real clock it stops at the count bound instead, and a fill
+    /// with no ceiling would run all 100.
     #[tokio::test]
     async fn the_startup_fill_stops_at_the_time_bound_and_reports_it() {
         let _turn = startup_bound_turn().await;
@@ -1291,8 +1895,8 @@ mod tests {
             "the ceiling still stored a material"
         );
         assert_eq!(
-            drop_count(&after, ferroan_diag::MATERIALS_STARTUP_ASSETS),
-            drop_count(&before, ferroan_diag::MATERIALS_STARTUP_ASSETS) + 1,
+            hit_count(&after, ferroan_diag::MATERIALS_STARTUP_ASSETS, "drop"),
+            hit_count(&before, ferroan_diag::MATERIALS_STARTUP_ASSETS, "drop") + 1,
             "the ceiling was crossed and not reported"
         );
     }
@@ -1333,10 +1937,359 @@ mod tests {
                 answered: 0,
                 stored: 0,
                 cleared: 0,
+                adopted: 0,
+                outstanding: Vec::new(),
                 stopped: None,
             },
             "an unreadable blob, a nil id and a repeated id are not two ids and \
              not a stop"
+        );
+    }
+
+    /// The recording's `one-plain-element` row: the id a restored part's attribute
+    /// names and the face document the pin stored for it, both read from
+    /// `fixtures/materials-cap/cases.json` and not retyped.
+    fn recorded_legacy_element() -> Option<(Uuid, Map)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/materials-cap/cases.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let document: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let rows = document.get("legacy")?.as_array()?;
+        let row = rows.iter().find(|row| {
+            row.get("name").and_then(serde_json::Value::as_str) == Some("one-plain-element")
+        })?;
+        let id = row.get("ids")?.as_array()?.first()?.as_str()?;
+        let id = Uuid::parse_str(id).ok()?;
+        let face = row.get("materials")?.as_array()?.first()?.as_str()?;
+        let parsed = from_xml(face.as_bytes()).ok()?;
+        Some((id, parsed.as_map()?.clone()))
+    }
+
+    /// One stored part whose `OpenSim`/`Materials` attribute carries a material
+    /// and whose texture names a different one — the shape a backup written
+    /// before the material store existed leaves behind, and the two legs 348 and
+    /// 352-364 read.
+    fn part_with_legacy_attribute(
+        legacy: Uuid,
+        texture: Uuid,
+        face: Map,
+    ) -> ferroan_scene::ObjectPart {
+        let mut part = part_naming(texture);
+        let mut element = Map::new();
+        element.insert("ID".to_owned(), Llsd::Uuid(legacy));
+        element.insert("Material".to_owned(), Llsd::Map(face));
+        let mut stores = Map::new();
+        stores.insert(
+            "Materials".to_owned(),
+            Llsd::Array(vec![Llsd::Map(element)]),
+        );
+        let mut namespaces = Map::new();
+        namespaces.insert("OpenSim".to_owned(), Llsd::Map(stores));
+        part.dyn_attrs = Some(ferroan_scene::DynAttrs { namespaces });
+        part
+    }
+
+    /// Q923 FIX 3's witness on the side that calls 348: a restored part's own
+    /// attribute fills the store with no asset service at all.
+    ///
+    /// The finding is that a material a part carries in its own
+    /// `OpenSim`/`Materials` attribute never reaches the store, so the viewer is
+    /// told it is absent while the part holds it. The service here is the one
+    /// pointed at a port nothing listens on, so the attribute is the only route
+    /// to the store: if 348 were not called, or its pairs not adopted, `adopted`
+    /// would be zero and the store empty. The texture names a second id, whose
+    /// fetch the dead service answers with nothing, which is what keeps the two
+    /// legs apart — a material in the store cannot have come from the asset leg.
+    #[tokio::test]
+    async fn the_startup_fill_adopts_what_a_part_attribute_carries() {
+        let Some((legacy, face)) = recorded_legacy_element() else {
+            assert!(
+                false,
+                "the recording holds no `one-plain-element` legacy row to read"
+            );
+            return;
+        };
+        let texture = Uuid::from_bytes([0x9a; 16]);
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part_with_legacy_attribute(legacy, texture, face)],
+        }];
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        assert_eq!(
+            fill,
+            MaterialsFill {
+                named: 1,
+                answered: 0,
+                stored: 0,
+                cleared: 0,
+                adopted: 1,
+                outstanding: Vec::new(),
+                stopped: None,
+            },
+            "348 adopted nothing and the texture's own id was still fetched: \
+             {fill:?}"
+        );
+        let held = store.lock().unwrap();
+        assert!(
+            held.get(legacy).is_some(),
+            "the material the part's attribute names is not in the store"
+        );
+        assert_eq!(
+            held.refcount(legacy),
+            0,
+            "323 starts a migrated material's count at zero and 321-323 leaves it \
+             out of the next backup's write queue"
+        );
+        assert!(
+            held.get(texture).is_none(),
+            "the asset leg stored a material no service held"
+        );
+    }
+
+    /// Q923's second finding, witnessed on the side that resolves it: the id a
+    /// pass could not reach is fetched by the next read, and the one the service
+    /// does not hold is carried with its attempt counted rather than dropped.
+    ///
+    /// The review's repro is the shape of this test. It put the recorded face
+    /// behind two hundred and fifty six references whose assets were absent, left
+    /// the face's own asset available and read the region: the face appeared in
+    /// no reply again, because the start's count bound ended the collection with
+    /// it and nothing ever went back. Here the pass leaves the second id behind
+    /// and the read resolves the first and carries the second.
+    #[tokio::test]
+    async fn the_continuation_resolves_what_the_start_left() {
+        let _turn = startup_bound_turn().await;
+        let (resolved_id, resolved_bytes) = material_asset(3);
+        let (carried_id, _) = material_asset(4);
+        let assets = live_asset_client(vec![(resolved_id, resolved_bytes)]).await;
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let caps = wired_to(
+            Arc::clone(&store),
+            Some(assets),
+            vec![resolved_id, carried_id],
+            still_clock(),
+        );
+        let before = ferroan_diag::metrics();
+        caps.resolve_pending().await;
+        let after = ferroan_diag::metrics();
+        assert!(
+            store.lock().unwrap().get(resolved_id).is_some(),
+            "the id the service holds was not resolved by the read"
+        );
+        assert_eq!(
+            caps.outstanding.lock().unwrap().as_slice(),
+            [(carried_id, 1u8)].as_slice(),
+            "the id the service does not hold was dropped rather than carried \
+             with the attempt it had"
+        );
+        assert_eq!(
+            hit_count(&after, ferroan_diag::MATERIALS_TRACKED_IDS, "drop"),
+            hit_count(&before, ferroan_diag::MATERIALS_TRACKED_IDS, "drop"),
+            "two ids are well under the carrying bound, and a report here would \
+             hide the figure the finding is about"
+        );
+    }
+
+    /// A reference the asset service never holds is given up on at
+    /// [`MAX_TRACKED_MATERIAL_ATTEMPTS`] fetches and reported once, because the
+    /// continuation is a retry and AGENTS.md §6 bounds retries.
+    ///
+    /// 396 leaves the face alone on a miss and the pin has no retry at all — it
+    /// fetches once, on the add — so the figure is Ferroan's own and the giving up
+    /// is reported rather than silent: an id dropped without a readout is the
+    /// second finding wearing a different name.
+    #[tokio::test]
+    async fn the_continuation_gives_up_at_the_attempt_figure() {
+        let _turn = startup_bound_turn().await;
+        let (missing_id, _) = material_asset(5);
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let caps = wired_to(
+            Arc::clone(&store),
+            Some(dead_asset_client()),
+            vec![missing_id],
+            still_clock(),
+        );
+        let before = ferroan_diag::metrics();
+        for _ in 0..MAX_TRACKED_MATERIAL_ATTEMPTS {
+            caps.resolve_pending().await;
+        }
+        let after = ferroan_diag::metrics();
+        assert!(
+            caps.outstanding.lock().unwrap().is_empty(),
+            "the id is still carried after {} attempts: {:?}",
+            MAX_TRACKED_MATERIAL_ATTEMPTS,
+            caps.outstanding.lock().unwrap()
+        );
+        assert_eq!(
+            hit_count(&after, ferroan_diag::MATERIALS_TRACK_ATTEMPTS, "drop"),
+            hit_count(&before, ferroan_diag::MATERIALS_TRACK_ATTEMPTS, "drop") + 1,
+            "the figure was reached and not reported exactly once"
+        );
+        assert!(
+            store.lock().unwrap().is_empty(),
+            "a service that answers nothing stored a material"
+        );
+    }
+
+    /// [`MAX_CONTINUATION_FILL`] bounds one read's work, reports it as a delay and
+    /// carries the ids past it to the next read.
+    ///
+    /// The clock reads one more second on every reading and the pass takes one for
+    /// its start and one per id, so on five ids the first is fetched and the bound
+    /// trips at the second. What the bound cuts is the *pass* and not the debt: the
+    /// fetched id carries the attempt it had and the four behind it carry the
+    /// attempts they never spent, which is the difference between a read that is
+    /// slow and a reference that is lost.
+    #[tokio::test]
+    async fn the_continuation_stops_at_the_time_bound_and_carries_the_rest() {
+        let _turn = startup_bound_turn().await;
+        let ids: Vec<Uuid> = (0..5u8).map(|byte| material_asset(byte).0).collect();
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let (reads, now) = ticking_clock();
+        let caps = wired_to(
+            Arc::clone(&store),
+            Some(dead_asset_client()),
+            ids.clone(),
+            now,
+        );
+        let before = ferroan_diag::metrics();
+        caps.resolve_pending().await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "the clock was read {} times: one for the start of the pass and one \
+             per id, and the bound is {} seconds, so the second id's reading is \
+             the one that trips it",
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_CONTINUATION_FILL.as_secs_f64()
+        );
+        assert_eq!(
+            hit_count(&after, ferroan_diag::MATERIALS_CONTINUATION_FILL, "delay"),
+            hit_count(&before, ferroan_diag::MATERIALS_CONTINUATION_FILL, "delay") + 1,
+            "the bound was crossed and not reported"
+        );
+        let carried = caps.outstanding.lock().unwrap().clone();
+        assert_eq!(
+            carried.len(),
+            ids.len(),
+            "the bound ended the pass and {} of the {} ids are gone: {carried:?}",
+            ids.len() - carried.len(),
+            ids.len()
+        );
+        assert_eq!(
+            carried[0],
+            (ids[0], 1),
+            "the id the pass did fetch carries the attempt it had"
+        );
+        let untouched: Vec<(Uuid, u8)> = ids[1..].iter().map(|id| (*id, 0)).collect();
+        assert_eq!(
+            &carried[1..],
+            untouched.as_slice(),
+            "the ids past the bound are carried with the attempts they never \
+             spent, and not counted as fetches that failed"
+        );
+    }
+
+    /// An id the store already holds is not fetched again, because 386-389 drops
+    /// it before 392 and a second `decode_asset` on it raises the refcount of a
+    /// material that is already there.
+    ///
+    /// The service holds *both* ids, so the witness is the refcount and not a
+    /// miss: were the held one fetched, `decode_asset` would take it to 2 and
+    /// answer `Missing`, and the material the viewer is shown would be one the
+    /// region had already migrated out of a `DynAttrs` attribute at 348.
+    #[tokio::test]
+    async fn the_continuation_leaves_an_id_the_store_holds_alone() {
+        let _turn = startup_bound_turn().await;
+        let (held_id, held_bytes) = material_asset(6);
+        let (other_id, other_bytes) = material_asset(7);
+        let assets = live_asset_client(vec![(held_id, held_bytes), (other_id, other_bytes)]).await;
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let held = {
+            let mut guard = store.lock().unwrap();
+            store_material(&mut guard, 6)
+        };
+        assert_eq!(
+            held, held_id,
+            "the byte picks the material's id, so the store's copy and the \
+             service's are the same material"
+        );
+        let caps = wired_to(
+            Arc::clone(&store),
+            Some(assets),
+            vec![held_id, other_id],
+            still_clock(),
+        );
+        caps.resolve_pending().await;
+        assert_eq!(
+            store.lock().unwrap().refcount(held_id),
+            1,
+            "the id the store already holds was fetched and its count raised"
+        );
+        assert!(
+            store.lock().unwrap().get(other_id).is_some(),
+            "the id the store did not hold was not resolved"
+        );
+        assert!(
+            caps.outstanding.lock().unwrap().is_empty(),
+            "both ids settled and one is still carried"
+        );
+    }
+
+    /// The wiring: a viewer's GET resolves the debt before it answers, because the
+    /// pin's fill runs on the add and not on the request (`Scene.cs` 2843,
+    /// `MaterialsModule.cs` 99 and 217) and a region that rezzed since the start
+    /// answers a store those rezzes have already filled.
+    #[tokio::test]
+    async fn a_read_resolves_the_debt_before_it_answers() {
+        let (resolved_id, resolved_bytes) = material_asset(8);
+        let assets = live_asset_client(vec![(resolved_id, resolved_bytes)]).await;
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let caps = wired_to(
+            Arc::clone(&store),
+            Some(assets),
+            vec![resolved_id],
+            still_clock(),
+        );
+        let answer = caps
+            .handle(exchange(RENDER_MATERIALS_CAP, "GET", Vec::new()))
+            .await;
+        assert!(answer.handled);
+        assert_eq!(answer.status, StatusCode::OK);
+        let rows = rows_of(&answer.body);
+        assert_eq!(
+            rows.len(),
+            1,
+            "the read answered {} rows and the debt named one",
+            rows.len()
+        );
+        assert_eq!(id_of(&rows[0]), resolved_id);
+    }
+
+    /// A region with no asset service takes nothing off the frame's queue, because
+    /// an id taken with no service to resolve it with is an id lost.
+    ///
+    /// The pin's `AssetService` is null in the degraded region the module throws
+    /// out of at 93-94; here the equivalent is a region that started without a
+    /// service uri, and the ids it admitted stay where they are for a read that
+    /// has one.
+    #[tokio::test]
+    async fn a_read_with_no_asset_service_takes_nothing() {
+        let (resolved_id, _) = material_asset(9);
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let caps = wired_to(Arc::clone(&store), None, vec![resolved_id], still_clock());
+        caps.resolve_pending().await;
+        assert_eq!(
+            caps.outstanding.lock().unwrap().as_slice(),
+            [(resolved_id, 0u8)].as_slice(),
+            "the debt was taken and could not be worked"
+        );
+        assert!(
+            store.lock().unwrap().is_empty(),
+            "no service and no material"
         );
     }
 }

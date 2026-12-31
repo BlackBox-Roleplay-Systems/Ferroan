@@ -1372,6 +1372,15 @@ async fn stage_caps(
     // takes the server section and not the region, which is why `cap_grants` at
     // config.rs 1272 is built from `server` too.
     let materials_on = ferroan_region::materials::enabled(&config.server)?;
+    // Q923: the frame records the material ids its admissions name only while the
+    // module is on, and the switch is pushed here rather than left to the
+    // capability because an admission can happen before the cap stage builds it —
+    // the frame is running by the time `stage_config` has loaded the groups. A
+    // region with the module off therefore records nothing and reports no drop for
+    // a queue nobody will drain.
+    if let Some(frame) = terrain.as_ref() {
+        frame.set_materials_tracking(materials_on);
+    }
     // The asset client is built here and not shared with `environment_caps`'s,
     // for the reason that cap's own comment gives: the two are bound in different
     // stages and one outliving the other is not worth a shared seat. An unset
@@ -1387,31 +1396,45 @@ async fn stage_caps(
     } else {
         None
     };
+    let mut deferred = Vec::new();
     if let (Some(frame), Some(assets)) = (terrain.as_ref(), materials_assets.as_ref()) {
         let groups = frame.stored_groups();
         let fill =
             ferroan_region::materials::fill_stored_objects(&materials_store, &groups, assets).await;
+        deferred = fill.outstanding;
         if fill.stopped.is_some() {
             tracing::warn!(
                 named = fill.named,
                 stored = fill.stored,
                 cleared = fill.cleared,
-                "the region start stopped reading the legacy materials its stored \
-                 objects reference, so the objects past that point are served \
-                 without their normal and specular maps"
+                adopted = fill.adopted,
+                carried = deferred.len(),
+                "the region start's materials pass ended before it ran out of \
+                 groups, so the objects past that point are served without their \
+                 normal and specular maps until a read resolves them"
             );
-        } else if fill.named > 0 {
+        } else if fill.named > 0 || fill.adopted > 0 {
             tracing::debug!(
                 named = fill.named,
                 stored = fill.stored,
                 cleared = fill.cleared,
+                adopted = fill.adopted,
                 "the region start read the legacy materials its stored objects \
                  reference"
             );
         }
     }
+    // Q923: the frame and the asset service go to the capability as well as to
+    // the start's fill, because the ids a part admitted after the start names and
+    // the ids this pass did not reach are both resolved on a read rather than on
+    // the add. `materials_assets` is `None` for a region with no asset server, and
+    // the capability then leaves the frame's queue alone rather than taking ids it
+    // cannot resolve.
     let materials_caps = std::sync::Arc::new(ferroan_region::materials::MaterialsCaps::new(
         materials_store,
+        terrain.clone(),
+        materials_assets.clone(),
+        deferred,
     ));
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
