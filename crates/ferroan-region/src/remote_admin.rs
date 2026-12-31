@@ -132,7 +132,8 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     self, Kind, REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES, REMOTE_ADMIN_ALERT_COUNT,
-    REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES, drop_bound,
+    REMOTE_ADMIN_REFUSED_BODY_DRAIN, REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES,
+    drop_bound,
 };
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
@@ -4598,12 +4599,16 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
     let caller = HttpCaller::of(request.headers(), caller);
     // HttpRequest.cs 327-328 refuses on the declared Content-Length before any
     // handler runs, so that is the check first; the frame loop below then covers
-    // a body with no header at all, which a chunked request has.
-    if let Some(declared) = request
+    // a body with no header at all, which a chunked request has. The declared
+    // figure is kept because it is the whole of what the caller still owes a
+    // refusal has to read: [`drain_refused`] reads the rest of a refused body
+    // and this is how much of it there is.
+    let declared = request
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if let Some(declared) = declared
         && declared > MAX_REQUEST_BODY as u64
     {
         refuse_body(declared as usize);
@@ -4623,8 +4628,9 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
     //
     // [`Source`] is the reading, and it refuses a frame at a time: a body that
     // has passed the bound it is under ends here and the rest of it is never
-    // read, which is what puts the message cap on a grid call ahead of the
-    // parameters instead of after the whole body.
+    // *kept*, which is what puts the message cap on a grid call ahead of the
+    // parameters instead of after the whole body. It is still read, and thrown
+    // away, before the answer goes out — see [`drain_refused`].
     let mut body = request.into_body();
     let mut source = Source::new(gzip, Mount::Shared);
     loop {
@@ -4646,6 +4652,11 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
                     continue;
                 };
                 if let Err(reply) = source.push(&chunk) {
+                    // The refusal is decided; the caller's rest of the body is
+                    // read and discarded before the answer goes out, so that a
+                    // caller still writing reads an answer and not an abort.
+                    let read = source.raw_len();
+                    drain_refused(body, Mount::Shared, read, declared).await;
                     return reply.into_response();
                 }
             }
@@ -4656,6 +4667,113 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
         return reply.into_response();
     }
     admin.handle_read(&source, caller).await.into_response()
+}
+
+/// How long the rest of an already-refused body is read and discarded for.
+///
+/// The pin never refuses a body mid-read, so it has no budget for the rest of
+/// one: a request is complete only once every byte it declared has arrived
+/// (`HttpRequestParser.cs` 54-70, `m_bodyBytesLeft == 0`), the bytes are buffered
+/// in a `MemoryStream` as they come (`HttpRequest.cs` 24 and 422-439, fed at
+/// `HttpClientContext.cs` 161-164), and the request is rewound and dispatched
+/// only then (`HttpClientContext.cs` 480-491), so
+/// `BaseHttpServer.HandleXmlRpcRequests` 1133-1189 always runs on a whole
+/// request and the caller has finished writing before an answer goes out.
+/// Ferroan refuses at the cap a body crosses, and a caller still writing then
+/// reads the close as an abort and loses the answer — `windows-latest` reports
+/// that out of the send as `WSAECONNABORTED` (10053), which is how the 413 of
+/// `a_gzip_body_past_the_bound_is_refused_while_it_inflates` was lost there
+/// twice while Linux finished the write first and read it.
+///
+/// The pin's nearest figure is `TimeoutRequestReceived`, 30 000 ms of silence
+/// over a request not yet received in full (`HttpClientContext.cs` 43, checked
+/// at `ContextTimeoutManager.cs` 279-283). This is shorter because the refusal
+/// the drain follows is Ferroan's and not the pin's, and a request already
+/// refused need not hold its task for the pin's whole body budget.
+const REFUSED_BODY_DRAIN: Duration = Duration::from_secs(5);
+
+/// Read and discard the rest of a body the listener has already refused.
+///
+/// Called once a refusal has been decided and before its answer goes out, so the
+/// caller's remaining bytes are read off the wire instead of being left for the
+/// close to reset. It ends on the earliest of four things: the body ending, every
+/// byte the request declared having been read, [`Mount::raw_cap`] leaving no
+/// more room, or [`REFUSED_BODY_DRAIN`] running out.
+///
+/// Nothing here is kept. The discard is a read and not a buffer, so the bound
+/// the refusal crossed still bounds what the request retains and the drain adds
+/// no retention of its own — [`Mount::raw_cap`] is the ceiling on what it reads,
+/// less what [`Source`] already holds.
+///
+/// `read` is what [`Source`] holds and `declared` is what the request's own
+/// header said, which is the whole of what the caller still owes when it is
+/// there. A refusal decided on the declared `Content-Length` alone does not come
+/// from here: the pin throws on that header before a body byte is read
+/// (`HttpRequestParser.cs` 165-174, and `HttpRequest.cs` 327-328 for its 250 MiB)
+/// and leaves the body where it is, so this is for the refusals a body can cross
+/// *while* it is being read.
+pub(crate) async fn drain_refused(
+    mut body: Body,
+    mount: Mount,
+    read: usize,
+    declared: Option<u64>,
+) {
+    let room = mount.raw_cap().saturating_sub(read);
+    let target = declared
+        .and_then(|declared| usize::try_from(declared).ok())
+        .unwrap_or(room)
+        .min(room);
+    let mut discarded = 0_usize;
+    let started = Instant::now();
+    let stop = tokio::time::timeout(REFUSED_BODY_DRAIN, async {
+        loop {
+            if discarded >= target {
+                return true;
+            }
+            let next = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
+            match next {
+                // The body ended, or the transport ended it. There is nothing
+                // left to read either way, and a transport that has gone is not
+                // this bound's doing.
+                None | Some(Err(_)) => return false,
+                Some(Ok(frame)) => {
+                    // A frame carrying trailers holds no data, and the frames the
+                    // read loop skips are skipped here as well.
+                    let Ok(chunk) = frame.into_data() else {
+                        continue;
+                    };
+                    discarded = discarded.saturating_add(chunk.len());
+                }
+            }
+        }
+    })
+    .await;
+    match stop {
+        Err(_) => {
+            let observed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let configured = u64::try_from(REFUSED_BODY_DRAIN.as_millis()).unwrap_or(u64::MAX);
+            ferroan_diag::refuse(
+                REMOTE_ADMIN_REFUSED_BODY_DRAIN,
+                Kind::Hard,
+                configured,
+                observed,
+                "remote-admin",
+            );
+        }
+        // The cap left no room and the body was still open. Logged and not
+        // charged: the cap is the body bound's own and is already charged for
+        // the refusal that ended the read.
+        Ok(true) if target >= room && discarded > 0 => {
+            tracing::warn!(
+                target: "ferroan::remote-admin",
+                "a refused body held more than the {} bytes the cap left; {discarded} were \
+                 discarded and the rest left unread",
+                room
+            );
+        }
+        // Every declared byte read, the body ended, or the transport did.
+        Ok(_) => {}
+    }
 }
 
 /// The gzip members' identification bytes.
@@ -4745,7 +4863,7 @@ impl Source {
     }
 
     /// The frames' length, which is what the raw bound is charged on.
-    fn raw_len(&self) -> usize {
+    pub(crate) fn raw_len(&self) -> usize {
         match &self.frames {
             Frames::Raw(raw) => raw.len(),
             Frames::Gz(gz) => gz.raw_len(),

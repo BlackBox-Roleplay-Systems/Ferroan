@@ -116,8 +116,8 @@ use ferroan_scene::{FramePermit, PresenceRead, TerrainFrame};
 use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
 use crate::remote_admin::{
-    HttpCaller, MethodCall, Mount, RemoteAdmin, Reply, SERVER_ERROR_METHOD, Source, Value, fault,
-    is_gzip, response, sample,
+    HttpCaller, MethodCall, Mount, RemoteAdmin, Reply, SERVER_ERROR_METHOD, Source, Value,
+    drain_refused, fault, is_gzip, response, sample,
 };
 
 /// The name `MessageTransferModule.PostInitialise` 108 registers, and the name
@@ -628,11 +628,12 @@ async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
     // which a chunked request has. The bound is the mount's own, which is the
     // one [`Source`] reads the frames under.
     let mount = Mount::Inbound;
-    if let Some(declared) = request
+    let declared = request
         .headers()
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if let Some(declared) = declared
         && declared > mount.raw_cap() as u64
     {
         mount.raw_leg().refuse(declared as usize);
@@ -647,8 +648,10 @@ async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
     // the frame that crossed the bound, not the bound itself.
     //
     // [`Source`] is the reading, and it refuses a frame at a time: a body that
-    // has passed the cap ends here and the rest of it is never read, and a gzip
-    // one is not handed over until its stream has been read to its end.
+    // has passed the cap ends here and the rest of it is never *kept*, and a gzip
+    // one is not handed over until its stream has been read to its end. It is
+    // still read and thrown away before the answer goes out, which
+    // `crate::remote_admin::drain_refused` does for both mounts.
     let mut body = request.into_body();
     let mut source = Source::new(gzip, mount);
     loop {
@@ -669,6 +672,11 @@ async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
                     continue;
                 };
                 if let Err(reply) = source.push(&chunk) {
+                    // The refusal is decided; the caller's rest of the body is
+                    // read and discarded before the answer goes out, so that a
+                    // caller still writing reads an answer and not an abort.
+                    let read = source.raw_len();
+                    drain_refused(body, mount, read, declared).await;
                     return reply.into_response();
                 }
             }

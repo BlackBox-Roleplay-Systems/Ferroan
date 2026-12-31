@@ -3238,6 +3238,26 @@ pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
+/// How long the rest of an already-refused request body is read and discarded
+/// for (`remote-admin.refused-body-drain`, Q868). Five seconds, over both mounts
+/// of the region's XML-RPC listener. The pin has no refusal a body can cross
+/// mid-read: `HttpRequestParser.AddToBody` completes a request only once every
+/// byte it declared has arrived (54-70) and the bytes are buffered in a
+/// `MemoryStream` as they come (`HttpRequest.cs` 24 and 422-439), so
+/// `BaseHttpServer.HandleXmlRpcRequests` 1133-1189 always runs on a whole
+/// request and the caller has finished writing before an answer goes out.
+/// Ferroan refuses at the cap a body crosses, and a caller still writing then
+/// reads the close as an abort and loses the answer. The pin's own figure for a
+/// request not yet received in full is `TimeoutRequestReceived`, 30 000 ms of
+/// silence (`HttpClientContext.cs` 43, checked at `ContextTimeoutManager.cs`
+/// 279-283), and this is shorter because the refusal the drain follows is
+/// Ferroan's and not the pin's. Charged on the deadline, with the elapsed
+/// milliseconds as the observed value, the convention
+/// `remote-admin.url-fetch-timeout` uses. The cap and a broken transport are
+/// logged and not counted here: the cap is the body bound's own and is already
+/// charged for the refusal that ended the read.
+pub const REMOTE_ADMIN_REFUSED_BODY_DRAIN: &str = "remote-admin.refused-body-drain";
+
 /// The name-keyed account entries the configured connector's cache holds
 /// (`remote-admin.account-cache-entries`, Q694d). Four thousand and ninety-six,
 /// the count `presence.cache-entries` and `griduser.cache-entries` keep.
