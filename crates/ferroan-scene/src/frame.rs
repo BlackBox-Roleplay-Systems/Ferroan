@@ -19504,11 +19504,7 @@ impl Scene {
     /// [`Scene::send_collision_event`] builds reads the colliders' live pose and
     /// velocity off it; a caller outside the frame posts `None` and every record
     /// answers the stored pose instead.
-    fn collision_sound(
-        &self,
-        delivery: &ferroan_physics::Delivery,
-        physics: Option<&Physics>,
-    ) {
+    fn collision_sound(&self, delivery: &ferroan_physics::Delivery, physics: Option<&Physics>) {
         // 2984-2986: the group must exist, be alive and not be crossing. A
         // removed or hidden part resolves to nothing, which is the pin's
         // `Scene == null || IsDeleted`.

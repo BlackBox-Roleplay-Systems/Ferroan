@@ -645,11 +645,14 @@ fn replay_probe(probe: &Probe) {
                 )
             })
             .collect();
-        scene.collision_sound(&ferroan_physics::Delivery {
-            prim: struck,
-            colliders,
-            avatar: false,
-        }, None);
+        scene.collision_sound(
+            &ferroan_physics::Delivery {
+                prim: struck,
+                colliders,
+                avatar: false,
+            },
+            None,
+        );
 
         // The stamp flags: the field changed during the strike, read back the
         // same way the oracle read its pre-captures.

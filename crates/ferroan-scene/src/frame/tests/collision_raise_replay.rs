@@ -249,21 +249,25 @@ fn cr_col<'a, 'b>(tok: &'a [&'b str], i: usize, line_no: usize, what: &str) -> &
 
 fn cr_num(tok: &[&str], i: usize, line_no: usize, what: &str) -> u64 {
     let text = cr_col(tok, i, line_no, what);
-    text.parse()
-        .unwrap_or_else(|error| panic!("the {what} row at line {line_no} has a non-numeric column {i} {text:?}: {error}"))
+    text.parse().unwrap_or_else(|error| {
+        panic!("the {what} row at line {line_no} has a non-numeric column {i} {text:?}: {error}")
+    })
 }
 
 fn cr_signed(tok: &[&str], i: usize, line_no: usize, what: &str) -> i32 {
     let text = cr_col(tok, i, line_no, what);
-    text.parse()
-        .unwrap_or_else(|error| panic!("the {what} row at line {line_no} has a non-integer column {i} {text:?}: {error}"))
+    text.parse().unwrap_or_else(|error| {
+        panic!("the {what} row at line {line_no} has a non-integer column {i} {text:?}: {error}")
+    })
 }
 
 fn cr_flag(tok: &[&str], i: usize, line_no: usize, what: &str) -> bool {
     match cr_col(tok, i, line_no, what) {
         "0" => false,
         "1" => true,
-        other => panic!("the {what} row at line {line_no} has the flag {other:?}, which is not 0 or 1"),
+        other => {
+            panic!("the {what} row at line {line_no} has the flag {other:?}, which is not 0 or 1")
+        }
     }
 }
 
@@ -272,14 +276,16 @@ fn cr_flag(tok: &[&str], i: usize, line_no: usize, what: &str) -> bool {
 /// this file would have to guess.
 fn cr_float(tok: &[&str], i: usize, line_no: usize, what: &str) -> f32 {
     let text = cr_col(tok, i, line_no, what);
-    let bits = u32::from_str_radix(text, 16)
-        .unwrap_or_else(|error| panic!("the {what} row at line {line_no} has a non-hex column {i} {text:?}: {error}"));
+    let bits = u32::from_str_radix(text, 16).unwrap_or_else(|error| {
+        panic!("the {what} row at line {line_no} has a non-hex column {i} {text:?}: {error}")
+    });
     f32::from_bits(bits)
 }
 
 fn cr_uuid(text: &str, line_no: usize, what: &str) -> Uuid {
-    text.parse()
-        .unwrap_or_else(|error| panic!("the {what} row at line {line_no} has a uuid that does not parse {text:?}: {error}"))
+    text.parse().unwrap_or_else(|error| {
+        panic!("the {what} row at line {line_no} has a uuid that does not parse {text:?}: {error}")
+    })
 }
 
 fn cr_part_row(tok: &[&str], line_no: usize) -> CrPart {
@@ -298,7 +304,10 @@ fn cr_part_row(tok: &[&str], line_no: usize) -> CrPart {
 /// witness the replay silently dropped.
 fn cr_recording() -> (CrLegend, Vec<CrProbe>) {
     let lines: Vec<&str> = FIXTURE.lines().collect();
-    let Some(start) = lines.iter().position(|line| *line == "case collision-raise") else {
+    let Some(start) = lines
+        .iter()
+        .position(|line| *line == "case collision-raise")
+    else {
         panic!("the recording carries no `case collision-raise` case");
     };
     let mut flags: Vec<(&str, u64)> = Vec::new();
@@ -404,7 +413,9 @@ fn cr_recording() -> (CrLegend, Vec<CrProbe>) {
                     tok.len() - 6
                 );
                 let keys = (0..count)
-                    .map(|slot| cr_uuid(cr_col(&tok, 6 + slot, line_no, "craise"), line_no, "craise"))
+                    .map(|slot| {
+                        cr_uuid(cr_col(&tok, 6 + slot, line_no, "craise"), line_no, "craise")
+                    })
                     .collect();
                 open.raises.push(CrRaise {
                     seq: cr_num(&tok, 2, line_no, "craise") as u32,
@@ -423,10 +434,7 @@ fn cr_recording() -> (CrLegend, Vec<CrProbe>) {
             }
             "cstate" => {
                 let probe = draft.as_mut().expect("a cstate row before its cstrike");
-                let mut open = probe
-                    .open
-                    .take()
-                    .expect("a cstate row before its cstrike");
+                let mut open = probe.open.take().expect("a cstate row before its cstrike");
                 let count = cr_num(&tok, 2, line_no, "cstate") as usize;
                 assert_eq!(
                     tok.len(),
@@ -455,9 +463,10 @@ fn cr_recording() -> (CrLegend, Vec<CrProbe>) {
                     "the cremove row at line {line_no} carries {}, not two columns",
                     tok.len()
                 );
-                probe
-                    .removals
-                    .push((cr_num(&tok, 1, line_no, "cremove") as u32, cr_num(&tok, 2, line_no, "cremove") as u32));
+                probe.removals.push((
+                    cr_num(&tok, 1, line_no, "cremove") as u32,
+                    cr_num(&tok, 2, line_no, "cremove") as u32,
+                ));
             }
             other => panic!("an unparsed recording line {line_no}: {other:?} in {line:?}"),
         }
@@ -484,10 +493,7 @@ fn cr_recording() -> (CrLegend, Vec<CrProbe>) {
         legend.collision | legend.collision_end | legend.collision_start,
         "anyobjcollision is the union of the three the handlers subscribe, as the recording's own legend states"
     );
-    assert!(
-        !probes.is_empty(),
-        "the case block carries no probe"
-    );
+    assert!(!probes.is_empty(), "the case block carries no probe");
     (legend, probes)
 }
 
@@ -625,7 +631,11 @@ fn cr_note(note: RegionNote, got: &mut CrSink, what: &str) {
     match note {
         RegionNote::Says(says) => {
             for say in says {
-                assert_eq!(say.channel, 0, "the {what} run said on channel {}", say.channel);
+                assert_eq!(
+                    say.channel, 0,
+                    "the {what} run said on channel {}",
+                    say.channel
+                );
                 got.says
                     .push(String::from_utf8_lossy(&say.message).into_owned());
             }
@@ -727,7 +737,12 @@ fn cr_tag(probe: &CrProbe, dest: u32) -> String {
 /// One `craise` row as the line its script says: the side, the event, the
 /// detect count and then one ` key <uuid>` per detected object.
 fn cr_line(probe: &CrProbe, raise: &CrRaise) -> String {
-    let mut line = format!("{} {} {}", cr_tag(probe, raise.dest), raise.kind, raise.count);
+    let mut line = format!(
+        "{} {} {}",
+        cr_tag(probe, raise.dest),
+        raise.kind,
+        raise.count
+    );
     for key in &raise.keys {
         line.push_str(&format!(" key {key}"));
     }
@@ -914,7 +929,10 @@ fn cr_probe(index: usize, probe: &CrProbe, legend: &CrLegend) {
                 // 2910-2911: terrain is not a detected object, and the pin's
                 // own count skips it for the same reason.
                 collider.local_id != 0
-                    && frame.objects.parts_of(cr_named(&to_rig, collider.local_id)).is_some()
+                    && frame
+                        .objects
+                        .parts_of(cr_named(&to_rig, collider.local_id))
+                        .is_some()
             })
             .count();
         assert_eq!(

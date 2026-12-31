@@ -57,9 +57,10 @@
 //!
 //! What is **not** here is the mask. `PhysicsCollision` computes
 //! `combinedEvents = ScriptEvents | ParentGroup.RootPart.ScriptEvents` at
-//! 2990 and 3099 and gates on it at 3100, 3102, 3104 and 3110. The frame has
-//! no mask to gate on and does not read one — the approximation
-//! [D256](../../../../docs/decisions/D256-the-bridge-grows-five-needs.md)
+//! 2990, recomputes it inside the empty branch at 2999 and again at 3099, and
+//! gates on it at 3001 and 3004 in that branch and at 3100, 3102, 3104 and
+//! 3110 after it. The frame has no mask to gate on and does not read one — the
+//! approximation [D256](../../../../docs/decisions/D256-the-bridge-grows-five-needs.md)
 //! records for the changed mask, and the one
 //! [`Scene::send_collision_event`] takes for this route;
 //! the gate is the route's own scan of the held sessions, which
@@ -69,7 +70,11 @@
 //! when `(ScriptEvents & ev) != 0 || (RootPart.ScriptEvents & ev) != 0`, and
 //! `SendCollisionEvent` notifies the destination on the first disjunct (2942)
 //! and the root on the second (2954), so a gate that is clear notifies nobody
-//! and a gate that is set notifies who the two inner tests name. The three
+//! and a gate that is set notifies who the two inner tests name. 3001 is the
+//! one that matters most here, because it is the test in front of the empty
+//! update's end raise this file does port, and its two halves are answered in
+//! two places: `m_lastColliders.Count > 0` by [`Scene::send_collision_event`]'s
+//! 2939 early return over the same list, and the union by the route. The
 //! raises therefore run unconditionally and the route decides, which is also
 //! what makes 2948's `PassCollisions` read land where the pin puts it — inside
 //! the destination's own branch and nowhere else.
@@ -108,12 +113,7 @@ impl Scene {
         // m_lastColliders, eventManager.TriggerScriptCollidingEnd)`. The list
         // is the previous frame's committed one and not the empty delivery's,
         // which named nothing.
-        self.send_collision_event(
-            ObjectEvent::CollisionEnd,
-            prim,
-            last_colliders,
-            physics,
-        );
+        self.send_collision_event(ObjectEvent::CollisionEnd, prim, last_colliders, physics);
     }
 
     /// `PhysicsCollision`'s started set, ended loop and three object raises
@@ -160,10 +160,17 @@ impl Scene {
 
         // 3050-3053 and 3084-3086: `startedColliders`, the ids this delivery
         // named that the previous one did not. Both arms of the 3021 sound gate
-        // build it the same way and the 0.2 compares at 3056 and 3036 sit
-        // *inside* the started test, so a contact under the gate still started
-        // and is still listed here. Terrain's 0 is not an object collider and
-        // never enters the list (3029 and 3077 take it down the land arm).
+        // build it the same way, and the gate reaches neither this set nor
+        // `this_hit_colliders`: the two 0.2 compares, 3056 inside the started
+        // test (3051) and 3036 inside `startLand` (3033), decide only whether a
+        // `CollisionForSoundInfo` is built — [`ferroan_physics::collision_sound`]
+        // already is that test, `!started` returning false before it reads the
+        // speed — and the gate's `else` arm at 3074-3089 has neither compare.
+        // The set is therefore the same under the gate and outside it, which is
+        // why it is built here unconditionally, the way
+        // [`Scene::collision_sound`]'s own sound walk builds `started` outside
+        // its `sound_gate`. Terrain's 0 is not an object collider and never
+        // enters the list (3029 and 3077 take it down the land arm).
         let mut started_colliders: Vec<u32> = Vec::new();
         for (id, _) in colliders {
             if *id == 0 {

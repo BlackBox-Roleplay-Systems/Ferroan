@@ -1757,9 +1757,7 @@ pub(super) fn apply_inbound_with_physics(
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
-        Inbound::CollisionSound(delivery) => {
-            scene.apply_collision_delivery(&delivery, physics)
-        }
+        Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery, physics),
         Inbound::CollisionEvents {
             event,
             prim,
