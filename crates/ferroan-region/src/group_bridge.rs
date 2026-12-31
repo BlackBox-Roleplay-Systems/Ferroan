@@ -636,10 +636,10 @@ async fn create_parts(
     // A create that could not take a place runs unmarked and not without one: the
     // driver is retained only while it holds a place, and a retention the figure
     // did not authorise is not a retention the figure bounds.
-    if place.is_some() {
-        if let Some(hold) = &hold {
-            hold.begin();
-        }
+    if place.is_some()
+        && let Some(hold) = &hold
+    {
+        hold.begin();
     }
     let created = groups
         .create_group(
