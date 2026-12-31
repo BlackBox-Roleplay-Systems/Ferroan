@@ -30,18 +30,34 @@
 //! without any of it becoming public. The shared file carries the delegation and
 //! nothing else.
 //!
-//! # What the two uploads can and cannot witness
+//! # What the two uploads witness
 //!
-//! A mesh upload is walked at the **offer** hop only, and that is a decision taken
-//! from the reference and not from convenience. `BunchOfCaps`
-//! `UploadCompleteHandler` rezzes a prim for every instance the second hop carries
-//! (762-1092 at Pin10 `7dbaf74dd6`), so completing a mesh upload would leave prims
-//! in the region, and the brief asks that a second run give the same table. The
-//! offer is the half that decides whether a region serves the upload at all, it
-//! rezzes nothing on either server, and it is therefore the whole of what this
-//! walk can witness twice.
+//! Both are walked through **both** hops. The mesh's second hop is the one an
+//! earlier revision of this module stopped short of, and it stopped on a reason that
+//! is not true: `UploadCompleteHandler` was read as rezzing a prim for every
+//! instance, and it does not. `BunchOfCaps.cs` builds a `SceneObjectGroup` in memory
+//! (1042, and 1047 adds the part to it), serialises that group into the asset's
+//! bytes (1085), and the rest of the handler stores the asset and one inventory item
+//! (1105 onward, 1162, 1169). The group is never added to the scene and no
+//! `AddNewSceneObject` is called for it, so completing a mesh upload rezzes nothing
+//! and changes the region only by the asset and the item it stores.
 //!
-//! The offer's own model information is one instance with no mesh and no texture:
+//! What the second hop needs that the offer did not is a `face_list` on every
+//! instance: `:910` casts `inner_instance_list["face_list"]` to an `OSDArray` with no
+//! guard, so an instance without one throws out of the handler. The walk sends six
+//! empty face maps, because `:925` falls back to `PrimitiveBaseShape.CreateBox()` for
+//! an instance that names no mesh, a box has six sides, and `:963` sizes the texture
+//! entry to `face_list.Count`. Every key inside a face is optional — `:936` to
+//! `:961` reads all eight through `TryGet*` — so an empty map is a valid face.
+//!
+//! On Ferroan that second hop is a **refusal**: `fetch_caps.rs` 1119-1120 answers
+//! `upload_error("mesh upload is not stored")`, so the row reads PASS on the pin and
+//! FAIL on Ferroan. That is what walking the hop is for — before it the table showed
+//! a closed door as open. A gaps line excuses a MISSING and not a FAIL, so the row
+//! carries no gaps entry and the refusal belongs to the rest of Q919, which
+//! `docs/found/Q919.md` already records.
+//!
+//! The model information is one instance with no mesh and no texture:
 //! `MeshCost.MeshModelCost` (139-153 at Pin10 `7dbaf74dd6`) refuses an offer whose
 //! `instance_list` is empty or missing with `"missing model information."`, so an
 //! empty list would have measured the walk's own request and not the region. One
@@ -546,7 +562,8 @@ async fn upload(harness: &Harness, context: &Context, mesh: bool) -> Knock {
 }
 
 /// What an upload's two hops answered, as the two LLSD maps the capability
-/// returned. `complete` is `None` when the second hop is not walked.
+/// returned. `complete` is `None` when the first hop refused, in which case there
+/// was no uploader to post a second body to.
 struct Upload {
     offer: Llsd,
     complete: Option<Llsd>,
@@ -581,12 +598,18 @@ impl Upload {
     }
 }
 
-/// The offer, and for a texture the completion behind it.
+/// The offer, and the completion behind it.
 ///
 /// Both hops are the two the harness's own `upload_texture` makes and the two
 /// `BunchOfCaps` serves: a POST of an LLSD map to the capability, answered with an
-/// `uploader` path, then a POST of the raw bytes to that path. There is no
-/// multipart anywhere on this route, on either server.
+/// `uploader` path, then a POST to that path. There is no multipart anywhere on this
+/// route, on either server.
+///
+/// The second body is the asset's own bytes for a texture and the resources map for a
+/// mesh. `BunchOfCaps.cs` 742 deserialises LLSD XML off it and 762-764 reads
+/// `instance_list`, `mesh_list` and `texture_list` back off that map — the same block
+/// the offer carried under `asset_resources`, which is what makes the two hops one
+/// model information and not two.
 async fn exchange(
     http: &reqwest::Client,
     texture: &[u8],
@@ -603,17 +626,12 @@ async fn exchange(
             complete: None,
         });
     }
-    if mesh {
-        // The second hop rezzes a prim per instance on the reference
-        // (`UploadCompleteHandler`, 762-1092), so it is not walked: see the module
-        // header.
-        return Ok(Upload {
-            offer: offered,
-            complete: None,
-        });
-    }
     let uploader = offered.get("uploader").as_str().to_owned();
-    let completed = post_bytes_llsd(http, &uploader, texture).await?;
+    let completed = if mesh {
+        post_llsd(http, &uploader, &resources()).await?
+    } else {
+        post_bytes_llsd(http, &uploader, texture).await?
+    };
     Ok(Upload {
         offer: offered,
         complete: Some(completed),
@@ -652,8 +670,24 @@ fn offer(folder: Uuid, mesh: bool) -> Llsd {
     request
 }
 
+/// The sides of the shape the pin falls back to for an instance that names no mesh.
+///
+/// `BunchOfCaps.cs` 913-923 reads the optional `mesh` key, indexes `mesh_list` with
+/// it and calls `PrimitiveBaseShape.CreateMesh`; with no `mesh` key `pbs` is left null
+/// and 925 falls back to `PrimitiveBaseShape.CreateBox()`, which has six sides. 963
+/// then sizes the texture entry to `face_list.Count`, so six is the count that
+/// describes the shape the handler actually builds.
+const MESH_FACES: usize = 6;
+
 /// One instance, no mesh and no texture: the smallest model information
-/// `MeshModelCost` will price.
+/// `MeshModelCost` will price, and the smallest body the pin's upload handler will
+/// build from it.
+///
+/// The six empty faces are not decoration and the offer cannot do without them.
+/// `:910` casts `inner_instance_list["face_list"]` to an `OSDArray` with no guard, so
+/// an instance without the key throws out of the handler; `:965-967` read `position`
+/// and `rotation` the same unguarded way; and every key *inside* a face goes through
+/// `TryGet*` (`:936` to `:961`), so an empty map is a face the handler accepts.
 fn resources() -> Llsd {
     let mut instance = Llsd::new_map();
     let mut scale = Llsd::new_array();
@@ -672,6 +706,11 @@ fn resources() -> Llsd {
     }
     instance.insert("rotation", rotation);
     instance.insert("mesh_name", MESH_NAME);
+    let mut faces = Llsd::new_array();
+    for _ in 0..MESH_FACES {
+        faces.push(Llsd::new_map());
+    }
+    instance.insert("face_list", faces);
     let mut instances = Llsd::new_array();
     instances.push(instance);
     let mut block = Llsd::new_map();
@@ -712,49 +751,52 @@ fn offer_read(upload: &Upload, mesh: bool) -> Heard {
             ..Default::default()
         };
     }
-    if !mesh {
-        let Some(complete) = &upload.complete else {
-            // Unreachable from [`exchange`], which completes every texture offer it
-            // is given, and bounded anyway: a `None` here would otherwise be read
-            // as a completion.
-            return Heard {
-                wrong: Some("the texture upload was offered and never completed".to_owned()),
-                ..Default::default()
-            };
-        };
-        let item = complete.get("new_inventory_item").as_uuid();
-        if complete.get("state").as_str() != "complete" || item.is_nil() {
-            let message = complete.get("error").get("message").as_str();
-            return Heard {
-                wrong: Some(if message.is_empty() {
-                    format!(
-                        "the region took the texture's bytes and answered the completion with state {:?}",
-                        complete.get("state").as_str()
-                    )
-                } else {
-                    format!("the region refused the texture's bytes: {message}")
-                }),
-                ..Default::default()
-            };
-        }
+    // Both uploads are read the same way past the offer. The second body went to the
+    // uploader the offer named, so the answer is the completion behind it, and a
+    // completion that is not `complete` or that names no item is a refusal of those
+    // bytes and not a silence.
+    let Some(complete) = &upload.complete else {
+        // Unreachable from [`exchange`], which completes every offer it is given an
+        // uploader for, and bounded anyway: a `None` here would otherwise be read as
+        // a completion.
         return Heard {
-            answer: Some(format!(
-                "a texture upload completed: asset {}, inventory item {item}",
-                complete.get("new_asset").as_uuid()
-            )),
+            wrong: Some(format!("the {kind} upload was offered and never completed")),
+            ..Default::default()
+        };
+    };
+    let item = complete.get("new_inventory_item").as_uuid();
+    if complete.get("state").as_str() != "complete" || item.is_nil() {
+        let message = complete.get("error").get("message").as_str();
+        return Heard {
+            wrong: Some(if message.is_empty() {
+                format!(
+                    "the region answered the {kind} upload's completion with state {:?}",
+                    complete.get("state").as_str()
+                )
+            } else {
+                format!("the region refused the {kind} upload's second body: {message}")
+            }),
             ..Default::default()
         };
     }
-    // A mesh offer's own numbers are the two that differ between the servers: the
-    // reference prices a model through `MeshModelCost` and Ferroan's stub prices 0
-    // (`fetch_caps.rs` 963-970), and the reference answers a fee breakdown where
-    // the stub answers zeros. Both are in the note, so the recording says which
-    // region offered what even where the two verdicts agree.
-    Heard {
-        answer: Some(format!(
-            "a mesh upload offer: state \"upload\", an uploader path, a price of {} and {} fee block",
+    // A mesh's own numbers are the two that differ between the servers: the reference
+    // prices a model through `MeshModelCost` and Ferroan's stub prices 0
+    // (`fetch_caps.rs` 963-970), and the reference answers a fee breakdown where the
+    // stub answers zeros. Both stay in the note, so the recording says which region
+    // offered what even where the two verdicts agree.
+    let offered = if mesh {
+        format!(
+            "; the offer priced it at {} and answered {} fee block",
             upload.offer.get("upload_price").as_i32(),
             if upload.has("data") { "a" } else { "no" }
+        )
+    } else {
+        String::new()
+    };
+    Heard {
+        answer: Some(format!(
+            "a {kind} upload completed: asset {}, inventory item {item}{offered}",
+            complete.get("new_asset").as_uuid()
         )),
         ..Default::default()
     }
@@ -1903,6 +1945,31 @@ mod tests {
         // defaults being 0.001 m and 256 m at `MeshCost.cs` 93-94 -- is the claim
         // `MESH_SCALE`'s own doc makes, and no assertion here can redden on it.
         assert_eq!(instances[0].get("scale").as_vec3(), [0.5, 0.5, 0.5]);
+        // The face list the second hop's handler casts unguardedly at `:910`, and the
+        // count `:963` sizes the texture entry with. Six and not `MESH_FACES`, for the
+        // reason above: the constant is what the offer is built from.
+        let Llsd::Array(faces) = instances[0].get("face_list") else {
+            panic!("the mesh offer's instance carried no face list");
+        };
+        assert_eq!(
+            faces.len(),
+            6,
+            "one face per side of the box `:925` falls back to"
+        );
+        for face in faces {
+            assert!(
+                matches!(face, Llsd::Map(map) if map.is_empty()),
+                "a face carried a key the handler reads through TryGet* anyway"
+            );
+        }
+        // `position` and `rotation` are read the same unguarded way at `:965-967`, so
+        // they are asserted to be present and of the right shape rather than assumed.
+        assert_eq!(instances[0].get("position").as_vec3(), [0.0, 0.0, 0.0]);
+        let orientation = instances[0].get("rotation");
+        let Llsd::Array(axes) = orientation else {
+            panic!("the mesh offer's instance carried no rotation");
+        };
+        assert_eq!(axes.len(), 4, "a quaternion, not a vector");
         // No mesh and no texture: the geometry the reference rezzes a prim from.
         for key in ["mesh_list", "texture_list"] {
             let Llsd::Array(items) = block.get(key) else {
@@ -1929,9 +1996,11 @@ mod tests {
 
     #[test]
     fn the_upload_read_separates_an_offer_a_refusal_and_neither() {
-        // The two field sets `BunchOfCaps` answers, in the shapes it answers them:
-        // an offer is `state` "upload" with an `uploader` path and a price, a
-        // refusal is `state` "error" with an `error` map holding the message.
+        // The three field sets `BunchOfCaps` answers, in the shapes it answers them:
+        // an offer is `state` "upload" with an `uploader` path and a price, a refusal
+        // is `state` "error" with an `error` map holding the message, and a completion
+        // is `state` "complete" with the asset and the item it stored (1105 onward,
+        // 1162, 1169).
         let offered = |state: &str, uploader: &str| {
             let mut map = Llsd::new_map();
             map.insert("state", state);
@@ -1946,86 +2015,126 @@ mod tests {
             map.insert("error", error);
             map
         };
-        let mesh = |offer: Llsd| {
-            offer_read(
-                &Upload {
-                    offer,
-                    complete: None,
-                },
-                true,
-            )
+        let item = Uuid::from_u128(12);
+        let asset = Uuid::from_u128(11);
+        let completed = |item: Uuid, asset: Uuid| {
+            let mut map = Llsd::new_map();
+            map.insert("state", "complete");
+            map.insert("new_asset", asset.to_string());
+            map.insert("new_inventory_item", item);
+            map
         };
-        let texture =
-            |offer: Llsd, complete: Option<Llsd>| offer_read(&Upload { offer, complete }, false);
-        // An offer with an uploader is an answer, and the two numbers that differ
-        // between the servers are what the recording carries.
-        let mut priced = offered("upload", "/abc");
-        priced.insert("data", Llsd::new_map());
-        let note = mesh(priced).answer.expect("an offer is an answer");
-        assert!(note.contains("a price of 0"), "{note}");
-        assert!(note.contains("a fee block"), "{note}");
-        // The same offer without a fee block says so, which is what a stub that
-        // prices nothing answers and what the reference does not.
-        let note = mesh(offered("upload", "/abc"))
-            .answer
-            .expect("an offer is an answer");
-        assert!(note.contains("no fee block"), "{note}");
-        // A refusal carries its own message, and names no reason when there is
-        // none. Either way it is a wrong reply and not a silence: the region
-        // answered, and what it said is that it will not serve the upload.
-        let heard = mesh(refused("missing model information."));
+        let read = |mesh: bool, offer: Llsd, complete: Option<Llsd>| {
+            offer_read(&Upload { offer, complete }, mesh)
+        };
+        // A refusal carries its own message, and names no reason when there is none.
+        // Either way it is a wrong reply and not a silence: the region answered, and
+        // what it said is that it will not serve the upload. Against Ferroan this is
+        // where the mesh row lands, that region answering "mesh upload is not stored"
+        // at `fetch_caps.rs` 1119-1120 — a FAIL and not a MISSING, so no gaps line
+        // excuses it and the row carries none.
+        let heard = read(true, refused("missing model information."), None);
         assert!(heard.answer.is_none());
         assert!(
             heard.wrong.unwrap().contains("missing model information."),
             "the region's own words are the finding"
         );
-        let heard = mesh(refused(""));
+        let heard = read(true, refused(""), None);
         assert!(heard.wrong.unwrap().contains("named no reason"));
-        // Neither an uploader nor a stated refusal is not an answer, and neither is
-        // a silence: a map with no fields at all is the same case.
-        let heard = mesh(offered("upload", ""));
+        // Neither an uploader nor a stated refusal is not an answer, and neither is a
+        // silence: a map with no fields at all is the same case.
+        let heard = read(true, offered("upload", ""), None);
         assert!(
             heard
                 .wrong
                 .unwrap()
                 .contains("neither an uploader nor a refusal")
         );
-        assert!(mesh(Llsd::new_map()).wrong.is_some());
-        // A texture that completed names the asset and the item the region gave it.
-        let item = Uuid::from_u128(12);
-        let asset = Uuid::from_u128(11);
-        let mut complete = Llsd::new_map();
-        complete.insert("state", "complete");
-        complete.insert("new_asset", asset.to_string());
-        complete.insert("new_inventory_item", item);
-        let note = texture(offered("upload", "/abc"), Some(complete))
+        assert!(read(true, Llsd::new_map(), None).wrong.is_some());
+        // Both uploads are read the same way past the offer, so the four cases below
+        // are put to both and not to the texture alone: a mesh offer with no
+        // completion behind it is not an answer any more, and the mesh arm used to
+        // return one without looking for a completion at all.
+        for mesh in [true, false] {
+            let kind = if mesh { "mesh" } else { "texture" };
+            let mut priced = offered("upload", "/abc");
+            priced.insert("data", Llsd::new_map());
+            let heard = read(mesh, priced, None);
+            assert!(
+                heard.answer.is_none(),
+                "a {kind} offer alone was recorded as an answer"
+            );
+            assert!(
+                heard.wrong.unwrap().contains("never completed"),
+                "the {kind} offer's missing completion is named"
+            );
+            // A completion that refused says so in the region's own words.
+            let mut bad = Llsd::new_map();
+            bad.insert("state", "error");
+            bad.insert("error", {
+                let mut error = Llsd::new_map();
+                error.insert("message", "upload is too large");
+                error
+            });
+            let heard = read(mesh, offered("upload", "/abc"), Some(bad));
+            assert!(heard.answer.is_none());
+            assert!(heard.wrong.unwrap().contains("upload is too large"));
+            // A completion with no item is not an answer either.
+            assert!(
+                read(mesh, offered("upload", "/abc"), Some(Llsd::new_map()))
+                    .wrong
+                    .is_some()
+            );
+            // A completed upload names the asset and the item the region gave it.
+            let note = read(
+                mesh,
+                offered("upload", "/abc"),
+                Some(completed(item, asset)),
+            )
             .answer
-            .expect("a completed texture is an answer");
-        assert!(note.contains(&asset.to_string()), "{note}");
-        assert!(note.contains(&item.to_string()), "{note}");
-        // A completion that refused says so in the region's own words.
-        let mut bad = Llsd::new_map();
-        bad.insert("state", "error");
-        bad.insert("error", {
-            let mut error = Llsd::new_map();
-            error.insert("message", "upload is too large");
-            error
-        });
-        let heard = texture(offered("upload", "/abc"), Some(bad));
-        assert!(heard.answer.is_none());
-        assert!(heard.wrong.unwrap().contains("upload is too large"));
-        // A completion with no item is not an answer either, and an offer that
-        // never completed is not read as one.
+            .expect("a completed upload is an answer");
+            assert!(note.contains(&asset.to_string()), "{note}");
+            assert!(note.contains(&item.to_string()), "{note}");
+            assert!(
+                note.starts_with(&format!("a {kind} upload completed")),
+                "{note}"
+            );
+        }
+        // The mesh's note also carries the two numbers that differ between the
+        // servers, and the texture's carries neither: the reference prices a model
+        // through `MeshModelCost` and answers a fee breakdown, while the stub prices 0
+        // (`fetch_caps.rs` 963-970) and answers zeros.
+        let mut priced = offered("upload", "/abc");
+        priced.insert("data", Llsd::new_map());
+        let note = read(true, priced, Some(completed(item, asset)))
+            .answer
+            .expect("a completed mesh is an answer");
+        assert!(note.contains("priced it at 0"), "{note}");
+        assert!(note.contains("a fee block"), "{note}");
+        // The same offer without a fee block says so, which is what a stub that
+        // prices nothing answers and what the reference does not.
+        let note = read(
+            true,
+            offered("upload", "/abc"),
+            Some(completed(item, asset)),
+        )
+        .answer
+        .expect("a completed mesh is an answer");
+        assert!(note.contains("no fee block"), "{note}");
+        let note = read(
+            false,
+            offered("upload", "/abc"),
+            Some(completed(item, asset)),
+        )
+        .answer
+        .expect("a completed texture is an answer");
         assert!(
-            texture(offered("upload", "/abc"), Some(Llsd::new_map()))
-                .wrong
-                .is_some()
+            !note.contains("fee block"),
+            "a texture's note carried a fee block"
         );
         assert!(
-            texture(offered("upload", "/abc"), None)
-                .wrong
-                .unwrap()
-                .contains("never completed")
+            !note.contains("priced it at"),
+            "a texture's note carried a price"
         );
     }
 
@@ -2274,17 +2383,22 @@ mod tests {
         );
     }
 
-    /// **The mesh guard is this item's idempotency property and nothing else in the
-    /// module witnesses it.** Completing a mesh upload rezzes a prim per instance
-    /// at the pin (`UploadCompleteHandler`, `LLClientView.cs` 762-1092), which
-    /// would leave the region changed and a second run unable to reproduce the
-    /// table, so the mesh is walked at the offer hop alone. The offer here is a
-    /// good one and its `uploader` would answer, so deleting the guard posts the
-    /// bytes and this reddens on the count and on `complete`; the readers the other
-    /// upload test covers stay green through that deletion, which is why they are
-    /// not the witness.
+    /// **The mesh's second hop is this item's idempotency property and nothing else
+    /// in the module witnesses it.** The hop posts the resources map itself as LLSD
+    /// XML — `BunchOfCaps.cs` 742 deserialises XML off it and 762-764 reads
+    /// `instance_list`, `mesh_list` and `texture_list` back — and the handler builds
+    /// the group in memory (1042, 1047), serialises it into the asset's bytes at
+    /// 1085 and stores that asset and one inventory item; it never adds the group to
+    /// the scene, so nothing is rezzed and a second run reproduces the table. The
+    /// offer here is a good one and its `uploader` would answer, so deleting the hop
+    /// posts nothing at all and this reddens on the count, on the content type and on
+    /// `complete`; the readers the texture test covers stay green through that
+    /// deletion, which is why they are not the witness.
+    ///
+    /// The completion carries both ids so that the note the row records is read off
+    /// the same two hops and not off a map with no item in it.
     #[tokio::test]
-    async fn a_mesh_offer_posts_one_hop_and_never_the_bytes() {
+    async fn a_mesh_offer_posts_the_resources_map_and_completes() {
         let (listener, url, uploader) = cap_listener().await;
         let (seen, server) = serve_cap(
             listener,
@@ -2292,24 +2406,69 @@ mod tests {
                 offer_reply(&uploader),
                 http_reply(
                     "200 OK",
-                    b"<llsd><map><key>state</key><string>complete</string></map></llsd>",
+                    b"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><string>00000000-0000-0000-0000-00000000000b</string><key>new_inventory_item</key><string>00000000-0000-0000-0000-00000000000c</string></map></llsd>",
                 ),
             ],
         );
         let http = crate::login::http_client().unwrap();
         let upload = exchange(&http, POSTED_BYTES, &url, FOLDER, true)
             .await
-            .expect("the offer is an answer");
+            .expect("the mesh completes");
         server.abort();
+        assert!(
+            upload.complete.is_some(),
+            "the second hop is the completion"
+        );
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1, "the mesh is walked at the offer hop alone");
-        assert!(upload.complete.is_none(), "and it never completes");
+        assert_eq!(seen.len(), 2, "a mesh upload is two POSTs and no more");
         let first = String::from_utf8_lossy(&seen[0]);
+        assert!(first.starts_with("POST /cap HTTP/1.1"), "{first}");
+        assert!(
+            first
+                .to_ascii_lowercase()
+                .contains("content-type: application/llsd+xml"),
+            "{first}"
+        );
         assert!(
             first.contains("<key>asset_type</key><string>mesh</string>")
                 && first.contains("<key>inventory_type</key><string>object</string>"),
             "the mesh offer names the two types the reference's map recognises: {first}"
         );
+        let second = String::from_utf8_lossy(&seen[1]);
+        assert!(second.starts_with("POST /bytes HTTP/1.1"), "{second}");
+        assert!(
+            second
+                .to_ascii_lowercase()
+                .contains("content-type: application/llsd+xml"),
+            "the second body is LLSD XML and not the asset's bytes: {second}"
+        );
+        assert!(
+            !seen[1].ends_with(POSTED_BYTES),
+            "the texture's bytes are not the mesh's second body"
+        );
+        // The three keys the handler reads at 762-764, the `metric` the cost model
+        // reads beside them, and the face list 910 casts unguardedly -- once, because
+        // the walk offers one instance and not a model.
+        for key in [
+            "instance_list",
+            "mesh_list",
+            "texture_list",
+            "metric",
+            "face_list",
+        ] {
+            assert_eq!(
+                second.matches(&format!("<key>{key}</key>")).count(),
+                1,
+                "the second body carried {key} neither once nor more than once"
+            );
+        }
+        // And the two hops are read as one exchange, so the row's note names the
+        // asset and the item the completion gave.
+        let note = offer_read(&upload, true)
+            .answer
+            .expect("a completed mesh is an answer");
+        assert!(note.contains("00000000000b"), "{note}");
+        assert!(note.contains("00000000000c"), "{note}");
     }
 
     /// The step table's two upload rows say what this module does and not what the
