@@ -280,6 +280,23 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The two string fields one (59) notice block carries
+/// (`client.group-notice-text-bytes`, Q767). `GroupNoticesListReply`'s `Data`
+/// block is `Variable 2` over both strings, and the pin writes each through
+/// `Util.StringToBytes256` (`LLClientView.cs` 12159-12160 at Pin10
+/// `7dbaf74dd6`), the one-line wrapper `Util.cs` 2880-2882 defines over
+/// `Utils.StringToBytes(str, 255)`: the first U+0000 ends the text, 254 bytes of
+/// it fit, and the terminator is the 255th. Both fields are stored rows, and
+/// `os_groups_notices.FromName` and `Subject` are `varchar(255)` at
+/// `os_groups_Store.migrations` 68-69 — characters and not bytes, so a 128-character
+/// three-byte subject is 384 UTF-8 bytes — with SQLite enforcing no length at all.
+/// The cap is the pin's and Ferroan's bytes are the pin's; what was missing was the
+/// readout, because `string_to_bytes` clipped silently. A text the stored row's own
+/// NUL ended is the pin's rule and not a bound of Ferroan's and is not reported,
+/// and neither is a text at or under the bound; only a cut the length bound took is,
+/// with the action `truncate`. The configured count is the bound and the observed
+/// count is the stored text's length in bytes before the cut.
+pub const CLIENT_GROUP_NOTICE_TEXT_BYTES: &str = "client.group-notice-text-bytes";
 /// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
 /// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
 /// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
@@ -878,11 +895,14 @@ pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const BOT_PROFILE_BYTES: &str = "region.bot-profile-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
-/// One saved asset's bytes on the `UpdateScriptAgent` and
-/// `UpdateNotecardAgentInventory` uploaders (Q857): `SimpleBinaryHandler`'s
-/// `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131, the cap the pin sets
-/// on both savers and on neither `NewFileAgentInventory`'s. Charged under the
-/// route `save-asset`.
+/// One saved asset's bytes on a saver's uploader — the two Q857 built,
+/// `UpdateNotecardAgentInventory` and `UpdateScriptAgent`, and the three Q929
+/// adds, gesture, settings and material (253, 261, 273, 265 and 269):
+/// `SimpleBinaryHandler`'s `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131,
+/// the cap the pin sets on every saver whose delegate runs and on neither
+/// `NewFileAgentInventory`'s. The anim-set name (257) is the sixth the block
+/// registers and the one whose delegate never runs, so it adds no uploader and
+/// never charges this. Charged under the route `save-asset`.
 pub const REGION_SAVE_UPLOAD_BYTES: &str = "region.save-upload-bytes";
 /// Waiting savers one region may hold (Q857). The pin holds none: every offer
 /// adds an `ItemUpdater` that `ExpiringCapBase.Start(30000)` removes, so the
@@ -936,6 +956,49 @@ pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-by
 pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
 pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
+/// The ids one build-window request names (`Q919`). The three capabilities
+/// `BunchOfCaps.RegisterRegionServiceHandlers` (192-199) registers —
+/// `GetObjectPhysicsData`, `GetObjectCost` and `ResourceCostSelected` — each
+/// walk a list the request carries, and the pin caps nothing: it converts every
+/// element with `OSD.AsUUID` and looks every one up, so the byte cap does not
+/// bound the work: a list of some 170 000 entries — 49 bytes an id in the
+/// recorded form, inside `region.cap-body-bytes`' 8 MiB — would buy a reply near
+/// 49 MB and a group walk per distinct linkset it names. Ferroan refuses the
+/// count past 16 384 with this readout and the bad request the handler uses for
+/// a refusal, a status the pin would not have sent for such a request, which it
+/// caps nothing and answers in full. The bound admits one whole linkset —
+/// `MAX_LINKSET_PRIMS` is 10 000, and `GetObjectCost` is asked per selected
+/// part, so selecting a single large linkset is the case it exists for — with
+/// room for a second. The reply is proportional to the count and the recording
+/// measures both ends of it: `GetObjectCost`'s entries are 286 bytes each and
+/// `GetObjectPhysicsData`'s 252, so 16 384 ids hold a reply to 4.5 MiB and
+/// 3.9 MiB while the request itself is 784 KiB. Charged under each cap's own
+/// name as the route.
+pub const BUILD_COST_IDS: &str = "region.build-cost-ids";
+/// The two bounds the build window's three cost caps put on the JSON arm of
+/// their body sniff (`Q919`). `SimpleOSDMapHandler.cs` 99 reads a body through
+/// `OSDParser.Deserialize`, whose fourth arm is LitJson, and
+/// `crates/ferroan-region/src/object_costs.rs` carries that arm through
+/// `ferroan_services::profiles::wire::deserialize_json` — the port of
+/// `OSDParser.DeserializeJson` at libopenmetaverse `a3596616`, which is the
+/// reader the pin's arm runs. That port refuses two things the pin does not: it
+/// reads no body past `MAX_RPC_BODY_BYTES`, 1 MiB, and nests no value past
+/// `MAX_RPC_DEPTH`, 128, because LitJson's reader recurses one level per nested
+/// bracket and would run until the stack overflows. The outer bound is
+/// `region.cap-body-bytes`, 8 MiB, so a JSON body between the two is refused
+/// here and not there, and both refusals answer the 400 the pin's own `catch`
+/// at 101-105 answers for a body `Deserialize` will not read. A legal request
+/// stays well inside both: an id is 39 bytes in JSON, the dashed uuid in quotes
+/// and its comma, so 16 384 of them under `region.build-cost-ids` are 624 KiB
+/// against the XML form's 784 KiB, and each of the three handlers reads one
+/// flat list of ids and no nesting of its own. Charged under each cap's own
+/// name as the route.
+pub const CAP_JSON_BYTES: &str = "region.cap-json-bytes";
+/// The nesting half of [`CAP_JSON_BYTES`]: the same call site, the same reader
+/// and the same reason. `JsonError::Depth` carries no depth, so as at
+/// `profiles.rpc-depth` the observed count is the ceiling plus one for every
+/// over-deep body rather than the depth that body reached.
+pub const CAP_JSON_DEPTH: &str = "region.cap-json-depth";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
 /// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
 /// filled at connect by `OnNewClient` (113-116) and read by the permission
@@ -1078,6 +1141,17 @@ pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
 /// its cap is not a refusal but a readout beside a list of the newest notices,
 /// and one id carries one kind and one action.
 pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
+/// The stored attachment name a group notice's message bucket carries (Q767).
+/// `GroupsModule.CreateGroupNoticeIM` (Pin10 `7dbaf74dd6`, `GroupsModule.cs`
+/// 1179-1180) writes `Encoding.UTF8.GetBytes(info.noticeData.AttachmentName)`
+/// whole into a `19 + name.Length` array, so the name the notice was stored with
+/// decides the size of the instant message every recipient of that notice gets,
+/// and no cap stands between the stored row and the wire. Ferroan cuts the name
+/// at the 255 bytes `Util.StringToBytes256` gives the same message's two strings
+/// and answers the cut notice with a readout under this id rather than a message
+/// too large to queue; the bound is soft, because a name past it still describes
+/// a notice and a viewer is better served the truncated name than none.
+pub const GROUPS_NOTICE_ATTACHMENT_NAME: &str = "groups.notice-attachment-name";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
