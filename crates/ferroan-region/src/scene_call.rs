@@ -752,6 +752,36 @@ pub(super) fn scene_call_with_address(
             // packet, no error, and the viewer's message simply goes unanswered.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
         }
+        SceneCall::AvatarPicker { .. } => {
+            // Q920: the login-scene closure routes this call to the people-search
+            // bridge before it reaches the frame, as
+            // `UserManagementModule.HandleAvatarPickerRequest`
+            // (`UserManagementModule.cs` 240-247 at Pin10
+            // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers it from the
+            // account service and the name cache and not from the scene. The frame
+            // holds no people record of its own to read, so the arm keeps the
+            // match exhaustive.
+            //
+            // Its answer is the empty list and not
+            // [`SceneReply::Missing`], and the difference is the pin's own guard
+            // rather than a preference: `GetUserData` returns
+            // `new List<UserData>()` at 278-279 when the module has no account
+            // service, and `SendAvatarPickerReply` then sends a (28) whose count
+            // byte is zero and whose length is 43 (`LLClientView.cs`
+            // 3106-3112) — a packet the viewer reads as "nobody matched", and not
+            // the absence of a packet.
+            //
+            // This arm's answer is **not** the disabled module's, and the two are
+            // easy to run together now that the gate exists. A region whose
+            // `[Modules] UserManagementModule` names no module, or carries no
+            // `[Modules]` section at all, has no subscriber for a (26) and
+            // `circuit_dispatch.rs` answers `SceneReply::Missing` ahead of this
+            // match — that is the pin's silence, TB427's shape and a value naming
+            // neither module's, and it puts no (28) on the wire. Reaching *this*
+            // arm instead means the closure was never installed, and the honest
+            // answer is the one a region with no account service gives.
+            SceneAnswer::Ready(Ok(SceneReply::AvatarPicker(Vec::new())))
+        }
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
             // queue before it reaches the frame; the arm keeps the match
