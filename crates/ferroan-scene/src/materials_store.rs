@@ -583,9 +583,13 @@ impl MaterialsStore {
         self.refcounts.get(&id).copied().unwrap_or(0)
     }
 
-    /// Drop the GET cache, which the pin does not do and Ferroan does not need
-    /// to: a store that changed answers a stale reply for at most thirty
-    /// seconds either way (756).
+    /// Drop the GET cache. The pin never needs it, because it fills the
+    /// collection before the first request reaches it and so holds no cached
+    /// document that a change can stale (756-779). Ferroan does call it: the
+    /// materials continuation at `crates/ferroan-region/src/materials.rs` 477
+    /// drops the cache whenever a resolved id changed the store, which is
+    /// Ferroan's own bookkeeping and not a port of anything, and
+    /// `docs/found/Q923.md` records it.
     pub fn invalidate_get_cache(&mut self) {
         self.cache_get = None;
     }

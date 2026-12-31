@@ -23468,6 +23468,23 @@ mod materials_pending_tests {
         );
     }
 
+    /// How many times `materials.pending-admissions` has been reported as a
+    /// drop, read out of the `ferroan_diag::metrics()` text. The form is
+    /// `hit_count`'s at `crates/ferroan-region/src/materials.rs` 1217, which
+    /// names one bound and one action and reads no other; the action is `drop`
+    /// and not `refuse` because the bound reports through `drop_bound`: the
+    /// admission stands and the id is the one that is lost.
+    fn pending_drop_hits(metrics: &str) -> u64 {
+        let prefix = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+            ferroan_diag::MATERIALS_PENDING_ADMISSIONS
+        );
+        metrics
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// The queue counts distinct material ids and not queue entries, and a hit
     /// leaves the admission standing.
     ///
@@ -23478,9 +23495,14 @@ mod materials_pending_tests {
     /// a material the viewer can ask for again on its next read — and the hit is
     /// reported, so a region that keeps crossing it says so.
     ///
-    /// The delta is exact rather than a `contains` because nothing else in the
-    /// binary crosses this bound: tracking is off by default and only this test
-    /// turns it on.
+    /// The report is counted as an exact delta and not looked for with a
+    /// `contains`: nothing else in the binary crosses this bound, tracking being
+    /// off by default and only this test turning it on, so a delta of one is
+    /// this crossing and not this crossing plus another lane's. Counting it is
+    /// also what makes the name's "once" a measurement rather than a hope — one
+    /// admission that refuses one id reports once, and the function the three
+    /// doors call aggregates a whole admission's refusals into that one report
+    /// instead of reporting per id.
     #[test]
     fn the_pending_queue_is_bounded_by_distinct_ids_and_reports_once() {
         let scene = empty_scene();
@@ -23521,10 +23543,11 @@ mod materials_pending_tests {
             !held.contains(&material_no(9_000)),
             "the id past the bound was queued anyway"
         );
-        assert!(
-            !before.contains("materials.pending-admissions")
-                && after.contains("materials.pending-admissions"),
-            "the bound was crossed and not reported"
+        let crossed = pending_drop_hits(&after).saturating_sub(pending_drop_hits(&before));
+        assert_eq!(
+            crossed, 1,
+            "the admission crossed the bound and the series moved {crossed} times, \
+             where the report is one per admission and not one per refused id"
         );
 
         // A repeat of an id already held costs no slot, and one of an id the queue
