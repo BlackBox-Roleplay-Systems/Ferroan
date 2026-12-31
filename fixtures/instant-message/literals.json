@@ -42,43 +42,99 @@
     },
     {
       "id": "in-local",
-      "line": "IN in-local success=TRUE stop=done delivery=local scenes=0 pos=1,4.2949673E\u002B09,0 dialog=19 offline=1 timestamp=12 estate=4 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=1"
+      "line": "IN in-local success=TRUE raise=1 unhandled=0 scenes=0 pos=1,4.2949673E\u002B09,0 dialog=19 offline=1 timestamp=12 estate=4 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=1"
     },
     {
       "id": "in-numbers",
-      "line": "IN in-numbers success=TRUE stop=done delivery=local scenes=0 pos=2.1474836E\u002B09,12,0 dialog=0 offline=0 timestamp=0 estate=4294967295 group=TRUE from=00000000-0000-0000-0000-000000000000 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=0 bucket=0"
+      "line": "IN in-numbers success=TRUE raise=1 unhandled=0 scenes=0 pos=2.1474836E\u002B09,12,0 dialog=0 offline=0 timestamp=filled estate=4294967295 group=TRUE from=00000000-0000-0000-0000-000000000000 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=0 bucket=0"
+    },
+    {
+      "id": "in-missing",
+      "line": "IN in-missing success=FALSE raise=0 unhandled=0 scenes=- pos=-,-,- dialog=- offline=- timestamp=- estate=- group=- from=- to=- message=- bucket=-"
+    },
+    {
+      "id": "in-key",
+      "line": "IN in-key success=FALSE raise=0 unhandled=0 scenes=- pos=-,-,- dialog=- offline=- timestamp=- estate=- group=- from=- to=- message=- bucket=-"
     },
     {
       "id": "in-god",
-      "line": "IN in-god success=TRUE stop=done delivery=local scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+      "line": "IN in-god success=TRUE raise=1 unhandled=0 scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
     },
     {
       "id": "in-loopback",
-      "line": "IN in-loopback success=TRUE stop=done delivery=local scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+      "line": "IN in-loopback success=TRUE raise=1 unhandled=0 scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
     },
     {
       "id": "in-mapped",
-      "line": "IN in-mapped success=TRUE stop=done delivery=local scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+      "line": "IN in-mapped success=TRUE raise=1 unhandled=0 scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
     },
     {
       "id": "in-script",
-      "line": "IN in-script success=FALSE stop=privilege delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
+      "line": "IN in-script success=FALSE raise=0 unhandled=0 scenes=- pos=-,-,- dialog=- offline=- timestamp=- estate=- group=- from=- to=- message=- bucket=-"
+    },
+    {
+      "id": "in-250",
+      "line": "IN in-250 success=FALSE raise=0 unhandled=0 scenes=- pos=-,-,- dialog=- offline=- timestamp=- estate=- group=- from=- to=- message=- bucket=-"
     },
     {
       "id": "in-unhandled",
-      "line": "IN in-unhandled success=FALSE stop=done delivery=unhandled scenes=0 pos=2,0,0 dialog=19 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+      "line": "IN in-unhandled success=FALSE raise=0 unhandled=1 scenes=0 pos=2,0,0 dialog=19 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
     },
     {
       "id": "in-deleted",
-      "line": "IN in-deleted success=TRUE stop=done delivery=local scenes=0 pos=3,0,0 dialog=19 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+      "line": "IN in-deleted success=TRUE raise=1 unhandled=0 scenes=0 pos=3,0,0 dialog=19 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
     },
     {
       "id": "in-bad",
-      "line": "IN in-bad success=FALSE stop=parse delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
+      "line": "IN in-bad success=FALSE raise=0 unhandled=0 scenes=- pos=-,-,- dialog=- offline=- timestamp=- estate=- group=- from=- to=- message=- bucket=-"
     },
     {
       "id": "in-empty-scenes",
-      "line": "IN in-empty-scenes success=FALSE stop=parse delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
+      "line": "IN in-empty-scenes success=FALSE raise=0 unhandled=0 scenes=- pos=-,-,- dialog=- offline=- timestamp=- estate=- group=- from=- to=- message=- bucket=-"
+    },
+    {
+      "id": "del-agent",
+      "line": "DEL del-agent success=TRUE raise=1 unhandled=0 filter=pass dialog=0 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-object",
+      "line": "DEL del-object success=TRUE raise=1 unhandled=0 filter=pass dialog=19 offline=0 stamp=filled to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-typing",
+      "line": "DEL del-typing success=TRUE raise=1 unhandled=0 filter=pass dialog=41 offline=0 stamp=5 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-stop-typing",
+      "line": "DEL del-stop-typing success=TRUE raise=1 unhandled=0 filter=pass dialog=42 offline=0 stamp=5 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-busy",
+      "line": "DEL del-busy success=TRUE raise=1 unhandled=0 filter=pass dialog=20 offline=1 stamp=filled to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-invitation",
+      "line": "DEL del-invitation success=TRUE raise=1 unhandled=0 filter=none dialog=3 offline=1 stamp=5 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-session",
+      "line": "DEL del-session success=TRUE raise=1 unhandled=0 filter=none dialog=13 offline=0 stamp=0 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-twice",
+      "line": "DEL del-twice success=TRUE raise=2 unhandled=0 filter=pass dialog=0 offline=0 stamp=7 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-child-only",
+      "line": "DEL del-child-only success=FALSE raise=0 unhandled=1 filter=none dialog=0 offline=0 stamp=3 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-god-trusted",
+      "line": "DEL del-god-trusted success=TRUE raise=1 unhandled=0 filter=none dialog=250 offline=0 stamp=9 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-teleport-untrusted",
+      "line": "DEL del-teleport-untrusted success=FALSE raise=0 unhandled=0 filter=none dialog=- offline=- stamp=- to=-"
     }
   ]
 }

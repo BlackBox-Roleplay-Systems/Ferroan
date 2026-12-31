@@ -1,0 +1,774 @@
+# Q767 group notices -- the pinned C# behaviour, recorded byte for byte.
+#
+# Pin:         OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a (docs/REFERENCES.md)
+# Oracle:      tools/group-notices-oracle
+# Regenerate:  cargo xtask group-notices generate
+# Verify:      cargo xtask group-notices verify
+#
+# One block per recorded behaviour. `in` lines are what the rig handed the
+# pin; `out` lines are what the pin produced, in the order the block was
+# read. Every observed string, count and byte here comes from the pin or
+# from the OpenMetaverse assembly; the values the rig chose as inputs appear
+# only on `in` lines and in the env and rig blocks.
+#
+# UUIDs are the pin's own lowercase dashed form. Byte arrays are uppercase
+# hex with no separator, and `-` is an empty or null array. 1 and 0 are true
+# and false. `(empty)` is an empty or null string.
+#
+# A line is `key=value` and the value runs to end of line, so a `|` or an `=`
+# inside one is literal: `body=Subject One|Message` and the rejoined message
+# below parse without escaping. Split on the FIRST `=` only.
+#
+# Two values are not pinnable and are recorded as relations, not numbers --
+# the way fixtures/physics-sit/responses.txt:12 records a randomly allocated
+# LocalId. (1) The notice id GroupsModule.cs:453 mints with UUID.Random(),
+# which the package gives no way to seed: it is masked out of every datagram
+# and every imSessionID, and the mask records where it was.
+# (2) The timestamp the empty-message branch stamps at 1200 off the wall
+# clock: this oracle proves it against the run window and records nothing.
+#
+# Every wire_ datagram is hex as the client's socket received it, and every
+# wire_N_* field below it is that datagram read back through the pin's own
+# Packet.BuildPacket, so the fields are a second reading and not a restating.
+# One part of a datagram is not pinnable: LLUDPServer.SendPacketFinal assigns
+# each client's sequence number at Data[1..4] big-endian (1124-1127), so it
+# counts the packets that client has already sent. header_sequence_at_1 says
+# the number instead of hiding it. Compare a datagram after masking
+# datagram_masked_at..+datagram_masked_length and after normalising it.
+#
+# header_at_0 is the whole header, and the pin states its layout in two places:
+# LLClientView.cs 1258-1263's GenericMessageHeader writes flags, a four-byte
+# sequence, one extra byte and then 0xff 0xff followed by the two-byte
+# big-endian id, and LLUDPServer.cs 1190-1200 sizes it from Data[5] plus that
+# FF FF test -- base 7, or 8, or 10 when both marker bytes are there, which is
+# the form every datagram here carries. packet_id_at_8 is those two bytes.
+#
+# 26 cases.
+env openmetaverse=1.2.0.0
+env module_name=Groups Module V2
+env group_notices_enabled_default=1
+env count_cases=26
+env power_send_notices=4398046511104
+env power_receive_notices=8796093022208
+env power_member_visible=140737488355328
+env permission_transfer=8192
+env permission_copy=32768
+env dialog_group_invitation=3
+env dialog_group_notice=32
+env dialog_group_notice_inventory_accepted=33
+env dialog_group_notice_inventory_declined=34
+env dialog_group_notice_requested=37
+env eject_notice_dialog_literal=210
+env bucket_attachment_flag_offset=0
+env bucket_asset_type_offset=1
+env bucket_group_id_offset=2
+env bucket_name_offset=18
+env bucket_plain_length=19
+env bucket_prefix_length=15
+env bucket_prefix_hex=414141414141414141414141414141
+rig group=76700002-0000-4000-8000-000000000001
+rig sender=76700001-0000-4000-8000-000000000001
+rig session=76700004-0000-4000-8000-000000000001
+rig region=76700003-0000-4000-8000-000000000001
+rig item=76700005-0000-4000-8000-000000000001
+rig foreign=76700006-0000-4000-8000-000000000001
+rig non_member=7670000a-0000-4000-8000-000000000001
+rig unknown_notice=7670000b-0000-4000-8000-000000000001
+rig chosen_notice=7670000c-0000-4000-8000-000000000001
+rig from_name=Ann Noticegiver
+rig stored_timestamp=1767225600
+rig attachment_name=Notice Attachment One
+rig item_name=Notice Attachment One
+rig body=Subject One|Message
+rig asset_type_name=Notecard
+rig asset_type_value=7
+case 0a gate-notices-enabled-unset
+in  enabled=true module=Groups Module V2 notices_enabled_key=unset
+out m_group_notices_enabled=1
+out declares_IGroupsModule=1
+out notice_sender_created=1
+case 0b gate-notices-enabled-false
+in  enabled=true module=Groups Module V2 notices_enabled_key=false
+out m_group_notices_enabled=0
+out declares_IGroupsModule=1
+out notice_sender_created=1
+case 0c gate-notices-enabled-true
+in  enabled=true module=Groups Module V2 notices_enabled_key=true
+out m_group_notices_enabled=1
+out declares_IGroupsModule=1
+out notice_sender_created=1
+case 1a alert-not-a-member
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 body=Subject One|Message bucket=-
+in  membership=null send_notices=none
+out connector_calls=GetAgentGroupMembership
+out membership_read=1
+out member_list_read=0
+out inventory_calls=-
+out transfer_module_calls=-
+out notice_stored=0
+out delivered=0
+out alert_to_agent=76700001-0000-4000-8000-000000000001
+out alert_literal=Group membership not found
+out alert_modal=0
+out wire_0_to_agent=76700001-0000-4000-8000-000000000001
+out wire_0_datagram=400000000100FFFF008776700001000040008000000000000001001C2F47726F7570206D656D62657273686970206E6F7420666F756E6400
+out wire_0_length=56
+out wire_0_header_at_0=400000000100FFFF0087
+out wire_0_header_sequence_at_1=1
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=0087
+out wire_0_decoded=1
+out wire_0_packet=AgentAlertMessagePacket
+out wire_0_alert_agent_id=76700001-0000-4000-8000-000000000001
+out wire_0_alert_message=2F47726F7570206D656D62657273686970206E6F7420666F756E6400
+out wire_0_alert_message_text=/Group membership not found
+out wire_0_alert_modal=0
+out wire_0_alert_message_is_a_recorded_literal_slash_prefixed=1
+case 1b alert-no-send-notices
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 body=Subject One|Message bucket=-
+in  membership=present group_powers=0
+out connector_calls=GetAgentGroupMembership
+out membership_read=1
+out member_list_read=0
+out inventory_calls=-
+out transfer_module_calls=-
+out notice_stored=0
+out delivered=0
+out alert_to_agent=76700001-0000-4000-8000-000000000001
+out alert_literal=No permission to send notice to group
+out alert_modal=0
+out wire_0_to_agent=76700001-0000-4000-8000-000000000001
+out wire_0_datagram=400000000200FFFF00877670000100004000800000000000000100272F4E6F207065726D697373696F6E20746F2073656E64206E6F7469636520746F2067726F757000
+out wire_0_length=67
+out wire_0_header_at_0=400000000200FFFF0087
+out wire_0_header_sequence_at_1=2
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=0087
+out wire_0_decoded=1
+out wire_0_packet=AgentAlertMessagePacket
+out wire_0_alert_agent_id=76700001-0000-4000-8000-000000000001
+out wire_0_alert_message=2F4E6F207065726D697373696F6E20746F2073656E64206E6F7469636520746F2067726F757000
+out wire_0_alert_message_text=/No permission to send notice to group
+out wire_0_alert_modal=0
+out wire_0_alert_message_is_a_recorded_literal_slash_prefixed=1
+case 1c alert-foreign-inventory-item
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 body=Subject One|Message bucket=4141414141414141414141414141413C6C6C73643E3C6D61703E3C6B65793E6974656D5F69643C2F6B65793E3C757569643E37363730303030352D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C6B65793E6F776E65725F69643C2F6B65793E3C757569643E37363730303030362D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C2F6D61703E3C2F6C6C73643E
+in  bucket_item_id=76700005-0000-4000-8000-000000000001 bucket_owner_id=76700006-0000-4000-8000-000000000001 sender=76700001-0000-4000-8000-000000000001
+out connector_calls=GetAgentGroupMembership
+out membership_read=1
+out member_list_read=0
+out inventory_calls=-
+out transfer_module_calls=-
+out notice_stored=0
+out delivered=0
+out alert_to_agent=76700001-0000-4000-8000-000000000001
+out alert_literal=A group notice can only carry an item from your own inventory
+out alert_modal=0
+out wire_0_to_agent=76700001-0000-4000-8000-000000000001
+out wire_0_datagram=400000000300FFFF008776700001000040008000000000000001003F2F412067726F7570206E6F746963652063616E206F6E6C7920636172727920616E206974656D2066726F6D20796F7572206F776E20696E76656E746F727900
+out wire_0_length=91
+out wire_0_header_at_0=400000000300FFFF0087
+out wire_0_header_sequence_at_1=3
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=0087
+out wire_0_decoded=1
+out wire_0_packet=AgentAlertMessagePacket
+out wire_0_alert_agent_id=76700001-0000-4000-8000-000000000001
+out wire_0_alert_message=2F412067726F7570206E6F746963652063616E206F6E6C7920636172727920616E206974656D2066726F6D20796F7572206F776E20696E76656E746F727900
+out wire_0_alert_message_text=/A group notice can only carry an item from your own inventory
+out wire_0_alert_modal=0
+out wire_0_alert_message_is_a_recorded_literal_slash_prefixed=1
+case 1d alert-item-lacks-rights
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 body=Subject One|Message bucket=4141414141414141414141414141413C6C6C73643E3C6D61703E3C6B65793E6974656D5F69643C2F6B65793E3C757569643E37363730303030352D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C6B65793E6F776E65725F69643C2F6B65793E3C757569643E37363730303030312D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C2F6D61703E3C2F6C6C73643E
+in  bucket_item_id=76700005-0000-4000-8000-000000000001 bucket_owner_id=76700001-0000-4000-8000-000000000001 item_current_permissions=8192 item_lacks_copy=1
+out connector_calls=GetAgentGroupMembership
+out membership_read=1
+out member_list_read=0
+out inventory_calls=GetItem
+out transfer_module_calls=-
+out notice_stored=0
+out delivered=0
+out alert_to_agent=76700001-0000-4000-8000-000000000001
+out alert_literal=Item must be have Copy and Transfer rights to attach to group notice
+out alert_modal=0
+out wire_0_to_agent=76700001-0000-4000-8000-000000000001
+out wire_0_datagram=400000000400FFFF00877670000100004000800000000000000100462F4974656D206D757374206265206861766520436F707920616E64205472616E736665722072696768747320746F2061747461636820746F2067726F7570206E6F7469636500
+out wire_0_length=98
+out wire_0_header_at_0=400000000400FFFF0087
+out wire_0_header_sequence_at_1=4
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=0087
+out wire_0_decoded=1
+out wire_0_packet=AgentAlertMessagePacket
+out wire_0_alert_agent_id=76700001-0000-4000-8000-000000000001
+out wire_0_alert_message=2F4974656D206D757374206265206861766520436F707920616E64205472616E736665722072696768747320746F2061747461636820746F2067726F7570206E6F7469636500
+out wire_0_alert_message_text=/Item must be have Copy and Transfer rights to attach to group notice
+out wire_0_alert_modal=0
+out wire_0_alert_message_is_a_recorded_literal_slash_prefixed=1
+case 2 notices-disabled
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 body=Subject One|Message bucket=-
+in  notices_enabled_key=false membership=present send_notices=yes members=5
+out connector_calls=-
+out membership_read=0
+out member_list_read=0
+out inventory_calls=-
+out transfer_module_calls=-
+out notice_stored=0
+out delivered=0
+out wire_datagrams=0
+case 3 body-without-pipe
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 body=Hello World bucket=-
+in  membership=present send_notices=yes
+out connector_calls=GetAgentGroupMembership
+out membership_read=1
+out member_list_read=0
+out inventory_calls=-
+out transfer_module_calls=-
+out notice_stored=0
+out delivered=0
+out wire_datagrams=0
+case 4 split-at-first-pipe
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 from_agent_name=Ann Noticegiver body=Subject One|Message|still message bucket=-
+in  membership=present send_notices=yes members=1
+out connector_calls=GetAgentGroupMembership,AddGroupNotice,GetGroupMembers,GetGroupNotice
+out membership_read=1
+out member_list_read=1
+out inventory_calls=-
+out transfer_module_calls=-
+out notice_stored=1
+out delivered=1
+out wire_0_to_agent=76700007-0000-4000-8000-000000000001
+out wire_0_datagram=400000000100FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000000000000000000000000000000000000000000000000000000000000001203F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F00B9556910416E6E204E6F7469636567697665720022005375626A656374204F6E657C4D6573736167657C7374696C6C206D6573736167650013000000767000020000400080000000000000010000000000
+out wire_0_datagram_masked_at=93
+out wire_0_datagram_masked_length=16
+out wire_0_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453
+out wire_0_length=191
+out wire_0_header_at_0=400000000100FFFF00FE
+out wire_0_header_sequence_at_1=1
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=00FE
+out wire_0_decoded=1
+out wire_0_packet=ImprovedInstantMessagePacket
+out wire_0_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_0_im_to_agent_id=76700007-0000-4000-8000-000000000001
+out wire_0_im_from_group=1
+out wire_0_im_dialog=32
+out wire_0_im_offline=1
+out wire_0_im_session_id_is_the_minted_notice_id=1
+out wire_0_im_parent_estate_id=0
+out wire_0_im_region_id=00000000-0000-0000-0000-000000000000
+out wire_0_im_position=0,0,0
+out wire_0_im_timestamp=1767225600
+out wire_0_im_from_agent_name=416E6E204E6F74696365676976657200
+out wire_0_im_from_agent_name_text=Ann Noticegiver
+out wire_0_im_message=5375626A656374204F6E657C4D6573736167657C7374696C6C206D65737361676500
+out wire_0_im_message_text=Subject One|Message|still message
+out wire_0_im_binary_bucket=00007670000200004000800000000000000100
+out stored_requesting_agent=76700001-0000-4000-8000-000000000001
+out stored_group_id=76700002-0000-4000-8000-000000000001
+out stored_from_name=Ann Noticegiver
+out stored_subject=Subject One
+out stored_message=Message|still message
+out stored_has_attachment=0
+out stored_attachment_type=0
+out stored_attachment_name=(empty)
+out stored_attachment_item_id=00000000-0000-0000-0000-000000000000
+out stored_attachment_owner_id=00000000-0000-0000-0000-000000000000
+out subject_stops_at_first_pipe=1
+out message_keeps_second_pipe=1
+out delivered_notice_id_is_stored_notice_id=1
+out rejoined_message=Subject One|Message|still message
+out rejoined_is_subject_pipe_message=1
+case 5 fan-out-filter
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 body=Subject One|Message bucket=-
+in  membership=present send_notices=yes members=5
+out connector_calls=GetAgentGroupMembership,AddGroupNotice,GetGroupMembers,GetGroupNotice,GetGroupNotice,GetGroupNotice
+out membership_read=1
+out member_list_read=1
+out inventory_calls=-
+out transfer_module_calls=-
+out notice_stored=1
+out delivered=3
+out wire_0_to_agent=76700001-0000-4000-8000-000000000001
+out wire_0_datagram=400000000500FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700001000040008000000000000001000000000000000000000000000000000000000000000000000000000000000001203F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F00B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D6573736167650013000000767000020000400080000000000000010000000000
+out wire_0_datagram_masked_at=93
+out wire_0_datagram_masked_length=16
+out wire_0_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453
+out wire_0_length=177
+out wire_0_header_at_0=400000000500FFFF00FE
+out wire_0_header_sequence_at_1=5
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=00FE
+out wire_0_decoded=1
+out wire_0_packet=ImprovedInstantMessagePacket
+out wire_0_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_0_im_to_agent_id=76700001-0000-4000-8000-000000000001
+out wire_0_im_from_group=1
+out wire_0_im_dialog=32
+out wire_0_im_offline=1
+out wire_0_im_session_id_is_the_minted_notice_id=1
+out wire_0_im_parent_estate_id=0
+out wire_0_im_region_id=00000000-0000-0000-0000-000000000000
+out wire_0_im_position=0,0,0
+out wire_0_im_timestamp=1767225600
+out wire_0_im_from_agent_name=416E6E204E6F74696365676976657200
+out wire_0_im_from_agent_name_text=Ann Noticegiver
+out wire_0_im_message=5375626A656374204F6E657C4D65737361676500
+out wire_0_im_message_text=Subject One|Message
+out wire_0_im_binary_bucket=00007670000200004000800000000000000100
+out wire_1_to_agent=76700007-0000-4000-8000-000000000001
+out wire_1_datagram=400000000200FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000000000000000000000000000000000000000000000000000000000000001203F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F00B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D6573736167650013000000767000020000400080000000000000010000000000
+out wire_1_datagram_masked_at=93
+out wire_1_datagram_masked_length=16
+out wire_1_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453
+out wire_1_length=177
+out wire_1_header_at_0=400000000200FFFF00FE
+out wire_1_header_sequence_at_1=2
+out wire_1_header_extra_length_at_5=0
+out wire_1_packet_id_at_8=00FE
+out wire_1_decoded=1
+out wire_1_packet=ImprovedInstantMessagePacket
+out wire_1_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_1_im_to_agent_id=76700007-0000-4000-8000-000000000001
+out wire_1_im_from_group=1
+out wire_1_im_dialog=32
+out wire_1_im_offline=1
+out wire_1_im_session_id_is_the_minted_notice_id=1
+out wire_1_im_parent_estate_id=0
+out wire_1_im_region_id=00000000-0000-0000-0000-000000000000
+out wire_1_im_position=0,0,0
+out wire_1_im_timestamp=1767225600
+out wire_1_im_from_agent_name=416E6E204E6F74696365676976657200
+out wire_1_im_from_agent_name_text=Ann Noticegiver
+out wire_1_im_message=5375626A656374204F6E657C4D65737361676500
+out wire_1_im_message_text=Subject One|Message
+out wire_1_im_binary_bucket=00007670000200004000800000000000000100
+out wire_2_to_agent=76700007-0000-4000-8000-000000000004
+out wire_2_datagram=400000000100FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000004000000000000000000000000000000000000000000000000000000000000000001203F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F00B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D6573736167650013000000767000020000400080000000000000010000000000
+out wire_2_datagram_masked_at=93
+out wire_2_datagram_masked_length=16
+out wire_2_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453
+out wire_2_length=177
+out wire_2_header_at_0=400000000100FFFF00FE
+out wire_2_header_sequence_at_1=1
+out wire_2_header_extra_length_at_5=0
+out wire_2_packet_id_at_8=00FE
+out wire_2_decoded=1
+out wire_2_packet=ImprovedInstantMessagePacket
+out wire_2_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_2_im_to_agent_id=76700007-0000-4000-8000-000000000004
+out wire_2_im_from_group=1
+out wire_2_im_dialog=32
+out wire_2_im_offline=1
+out wire_2_im_session_id_is_the_minted_notice_id=1
+out wire_2_im_parent_estate_id=0
+out wire_2_im_region_id=00000000-0000-0000-0000-000000000000
+out wire_2_im_position=0,0,0
+out wire_2_im_timestamp=1767225600
+out wire_2_im_from_agent_name=416E6E204E6F74696365676976657200
+out wire_2_im_from_agent_name_text=Ann Noticegiver
+out wire_2_im_message=5375626A656374204F6E657C4D65737361676500
+out wire_2_im_message_text=Subject One|Message
+out wire_2_im_binary_bucket=00007670000200004000800000000000000100
+out member_0_agent_id=76700007-0000-4000-8000-000000000001
+out member_0_accept_notices=1
+out member_0_agent_powers=153931627888640
+out member_0_has_receive_notices=1
+out member_0_presence=root
+out member_0_delivered=1
+out member_0_verdict=delivered
+out member_1_agent_id=76700007-0000-4000-8000-000000000002
+out member_1_accept_notices=0
+out member_1_agent_powers=153931627888640
+out member_1_has_receive_notices=1
+out member_1_presence=root
+out member_1_delivered=0
+out member_1_verdict=skipped_accept_notices_false
+out member_2_agent_id=76700007-0000-4000-8000-000000000003
+out member_2_accept_notices=1
+out member_2_agent_powers=145135534866432
+out member_2_has_receive_notices=0
+out member_2_presence=root
+out member_2_delivered=0
+out member_2_verdict=skipped_agent_powers_lack_receive_notices
+out member_3_agent_id=76700007-0000-4000-8000-000000000004
+out member_3_accept_notices=1
+out member_3_agent_powers=13194139533312
+out member_3_has_receive_notices=1
+out member_3_presence=root
+out member_3_delivered=1
+out member_3_verdict=delivered
+out member_4_agent_id=76700001-0000-4000-8000-000000000001
+out member_4_accept_notices=1
+out member_4_agent_powers=13194139533312
+out member_4_has_receive_notices=1
+out member_4_presence=root
+out member_4_delivered=1
+out member_4_verdict=delivered
+out delivered_order=76700001-0000-4000-8000-000000000001,76700007-0000-4000-8000-000000000001,76700007-0000-4000-8000-000000000004
+out delivered_set_is_the_filter_passing_set=1
+out every_filter_passing_member_has_a_root_presence=1
+case 6 delivered-instant-message
+in  dialog=32 to_group=76700002-0000-4000-8000-000000000001 from_agent=76700001-0000-4000-8000-000000000001 from_agent_name=Ann Noticegiver
+in  body=Subject One|Message bucket=4141414141414141414141414141413C6C6C73643E3C6D61703E3C6B65793E6974656D5F69643C2F6B65793E3C757569643E37363730303030352D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C6B65793E6F776E65725F69643C2F6B65793E3C757569643E37363730303030312D303030302D343030302D383030302D3030303030303030303030313C2F757569643E3C2F6D61703E3C2F6C6C73643E
+in  attachment_owner_id=76700001-0000-4000-8000-000000000001 item_current_permissions=40960 members=1
+out im_to_agent_id=76700007-0000-4000-8000-000000000001
+out im_to_agent_id_is_the_member=1
+out im_dialog=32
+out im_dialog_is_group_notice=1
+out im_from_group=1
+out im_offline=1
+out im_parent_estate_id=0
+out im_position=0,0,0
+out im_region_id=00000000-0000-0000-0000-000000000000
+out im_from_agent_id=76700002-0000-4000-8000-000000000001
+out im_from_agent_id_is_the_group=1
+out im_from_agent_id_is_not_the_sender=1
+out im_timestamp=1767225600
+out im_timestamp_is_the_stored_timestamp=1
+out im_from_agent_name=Ann Noticegiver
+out im_from_agent_name_is_the_stored_from_name=1
+out im_message=Subject One|Message
+out im_message_is_the_stored_pair=1
+out im_binary_bucket=0107767000020000400080000000000000014E6F74696365204174746163686D656E74204F6E6500
+out im_binary_bucket_length=40
+out im_im_session_id_is_the_stored_notice_id=1
+out stored_has_attachment=1
+out stored_attachment_type=7
+out stored_attachment_name=Notice Attachment One
+out stored_attachment_item_id=76700005-0000-4000-8000-000000000001
+out stored_attachment_owner_id=76700001-0000-4000-8000-000000000001
+out attachment_hold_attempted=1
+out stored_item_is_the_sender_item=1
+out get_group_notice_requests=requesting_agent=00000000-0000-0000-0000-000000000000 id_is_a_notice_the_rig_holds=1 id_is_the_one_just_stored=1
+out connector_calls=GetAgentGroupMembership,AddGroupNotice,GetGroupMembers,GetGroupNotice
+out membership_read=1
+out member_list_read=1
+out inventory_calls=GetItem,GetFolder,AddFolder,AddItem
+out transfer_module_calls=-
+out notice_stored=1
+out delivered=1
+out wire_0_to_agent=76700007-0000-4000-8000-000000000001
+out wire_0_datagram=400000000300FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000000000000000000000000000000000000000000000000000000000000001203F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F00B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D6573736167650028000107767000020000400080000000000000014E6F74696365204174746163686D656E74204F6E650000000000
+out wire_0_datagram_masked_at=93
+out wire_0_datagram_masked_length=16
+out wire_0_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453
+out wire_0_length=198
+out wire_0_header_at_0=400000000300FFFF00FE
+out wire_0_header_sequence_at_1=3
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=00FE
+out wire_0_decoded=1
+out wire_0_packet=ImprovedInstantMessagePacket
+out wire_0_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_0_im_to_agent_id=76700007-0000-4000-8000-000000000001
+out wire_0_im_from_group=1
+out wire_0_im_dialog=32
+out wire_0_im_offline=1
+out wire_0_im_session_id_is_the_minted_notice_id=1
+out wire_0_im_parent_estate_id=0
+out wire_0_im_region_id=00000000-0000-0000-0000-000000000000
+out wire_0_im_position=0,0,0
+out wire_0_im_timestamp=1767225600
+out wire_0_im_from_agent_name=416E6E204E6F74696365676976657200
+out wire_0_im_from_agent_name_text=Ann Noticegiver
+out wire_0_im_message=5375626A656374204F6E657C4D65737361676500
+out wire_0_im_message_text=Subject One|Message
+out wire_0_im_binary_bucket=0107767000020000400080000000000000014E6F74696365204174746163686D656E74204F6E6500
+case 7a bucket-with-attachment
+in  agent=76700001-0000-4000-8000-000000000001 notice_id=7670000c-0000-4000-8000-000000000001 dialog=32
+in  has_attachment=1 attachment_type=7 attachment_name=Notice Attachment One group=76700002-0000-4000-8000-000000000001 subject=Subject One message=Message|still message timestamp=1767225600
+out with_im_session_id=7670000c-0000-4000-8000-000000000001
+out with_to_agent_id=76700001-0000-4000-8000-000000000001
+out with_dialog=32
+out with_from_group=1
+out with_offline=1
+out with_parent_estate_id=0
+out with_position=0,0,0
+out with_region_id=00000000-0000-0000-0000-000000000000
+out with_from_agent_id=76700002-0000-4000-8000-000000000001
+out with_timestamp=1767225600
+out with_from_agent_name=Ann Noticegiver
+out with_message=Subject One|Message|still message
+out with_binary_bucket=0107767000020000400080000000000000014E6F74696365204174746163686D656E74204F6E6500
+out with_binary_bucket_length=40
+out bucket_length=40
+out bucket_length_is_19_plus_name_utf8=1
+out bucket_name_utf8_length=21
+out bucket_0=1
+out bucket_1=7
+out bucket_1_is_the_attachment_type=1
+out bucket_name_at_18=4E6F74696365204174746163686D656E74204F6E65
+out bucket_name_at_18_text=Notice Attachment One
+out bucket_trailing_byte_is_zero=1
+out group_id_at_2=76700002000040008000000000000001
+out uuid_textual_order=76700002000040008000000000000001
+out guid_tobytearray=02007076000000408000000000000001
+out tobytes_is_the_textual_order=1
+out tobytes_is_guid_tobytearray=0
+out textual_and_guid_forms_differ=1
+case 7b bucket-without-attachment
+in  agent=76700001-0000-4000-8000-000000000001 notice_id=7670000c-0000-4000-8000-000000000001 dialog=32
+in  has_attachment=0 group=76700002-0000-4000-8000-000000000001 subject=Subject One message=Message|still message timestamp=1767225600
+out without_im_session_id=7670000c-0000-4000-8000-000000000001
+out without_to_agent_id=76700001-0000-4000-8000-000000000001
+out without_dialog=32
+out without_from_group=1
+out without_offline=1
+out without_parent_estate_id=0
+out without_position=0,0,0
+out without_region_id=00000000-0000-0000-0000-000000000000
+out without_from_agent_id=76700002-0000-4000-8000-000000000001
+out without_timestamp=1767225600
+out without_from_agent_name=Ann Noticegiver
+out without_message=Subject One|Message|still message
+out without_binary_bucket=00007670000200004000800000000000000100
+out without_binary_bucket_length=19
+out bucket_length=19
+out bucket_length_is_19=1
+out bucket_0=0
+out bucket_1=0
+out bucket_18=0
+out bucket_all_zero_except_the_group_id=1
+out group_id_at_2=76700002000040008000000000000001
+out uuid_textual_order=76700002000040008000000000000001
+out guid_tobytearray=02007076000000408000000000000001
+out tobytes_is_the_textual_order=1
+out tobytes_is_guid_tobytearray=0
+out textual_and_guid_forms_differ=1
+case 8 empty-message-branch
+in  agent=76700001-0000-4000-8000-000000000001 notice_id=7670000b-0000-4000-8000-000000000001 dialog=32
+in  connector_holds_notice=0
+out empty_im_session_id=7670000b-0000-4000-8000-000000000001
+out empty_to_agent_id=76700001-0000-4000-8000-000000000001
+out empty_dialog=32
+out empty_from_group=1
+out empty_offline=1
+out empty_parent_estate_id=0
+out empty_position=0,0,0
+out empty_region_id=00000000-0000-0000-0000-000000000000
+out empty_from_agent_id=00000000-0000-0000-0000-000000000000
+out empty_timestamp=(not recorded)
+out empty_from_agent_name=(empty)
+out empty_message=(empty)
+out empty_binary_bucket=-
+out empty_binary_bucket_length=0
+out timestamp_source=Util.UnixTimeSinceEpoch()
+out timestamp_is_not_recorded=wall clock, checked against the run window by this oracle
+out timestamp_is_not_the_stored_one=1
+out timestamp_is_not_zero=1
+out from_agent_id_is_zero=1
+out from_agent_name_is_empty=1
+out message_is_empty=1
+out binary_bucket_is_empty=1
+out get_group_notice_requests=requesting_agent=76700001-0000-4000-8000-000000000001 id_is_a_notice_the_rig_holds=0 id_is_the_one_just_stored=0
+case 9 list-request-not-a-member
+in  requester=7670000a-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 rows_provided=3
+out connector_calls=GetGroupNotices
+out membership_read=0
+out rows_returned=3
+out row0_notice_id=7670000d-0000-4000-8000-000000000001
+out row0_timestamp=1767225603
+out row0_from_name=Ann Noticegiver
+out row0_subject=Newest One
+out row0_has_attachment=1
+out row0_asset_type=7
+out row1_notice_id=7670000d-0000-4000-8000-000000000002
+out row1_timestamp=1767225602
+out row1_from_name=Ann Noticegiver
+out row1_subject=Middle One
+out row1_has_attachment=0
+out row1_asset_type=0
+out row2_notice_id=7670000d-0000-4000-8000-000000000003
+out row2_timestamp=1767225601
+out row2_from_name=Ann Noticegiver
+out row2_subject=Oldest One
+out row2_has_attachment=1
+out row2_asset_type=7
+out order_is_the_connector_order=1
+out rows_are_not_truncated=1
+out dropped_attachment_fields=AttachmentName,AttachmentItemID,AttachmentOwnerID
+case 10 list-reply-fields
+in  requester=7670000a-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 request_group_id=76700002-0000-4000-8000-000000000001 rows_provided=3
+out connector_calls=GetGroupNotices,GetGroupNotices
+out membership_read=0
+out wire_datagram=400000000100FFFF003B7670000A00004000800000000000000176700002000040008000000000000001037670000D00004000800000000000000103B955691000416E6E204E6F746963656769766572000B004E6577657374204F6E650001077670000D00004000800000000000000202B955691000416E6E204E6F746963656769766572000B004D6964646C65204F6E650000007670000D00004000800000000000000301B955691000416E6E204E6F746963656769766572000B004F6C64657374204F6E65000107
+out wire_length=202
+out wire_0_reply_agent_id=7670000a-0000-4000-8000-000000000001
+out wire_0_reply_group_id=76700002-0000-4000-8000-000000000001
+out wire_0_reply_rows=3
+out wire_0_row0_notice_id=7670000d-0000-4000-8000-000000000001
+out wire_0_row0_timestamp=1767225603
+out wire_0_row0_from_name=416E6E204E6F74696365676976657200
+out wire_0_row0_from_name_text=Ann Noticegiver
+out wire_0_row0_subject=4E6577657374204F6E6500
+out wire_0_row0_subject_text=Newest One
+out wire_0_row0_has_attachment=1
+out wire_0_row0_asset_type=7
+out wire_0_row1_notice_id=7670000d-0000-4000-8000-000000000002
+out wire_0_row1_timestamp=1767225602
+out wire_0_row1_from_name=416E6E204E6F74696365676976657200
+out wire_0_row1_from_name_text=Ann Noticegiver
+out wire_0_row1_subject=4D6964646C65204F6E6500
+out wire_0_row1_subject_text=Middle One
+out wire_0_row1_has_attachment=0
+out wire_0_row1_asset_type=0
+out wire_0_row2_notice_id=7670000d-0000-4000-8000-000000000003
+out wire_0_row2_timestamp=1767225601
+out wire_0_row2_from_name=416E6E204E6F74696365676976657200
+out wire_0_row2_from_name_text=Ann Noticegiver
+out wire_0_row2_subject=4F6C64657374204F6E6500
+out wire_0_row2_subject_text=Oldest One
+out wire_0_row2_has_attachment=1
+out wire_0_row2_asset_type=7
+out reply_rows_in_the_connector_order=1
+out reply_rows_are_not_truncated=1
+out reply_agent_id_is_the_requester=1
+out reply_group_id_is_the_echo=1
+out row0_from_name_round_tripped=1
+out row0_subject_round_tripped=1
+out row0_from_name_matches_string_to_bytes_256=1
+out row0_subject_matches_string_to_bytes_256=1
+out row1_from_name_round_tripped=1
+out row1_subject_round_tripped=1
+out row1_from_name_matches_string_to_bytes_256=1
+out row1_subject_matches_string_to_bytes_256=1
+out row2_from_name_round_tripped=1
+out row2_subject_round_tripped=1
+out row2_from_name_matches_string_to_bytes_256=1
+out row2_subject_matches_string_to_bytes_256=1
+case 11a grid-group-notice-forwarded
+in  dialog=32 from_group=1 from_agent=76700002-0000-4000-8000-000000000001 to_agent=76700007-0000-4000-8000-000000000001
+in  target_presence=root
+out module_sent=1
+out send_count=1
+out sent_dialog=32
+out sent_to_agent_id=76700007-0000-4000-8000-000000000001
+out sent_from_group=1
+out sent_im_session_id=00000000-0000-0000-0000-000000000000
+out sent_message=Subject One|Message
+out sent_is_the_same_object=1
+out connector_calls=-
+out notice_stored=0
+out wire_0_to_agent=76700007-0000-4000-8000-000000000001
+out wire_0_datagram=400000000400FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000001000000000000000000000000000000000000000000000000000000000000000001200000000500000000000000000000000000B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D65737361676500000000000000
+out wire_0_length=158
+out wire_0_header_at_0=400000000400FFFF00FE
+out wire_0_header_sequence_at_1=4
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=00FE
+out wire_0_decoded=1
+out wire_0_packet=ImprovedInstantMessagePacket
+out wire_0_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_0_im_to_agent_id=76700007-0000-4000-8000-000000000001
+out wire_0_im_from_group=1
+out wire_0_im_dialog=32
+out wire_0_im_offline=1
+out wire_0_im_session_id=00000005-0000-0000-0000-000000000000
+out wire_0_im_parent_estate_id=0
+out wire_0_im_region_id=00000000-0000-0000-0000-000000000000
+out wire_0_im_position=0,0,0
+out wire_0_im_timestamp=1767225600
+out wire_0_im_from_agent_name=416E6E204E6F74696365676976657200
+out wire_0_im_from_agent_name_text=Ann Noticegiver
+out wire_0_im_message=5375626A656374204F6E657C4D65737361676500
+out wire_0_im_message_text=Subject One|Message
+out wire_0_im_binary_bucket=-
+case 11b grid-group-invitation-forwarded
+in  dialog=3 from_group=1 from_agent=76700002-0000-4000-8000-000000000001 to_agent=76700007-0000-4000-8000-000000000002
+in  target_presence=root
+out module_sent=1
+out send_count=1
+out sent_dialog=3
+out sent_to_agent_id=76700007-0000-4000-8000-000000000002
+out sent_from_group=1
+out sent_im_session_id=00000000-0000-0000-0000-000000000000
+out sent_message=Subject One|Message
+out sent_is_the_same_object=1
+out connector_calls=-
+out notice_stored=0
+out wire_0_to_agent=76700007-0000-4000-8000-000000000002
+out wire_0_datagram=400000000100FFFF00FE76700002000040008000000000000001000000000000000000000000000000000176700007000040008000000000000002000000000000000000000000000000000000000000000000000000000000000001030000000500000000000000000000000300B9556910416E6E204E6F7469636567697665720014005375626A656374204F6E657C4D65737361676500000000000000
+out wire_0_length=158
+out wire_0_header_at_0=400000000100FFFF00FE
+out wire_0_header_sequence_at_1=1
+out wire_0_header_extra_length_at_5=0
+out wire_0_packet_id_at_8=00FE
+out wire_0_decoded=1
+out wire_0_packet=ImprovedInstantMessagePacket
+out wire_0_im_agent_id=76700002-0000-4000-8000-000000000001
+out wire_0_im_to_agent_id=76700007-0000-4000-8000-000000000002
+out wire_0_im_from_group=1
+out wire_0_im_dialog=3
+out wire_0_im_offline=1
+out wire_0_im_session_id=00000005-0000-0000-0000-000000000003
+out wire_0_im_parent_estate_id=0
+out wire_0_im_region_id=00000000-0000-0000-0000-000000000000
+out wire_0_im_position=0,0,0
+out wire_0_im_timestamp=1767225600
+out wire_0_im_from_agent_name=416E6E204E6F74696365676976657200
+out wire_0_im_from_agent_name_text=Ann Noticegiver
+out wire_0_im_message=5375626A656374204F6E657C4D65737361676500
+out wire_0_im_message_text=Subject One|Message
+out wire_0_im_binary_bucket=-
+case 11c grid-other-dialog-not-forwarded
+in  dialog=33 from_group=1 from_agent=76700002-0000-4000-8000-000000000001 to_agent=76700007-0000-4000-8000-000000000003
+in  target_presence=root
+out module_sent=0
+out send_count=0
+out connector_calls=-
+out notice_stored=0
+out wire_datagrams=0
+case 11d grid-child-agent-not-chosen
+in  dialog=32 from_group=1 from_agent=76700002-0000-4000-8000-000000000001 to_agent=76700008-0000-4000-8000-000000000001
+in  target_presence=child_agent
+out module_sent=0
+out send_count=0
+out connector_calls=-
+out notice_stored=0
+out wire_datagrams=0
+case 11e grid-deleted-presence-not-chosen
+in  dialog=32 from_group=1 from_agent=76700002-0000-4000-8000-000000000001 to_agent=76700009-0000-4000-8000-000000000001
+in  target_presence=deleted
+out module_sent=0
+out send_count=0
+out connector_calls=-
+out notice_stored=0
+out wire_datagrams=0
+case 12a module-passes-the-same-agent-twice
+in  requester=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 accept_notices=1 list_in_profile=0
+out connector_calls=UpdateMembership
+out membership_read=0
+out membership_updates=1
+out update=requesting_agent=76700001-0000-4000-8000-000000000001 agent=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 accept_notices=1 list_in_profile=0
+out both_agent_arguments_are_the_requester=1
+case 12b service-ordinary-write
+in  requesting_agent=76700001-0000-4000-8000-000000000001 agent=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 accept_notices=1 list_in_profile=0 membership_present=1
+out database_calls=RetrieveMember,StoreMember
+out database_reads=group=76700002-0000-4000-8000-000000000001 principal=76700001-0000-4000-8000-000000000001
+out same_agent=1
+out wrote=1
+out power_read_called=0
+out stored_group_id=76700002-0000-4000-8000-000000000001
+out stored_principal_id=76700001-0000-4000-8000-000000000001
+out stored_data_AcceptNotices=1
+out stored_data_ListInProfile=0
+out stored_data_SelectedRoleID=00000000-0000-0000-0000-000000000000
+out accept_notices_after=1
+out list_in_profile_after=0
+case 12c service-same-agent-mismatch
+in  requesting_agent=76700001-0000-4000-8000-000000000001 agent=76700006-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 accept_notices=1 list_in_profile=0 membership_present=1
+out database_calls=-
+out database_reads=-
+out same_agent=0
+out wrote=0
+out power_read_called=0
+out accept_notices_after=0
+out list_in_profile_after=0
+case 12d service-membership-absent
+in  requesting_agent=76700001-0000-4000-8000-000000000001 agent=76700001-0000-4000-8000-000000000001 group=76700002-0000-4000-8000-000000000001 accept_notices=1 list_in_profile=0 membership_present=0
+out database_calls=RetrieveMember
+out database_reads=group=76700002-0000-4000-8000-000000000001 principal=76700001-0000-4000-8000-000000000001
+out same_agent=1
+out wrote=0
+out power_read_called=0
