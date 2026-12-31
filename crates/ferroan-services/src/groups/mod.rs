@@ -127,7 +127,8 @@ pub use postgres::PgGroupsStore;
 pub use rules::{
     ALL_POWERS, ASSIGN_MEMBER, ASSIGN_MEMBER_LIMITED, CHANGE_ACTIONS, CHANGE_IDENTITY,
     CHANGE_OPTIONS, CREATE_ROLE, DELETE_ROLE, EJECT, GROUP_BAN_ACCESS, INVITE, JOIN_CHAT,
-    MEMBER_VISIBLE, REMOVE_MEMBER, ROLE_PROPERTIES, Rules, SEND_NOTICES, owner_role_of, powers_of,
+    MEMBER_VISIBLE, RECEIVE_NOTICES, REMOVE_MEMBER, ROLE_PROPERTIES, Rules, SEND_NOTICES,
+    owner_role_of, powers_of,
 };
 pub use service::{
     BanRecord, DEFAULT_EVERYONE_POWERS, FindHit, GroupRecord, GroupsError, GroupsService,

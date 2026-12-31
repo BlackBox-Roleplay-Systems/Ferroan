@@ -122,7 +122,19 @@ pub const CHANGE_IDENTITY: u64 = 1 << 11;
 /// `(ulong)GroupPowers.JoinChat` (`GroupVoiceTests.cs` 98).
 pub const JOIN_CHAT: u64 = 1 << 16;
 /// OpenMetaverse `GroupPowers.SendNotices`, bit 42: "Send Notices to group".
+/// `GroupsModule` tests it against the sender's own membership powers before it
+/// stores a notice (`GroupsModule.cs` 440) and `GroupsService.AddGroupNotice`
+/// tests it again before it writes (`GroupsService.cs` 888).
 pub const SEND_NOTICES: u64 = 1 << 42;
+/// OpenMetaverse `GroupPowers.ReceiveNotices`, bit 43. The fan-out tests it
+/// against each member's own `AgentPowers` beside that member's `AcceptNotices`
+/// (`GroupsModule.cs` 507), and it is one of the bits
+/// `service::DEFAULT_EVERYONE_POWERS` already carries, so a member who has never
+/// had a role edited holds it. Measured on the pin's own OpenMetaverse assembly
+/// (`OpenMetaverse.Types` 1.2.9), whose `MemberVisible` (bit 47),
+/// `GroupBanAccess` (bit 51) and `SendNotices` (bit 42) answer to the same
+/// program as [`MEMBER_VISIBLE`], [`GROUP_BAN_ACCESS`] and [`SEND_NOTICES`].
+pub const RECEIVE_NOTICES: u64 = 1 << 43;
 
 /// `GroupRules.OwnerRoleOf` (`GroupRules.cs` 153-158): the group's own owners
 /// role, or nil when the row has none or its text is not an id. The pin parses
