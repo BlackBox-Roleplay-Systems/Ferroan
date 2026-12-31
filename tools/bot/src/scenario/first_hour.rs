@@ -411,7 +411,7 @@ enum Seek {
     Walked { who: Uuid, before: Vec3 },
     /// A prim block at `at` the walk has not seen before. The build's answer, and
     /// the copy's answer at the place [`Draws::draw`] drew when the request went
-    /// out: `SceneGraph.cs` 2188 at Pin10 `7dbaf74dd6` creates the new group at
+    /// out: `SceneGraph.cs` 2199-2200 at Pin10 `7dbaf74dd6` creates the new group at
     /// `source + offset`, and [`duplicate_of`] sends that offset as the one leading
     /// from the prim the build rezzed to `at`. Nothing else answers a step whose
     /// [`Seek`] carries a place, which is what the fixed coordinates this replaced
@@ -585,7 +585,7 @@ struct Built {
 ///
 /// Both halves, because the copy step needs the first to name what to copy and the
 /// second to say where it is. The offset it sends is the drawn place minus this
-/// one, and `SceneGraph.cs` 2188 at Pin10 `7dbaf74dd6` creates the copy at
+/// one, and `SceneGraph.cs` 2199-2200 at Pin10 `7dbaf74dd6` creates the copy at
 /// `copy.AbsolutePosition += offset` with no clamp and no occupancy check, so an
 /// offset built from the place the walk *asked* for would land the copy up to
 /// [`PLACE_TOLERANCE`] short of the place the walk then asks its answer for.
@@ -1824,8 +1824,10 @@ fn link_of(agent: Agent, root: u32, child: u32) -> ObjectLink {
 /// The offset is computed here and not in the arm, so that the packet and the
 /// [`Seek::NewPrim`] behind it cannot ask for two different places: both come from
 /// the same `at`, and the region creates the copy at `source + offset`
-/// (`SceneGraph.cs` 2188 at Pin10 `7dbaf74dd6`, `copy.AbsolutePosition += offset`,
-/// with no clamp and no occupancy check) and not at the offset itself.
+/// (`SceneGraph.cs` 2199-2200 at Pin10 `7dbaf74dd6`, `copy.AbsolutePosition +=
+/// offset`, reached with the packet's own offset unchanged at `LLClientView.cs`
+/// 9737 and `Scene.cs` 3879, with no clamp and no occupancy check) and not at the
+/// offset itself.
 fn duplicate_of(agent: Agent, source: Rezzed, at: Vec3) -> ObjectDuplicate {
     ObjectDuplicate {
         agent_data: object_duplicate::AgentData {
