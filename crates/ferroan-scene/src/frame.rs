@@ -15840,9 +15840,9 @@ fn answer(
             // retained exactly while an agent has a job on the save queue, and
             // those are the jobs `region.appearance-saves` bounds at 64. The
             // guarantee is withdrawn for that window and for no longer.
-            scene
-                .now_wearing
-                .depart(agent, scene.pending_writes.queued(agent) > 0);
+            // The count is read here and re-read inside the method, because the
+            // mark and the worker's tail are two locks (Q917 finding 6).
+            scene.take_or_hold_departed_outfit(agent, scene.pending_writes.queued(agent) > 0);
             // The departure releases the sitter's claim with the presence, as
             // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
             // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
@@ -96405,6 +96405,51 @@ mod tests {
         assert!(
             scene.now_wearing.is_empty(),
             "with no write in flight the departure took the entry at once"
+        );
+    }
+
+    /// Q917 finding 6's own interleaving, which no walk reaches: the worker's tail
+    /// settles the agent's last job *before* the frame thread marks the entry, so
+    /// `settled` finds no mark to take and the mark lands on an entry whose count
+    /// has already reached zero. Nothing calls `settled` for that agent again, so
+    /// the entry stands retained with no write in flight — outside the bound the
+    /// retention is measured by (`region.appearance-saves` holds 64 jobs and the
+    /// invariant is one retained entry per queued job) — and reclaimed only when
+    /// that agent logs in again and `seed` replaces it. The frame thread reads the
+    /// count before the mark and re-reads it after, and the second `depart` is what
+    /// takes an entry whose write settled in the gap.
+    #[test]
+    fn a_settle_that_lands_before_the_mark_does_not_strand_the_entry() {
+        let scene = bare_scene();
+        let root = Uuid::from_u128(91);
+        scene
+            .now_wearing
+            .seed(root, vec![worn_layer(&[(1, 11)])], false);
+
+        // The hand-over raised the count, and this is the frame thread's read of it.
+        scene.pending_writes.begin(root);
+        let in_flight = scene.pending_writes.queued(root) > 0;
+        assert!(
+            in_flight,
+            "the hand-over raised the count the departure reads"
+        );
+
+        // The worker's tail lands in the gap: the count goes to zero, and
+        // `settled` reads it and finds no mark to take.
+        scene.pending_writes.finish(root);
+        scene
+            .now_wearing
+            .settled(root, scene.pending_writes.queued(root) > 0);
+        assert!(
+            scene.now_wearing.retained(root).is_none(),
+            "nothing took the entry, because it was not marked when the settle ran"
+        );
+
+        // And now the frame thread's half, holding the count it read before the gap.
+        scene.take_or_hold_departed_outfit(root, in_flight);
+        assert!(
+            scene.now_wearing.is_empty(),
+            "the entry whose write settled in the gap goes with the departure and is not left marked with no write in flight"
         );
     }
 

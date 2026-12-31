@@ -2049,3 +2049,39 @@ impl FrameBridge {
         let _ = reply_rx.recv();
     }
 }
+
+impl Scene {
+    /// The frame thread's half of the departure retention (Q917 finding 6): mark
+    /// the entry with the count the hand-over raised, or take it with the viewer,
+    /// and take it again if the worker's tail settled in the gap.
+    ///
+    /// `in_flight` is the count read *before* the mark, because the read and the
+    /// mark are two locks and the worker's tail is the mirror image of this — it
+    /// lowers the count, reads it back, and only then calls `settled`. A last
+    /// settle landing between the two therefore finds no mark to take, and the
+    /// mark lands on an entry whose count has already reached zero: nothing will
+    /// ever call `settled` for that agent again, so the entry stands retained with
+    /// no write in flight until that agent logs in again and `seed` replaces it.
+    /// That is an entry the retention's own bound does not cover —
+    /// `region.appearance-saves` holds 64 jobs and the invariant is one retained
+    /// entry per queued job — so the count is read a second time once the mark is
+    /// on, and an entry whose write has already settled goes here. One whose
+    /// settle is still to come is left for `settled` to take.
+    ///
+    /// The count is a parameter and not read here because the two locks are never
+    /// apart from outside `answer`, and the interleaving this closes has to be
+    /// driven.
+    ///
+    /// The method is defined here and not beside `answer`, its only caller, for
+    /// the two reasons this file's own header gives for the split: both fields it
+    /// reads are `Scene`'s and declared here, and `frame.rs` is cited by line from
+    /// entries and guides across the tree, where an item inserted above those
+    /// lines moves every one of them. Appending to the end of this file moves
+    /// none.
+    pub(super) fn take_or_hold_departed_outfit(&self, agent: Uuid, in_flight: bool) {
+        self.now_wearing.depart(agent, in_flight);
+        if in_flight && self.pending_writes.queued(agent) == 0 {
+            self.now_wearing.depart(agent, false);
+        }
+    }
+}
