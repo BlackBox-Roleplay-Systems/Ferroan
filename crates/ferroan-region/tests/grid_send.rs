@@ -751,9 +751,13 @@ async fn a_message_to_nobody_is_dropped_before_any_service_is_asked() {
 // ---------------------------------------------------------------------------
 
 /// A local recipient under the hypergrid selection is sent for, and a failed
-/// send raises the undeliverable event so Q869's store and notice run. This is
-/// the case Q869's zero-lookup test would have to change for: under that
-/// selection the presence service *is* consulted, for a local recipient.
+/// send raises the undeliverable event. The store below is a probe wired to the
+/// route's hook and not Q869's arm, which returns early for every recipient
+/// under that selection on its own `hypergrid` field: arm 2 is not installed, so
+/// whether the recipient is local is unknown and nothing is stored. Q869's
+/// zero-lookup test needs no change for this case — it installs the door with no
+/// route beside the store — but under that selection the presence service *is*
+/// consulted, for a local recipient.
 #[tokio::test]
 async fn under_the_hypergrid_selection_a_local_recipient_is_sent_for_and_stored_on_failure() {
     let fake = Fake::start(Semaphore::new(1000)).await;
