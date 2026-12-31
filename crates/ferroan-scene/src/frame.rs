@@ -8712,6 +8712,43 @@ impl TerrainFrame {
         self.objects.take_material_ids()
     }
 
+    /// Note that a bound cut material ids past a cursor (Q923's third finding).
+    ///
+    /// The store notes one itself when its admission queue refuses an id. This is
+    /// the other caller: the region start's collection bound cuts inside
+    /// `ferroan_region::materials::fill_stored_objects`, which walks the groups the
+    /// frame holds and never touches the queue, so the start hands the last id it
+    /// took back here and the read path walks from it.
+    pub fn note_material_cut(&self, cursor: Uuid) {
+        self.objects.note_material_cut(cursor);
+    }
+
+    /// The cursor a bound left behind, or `None` when nothing is cut (Q923).
+    ///
+    /// A readout of the mark [`Self::note_material_cut`] sets and
+    /// [`Self::next_material_ids`] moves: `None` says no read will walk, because
+    /// every bound that could have cut has been answered or the scene names fewer
+    /// ids than the walk's limit.
+    pub fn materials_cut(&self) -> Option<Uuid> {
+        self.objects.materials_cut()
+    }
+
+    /// The next material ids the scene names after the cursor a bound left, or
+    /// `None` when the mark is clear (Q923's third finding).
+    ///
+    /// One full circle of the scene from the cursor, up to `limit` ids, and the
+    /// mark is written back: a walk that reached `limit` leaves it set with the
+    /// cursor moved, and a walk that went all the way round without reaching it
+    /// clears it. `limit` is the region's own carrying bound, so a walk never hands
+    /// back more ids than the capability will carry.
+    ///
+    /// The scene it walks is the whole of it — the loaded groups and every runtime
+    /// part — because the ids a bound cut are not recorded anywhere and the scene
+    /// is the only place they can be read from again.
+    pub fn next_material_ids(&self, limit: usize) -> Option<Vec<Uuid>> {
+        self.objects.next_material_ids(limit)
+    }
+
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part
     /// (`MoapModule.cs` 284–333 at Pin10). `None` is the pin's missing part
     /// (286–292), which the capability answers with its bad request. The read

@@ -2457,6 +2457,28 @@ struct PendingMaterials {
     seen: HashSet<Uuid>,
 }
 
+/// The one id and the one flag a cut bound leaves behind (Q923's third finding).
+///
+/// A bound that cuts ids rather than carrying them — the start's collection bound,
+/// [`MAX_PENDING_MATERIAL_IDS`] refusing an admission, the capability's own
+/// carrying bound — leaves the ids it dropped with no list of their own and no
+/// path back, which is the review's reproduction: a region naming one thousand and
+/// twenty five references never shows the last one, because the start's walk stops
+/// at the bound and nothing ever goes back for it. What stands in for a remainder
+/// list is this: the mark is *set* while ids are outstanding that the scene names
+/// and the capability has not been given, and the cursor is the last id that was
+/// given, in the order the scene names them. A read with nothing else to resolve
+/// walks the scene again from the cursor and takes the next ids.
+///
+/// One `Option` carries both, because the two cannot disagree: the mark is set
+/// exactly when there is a cursor. A walk that reaches its limit again leaves the
+/// cursor where it stopped; a walk that goes all the way round without reaching it
+/// clears it, and then no read walks again until some bound cuts once more.
+#[derive(Default)]
+struct MaterialCut {
+    cursor: Option<Uuid>,
+}
+
 #[derive(Default)]
 pub(crate) struct StoredScene {
     pub(crate) groups: Arc<Vec<ObjectGroup>>,
@@ -2533,6 +2555,14 @@ pub(crate) struct StoredScene {
     /// `TerrainFrame::stored_groups` already lets the region read the startup
     /// snapshot.
     materials_pending: Mutex<PendingMaterials>,
+    /// The mark and cursor a bound left when it cut material ids rather than
+    /// carrying them (Q923's third finding). [`Self::note_material_ids`] sets it
+    /// when [`MAX_PENDING_MATERIAL_IDS`] refuses an id, the region's start sets it
+    /// when the collection bound cuts, and
+    /// [`Self::next_material_ids`] reads and moves it. Its own lock, for the same
+    /// reason as the queue above: the frame thread writes it and the region's read
+    /// path walks it.
+    materials_cut: Mutex<MaterialCut>,
     /// Whether an admission records the ids its parts name at all (Q923). The
     /// region's `[Materials] Enabled` switch decides it and the start pushes it
     /// once, as it does for `script_editors_admins_only` above; off is the
@@ -3446,6 +3476,7 @@ impl StoredScene {
             clock: viewer_cache::Clock::default(),
             script_pending: Mutex::new(VecDeque::new()),
             materials_pending: Mutex::new(PendingMaterials::default()),
+            materials_cut: Mutex::new(MaterialCut::default()),
             materials_tracking: AtomicBool::new(false),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
@@ -11475,6 +11506,7 @@ impl StoredScene {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let mut refused = 0usize;
+        let mut cut_cursor: Option<Uuid> = None;
         for id in ids {
             if !pending.seen.insert(*id) {
                 continue;
@@ -11484,6 +11516,15 @@ impl StoredScene {
                 // queue would not take it a second time; undoing the insert
                 // keeps `seen` a true record of what the queue holds.
                 pending.seen.remove(id);
+                // Q923's third finding: a refusal is a bound cutting an id, so it
+                // leaves the mark the same way the start's collection bound does,
+                // with the last id the queue took as the cursor. The refused id
+                // itself is not the cursor, because it was never taken; it is not
+                // lost either, because the walk reads the scene and not this
+                // queue, so it names the refused id again on the next round.
+                if refused == 0 {
+                    cut_cursor = pending.ids.back().copied();
+                }
                 refused += 1;
                 continue;
             }
@@ -11492,6 +11533,18 @@ impl StoredScene {
         let held = pending.ids.len();
         drop(pending);
         if refused > 0 {
+            // The mark is written after the queue's lock is dropped rather than
+            // inside it: the walk takes the cut's lock and never the queue's, and
+            // one order of acquisition between the two is worth more than one
+            // fewer statement.
+            if let Some(cursor) = cut_cursor {
+                *self
+                    .materials_cut
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = MaterialCut {
+                    cursor: Some(cursor),
+                };
+            }
             ferroan_diag::drop_bound(
                 ferroan_diag::MATERIALS_PENDING_ADMISSIONS,
                 Kind::Hard,
@@ -11515,6 +11568,134 @@ impl StoredScene {
         }
         pending.seen.clear();
         pending.ids.drain(..).collect()
+    }
+
+    /// Note that a bound cut the ids past a cursor, so the region's read path
+    /// knows to walk the scene again (Q923's third finding).
+    ///
+    /// [`Self::note_material_ids`] calls this itself when
+    /// [`MAX_PENDING_MATERIAL_IDS`] refuses an id. The other caller is the region
+    /// start, whose collection bound cuts inside
+    /// `ferroan_region::materials::fill_stored_objects` and hands the last id it
+    /// took back here, because that walk runs over the groups the frame holds and
+    /// not over this queue.
+    pub(crate) fn note_material_cut(&self, cursor: Uuid) {
+        *self
+            .materials_cut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = MaterialCut {
+            cursor: Some(cursor),
+        };
+    }
+
+    /// The cursor a cut bound left behind, or `None` when nothing is outstanding
+    /// that the scene names and the capability has not been given (Q923).
+    pub(crate) fn materials_cut(&self) -> Option<Uuid> {
+        self.materials_cut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .cursor
+    }
+
+    /// The next ids the scene names after the cursor a bound left, or `None` when
+    /// the mark is clear and there is nothing to walk (Q923's third finding).
+    ///
+    /// The walk takes one full circle of the scene beginning at the cursor, up to
+    /// `limit` ids, and writes the mark back: a walk that reached `limit` leaves it
+    /// set with the cursor moved to the last id it took, and a walk that went all
+    /// the way round without reaching `limit` clears it. Clearing is what stops a
+    /// region whose references are all missing from walking on every read for the
+    /// life of the region — the mark is set only by a bound cutting, and a scene
+    /// naming fewer ids than `limit` can never be cut by a walk.
+    ///
+    /// A region naming `limit` or more distinct ids is the case the mark cannot
+    /// clear, and the cost is disclosed rather than bounded away: every read that
+    /// finds nothing else to resolve walks again, each walk taking at most `limit`
+    /// ids and at most `limit` fetches, the fetch leg's own
+    /// `MAX_CONTINUATION_FILL` and `MAX_TRACKED_MATERIAL_IDS` in the region
+    /// bounding what one walk costs. Nothing here adds a bound of its own; the
+    /// circle is as long as the scene is, and the scene is as long as
+    /// `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS` allow.
+    pub(crate) fn next_material_ids(&self, limit: usize) -> Option<Vec<Uuid>> {
+        let start = self.materials_cut()?;
+        let ids = self.scene_material_ids();
+        let count = ids.len();
+        let begin = ids
+            .iter()
+            .position(|held| *held == start)
+            .map_or(count, |at| at + 1);
+        let mut taken: Vec<Uuid> = Vec::new();
+        if count > 0 && limit > 0 {
+            // `begin` is at most `count`, so `begin + steps` never wraps a `usize`
+            // and `steps < count` is what keeps one circle free of duplicates.
+            let mut steps = 0usize;
+            while steps < count && taken.len() < limit {
+                taken.push(ids[(begin + steps) % count]);
+                steps += 1;
+            }
+        }
+        let cursor = if limit > 0 && taken.len() >= limit {
+            taken.last().copied()
+        } else {
+            None
+        };
+        *self
+            .materials_cut
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = MaterialCut { cursor };
+        Some(taken)
+    }
+
+    /// The distinct non-nil material ids the scene names, in a stable order
+    /// (Q923's third finding).
+    ///
+    /// The order is the startup fill's own — the groups as the scene holds them,
+    /// the parts of each group in their own order, and then the runtime parts — so
+    /// that a cursor is a position in it and not a coincidence. `RuntimeObjects`
+    /// keeps its parts in a `HashMap`, whose order is not stable between runs, so
+    /// that half is sorted by local id; local ids come from one region-wide
+    /// allocator and are never reused, which makes the sort a total order over the
+    /// runtime layer.
+    ///
+    /// Every texture is decoded here, so this costs one `TextureEntry::from_bytes`
+    /// per part of the scene, and it runs on the region's tokio side under the
+    /// read path's own pass lock. The runtime lock is taken only to gather the
+    /// texture blobs and is dropped before any of them is decoded: the frame thread
+    /// admits on the other side of that lock, and a decode over a region's whole
+    /// prim count must not hold it.
+    fn scene_material_ids(&self) -> Vec<Uuid> {
+        fn gather(ids: &mut Vec<Uuid>, seen: &mut HashSet<Uuid>, texture: &[u8]) {
+            let Ok(entry) = TextureEntry::from_bytes(texture) else {
+                return;
+            };
+            for id in crate::materials_store::texture_material_ids(&entry) {
+                if seen.insert(id) {
+                    ids.push(id);
+                }
+            }
+        }
+
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        for group in self.groups.iter() {
+            for part in &group.parts {
+                gather(&mut ids, &mut seen, &part.shape.texture);
+            }
+        }
+        let textures: Vec<Vec<u8>> = {
+            let runtime = self.runtime();
+            let mut local_ids: Vec<u32> = runtime.parts.keys().copied().collect();
+            local_ids.sort_unstable();
+            local_ids
+                .into_iter()
+                .filter_map(|local_id| runtime.parts.get(&local_id))
+                .map(|prim| prim.part.shape.texture.clone())
+                .collect()
+        };
+        for texture in &textures {
+            gather(&mut ids, &mut seen, texture);
+        }
+        ids
     }
 
     /// The ids the store is still holding, without taking any (Q923).
@@ -23561,6 +23742,90 @@ mod materials_pending_tests {
             limit as usize,
             "a repeat id took a slot, or the refused id took the place the take \
              freed without its own attempt at the bound"
+        );
+    }
+
+    /// Q923's third finding through the admission queue: the id the queue refused
+    /// is the first one the read path's walk hands back.
+    ///
+    /// The review's reproduction is one thousand and twenty four references whose
+    /// assets are absent in front of one whose asset is there, cut by the start's
+    /// collection bound. Through the admission queue the same shape arrives at
+    /// [`MAX_PENDING_MATERIAL_IDS`]'s bound instead, so this is two hundred and
+    /// fifty six absent references in front of one good one: the queue takes the
+    /// first two hundred and fifty six, refuses the last, and the mark the refusal
+    /// leaves names the last id the queue took rather than the one it turned away.
+    ///
+    /// These parts are runtime admissions, which `TerrainFrame::stored_groups` does
+    /// not hold, so the walk reading them back is also the witness that the walk
+    /// covers the runtime layer and not only the loaded groups. The scene names
+    /// two hundred and fifty seven ids and the walk's limit is the region's own
+    /// carrying bound, so the circle ends without reaching it, the mark clears, and
+    /// the next read does not walk — which is what keeps a region whose references
+    /// are all missing from walking on every read for the life of the region.
+    #[test]
+    fn the_id_the_queue_refused_is_the_first_one_the_walk_hands_back() {
+        let scene = empty_scene();
+        scene.set_materials_tracking(true);
+        let limit = MAX_PENDING_MATERIAL_IDS as u32;
+        for index in 0..limit {
+            let (part, update) = rezzed(index + 1, material_no(u128::from(index) + 1));
+            scene.insert_runtime(part, update, FULL_UPDATE, false);
+        }
+        let refused = material_no(9_000);
+        let (part, update) = rezzed(limit + 1, refused);
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+
+        assert_eq!(
+            scene.materials_cut(),
+            Some(material_no(u128::from(limit))),
+            "the refusal left no mark, or a mark that is not the last id the queue \
+             took: the refused id was never taken and a walk starting after it \
+             would skip every id the queue holds"
+        );
+
+        let taken = scene.take_material_ids();
+        assert_eq!(
+            taken.len(),
+            MAX_PENDING_MATERIAL_IDS,
+            "the queue did not hold the bound after {limit} admissions"
+        );
+        assert!(
+            !taken.contains(&refused),
+            "the id past the bound was queued anyway, so there is no cut to witness"
+        );
+
+        // The region's carrying bound, `ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS`
+        // at 892 of that crate's `materials.rs`, which is what `resolve_pending`
+        // passes. The two crates do not share the figure and cannot: the scene is
+        // the lower layer.
+        const WALK_LIMIT: usize = 1024;
+        let walked = scene
+            .next_material_ids(WALK_LIMIT)
+            .expect("the mark was set, so the read path walks");
+        assert_eq!(
+            walked.first(),
+            Some(&refused),
+            "the walk started somewhere other than after the cursor, and the id the \
+             queue refused is not the first one back"
+        );
+        assert_eq!(
+            walked.len(),
+            MAX_PENDING_MATERIAL_IDS + 1,
+            "the walk took {} ids where one full circle of a scene naming {} is {}",
+            walked.len(),
+            MAX_PENDING_MATERIAL_IDS + 1,
+            MAX_PENDING_MATERIAL_IDS + 1
+        );
+        assert_eq!(
+            scene.materials_cut(),
+            None,
+            "the walk went all the way round without reaching its limit and the mark \
+             was left set, so the next read walks the same scene again"
+        );
+        assert!(
+            scene.next_material_ids(WALK_LIMIT).is_none(),
+            "a read walked a scene whose mark is clear"
         );
     }
 

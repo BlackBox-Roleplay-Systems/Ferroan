@@ -429,7 +429,32 @@ impl MaterialsCaps {
                 .unwrap_or_else(|poison| poison.into_inner());
             let mut drained: Vec<(Uuid, u8)> = guard.drain(..).collect();
             if drained.is_empty() && admitted.is_empty() {
-                return;
+                // Q923's third finding. Nothing is outstanding and nothing was
+                // admitted, so a pass with no cut mark would end here and the ids
+                // a bound cut would stay cut: the review put the recorded face
+                // behind one thousand and twenty four references whose assets were
+                // absent and it never appeared in a reply again, because the start
+                // collected one thousand and twenty four and dropped the rest with
+                // no list of them. The mark is what the cut left, and the walk
+                // reads the scene the ids came from — the groups and every runtime
+                // part — so it names them again, from the cursor and up to the
+                // same carrying bound.
+                //
+                // The walk runs under the outstanding lock. That is the one place
+                // the two are held together and it is acyclic: the frame thread
+                // takes the store's queue and the store's cut, never this one, so
+                // no path holds both in the other order.
+                let Some(walked) = self
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.next_material_ids(MAX_TRACKED_MATERIAL_IDS))
+                else {
+                    return;
+                };
+                if walked.is_empty() {
+                    return;
+                }
+                drained.extend(walked.into_iter().map(|id| (id, 0)));
             }
             drained.extend(admitted.into_iter().map(|id| (id, 0)));
             drained
@@ -884,8 +909,18 @@ pub const MAX_STARTUP_FILL: std::time::Duration = std::time::Duration::from_secs
 /// this one ends the *carrying*, so a region whose stored objects reference more
 /// materials than one pass can fetch still has every id it named on the list for
 /// the next read to work through, and only a region referencing more than this
-/// many loses one — which is the review's second finding, the face behind two
-/// hundred and fifty six dead references that no reply ever named again.
+/// many has ids the start's walk does not reach at all — which is the review's
+/// second finding, the face behind two hundred and fifty six dead references that
+/// no reply ever named again, and its third, the face behind one thousand and
+/// twenty four that the *collection* bound cut.
+///
+/// A cut at this figure leaves one id and one flag rather than a remainder list:
+/// [`MaterialsFill::cut_at`] is the last id the bound took, the scene's mark holds
+/// it, and [`MaterialsCaps::resolve_pending`] walks the scene from it on the next
+/// read that has nothing else to resolve. A region naming this many or more
+/// distinct ids is always cut, so its mark is never cleared and every quiet read
+/// walks once more; one walk costs at most this many ids and at most this many
+/// fetches, bounded as the read's own fetch leg is by [`MAX_CONTINUATION_FILL`].
 ///
 /// The pin counts nothing here either: 212-219 walks every part of every group
 /// the scene admits and 392 attempts the lookup for each id it meets.
@@ -955,10 +990,22 @@ pub struct MaterialsFill {
     /// [`FillStop::Time`] the end of a pass rather than the end of the region's
     /// chance. Empty when the walk ran to the end of the groups, and also when
     /// [`FillStop::Collected`] cut them: an id the collection bound dropped is
-    /// dropped and not carried, because the bound is on what is carried.
+    /// dropped and not carried, because the bound is on what is carried. What that
+    /// cut leaves instead is [`MaterialsFill::cut_at`], Q923's third finding.
     pub outstanding: Vec<Uuid>,
     /// [`None`] when the walk ran to the end of the groups.
     pub stopped: Option<FillStop>,
+    /// The last distinct id [`MAX_TRACKED_MATERIAL_IDS`] took, when it cut
+    /// ([`FillStop::Collected`] and Q923's third finding).
+    ///
+    /// The ids past the cut are not on [`MaterialsFill::outstanding`] and no list
+    /// holds them, so what the bound leaves behind is this one id: the start hands
+    /// it to `TerrainFrame::note_material_cut`, and the capability's read path
+    /// walks the scene from it on the next read that has nothing else to resolve.
+    /// `None` whenever the walk ran to the end, and also under
+    /// [`FillStop::Count`] and [`FillStop::Time`], whose remainders are already
+    /// carried and need no mark.
+    pub cut_at: Option<Uuid>,
 }
 
 /// The region start's fill of the store, and the half of the pin's first fill
@@ -1038,7 +1085,9 @@ pub struct MaterialsFill {
 /// sequential and on the start's own task; it starts no thread and no task of its
 /// own. No bound on it ends the region's chance either: what a pass does not
 /// reach is on [`MaterialsFill::outstanding`], which is what makes the two figures
-/// above cut a pass and not the fill.
+/// above cut a pass and not the fill, and what the collection bound cuts is on
+/// [`MaterialsFill::cut_at`] — one id standing in for the remainder list Q923's
+/// third finding refused to keep, and the cursor the read path's walk starts after.
 pub async fn fill_stored_objects(
     store: &Mutex<MaterialsStore>,
     groups: &[ferroan_scene::ObjectGroup],
@@ -1125,6 +1174,11 @@ pub async fn fill_stored_objects_with_clock(
                     // a hundred thousand lines for one figure.
                     if fill.stopped.is_none() {
                         fill.stopped = Some(FillStop::Collected);
+                        // Q923's third finding: the cut leaves one id and one flag
+                        // rather than a remainder list. `ids` has stopped growing
+                        // here, so its last element is the last id the bound took
+                        // and the cursor the read path's walk starts after.
+                        fill.cut_at = ids.last().copied();
                         ferroan_diag::drop_bound(
                             ferroan_diag::MATERIALS_TRACKED_IDS,
                             ferroan_diag::Kind::Hard,
@@ -1384,7 +1438,7 @@ mod tests {
     async fn live_asset_client(
         documents: Vec<(Uuid, Vec<u8>)>,
     ) -> crate::remote_asset::AssetClient {
-        let (client, _release, _arrived) = gated_asset_client(documents, false).await;
+        let (client, _release, _arrived, _requests) = gated_asset_client(documents, false).await;
         client
     }
 
@@ -1396,6 +1450,12 @@ mod tests {
     /// receiver and then waits for the sender before it answers, so the test knows
     /// the pass is parked inside the fetch rather than merely slow. Without it the
     /// two channels are unused and dropped, and the service answers at once.
+    ///
+    /// The fourth element counts every request the service answered, including the
+    /// ones it answered `404` for (Q923's third finding). A walk of the scene is
+    /// indistinguishable from any other pass by what it writes — a miss writes
+    /// nothing — so the count is what witnesses that a read walked and that a
+    /// later read did not.
     async fn gated_asset_client(
         documents: Vec<(Uuid, Vec<u8>)>,
         gate: bool,
@@ -1403,6 +1463,7 @@ mod tests {
         crate::remote_asset::AssetClient,
         tokio::sync::broadcast::Sender<()>,
         tokio::sync::mpsc::Receiver<()>,
+        Arc<std::sync::atomic::AtomicUsize>,
     ) {
         use axum::response::IntoResponse as _;
 
@@ -1411,6 +1472,10 @@ mod tests {
             .expect("a loopback port");
         let base = format!("http://{}", listener.local_addr().expect("the bound port"));
         let served = Arc::new(documents);
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // A clone for the router, because the closure is a `move` one and the test
+        // reads the count the service answered through the original.
+        let counted = Arc::clone(&requests);
         let (arrived_tx, arrived_rx) = tokio::sync::mpsc::channel(1);
         // A broadcast and not an `mpsc`: every request subscribes its own
         // receiver, and an `mpsc::Receiver` is not `Clone` for the router to hand
@@ -1425,8 +1490,10 @@ mod tests {
                     let served = Arc::clone(&served);
                     let arrived_tx = arrived_tx.clone();
                     let release_tx = release_tx.clone();
+                    let requests = Arc::clone(&counted);
                     let mut release_rx = release_tx.subscribe();
                     async move {
+                        requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         if gate {
                             arrived_tx.send(()).await.expect("the test is watching");
                             let _ = release_rx.recv().await;
@@ -1473,6 +1540,7 @@ mod tests {
                 .expect("the service uri builds a client"),
             release_sender,
             arrived_rx,
+            requests,
         )
     }
 
@@ -2094,6 +2162,7 @@ mod tests {
                 adopted: 0,
                 outstanding: Vec::new(),
                 stopped: None,
+                cut_at: None,
             },
             "an unreadable blob, a nil id and a repeated id are not two ids and \
              not a stop"
@@ -2177,6 +2246,7 @@ mod tests {
                 adopted: 1,
                 outstanding: Vec::new(),
                 stopped: None,
+                cut_at: None,
             },
             "348 adopted nothing and the texture's own id was still fetched: \
              {fill:?}"
@@ -2234,6 +2304,7 @@ mod tests {
                 adopted: 1,
                 outstanding: Vec::new(),
                 stopped: None,
+                cut_at: None,
             },
             "348 did not run, or ran and adopted nothing, with no asset service: \
              {fill:?}"
@@ -2338,6 +2409,232 @@ mod tests {
         assert!(
             store.lock().unwrap().is_empty(),
             "a service that answers nothing stored a material"
+        );
+    }
+
+    /// One material whose normal map is `n`, for the tests that need more distinct
+    /// materials than a `u8` names (Q923's third finding).
+    ///
+    /// [`material_asset`] is the same construction over one byte and stays where
+    /// the tests above read as one byte per material; a scene of one thousand and
+    /// twenty five ids cannot.
+    fn material_at(n: u128) -> (Uuid, Vec<u8>) {
+        let mut face = FaceMaterial {
+            normal_map_id: Uuid::from_u128(0x9230_0000_0000_0000_0000_0000_0000_0000 + n),
+            ..FaceMaterial::default()
+        };
+        face.gen_id();
+        (face.id, face.to_asset_bytes())
+    }
+
+    /// One frame holding one stored part per id, each naming its own material
+    /// (Q923's third finding).
+    ///
+    /// The parts are given distinct local ids and uuids because `with_objects`
+    /// admits them into the scene rather than only keeping the row, and the groups
+    /// it keeps are what both halves of the finding read: the start's fill walks
+    /// them and cuts, and the walk reads the same scene back from the cursor. Two
+    /// different orders would make the cursor a coincidence.
+    fn frame_over(ids: &[Uuid]) -> Arc<ferroan_scene::TerrainFrame> {
+        let parts = ids
+            .iter()
+            .enumerate()
+            .map(|(index, material)| {
+                let mut part = part_naming(*material);
+                let local_id = u32::try_from(index + 1).expect("a test scene stays below u32::MAX");
+                part.uuid = Uuid::from_u128(u128::from(local_id) + 0x5730_0000_0000_0000);
+                part.local_id = local_id;
+                part
+            })
+            .collect();
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }];
+        let frame = ferroan_scene::TerrainFrame::with_objects(None, Arc::new(groups), None)
+            .expect("the frame admits the stored groups");
+        assert_eq!(
+            frame
+                .stored_groups()
+                .iter()
+                .map(|group| group.parts.len())
+                .sum::<usize>(),
+            ids.len(),
+            "the frame did not keep every part, so the walk reads a shorter scene \
+             than the fill walked and the cursor means nothing"
+        );
+        Arc::new(frame)
+    }
+
+    /// Q923's third finding in the review's own shape: one thousand and twenty four
+    /// references whose assets are absent in front of one whose asset is there.
+    ///
+    /// The review put the recorded face behind two hundred and fifty six dead
+    /// references and it never appeared in a reply again, because the start's fetch
+    /// bound ended the collection with it and nothing went back for it; the second
+    /// finding carried that remainder. Behind one thousand and twenty four dead
+    /// references the face never appeared either, and for a different reason: the
+    /// *collection* bound cut it, the cut ids go on no list at all, and the only
+    /// thing the bound leaves is one id. This is the witness that one id is enough.
+    ///
+    /// Four reads is the figure the design gives and the figure this measures. The
+    /// start's fetch bound leaves seven hundred and sixty eight ids carried, each
+    /// fetched and missed at [`MAX_TRACKED_MATERIAL_ATTEMPTS`] readings before it
+    /// is given up, and the fourth finds nothing outstanding, reads the mark, walks
+    /// the scene from the cursor and reaches the good id first — the cursor is the
+    /// id immediately in front of it in the order the walk reads.
+    #[tokio::test]
+    async fn the_walk_finds_the_material_the_start_cut() {
+        let _turn = startup_bound_turn().await;
+        let mut ids = Vec::with_capacity(MAX_TRACKED_MATERIAL_IDS + 1);
+        let mut documents = Vec::new();
+        for n in 0..=u128::try_from(MAX_TRACKED_MATERIAL_IDS).expect("a bound fits a u128") {
+            let (id, bytes) = material_at(n);
+            if n == u128::try_from(MAX_TRACKED_MATERIAL_IDS).expect("a bound fits a u128") {
+                documents.push((id, bytes));
+            }
+            ids.push(id);
+        }
+        let good = ids[MAX_TRACKED_MATERIAL_IDS];
+        let frame = frame_over(&ids);
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let (assets, _release, _arrived, requests) = gated_asset_client(documents, false).await;
+        let groups = frame.stored_groups();
+        let mut fill = fill_stored_objects(&store, &groups, Some(&assets)).await;
+        assert_eq!(
+            fill.stopped,
+            Some(FillStop::Collected),
+            "the walk ran out of groups rather than cutting at the bound: {fill:?}"
+        );
+        assert_eq!(
+            fill.cut_at,
+            Some(ids[MAX_TRACKED_MATERIAL_IDS - 1]),
+            "the bound cut and left no cursor, or one that is not the last id it \
+             took, so the walk starts somewhere else"
+        );
+        assert!(
+            !fill.outstanding.contains(&good),
+            "the cut id was carried rather than cut, so this would witness the \
+             second finding and not the third"
+        );
+        // The mark is what a cut leaves and `stage_caps` is what leaves it: the
+        // lines after `deferred = fill.outstanding` there hand `fill.cut_at` to
+        // this same door. This test drives the read path and not the stage, so it
+        // puts the mark there itself; that the stage puts it there is witnessed
+        // separately, by `the_cap_stage_leaves_the_cursor_the_start_cut` in
+        // `startup.rs`, which runs the stage over a frame past the bound and reads
+        // the cursor back off the frame.
+        frame.note_material_cut(
+            fill.cut_at
+                .expect("the assertion above holds the cursor the bound cut at"),
+        );
+
+        let caps = MaterialsCaps::with_source(
+            Arc::clone(&store),
+            Some(Arc::clone(&frame)),
+            Some(assets),
+            std::mem::take(&mut fill.outstanding),
+            still_clock(),
+        );
+        let mut reads = 0usize;
+        while reads < 8 && store.lock().unwrap().get(good).is_none() {
+            caps.resolve_pending().await;
+            reads += 1;
+        }
+        let asked = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            store.lock().unwrap().get(good).is_some(),
+            "the material the start cut is still not in the store after {reads} \
+             reads and {asked} requests, so the walk did not reach past the cursor"
+        );
+        assert_eq!(
+            reads, 4,
+            "the good id took {reads} reads rather than the four the fetch bound \
+             and the attempt figure give, so something else resolved it"
+        );
+    }
+
+    /// Q923's third finding, the other half: a region whose references are all
+    /// missing does not walk on every read for the life of the region.
+    ///
+    /// The mark is what makes the walk finite, and this is the witness for it. A
+    /// scene naming fewer ids than the walk's limit cannot be cut by a walk, so the
+    /// walk that answers it ends without reaching the limit and clears the mark;
+    /// every read after it finds nothing outstanding and no mark, and answers
+    /// without touching the scene at all.
+    ///
+    /// What is counted is the requests the service answers and not the store,
+    /// because a miss writes nothing: a region of dead references is invisible from
+    /// inside the store, and the only witness that a read stopped walking is that
+    /// it stopped asking.
+    ///
+    /// The mark is set through [`ferroan_scene::TerrainFrame::note_material_cut`],
+    /// the door the region start calls. The other door that sets it — an admission
+    /// the queue refuses — is witnessed in `ferroan_scene`, whose
+    /// `the_id_the_queue_refused_is_the_first_one_the_walk_hands_back` admits past
+    /// the queue's bound and reads the refused id back out of the walk; the region
+    /// cannot reach that door, the admissions being `pub(crate)` to the scene.
+    #[tokio::test]
+    async fn a_region_of_missing_references_walks_once_and_then_stops() {
+        let _turn = startup_bound_turn().await;
+        let ids: Vec<Uuid> = (0..300).map(|n| material_at(n).0).collect();
+        let frame = frame_over(&ids);
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let (assets, _release, _arrived, requests) = gated_asset_client(Vec::new(), false).await;
+        // The cursor a refusal at the admission bound would have left: the last id
+        // the queue took rather than the one it turned away.
+        frame.note_material_cut(ids[255]);
+        let caps = MaterialsCaps::with_source(
+            Arc::clone(&store),
+            Some(Arc::clone(&frame)),
+            Some(assets),
+            Vec::new(),
+            still_clock(),
+        );
+
+        caps.resolve_pending().await;
+        let after_walk = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            after_walk,
+            ids.len(),
+            "the read walked and asked for {after_walk} ids where the scene names {}",
+            ids.len()
+        );
+        assert_eq!(
+            frame.materials_cut(),
+            None,
+            "the walk went all the way round a scene of {} ids without reaching its \
+             limit and left the mark set, so the next read walks the same scene",
+            ids.len()
+        );
+        assert!(
+            store.lock().unwrap().is_empty(),
+            "a service that holds nothing stored a material"
+        );
+
+        // The ids the walk carried are fetched and missed at the attempt figure,
+        // and the walk's own ids are the only work the region has.
+        for _ in 1..MAX_TRACKED_MATERIAL_ATTEMPTS {
+            caps.resolve_pending().await;
+        }
+        assert!(
+            caps.outstanding.lock().unwrap().is_empty(),
+            "dead references are still carried after the attempt figure, so the \
+             reads below are not the quiet ones they claim to be"
+        );
+        let before_the_quiet_reads = requests.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..3 {
+            caps.resolve_pending().await;
+        }
+        let after = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            after,
+            before_the_quiet_reads,
+            "three reads after the mark cleared asked the asset service {} more \
+             times, so a region whose references are all missing walks on every \
+             read for the life of the region",
+            after - before_the_quiet_reads
         );
     }
 
@@ -2518,7 +2815,8 @@ mod tests {
     #[tokio::test]
     async fn a_pass_dropped_mid_flight_puts_its_id_back() {
         let (id, bytes) = material_asset(10);
-        let (assets, _release, mut arrived) = gated_asset_client(vec![(id, bytes)], true).await;
+        let (assets, _release, mut arrived, _requests) =
+            gated_asset_client(vec![(id, bytes)], true).await;
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let caps = wired_to(Arc::clone(&store), Some(assets), vec![id], still_clock());
         let pass = {
@@ -2560,7 +2858,8 @@ mod tests {
     #[tokio::test]
     async fn an_overlapping_read_waits_for_the_pass_resolving_the_id() {
         let (id, bytes) = material_asset(11);
-        let (assets, release, mut arrived) = gated_asset_client(vec![(id, bytes)], true).await;
+        let (assets, release, mut arrived, _requests) =
+            gated_asset_client(vec![(id, bytes)], true).await;
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let caps = wired_to(Arc::clone(&store), Some(assets), vec![id], still_clock());
 

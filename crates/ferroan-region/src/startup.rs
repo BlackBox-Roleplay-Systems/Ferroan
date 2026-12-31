@@ -1417,6 +1417,13 @@ async fn stage_caps(
         )
         .await;
         deferred = fill.outstanding;
+        // Q923's third finding: under `FillStop::Collected` the ids past the bound
+        // are cut and not carried, so `deferred` is empty and nothing would ever
+        // go back for them. The cut leaves one id — the last the bound took — and
+        // the read path's walk starts after it.
+        if let Some(cursor) = fill.cut_at {
+            frame.note_material_cut(cursor);
+        }
         if fill.stopped.is_some() {
             tracing::warn!(
                 named = fill.named,
@@ -4824,6 +4831,167 @@ mod tests {
             "the row is for the texture's id, which no asset service was asked about"
         );
         served.abort();
+    }
+
+    /// The material the `index`th stored part of a test scene names (Q923's third
+    /// finding).
+    ///
+    /// A derived id and not a generated one, so a test can name the id a bound cut
+    /// at: the thousand and twenty fourth part of a scene of one thousand and
+    /// twenty five names this one, and that is the cursor the start has to leave.
+    fn stored_material_at(index: usize) -> Uuid {
+        Uuid::from_u128(
+            0x9231_0000_0000_0000_0000_0000_0000_0000
+                + u128::try_from(index).expect("a test scene stays below u128::MAX"),
+        )
+    }
+
+    /// `count` stored parts in one group, each naming its own material and each
+    /// with its own uuid and local id (Q923's third finding).
+    ///
+    /// The ids are distinct and the parts are distinct because
+    /// [`ferroan_scene::TerrainFrame::with_objects`] admits them into the scene and
+    /// not only into the row the start walks: a shared local id would collapse the
+    /// runtime layer to one part and the walk the read path makes over the scene
+    /// would read a scene shorter than the one the start collected from.
+    fn stored_parts_naming(count: usize) -> Vec<ferroan_scene::ObjectPart> {
+        (0..count)
+            .map(|index| {
+                let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+                entry.apply_default(&ferroan_types::TextureFaceSet {
+                    material_id: Some(stored_material_at(index)),
+                    ..Default::default()
+                });
+                let local_id = u32::try_from(index + 1).expect("a test scene stays below u32::MAX");
+                let mut part = ferroan_scene::blank_part();
+                part.shape.texture = entry.to_bytes();
+                part.uuid = Uuid::from_u128(u128::from(local_id) + 0x5731_0000_0000_0000_0000);
+                part.local_id = local_id;
+                part
+            })
+            .collect()
+    }
+
+    /// The frame [`stored_parts_naming`] builds, as one stored group.
+    fn frame_naming(count: usize) -> Arc<ferroan_scene::TerrainFrame> {
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: stored_parts_naming(count),
+            }]),
+            None,
+        )
+        .expect("the frame admits the stored group");
+        assert_eq!(
+            frame
+                .stored_groups()
+                .iter()
+                .map(|group| group.parts.len())
+                .sum::<usize>(),
+            count,
+            "the frame did not keep every part, so the stage walked a shorter scene \
+             than this test built and the cursor would name another part"
+        );
+        Arc::new(frame)
+    }
+
+    /// Q923's third finding at the door that leaves the mark: a start whose stored
+    /// objects name more materials than the collection bound holds leaves a cursor
+    /// and not a remainder list.
+    ///
+    /// The review's reproduction is a region naming one thousand and twenty five
+    /// references whose assets are absent, and the thousand and twenty fifth never
+    /// appeared in a reply again. The repair is that the bound's cut leaves one id
+    /// — the last the bound took — on the scene, and the capability's read walks
+    /// the scene from it on the next read that finds nothing outstanding. What this
+    /// test witnesses is the *leaving*: `stage_caps` run over a frame one part past
+    /// the bound, with the module on and no asset service so that the collection
+    /// runs and nothing is fetched, and the cursor read back off the same frame.
+    /// The walk itself is witnessed in `crates/ferroan-region/src/materials.rs`, by
+    /// `the_walk_finds_the_material_the_start_cut`, which takes this cursor and
+    /// shows the id past it is resolved.
+    ///
+    /// The value is the thousand and twenty fourth part's own material and not the
+    /// thousand and twenty fifth's: a mark left at the cut id would start the walk
+    /// *at* an id already fetched rather than after it, and a mark left at the
+    /// first would walk the whole scene. Both are wrong in a way the read path
+    /// would not report.
+    #[tokio::test]
+    async fn the_cap_stage_leaves_the_cursor_the_start_cut() {
+        let bound = ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS;
+        let config = smtp_region_config("");
+        assert!(
+            ferroan_region::materials::enabled(&config.server)
+                .expect("the switch reads as a boolean"),
+            "the module is off, so the stage collects no ids, cuts nothing and \
+             leaves no cursor, and this test would pass on a stage that never ran"
+        );
+        assert!(
+            config
+                .cap_grants
+                .contains(ferroan_region::materials::RENDER_MATERIALS_CAP),
+            "the module is on and the grant set holds no cap, so the stage this \
+             test reads the cursor off is not the one a viewer is given"
+        );
+        assert!(
+            config.asset_server_uri.is_empty(),
+            "the ini carried an asset service, so the stage would spend its fetches \
+             on the ids in front of the cut and the cursor would be a figure this \
+             test did not build"
+        );
+
+        let frame = frame_naming(bound + 1);
+        stage_caps(&config, &Some(Arc::clone(&frame)))
+            .await
+            .expect("the cap stage builds over a region with stored objects");
+
+        assert_eq!(
+            frame.materials_cut(),
+            Some(stored_material_at(bound - 1)),
+            "the stage left no cursor for the ids the collection bound cut, or one \
+             that is not the last id it took, so nothing ever goes back for the ids \
+             past the bound: this is the review's reproduction"
+        );
+    }
+
+    /// The control for the test above: a start whose stored objects name exactly as
+    /// many materials as the bound holds is not cut, and leaves no cursor.
+    ///
+    /// A mark set where nothing was cut would be worse than no mark at all. The
+    /// flag is what keeps a region whose references are all missing from walking
+    /// the scene on every read for the life of the region, and a stage that left
+    /// one unconditionally would put every region in that state — each quiet read
+    /// walking up to [`ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS`] ids
+    /// and fetching them, forever, with nothing to show for it.
+    ///
+    /// `crates/ferroan-region/src/materials.rs`
+    /// `a_region_of_missing_references_walks_once_and_then_stops` witnesses the
+    /// stopping given a mark; this witnesses that the start withholds one where
+    /// there was nothing to remember.
+    #[tokio::test]
+    async fn the_cap_stage_leaves_no_cursor_when_the_bound_cut_nothing() {
+        let bound = ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS;
+        let config = smtp_region_config("");
+        assert!(
+            ferroan_region::materials::enabled(&config.server)
+                .expect("the switch reads as a boolean"),
+            "the module is off, so the stage collects no ids and this test could not \
+             tell a bound that cut nothing from a stage that never ran"
+        );
+
+        let frame = frame_naming(bound);
+        stage_caps(&config, &Some(Arc::clone(&frame)))
+            .await
+            .expect("the cap stage builds over a region at the bound");
+
+        assert_eq!(
+            frame.materials_cut(),
+            None,
+            "the stage left a cursor for a scene the collection bound never cut, so \
+             every read of this region walks the scene again and the walk never ends"
+        );
     }
 
     /// One reply's inflated document is the recording's row's, down to its digest
