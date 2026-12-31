@@ -2360,6 +2360,10 @@ static class Program
         // `BulkUpdateArrays` gives: 13685-13692's CRC masks with
         // `PermissionMask.All` where that check recomputes over `BulkFullMask`, and
         // a mismatch that is not one would stale what the `crc` block witnesses.
+        // They are not unobserved either: the writer boundary's own
+        // `ObservePlacementCrc` has already checked the element 13699 enqueued
+        // against that mask and counted it into `crc.placementElement`, so the
+        // CRC this drain strips to `«crc»` is a pinned value and not a blank.
         var enqueued = rig.Queue.Count - queued;
         var placementBodies = new List<string>();
         while (rig.Queue.Count > queued)
@@ -2530,7 +2534,9 @@ static class Program
         // `ObserveCopy`, these bytes stay out of `ObserveElementCrc`: 13685-13692's
         // CRC masks with `PermissionMask.All` where that check recomputes over
         // `BulkFullMask`, and a mismatch that is not one would stale what the
-        // `crc` block witnesses.
+        // `crc` block witnesses. The writer boundary's `ObservePlacementCrc` has
+        // checked them against that mask and counted them into
+        // `crc.placementElement` before this drain runs.
         var enqueued = rig.Queue.Count - queued;
         var placementBodies = new List<string>();
         while (rig.Queue.Count > queued)
@@ -3033,14 +3039,23 @@ static class Program
                     {
                         // Q941: 682 on the client's own writer where the case has
                         // one. What it enqueues is drained through `Placehold` by
-                        // the observer and recorded as `placementBodies`; the bytes
+                        // the observer and recorded as `placementBodies`. The bytes
                         // stay out of `ObserveElementCrc` because 13685-13692 masks
                         // with `PermissionMask.All` and not the `BulkFullMask` that
                         // check recomputes over, so a byte from 13699 would land in
-                        // `crc.mismatched` and stale what that block witnesses. See
-                        // `WriterHarness`.
+                        // `crc.mismatched` and stale what that block witnesses; they
+                        // go through `ObservePlacementCrc` below instead, which
+                        // recomputes at `PermissionMask.All` and counts into
+                        // `crc.placementElement`. See `WriterHarness`.
                         if (rig.Writer is not null && a.Length > 1 && a[1] is InventoryItemBase[] placed)
+                        {
+                            // The depth 681's element left the queue at, so what is
+                            // observed below is the one 13699 enqueues and nothing an
+                            // earlier writer put there.
+                            int before = rig.Queue.Count;
                             rig.Writer.SendBulkUpdateInventory(placementFolders, placed);
+                            ObservePlacementCrc(rig, before, placed);
+                        }
                         return BulkUpdateArrays(rig);
                     }
                     return BulkUpdate(rig, (InventoryNodeBase)a[0], agent, a);
@@ -3337,8 +3352,10 @@ static class Program
     /// And 13685-13692's CRC is a third mask set, `PermissionMask.All` where the
     /// give's is `BulkFullMask`; putting it through `ObserveElementCrc` would add a
     /// mismatch that is not one and leave `crc.element.matched` below `elements`,
-    /// which is the whole of what that block witnesses, while leaving it out would
-    /// record a CRC no block pins.
+    /// which is the whole of what that block witnesses. Q941 closes the other half
+    /// of that sentence — "leaving it out would record a CRC no block pins" — with
+    /// `ObservePlacementCrc` at the writer boundary, which recomputes the same
+    /// element at `PermissionMask.All` and counts it into `crc.placementElement`.
     ///
     /// Q941: in a case that has a writer the call forwards to the pin's own 13618
     /// first — `WriterHarness` — the queue the rig built is registered on the case's
@@ -3458,7 +3475,9 @@ static class Program
     /// carried in the recording as it stands. The bytes stay out of
     /// `ObserveElementCrc` for the reason `BulkUpdateArrays` gives — the CRC at
     /// 13685-13692 is `PermissionMask.All` where that check recomputes over
-    /// `BulkFullMask` (3471).
+    /// `BulkFullMask` — and go through `ObservePlacementCrc` instead, which is
+    /// what pins the third mask set against an element this harness made the pin
+    /// write rather than against a sum this file computes.
     /// </summary>
     sealed class WriterHarness : IDisposable
     {
@@ -3957,10 +3976,10 @@ static class Program
     }
 
     /// <summary>
-    /// <c>Helpers.InventoryCRC</c> over a fixed item id, at the mask each of
-    /// the two pin call sites declares. They pass the same sixteen arguments
-    /// in the same order — <c>EventQueueGetHandlers.cs</c> 505-512 and
-    /// <c>LLClientView.cs</c> 2908-2915 — but the same-named
+    /// <c>Helpers.InventoryCRC</c> over a fixed item id, at each of the three
+    /// mask sets the pin's call sites declare. The two bulk-update sites pass the
+    /// same sixteen arguments in the same order — <c>EventQueueGetHandlers.cs</c>
+    /// 505-512 and <c>LLClientView.cs</c> 2908-2915 — but the same-named
     /// <c>FULL_MASK_PERMISSIONS</c> is <c>(uint)0x7fffffff</c> (eight hex F)
     /// in <c>SendInventoryItemCreateUpdate</c>, <c>LLClientView.cs</c> 2869,
     /// and <c>(uint)0x7ffffff</c> (seven) in <c>SendBulkUpdateInventoryItem</c>,
@@ -3968,7 +3987,14 @@ static class Program
     /// running sum, so the two elements carry CRCs differing by
     /// <c>0x20000000</c> and the recording carries both: <c>value</c> is the
     /// create-update one and <c>bulk</c> the one the give element must carry.
-    /// The bytes are the encoder's own, big-endian as the masks above are.
+    /// Q941 adds the third, <c>placement</c>: <c>PermissionMask.All</c>
+    /// (<c>Util.cs</c> 86), which <c>Scene.ChangePlacement</c>'s 682 reaches
+    /// through the two-array overload of <c>SendBulkUpdateInventory</c> and which
+    /// <c>LLClientView.cs</c> 13685-13692 passes at all four permission
+    /// arguments. Its element is recorded as <c>placementBodies</c> with the CRC
+    /// stripped, so this block and <c>placementElement</c> are the only two places
+    /// the fixture says what that mask is. The bytes are the encoder's own,
+    /// big-endian as the masks above are.
     /// </summary>
     /// <summary>
     /// <c>FULL_MASK_PERMISSIONS</c> as <c>SendBulkUpdateInventoryItem</c> declares
@@ -3995,6 +4021,7 @@ static class Program
             mask, 1, mask, mask, mask);
         uint value = Sum(Full);
         uint bulk = Sum(BulkFull);
+        uint placement = Sum(PlacementAll);
         return new
         {
             value,
@@ -4006,12 +4033,33 @@ static class Program
                 bytes = Convert.ToHexString(CrcBytes.ToBigEndianBytes(bulk)),
                 base64 = Convert.ToBase64String(CrcBytes.ToBigEndianBytes(bulk)),
             },
+            // Q941: the third mask set, `PermissionMask.All`, over the same
+            // sixteen arguments. `Scene.ChangePlacement`'s 682 reaches the
+            // two-array overload of `SendBulkUpdateInventory`, whose 13685-13692
+            // passes it at all four permission arguments, and the element it
+            // enqueues is recorded as `placementBodies` with its CRC stripped to
+            // `«crc»` — so without this block no number in the fixture says what
+            // that mask is. `placementElement` below is the observation of it in
+            // an element the pin wrote.
+            placement = new
+            {
+                value = placement,
+                bytes = Convert.ToHexString(CrcBytes.ToBigEndianBytes(placement)),
+                base64 = Convert.ToBase64String(CrcBytes.ToBigEndianBytes(placement)),
+            },
             element = new
             {
                 mask = $"0x{BulkFullMask:x8}",
                 elements = ElementCrcElements,
                 matched = ElementCrcMatched,
                 mismatched = ElementCrcMismatched,
+            },
+            placementElement = new
+            {
+                mask = $"0x{PlacementAll:x8}",
+                elements = PlacementCrcElements,
+                matched = PlacementCrcMatched,
+                mismatched = PlacementCrcMismatched,
             },
         };
     }
@@ -4054,6 +4102,115 @@ static class Program
         {
             ElementCrcMismatched.Add(
                 $"{item.ID}: the pin wrote {written}, the bulk mask gives {expected}");
+        }
+    }
+
+    /// <summary>
+    /// Q941: the third mask set the fixture pins, and the one a placement
+    /// element's <c>CRC</c> is built over. <c>Scene.ChangePlacement</c>'s 682
+    /// reaches <c>LLClientView.SendBulkUpdateInventory</c>'s two-array overload,
+    /// whose 13685-13692 passes <c>(uint)PermissionMask.All</c> at all four
+    /// permission arguments — <c>Util.cs</c> 86, whose own comment at 84-85 is
+    /// why this is not <c>AllAndExport</c> (<c>0x9e000</c>, 87). It is read off
+    /// the pin's enum and not typed as a number, so what
+    /// <c>crc.placement</c> records is the value the compiler sees for that
+    /// member and not this file's reading of it: the two
+    /// <c>FULL_MASK_PERMISSIONS</c> spellings Q625 found are the shape of error
+    /// a typed literal hides.
+    /// </summary>
+    const uint PlacementAll = (uint)Mask.All;
+
+    /// <summary>The three counters <c>ObservePlacementElementCrc</c> accumulates
+    /// while the cases run, and the block <c>Crc</c> writes them into. <c>Main</c>
+    /// observes every case before it serialises, so they are complete by then.</summary>
+    static int PlacementCrcElements;
+    static int PlacementCrcMatched;
+    static readonly List<string> PlacementCrcMismatched = [];
+
+    /// <summary>
+    /// Observe the element(s) 13699 enqueued for one 682 call, against the items
+    /// the writer was handed. 682 passes <c>[item]</c> — one element and one item,
+    /// <c>Scene.Inventory.cs</c> 682 — so the pairing is positional and the count
+    /// check below is what says so rather than an assumption this file makes.
+    ///
+    /// The bytes are taken off the queue and put straight back, in order, so the
+    /// case's own drain still sees them and records the text as
+    /// <c>placementBodies</c> exactly as before; nothing about the recording moves.
+    /// What this adds is the one observation the recording cannot carry: the
+    /// element's <c>CRC</c> is computed over the item id 1756 drew and the
+    /// transaction 13632 drew, so <c>Placehold</c> strips it to <c>«crc»</c> and
+    /// no case ever holds it. Checking it here against the mask 13685-13692 names
+    /// is what ties that call site to an element the pin actually wrote, and not
+    /// only to a sum this file computes: a writer passing the item's own masks,
+    /// <c>AllAndExport</c> or the give's <c>BulkFullMask</c> would leave
+    /// <c>matched</c> below <c>elements</c> and name the item in
+    /// <c>mismatched</c>.
+    /// </summary>
+    static void ObservePlacementCrc(Rig rig, int before, InventoryItemBase[] placed)
+    {
+        // The whole queue comes off and goes back on, in order, because
+        // `Queue<byte[]>` only offers the head: a window measured as a *count*
+        // (`while (Count > before)`) would take the oldest elements and leave the
+        // new one at the tail, which is 681's removal observed as though it were
+        // 682's and the two recorded bodies swapped. Draining all of it and
+        // re-enqueueing the same `byte[]` references leaves the queue exactly as
+        // it was, so the case's own drain still records what it recorded before.
+        var all = new List<byte[]>();
+        while (rig.Queue.Count > 0) all.Add(rig.Queue.Dequeue());
+        foreach (var raw in all) rig.Queue.Enqueue(raw);
+        var added = all.Count - before;
+        if (added < 0) added = 0;
+        var fresh = all.GetRange(all.Count - added, added);
+        if (fresh.Count != placed.Length)
+        {
+            PlacementCrcElements++;
+            PlacementCrcMismatched.Add(
+                $"the writer enqueued {fresh.Count} element(s) for {placed.Length} item(s)");
+            return;
+        }
+        for (var i = 0; i < fresh.Count; i++)
+        {
+            ObservePlacementElementCrc(fresh[i], placed[i]);
+        }
+    }
+
+    /// <summary>
+    /// The <c>CRC</c> the pin's own <c>LLClientView.SendBulkUpdateInventory</c>
+    /// (13618-13700) wrote into a placement element, observed before
+    /// <c>Placehold</c> strips it. This is the placement twin of
+    /// <c>ObserveElementCrc</c> above and differs from it in the mask alone:
+    /// 13685-13692 masks with <c>PermissionMask.All</c> where
+    /// <c>EventQueueGetHandlers.cs</c> 505-512 masks with <c>BulkFullMask</c>, and
+    /// the same sixteen arguments go in beside it. Keeping the two apart is the
+    /// point — folding a placement element into <c>ObserveElementCrc</c> would add
+    /// a mismatch that is not one and leave <c>crc.element.matched</c> below
+    /// <c>elements</c>, which is the whole of what that block witnesses.
+    /// </summary>
+    static void ObservePlacementElementCrc(byte[] raw, InventoryItemBase item)
+    {
+        PlacementCrcElements++;
+        string text = Encoding.UTF8.GetString(raw);
+        var match = Regex.Match(text, "<key>CRC</key><(binary|integer)>([^<]*)</\\1>");
+        if (!match.Success)
+        {
+            PlacementCrcMismatched.Add($"{item.ID}: the element carries no CRC");
+            return;
+        }
+        uint written = match.Groups[1].Value == "binary"
+            ? BigEndian(Convert.FromBase64String(match.Groups[2].Value))
+            : uint.Parse(match.Groups[2].Value);
+        uint expected = Helpers.InventoryCRC(
+            1000, 0, (sbyte)item.InvType, (sbyte)item.AssetType, item.AssetID,
+            item.GroupID, 100, item.Owner, item.CreatorIdAsUuid, item.ID, item.Folder,
+            PlacementAll, 1, PlacementAll, PlacementAll, PlacementAll);
+        if (written == expected)
+        {
+            PlacementCrcMatched++;
+        }
+        else
+        {
+            PlacementCrcMismatched.Add(
+                $"{item.ID}: the pin wrote {written}, PermissionMask.All gives {expected}");
         }
     }
 

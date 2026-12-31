@@ -181,10 +181,21 @@
       "bytes": "2E0006D5",
       "base64": "LgAG1Q=="
     },
+    "placement": {
+      "value": 237209305,
+      "bytes": "0E2386D9",
+      "base64": "DiOG2Q=="
+    },
     "element": {
       "mask": "0x07ffffff",
       "elements": 30,
       "matched": 30,
+      "mismatched": []
+    },
+    "placementElement": {
+      "mask": "0x0008e000",
+      "elements": 3,
+      "matched": 3,
       "mismatched": []
     }
   },
